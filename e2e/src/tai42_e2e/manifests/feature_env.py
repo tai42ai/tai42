@@ -79,6 +79,7 @@ def _redis_feature_env(res: StackResources) -> dict[str, str]:
         "TAI_SANDBOX_REDIS_URL": res.redis_url,
         "TAI_SANDBOX_KEY_PREFIX": f"{res.bus_namespace}:sandbox:",
         "TAI_SESSIONS_REDIS_URL": res.redis_url,
+        "TAI_OWNERSHIP_COMPLETE_REDIS_URL": res.redis_url,
         "E2E_PROBE_REDIS_URL": res.probe_redis_url,
     }
 

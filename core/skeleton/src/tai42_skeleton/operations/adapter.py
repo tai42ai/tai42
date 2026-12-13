@@ -13,6 +13,7 @@ edge, the ``run_tool`` seam at the tool edge).
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any, Final, TypeGuard
@@ -316,7 +317,7 @@ def _build_handler(
         # own success code — 200 for the common enveloped read/write, or an
         # accepted-but-detached ``202`` (the background tool-run submit door).
         return Response(
-            _ENVELOPE.dump_json({"data": _wire_result(result)}),
+            _render_envelope(result),
             status_code=success_status,
             headers=response_headers,
             media_type="application/json",
@@ -325,6 +326,28 @@ def _build_handler(
     handler.__name__ = op.name
     handler.__doc__ = op.func.__doc__
     return handler
+
+
+def _render_envelope(result: object) -> bytes:
+    # JSON has no form for a non-finite float, and pydantic's JSON rendering turns one into
+    # ``null`` (a model's default config included), so the python-mode rendering is read for one
+    # first and the result refused: a server error, never a silent ``null``.
+    data = _wire_result(result)
+    _refuse_non_finite_floats(_ENVELOPE.dump_python(data))
+    return _ENVELOPE.dump_json({"data": data})
+
+
+def _refuse_non_finite_floats(rendered: object) -> None:
+    pending = [rendered]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError(f"the operation's result holds a number JSON cannot carry ({value})")
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list | tuple | set | frozenset):
+            pending.extend(value)
 
 
 def _wire_result(result: object) -> object:

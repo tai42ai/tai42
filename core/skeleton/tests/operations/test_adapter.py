@@ -4,6 +4,7 @@ DELETE-forces-destructive / GET-declaring-destructive rules."""
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -387,6 +388,40 @@ def test_a_result_nesting_models_is_serialized_each_model_by_its_own_config():
     assert response_json(resp) == {
         "data": {"items": [{"thing": {"value": 7, "at": "2026-01-02T00:00:00Z"}, "shape": {"schema": {}}}]}
     }
+
+
+class _Measured(BaseModel):
+    reading: Any
+
+
+@pytest.mark.parametrize(
+    ("result", "value"),
+    [
+        ({"v": math.nan}, "nan"),
+        ([1.0, -math.inf], "-inf"),
+        (_Measured(reading=math.nan), "nan"),
+        ({"rows": [_Measured(reading={"x": math.inf})]}, "inf"),
+    ],
+    ids=["dict", "list", "model", "nested-model"],
+)
+def test_a_result_holding_a_non_finite_float_is_refused_never_rendered_as_null(result: object, value: str):
+    reg = OperationRegistry()
+
+    @operation(summary="Measure", tags=["things"], registry=reg, no_body_reason="test fixture: result under test")
+    async def measure_thing() -> object:
+        """Measure a thing."""
+        return result
+
+    handler = register_operation_route(
+        SpecApp(),
+        operation_metadata_of(measure_thing),
+        path="/api/things/measure",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    with pytest.raises(ValueError, match=rf"holds a number JSON cannot carry \({value}\)"):
+        _run(handler(json_request("POST", "/api/things/measure", body={})))
 
 
 class _Part(BaseModel):

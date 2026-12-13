@@ -57,7 +57,6 @@ def build_ownership_stack(res: StackResources, variants: Variants) -> StackConfi
         **base.env,
         "TAI_OWNERSHIP_COMPLETE_INTERVAL_SECONDS": str(OWNERSHIP_COMPLETE_INTERVAL_SECONDS),
         "TAI_OWNERSHIP_VIEW_PAGE_SIZE": str(OWNERSHIP_VIEW_PAGE_SIZE),
-        "TAI_OWNERSHIP_COMPLETE_REDIS_URL": res.redis_url,
         "E2E_FIXTURE_OWNED_KINDS_PATH": str(Path(res.storage_root).parent / "owned-kinds"),
     }
     return with_neutral_accounts(replace(base, name="ownership", manifest=manifest, env=env), OWNERSHIP_MEMBERS)
