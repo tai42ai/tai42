@@ -106,22 +106,34 @@ async def test_a_save_pins_each_stored_folder_s_files_and_refuses_a_folder_it_ca
     folder = uniq("guides")
     for path in (f"{folder}/a.md", f"{folder}/sub/b.md"):
         await api.post("/api/storage/resources", json={"id": path, "content_text": "# a guide"})
+    pinned = {"source": folder, "files": [f"{folder}/a.md", f"{folder}/sub/b.md"]}
     name = uniq("tpl")
     created = await api.post(
-        "/api/agents", json={**_template(skills=[{"name": "guide", "source": folder}]), "name": name}
+        "/api/agents",
+        json={
+            **_template(
+                skills=[{"name": "guide", "source": folder}], kind_folders=[{"name": "guide", "source": folder}]
+            ),
+            "name": name,
+        },
     )
-    assert created["skills"] == [{"name": "guide", "source": folder, "files": [f"{folder}/a.md", f"{folder}/sub/b.md"]}]
+    assert created["skills"] == [{"name": "guide", **pinned}]
+    assert created["kind_folders"] == [{"name": "guide", **pinned}]
 
-    refusals = [
-        ([{"name": "a/b", "source": folder}], "invalid skill name 'a/b': must be one path segment"),
-        ([{"name": "g", "source": folder}, {"name": "g", "source": folder}], "skill g is named twice"),
-        ([{"name": "g", "source": folder, "files": []}], "skill g: files is the platform's; a save resolves them"),
-        ([{"name": "g", "source": uniq("empty")}], None),
-    ]
-    for skills, refusal in refusals:
-        answer = await api.post("/api/agents/validate", json=_template(skills=skills), expect=400)
-        expected = refusal or f"skill g: no stored file under {skills[0]['source']}"
-        assert answer == {"error": expected, "field": "skills"}
+    for field, noun in (("skills", "skill"), ("kind_folders", "kind folder")):
+        refusals = [
+            ([{"name": "a/b", "source": folder}], f"invalid {noun} name 'a/b': must be one path segment"),
+            ([{"name": "g", "source": folder}, {"name": "g", "source": folder}], f"{noun} g is named twice"),
+            (
+                [{"name": "g", "source": folder, "files": []}],
+                f"{noun} g: files is the platform's; a save resolves them",
+            ),
+            ([{"name": "g", "source": uniq("empty")}], None),
+        ]
+        for folders, refusal in refusals:
+            answer = await api.post("/api/agents/validate", json=_template(**{field: folders}), expect=400)
+            expected = refusal or f"{noun} g: no stored file under {folders[0]['source']}"
+            assert answer == {"error": expected, "field": field}
 
 
 async def test_a_template_saved_with_no_network_stores_none(

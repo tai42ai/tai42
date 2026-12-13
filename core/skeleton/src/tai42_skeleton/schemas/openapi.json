@@ -94,7 +94,7 @@
       },
       "AgentTemplateBody-Input": {
         "additionalProperties": false,
-        "description": "The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules\neach field's value meets past its type are the platform's refusals at a save, not this model's.",
+        "description": "The fields every version of a template stores.\n\n``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders\nits kind reads by ``name``.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules\neach field's value meets past its type are the platform's refusals at a save, not this model's.",
         "properties": {
           "environment": {
             "$ref": "#/components/schemas/TemplateEnvironment"
@@ -112,6 +112,13 @@
             "minLength": 1,
             "title": "Kind",
             "type": "string"
+          },
+          "kind_folders": {
+            "items": {
+              "$ref": "#/components/schemas/StoredFolder-Input"
+            },
+            "title": "Kind Folders",
+            "type": "array"
           },
           "kind_settings": {
             "additionalProperties": true,
@@ -171,7 +178,7 @@
       },
       "AgentTemplateBody-Output": {
         "additionalProperties": false,
-        "description": "The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules\neach field's value meets past its type are the platform's refusals at a save, not this model's.",
+        "description": "The fields every version of a template stores.\n\n``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders\nits kind reads by ``name``.\n\n``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules\neach field's value meets past its type are the platform's refusals at a save, not this model's.",
         "properties": {
           "environment": {
             "$ref": "#/components/schemas/TemplateEnvironment"
@@ -189,6 +196,13 @@
             "minLength": 1,
             "title": "Kind",
             "type": "string"
+          },
+          "kind_folders": {
+            "items": {
+              "$ref": "#/components/schemas/StoredFolder-Output"
+            },
+            "title": "Kind Folders",
+            "type": "array"
           },
           "kind_settings": {
             "additionalProperties": true,
@@ -266,6 +280,13 @@
             "minLength": 1,
             "title": "Kind",
             "type": "string"
+          },
+          "kind_folders": {
+            "items": {
+              "$ref": "#/components/schemas/StoredFolder-Input"
+            },
+            "title": "Kind Folders",
+            "type": "array"
           },
           "kind_settings": {
             "additionalProperties": true,
@@ -615,6 +636,13 @@
             "minLength": 1,
             "title": "Kind",
             "type": "string"
+          },
+          "kind_folders": {
+            "items": {
+              "$ref": "#/components/schemas/StoredFolder-Output"
+            },
+            "title": "Kind Folders",
+            "type": "array"
           },
           "kind_settings": {
             "additionalProperties": true,
@@ -22281,7 +22309,7 @@
       },
       "StoredFolder-Input": {
         "additionalProperties": false,
-        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.\n\nA folder a kind's own serializer writes by hand or as text, or through a subclass whose own\nserializer replaces this type's, is no stored folder in the stored form: no files are pinned to it.",
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone.",
         "properties": {
           "name": {
             "title": "Name",
@@ -22298,12 +22326,11 @@
           "source"
         ],
         "title": "StoredFolder",
-        "type": "object",
-        "x-tai42-stored-folder": true
+        "type": "object"
       },
       "StoredFolder-Output": {
         "additionalProperties": false,
-        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.\n\nA folder a kind's own serializer writes by hand or as text, or through a subclass whose own\nserializer replaces this type's, is no stored folder in the stored form: no files are pinned to it.",
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone.",
         "properties": {
           "files": {
             "anyOf": [
@@ -22335,8 +22362,7 @@
           "source"
         ],
         "title": "StoredFolder",
-        "type": "object",
-        "x-tai42-stored-folder": true
+        "type": "object"
       },
       "StoredTextEntry": {
         "description": "A stored object the classifier reads as text, with its UTF-8 content.",

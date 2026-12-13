@@ -27,8 +27,8 @@ app = typer.Typer(
 )
 
 _TEMPLATE_HELP = (
-    "The template's fields as a JSON object: kind, instructions, and optionally environment, skills, tools, "
-    "network, keep_running and kind_settings."
+    "The template's fields as a JSON object: kind, instructions, and optionally environment, skills, kind_folders, "
+    "tools, network, keep_running and kind_settings."
 )
 _TEMPLATE_FILE_HELP = "Read the template's fields JSON object from a file, or from stdin when the path is '-'."
 

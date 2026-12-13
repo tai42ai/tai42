@@ -87,6 +87,7 @@ def _body(
     instructions: str,
     environment: TemplateEnvironment | None,
     skills: list[StoredFolder] | None,
+    kind_folders: list[StoredFolder] | None,
     tools: TemplateTools | None,
     network: SandboxNetwork | None,
     keep_running: bool,
@@ -100,6 +101,7 @@ def _body(
             "instructions": instructions,
             "environment": environment if environment is not None else {},
             "skills": skills if skills is not None else [],
+            "kind_folders": kind_folders if kind_folders is not None else [],
             "tools": tools,
             "network": network,
             "keep_running": keep_running,
@@ -144,6 +146,7 @@ async def create_agent(
     instructions: str,
     environment: TemplateEnvironment | None = None,
     skills: list[StoredFolder] | None = None,
+    kind_folders: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
     network: SandboxNetwork | None = None,
     keep_running: bool = False,
@@ -151,7 +154,7 @@ async def create_agent(
 ) -> dict[str, Any]:
     """Create version 1 of the agent template ``name``, owned by the acting principal and private."""
     _refuse_name(name, "name")
-    body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
+    body = _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
     require_versioned_store()
     checked = await checked_template(body)
     await _refuse_beyond_calling_session(body)
@@ -173,13 +176,14 @@ async def save_agent_version(
     instructions: str,
     environment: TemplateEnvironment | None = None,
     skills: list[StoredFolder] | None = None,
+    kind_folders: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
     network: SandboxNetwork | None = None,
     keep_running: bool = False,
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Add a version of the agent template ``name`` — the whole document — and make it the active one."""
-    body = _body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings)
+    body = _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
     require_versioned_store()
     await reached_template(name, OwnershipAct.NEW_VERSION)
     checked = await checked_template(body)
@@ -204,13 +208,16 @@ async def validate_agent(
     instructions: str,
     environment: TemplateEnvironment | None = None,
     skills: list[StoredFolder] | None = None,
+    kind_folders: list[StoredFolder] | None = None,
     tools: TemplateTools | None = None,
     network: SandboxNetwork | None = None,
     keep_running: bool = False,
     kind_settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Check a draft against every refusal a create or a new version makes; writes nothing."""
-    await checked_template(_body(kind, instructions, environment, skills, tools, network, keep_running, kind_settings))
+    await checked_template(
+        _body(kind, instructions, environment, skills, kind_folders, tools, network, keep_running, kind_settings)
+    )
     return {"valid": True}
 
 

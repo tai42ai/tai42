@@ -166,7 +166,6 @@ async def test_the_listing_reports_each_kind_s_declaration() -> None:
     assert neutral["signin_connector"] is None
     assert neutral["capabilities"].images is True
     assert neutral["kind_settings_schema"]["properties"]["depth"]["type"] == "integer"
-    assert set(neutral["kind_settings_schema"]["$defs"]["StoredFolder"]["properties"]) == {"name", "source"}
     assert signing["signin_connector"] == "neutral_signin"
 
 

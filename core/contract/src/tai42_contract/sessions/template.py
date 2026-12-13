@@ -45,7 +45,10 @@ def is_tool_pattern(entry: str) -> bool:
 
 
 class AgentTemplateBody(BaseModel):
-    """The fields every version of a template stores; ``kind_settings`` is the kind's, opaque to the platform.
+    """The fields every version of a template stores.
+
+    ``kind_settings`` is the kind's, opaque to the platform; ``kind_folders`` are the stored folders
+    its kind reads by ``name``.
 
     ``tools`` absent is the deployment default; ``network`` absent is the opener's reach. The rules
     each field's value meets past its type are the platform's refusals at a save, not this model's.
@@ -57,6 +60,7 @@ class AgentTemplateBody(BaseModel):
     instructions: str
     environment: TemplateEnvironment = Field(default_factory=TemplateEnvironment)
     skills: list[StoredFolder] = Field(default_factory=list[StoredFolder])
+    kind_folders: list[StoredFolder] = Field(default_factory=list[StoredFolder])
     tools: TemplateTools | None = None
     network: SandboxNetwork | None = None
     keep_running: bool = False

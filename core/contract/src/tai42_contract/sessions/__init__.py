@@ -11,12 +11,7 @@ from tai42_contract.sessions.record import (
     SessionRecord,
     SessionState,
 )
-from tai42_contract.sessions.stored_folder import (
-    STORED_FOLDER_ANNOTATION_KEY,
-    STORED_FOLDER_ORDINAL_KEY,
-    StoredFolder,
-    collected_stored_folders,
-)
+from tai42_contract.sessions.stored_folder import StoredFolder
 from tai42_contract.sessions.template import (
     AGENT_TEMPLATE_DOCUMENT_KIND,
     AGENT_TEMPLATE_KIND,
@@ -33,8 +28,6 @@ __all__ = [
     "AGENT_TEMPLATE_DOCUMENT_KIND",
     "AGENT_TEMPLATE_KIND",
     "SESSION_KIND",
-    "STORED_FOLDER_ANNOTATION_KEY",
-    "STORED_FOLDER_ORDINAL_KEY",
     "AgentTemplate",
     "AgentTemplateBody",
     "AgentTemplateOwnership",
@@ -48,7 +41,6 @@ __all__ = [
     "StoredFolder",
     "TemplateEnvironment",
     "TemplateTools",
-    "collected_stored_folders",
     "is_tool_pattern",
     "tools_entry_refusal",
 ]

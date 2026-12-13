@@ -9,6 +9,7 @@ from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate, AgentTem
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
 from tai42_skeleton.ownership import check_act, records_in_reach
+from tai42_skeleton.sessions.template_folders import template_folders
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.ownership import reached_file
 
@@ -32,10 +33,16 @@ async def reached_template(name: str, act: OwnershipAct) -> AgentTemplateOwnersh
 
 
 async def reached_build_sources(template: AgentTemplate) -> None:
-    """Assert the acting principal may use ``template`` and each skill source its version names (the one check)."""
+    """Assert the acting principal may use ``template`` and each file its stored folders pin (the one check).
+
+    A version's folders are pinned at its save; one holding no pinned ``files`` raises ``RuntimeError``.
+    """
     await reached_template(template.name, OwnershipAct.USE)
-    for skill in template.skills:
-        await reached_file(skill.source, OwnershipAct.USE)
+    for each in template_folders(template):
+        if each.folder.files is None:
+            raise RuntimeError(f"agent {template.name} version {template.version}: {each.label} has no pinned files")
+        for file_id in each.folder.files:
+            await reached_file(file_id, OwnershipAct.USE)
 
 
 async def templates_in_reach(ownership: Sequence[tuple[str, AgentTemplateOwnership]]) -> set[str]:

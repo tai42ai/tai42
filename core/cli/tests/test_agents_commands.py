@@ -46,6 +46,21 @@ def test_agents_get_reads_one_template(monkeypatch: pytest.MonkeyPatch) -> None:
     assert json.loads(result.output)["kind"] == "neutral"
 
 
+def test_agents_get_prints_each_folder_list_as_its_own_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = {"name": "guide", "source": "guides", "files": ["guides/a.md"]}
+    kind_folder = {"name": "docs", "source": "notes", "files": ["notes/n.md"]}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("GET", "/api/agents/assistant")
+        return data_response({"name": "assistant", "skills": [skill], "kind_folders": [kind_folder]})
+
+    result = run_cli(monkeypatch, handler, ["agents", "get", "assistant"])
+    assert result.exit_code == 0, result.output
+    rows = {line.split()[0]: line for line in result.output.splitlines() if line.split()}
+    assert json.dumps([skill]) in rows["skills"]
+    assert json.dumps([kind_folder]) in rows["kind_folders"]
+
+
 def test_agents_create_posts_the_template_with_its_name(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, object] = {}
 

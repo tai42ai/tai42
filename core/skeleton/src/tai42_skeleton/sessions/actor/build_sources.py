@@ -1,7 +1,7 @@
-"""The build's sources read through the one check as the session's owner: the template and each skill's stored file.
+"""The build's sources read through the one check as the session's owner: the template and each file it pins.
 
 The holder reads them before an open or a fork creates anything and again before every build, so a
-template or a skill source disabled since the route's read — or no longer the owner's — refuses the
+template or a pinned file disabled since the route's read — or no longer the owner's — refuses the
 build, ``build_refused`` with the check's text.
 """
 
@@ -17,7 +17,7 @@ from tai42_skeleton.sessions.template_reach import reached_build_sources
 
 
 async def check_build_sources(held: HeldSession, template: AgentTemplate) -> None:
-    """Refuse the build of ``template`` where the one check refuses its owner the template or a skill source."""
+    """Refuse the build of ``template`` where the one check refuses its owner the template or a file it pins."""
     owner = held.record.owner
     identity = await rebuild_execution_identity(owner)
     if identity is None:

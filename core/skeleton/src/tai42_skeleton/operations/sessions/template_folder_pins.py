@@ -7,13 +7,11 @@ that is no store key has no stored file under it.
 
 from __future__ import annotations
 
-from typing import Any
-
 from tai42_contract.sessions import AgentTemplateBody, StoredFolder
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.ownership import records_in_reach
-from tai42_skeleton.sessions.template_folders import TemplateFolder, template_folders
+from tai42_skeleton.sessions.template_folders import STORED_FOLDER_FIELDS, TemplateFolder, template_folders
 from tai42_skeleton.storage.ownership import FILE_FEATURE, stored_file_ownership
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
@@ -33,30 +31,23 @@ async def _pinned_files(placed: TemplateFolder) -> list[str]:
     return files
 
 
-async def pinned_template(
-    body: AgentTemplateBody, settings: dict[str, Any], settings_folders: list[TemplateFolder]
-) -> AgentTemplateBody:
-    """``body`` with every stored folder's ``files`` pinned, storing ``settings``, its ``kind_settings``'s dump.
+async def pinned_template(body: AgentTemplateBody) -> AgentTemplateBody:
+    """``body`` with every stored folder's ``files`` pinned, nothing else of it changed.
 
-    ``settings_folders`` are the folders of ``settings``; each settings folder's files are written
-    into its own mapping of ``settings``. A folder carrying ``files``, whatever its value, is
-    refused before any listing, and a folder under which the saver reads no stored file is
-    refused, each naming the folder and its body member as ``field``.
+    A folder carrying ``files``, whatever its value, is refused before any listing, and a folder
+    under which the saver reads no stored file is refused, each naming the folder and its body
+    member as ``field``.
     """
-    placed = template_folders(body, settings_folders)
+    placed = template_folders(body)
     for each in placed:
         if "files" in each.folder.model_fields_set:
             raise BadRequestError(
                 f"{each.label}: files is the platform's; a save resolves them", extra={"field": each.field}
             )
-    skills: list[StoredFolder] = []
+    pinned: dict[str, list[StoredFolder]] = {field: [] for field, _ in STORED_FOLDER_FIELDS}
     for each in placed:
-        files = await _pinned_files(each)
-        if each.stored is None:
-            skills.append(each.folder.model_copy(update={"files": files}))
-        else:
-            each.stored["files"] = files
-    return body.model_copy(update={"skills": skills, "kind_settings": settings})
+        pinned[each.field].append(each.folder.model_copy(update={"files": await _pinned_files(each)}))
+    return body.model_copy(update=pinned)
 
 
 __all__ = ["pinned_template"]

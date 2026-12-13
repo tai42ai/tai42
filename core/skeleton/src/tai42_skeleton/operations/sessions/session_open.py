@@ -84,7 +84,8 @@ async def refuse_beyond_calling_session(template: AgentTemplate) -> None:
 async def opened_template(name: str, version: int | None) -> AgentTemplate:
     """The template ``name`` at ``version`` (its newest without one), once the one check lets the caller use it.
 
-    Its skill sources are read through the one check too, and from a session's turn its tools within that session's.
+    Each file its stored folders pin is read through the one check too, and from a session's turn its tools within
+    that session's.
     """
     await reached_template(name, OwnershipAct.USE)
     if version is None:

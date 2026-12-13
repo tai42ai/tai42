@@ -1,4 +1,4 @@
-"""A session's build sources read through the one check as its owner: the template and each skill's stored file."""
+"""A session's build sources read through the one check as its owner: the template and each file its folders pin."""
 
 from __future__ import annotations
 
@@ -57,25 +57,60 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> dict[str, CallerIdentity]:
     return identities
 
 
-def _template(*sources: str) -> AgentTemplate:
-    skills = [StoredFolder(name=f"skill-{index}", source=source) for index, source in enumerate(sources)]
-    return AgentTemplate(name="assistant", version=1, kind="scripted", instructions="be brief", skills=skills)
+def _template(*skill_files: str, kind_folder_files: tuple[str, ...] = ()) -> AgentTemplate:
+    """A version whose one skill folder ``skills`` pins ``skill_files`` and whose one kind folder pins the others."""
+    skills = [StoredFolder(name="notes", source="skills", files=list(skill_files))] if skill_files else []
+    kind_folders = (
+        [StoredFolder(name="docs", source="docs", files=list(kind_folder_files))] if kind_folder_files else []
+    )
+    return AgentTemplate(
+        name="assistant",
+        version=1,
+        kind="scripted",
+        instructions="be brief",
+        skills=skills,
+        kind_folders=kind_folders,
+    )
 
 
 def _held(owner: str = OWNER) -> Any:
     return held_session(cast(Any, None), session_id="s-1", record=SimpleNamespace(owner=owner))
 
 
-async def test_the_owner_s_enabled_template_and_skill_sources_build(
+async def test_the_owner_s_enabled_template_and_each_file_its_folders_pin_build(
     templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
 ) -> None:
     templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
     files.own("skills/notes.md", OWNER)
+    files.own("docs/a.md", OWNER)
 
-    await check_build_sources(_held(), _template("skills/notes.md"))
+    await check_build_sources(_held(), _template("skills/notes.md", kind_folder_files=("docs/a.md",)))
 
 
-async def test_a_skill_source_disabled_refuses_the_build(
+async def test_a_kind_folder_s_pinned_file_disabled_refuses_the_build(
+    templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+    files.own("skills/notes.md", OWNER)
+    files.own("docs/off.md", OWNER, enabled=False)
+
+    with pytest.raises(StepFailedError) as refused:
+        await check_build_sources(_held(), _template("skills/notes.md", kind_folder_files=("docs/off.md",)))
+
+    assert (refused.value.code, refused.value.message) == ("build_refused", "file docs/off.md is disabled")
+
+
+async def test_a_version_holding_a_folder_with_no_pinned_files_fails_naming_the_version_and_the_folder(
+    templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+    unpinned = _template().model_copy(update={"kind_folders": [StoredFolder(name="docs", source="docs")]})
+
+    with pytest.raises(RuntimeError, match=r"^agent assistant version 1: kind folder docs has no pinned files$"):
+        await check_build_sources(_held(), unpinned)
+
+
+async def test_a_skill_folder_s_pinned_file_disabled_refuses_the_build(
     templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
 ) -> None:
     templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
@@ -99,7 +134,7 @@ async def test_a_disabled_template_refuses_the_build(
     assert (refused.value.code, refused.value.message) == ("build_refused", "agent assistant is disabled")
 
 
-async def test_a_skill_source_no_longer_the_owner_s_refuses_the_build(
+async def test_a_pinned_file_no_longer_the_owner_s_refuses_the_build(
     templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
 ) -> None:
     templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
