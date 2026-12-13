@@ -26,7 +26,7 @@ its worker as an ask's end is handed to it, before it reads it. A turn can call 
 own ask waits, the ask kept in the workspace so the next holder's kind takes the turn up after a lost worker,
 presenting the call again and waiting on the same ask. A turn's tool can be called through the bridge several times
 side by side, its reply then each call's result in order, or a turn can call the tool its input names
-(:class:`InputCall` as the input's text) with the arguments it names; and the work a turn started — one work or several
+(:class:`ScriptedCall` as its text) with the arguments it names; and the work a turn started — one work or several
 — can, once that turn ended, ask through the work and call a tool through the work's bridge, writing what each raised or
 returned to the workspace, and the next turn finishes every open work first or the oldest of them the script numbers,
 each work emitting a final message of its own before its end where the script says; the engine's own turn can ask its
@@ -177,15 +177,6 @@ class ScriptedAsk(BaseModel):
 
 class ScriptedCall(BaseModel):
     """A tool a turn calls through the bridge, and its arguments."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    tool: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
-
-
-class InputCall(BaseModel):
-    """A tool call a turn's input names, for a script whose turns call what their input says."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -504,7 +495,7 @@ class ScriptedKind:
         if script.answer_named_file and text.startswith(READ_FILE_PREFIX):
             return (await rt.sandbox.get_file(text.removeprefix(READ_FILE_PREFIX))).decode()
         if script.input_calls:
-            call = InputCall.model_validate_json(text)
+            call = ScriptedCall.model_validate_json(text)
             return json.dumps(_call_result(await rt.bridge.call(self._frame(rt), call.tool, call.arguments)))
         if script.call_tool is not None and script.call_arguments_each is not None:
             calls = [rt.bridge.call(self._frame(rt), script.call_tool, each) for each in script.call_arguments_each]
@@ -915,7 +906,6 @@ __all__ = [
     "EventCall",
     "FailingStep",
     "HeldCall",
-    "InputCall",
     "Malformed",
     "ScriptSettings",
     "ScriptedAsk",
