@@ -2,7 +2,7 @@
   "core/contract": "35.1.0",
   "core/kit": "28.0.2",
   "core/cli": "28.0.1",
-  "core/skeleton": "53.1.0",
+  "core/skeleton": "53.1.1",
   "plugins/accounts-postgres": "10.0.8",
   "plugins/agents": "18.0.2",
   "plugins/backend-arq": "11.0.18",
