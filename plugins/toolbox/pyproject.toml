@@ -29,7 +29,7 @@ dependencies = [
     "tai42-contract>=35.1,<36",
     # Leaf helpers: settings machinery, the curl client, the jq compiler, and the
     # llm/embedding factories the extra-gated modules wire to.
-    "tai42-kit>=28.0,<29",
+    "tai42-kit>=29.0,<30",
     # Composed callables for the transformer extensions (batch, chain) present a
     # real, concrete signature via makefun.create_function.
     "makefun>=1.15",
