@@ -174,8 +174,12 @@ async def rename_holders(name: str, branches: Sequence[str], config: JudgedConfi
 async def delete_holders(name: str, branches: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
     """Every live holder a delete of ``name`` and its ``branches`` would strand in ``config``.
 
-    The :func:`configuration_holders` of those names over the delete referees.
+    The :func:`configuration_holders` of those names over the delete referees. ``[]`` for a
+    quarantined record: its delete removes no registration, so it strands no holder, and a tool
+    holding its name is a different tool whose holders are not the record's.
     """
+    if instance.app.preset_manager.is_quarantined(name):
+        return []
     names = list(dict.fromkeys([name, *branches]))
     return _in_order(await configuration_holders(names, config, instance.app.tools.delete_referees()), names)
 

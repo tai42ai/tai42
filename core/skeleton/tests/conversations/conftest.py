@@ -389,10 +389,6 @@ class _OpsFakeTools:
         # No tool in this registry carries extension branches.
         return []
 
-    def register_rename_referee(self, _referee: Any) -> None:
-        # No test of this suite renames a tool.
-        return None
-
     def register_delete_referee(self, referee: Any) -> None:
         self._delete_referees.append(referee)
 
@@ -425,6 +421,13 @@ class _OpsFakePresets:
         return {}
 
 
+class _OpsFakePresetManager:
+    """The ``app.preset_manager`` slice the delete gather reads; this suite holds no quarantined record."""
+
+    def is_quarantined(self, _name: str) -> bool:
+        return False
+
+
 class _OpsFakeApp:
     def __init__(self, agents: dict[str, Agent], tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
         from tai42_skeleton.app.facets import StatesFacet
@@ -434,6 +437,7 @@ class _OpsFakeApp:
         self.tools = _OpsFakeTools(tools)
         self.channels = _FakeChannels(FakeChannel())
         self.presets = _OpsFakePresets()
+        self.preset_manager = _OpsFakePresetManager()
         self._target_validator_registry = TargetBindValidatorRegistry()
         self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
         # The provider holds what the resource manager serves, so the stored-id check finds it.

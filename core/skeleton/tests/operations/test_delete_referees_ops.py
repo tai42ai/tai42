@@ -524,3 +524,35 @@ def test_a_setting_naming_the_preset_refuses_the_delete_and_the_preview_lists_it
 
     with prompted_settings_registered():
         asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+def test_a_quarantined_delete_takes_no_holder_of_the_live_tool_of_its_name(
+    versioning_pg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tai42_skeleton.hooks.cache as hooks_cache
+
+    async def list_hooks() -> dict[str, Any]:
+        return {"relay-hook": SimpleNamespace(name="relay-hook", tool="weather")}
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            # A stored preset whose name is a live tool rehydrates into quarantine; the hook, the
+            # tool-extensions entry and the setting hold the live tool, not the record.
+            body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            await instance.app.preset_manager.rehydrate()
+            assert instance.app.preset_manager.is_quarantined("weather")
+            monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
+            registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
+            monkeypatch.setitem(instance.app.admin.live_manifest_typed.tool_extensions, "weather", [["exta"]])
+            serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps({"tool": "weather", "tool_kwargs": {}})})
+            assert (await preset_ops.preset_referees(name="weather", action="delete"))["holders"] == []
+            result = await preset_ops.delete_preset("weather")
+            assert result["deleted"] is True
+            assert not instance.app.preset_manager.is_quarantined("weather")
+
+    with prompted_settings_registered():
+        asyncio.run(run())
