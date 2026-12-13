@@ -9,6 +9,8 @@ is fenced off fail-closed (the router would decode it and serve a different path
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 from tai42_skeleton.access_control.path_canon import MalformedPathError
@@ -18,17 +20,18 @@ _RECORD = "/api/states/s/records/agent/a-42/thread/bridge:web:acme.example.com%2
 
 
 @pytest.fixture(autouse=True)
-def _routes_imported():
-    """Bind the app and import the states router so the resolver's route index reflects the
-    record doors (raw-path-matched) and the SPA catch-all."""
+def _routes_imported() -> Iterator[None]:
+    """Bind the app for the test and import the states router so the resolver's route index
+    reflects the record doors (raw-path-matched) and the SPA catch-all."""
     from tai42_contract.app import tai42_app
 
     from tai42_skeleton.app import instance
 
-    tai42_app.bind(instance.build_app())
-    import tai42_skeleton.routers.states  # noqa: F401 - registers the record doors
+    with tai42_app.bound(instance.build_app()):
+        import tai42_skeleton.routers.states  # noqa: F401 - registers the record doors
 
-    reset_route_index()
+        reset_route_index()
+        yield
 
 
 def test_encoded_slash_key_resolves_to_the_record_route():
