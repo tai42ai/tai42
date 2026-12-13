@@ -1,9 +1,7 @@
-"""A session's way hosts at its create: the hosts of the way of the one sign-in credential the resolver's order reaches.
+"""A session's way hosts at its create: the hosts of the way of the one sign-in credential ``signin_order`` reaches.
 
-The order is one of existence — the owner's own connection of the kind's sign-in connector, else
-the deployment's shared one, else the fall-back setting's value —; the credential's state is not
-read and nothing is refreshed, since the create hands nothing out. Only the way's non-secret field
-values are read.
+The create only chooses that credential: its state is not read and nothing is refreshed. Only the way's
+non-secret field values are read.
 """
 
 from __future__ import annotations
