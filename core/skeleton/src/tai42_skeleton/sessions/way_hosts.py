@@ -1,4 +1,4 @@
-"""A session's way hosts at its create: the hosts of the way of the one sign-in credential ``signin_order`` reaches.
+"""A session's way hosts at its create: the hosts of the way of the sign-in credential ``signin_credential`` reaches.
 
 The create only chooses that credential: its state is not read and nothing is refreshed. Only the way's
 non-secret field values are read.
