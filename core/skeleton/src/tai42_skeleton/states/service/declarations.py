@@ -81,8 +81,8 @@ class _DeclarationMixin(_StatesServiceBase):
         # The base ``schema`` is the ``TemplatedText | dict`` union: resolve it ONCE here — the
         # save-and-use door — to its schema dict for validation, effective composition and the
         # narrowing check. An unfetchable by-id schema (or one that does not render to a JSON
-        # object) fails the save loudly, naming the field, never a state declared on an empty
-        # schema. The UNION is stored as-is (baseline), so a read serves the by-id reference back.
+        # object) fails the save loudly, naming the field, never a silently empty schema. The
+        # UNION is stored as-is (baseline), so a read serves the by-id reference back.
         resolved_schema = await _resolve_state_schema(f"state {decl.name!r} schema", decl.schema_)
         validate_schema(resolved_schema)
         effective_schema = await self._compose_effective(decl.name, resolved_schema)

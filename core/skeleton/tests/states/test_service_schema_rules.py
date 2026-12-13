@@ -29,10 +29,16 @@ def test_validate_schema_shape_refusals() -> None:
         validate_schema("nope")
     with pytest.raises(SchemaValidationError, match='"type": "object"'):
         validate_schema({"type": "string"})
-    with pytest.raises(SchemaValidationError, match="at least one property"):
-        validate_schema({"type": "object", "properties": {}})
+    with pytest.raises(SchemaValidationError, match='"type": "object"'):
+        validate_schema({})
     with pytest.raises(SchemaValidationError, match="property 'n' breaks the JSON Schema rules: 123 is not valid"):
         validate_schema({"type": "object", "properties": {"n": {"type": 123}}})
+
+
+def test_validate_schema_accepts_an_object_with_no_property() -> None:
+    validate_schema({"type": "object"})
+    validate_schema({"type": "object", "properties": {}})
+    assert RecordValidator({"type": "object"}).validate({"anything": 1}).fits is True
 
 
 def test_validate_schema_accepts_resolvable_local_refs() -> None:
@@ -670,7 +676,6 @@ def test_record_validator_refuses_a_non_object_document() -> None:
     ("schema", "match"),
     [
         ({"type": "string"}, '"type": "object"'),
-        ({"type": "object", "properties": {}}, "at least one property"),
         ({"type": "object", "properties": {"n": {"type": 123}}}, "breaks the JSON Schema rules"),
         (
             {"type": "object", "properties": {"a": {"$ref": "http://x/y"}}},

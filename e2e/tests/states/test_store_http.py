@@ -16,6 +16,8 @@ serving an empty or forged answer. A binding door leg saves hooks whose state bi
 names template programs: the save resolves a state's named references in one batch
 (read off the stack's Postgres wire through a relay tap), and a reference to a template
 neither attached nor declared is refused with the platform's own text, storing nothing.
+A root-shape leg declares a state on a bare object root and takes its whole shape from a
+template attached at the root.
 """
 
 from __future__ import annotations
@@ -361,6 +363,41 @@ async def test_core_stack_template_parameter_with_a_null_default_round_trips(
     assert resp.status_code == 200, resp.text
     (row,) = await api.get(f"/api/states/{state}/attachments")
     assert row["declarations"] == {"n": 2}
+
+
+@pytest.mark.needs("kind:states")
+async def test_core_stack_state_shaped_by_a_template_at_its_root(
+    core_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    """A state declared on a bare object root serves that open root, takes its whole shape from a
+    template attached at ``path: []``, refuses a record that breaks that shape and admits one that fits."""
+    api = core_stack.api()
+    state = uniq("status")
+    template = uniq("root-mod").replace("_", "-")
+
+    await api.put(
+        f"/api/states/{state}",
+        json={"schema": {"type": "object"}, "subject_kinds": ["thread"], "default_subject_kind": "thread"},
+    )
+    assert (await api.get(f"/api/states/{state}"))["effective_schema"] == {"type": "object"}
+
+    fragment_properties = {"label": {"type": "string"}}
+    await api.put(
+        f"/api/state-templates/{template}",
+        json={
+            "kind": "state-template",
+            "name": template,
+            "schema": {"type": "object", "properties": fragment_properties},
+        },
+    )
+    await api.put(f"/api/states/{state}/attachments/{template}", json={"path": []})
+    assert (await api.get(f"/api/states/{state}"))["effective_schema"]["properties"] == fragment_properties
+
+    record = _record_path(state, "agent", "a-42", "thread", "t1")
+    resp = await api.request_raw("PUT", record, json={"label": 5})
+    assert resp.status_code == 422, resp.text
+    assert (await api.put(record, json={"label": "status"}))["data"] == {"label": "status"}
+    assert (await api.get(record))["data"] == {"label": "status"}
 
 
 @pytest.mark.needs("kind:states")
