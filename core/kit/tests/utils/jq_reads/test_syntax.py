@@ -4,7 +4,8 @@ syntax nodes the read analysis decides on."""
 import pytest
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
-from tai42_kit.utils.data.jq_reads.syntax import JqLiteral, JqParser, SyntaxNode, literal_value
+from tai42_kit.utils.data.jq_reads.syntax import JqLiteral, JqParser, literal_value
+from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 
 type _Stream = list[tuple[object, ...]]
@@ -271,3 +272,45 @@ def test_an_assignment_binds_tighter_than_the_alternative() -> None:
 def test_an_assignment_carries_its_operator(op: str) -> None:
     node = _parse(f".a {op} .b")
     assert (node.kind, node.name) == ("assign", op)
+
+
+def _binding_pipe(node: SyntaxNode) -> tuple[str, str]:
+    """The source and the last stage of ``node``, a pipe opened by an ``as`` stage, as their kinds."""
+    assert node.kind == "pipe"
+    binding, *_, body = node.children
+    assert binding.kind == "as"
+    return binding.children[0].kind, body.kind
+
+
+@pytest.mark.parametrize(
+    ("text", "source"),
+    [
+        pytest.param(".a // .b as $x | $x.c", "alt", id="alternative"),
+        pytest.param(".a + .b as $x | $x.c", "arithmetic", id="additive"),
+        pytest.param(".a * .b[0] as $x | $x.c", "arithmetic", id="multiplicative"),
+        pytest.param(".a == .b as $x | $x.c", "compare", id="comparison"),
+        pytest.param(".a and .b as $x | $x.c", "consume_op", id="and"),
+        pytest.param(".a |= .b as $x | $x.c", "assign", id="assignment"),
+        pytest.param("-.a as $x | $x.c", "consume_op", id="unary-minus"),
+        pytest.param("try .a as $x | $x.c", "try", id="try"),
+    ],
+)
+def test_the_source_of_a_binding_is_everything_tighter_than_a_comma(text: str, source: str) -> None:
+    """``A op B as $x | REST`` is ``(A op B) as $x | REST``."""
+    assert _binding_pipe(_parse(text)) == (source, "key")
+
+
+def test_a_binding_after_a_comma_takes_its_last_operand() -> None:
+    node = _parse(".a, .b as $x | $x.c")
+    assert node.kind == "comma"
+    assert _binding_pipe(node.children[-1]) == ("key", "key")
+
+
+def test_a_binding_that_opens_a_stage_binds_for_the_stages_after_it_in_the_same_pipe() -> None:
+    node = _parse(".a as $x | (.b) as $y | $x, $y")
+    assert [stage.kind for stage in node.children] == ["as", "as", "comma"]
+
+
+def test_the_source_of_a_fold_is_everything_tighter_than_a_comma() -> None:
+    node = _parse("reduce .a + 1 as $x (0; .)")
+    assert node.children[0].kind == "arithmetic"

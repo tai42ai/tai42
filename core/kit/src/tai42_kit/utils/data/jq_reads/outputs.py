@@ -2,30 +2,39 @@ r"""Which jq programs always yield an output, and which always yield one jq take
 
 Both are claims about every run that does not raise. A program :func:`yields` when it gives at least one output: a
 path step, a literal, a variable, an array construction, a builtin of :data:`BUILTIN_OUTPUTS`, and a string, object,
-pipe, comparison or operator whose parts all yield; a comma yields when either side does, an ``if`` when its
-conditions and branches do (a missing ``else`` gives its input), ``a // b`` when ``b`` does or ``a`` always yields a
-true output. An iteration, ``empty``, ``try``, a fold and any other call may give none.
+pipe, comparison or operator whose parts all yield (an ``as`` stage yields when its source does); a comma yields when
+one of its operands does, an ``if`` when its conditions and branches do (a missing ``else`` gives its input),
+``a // b`` when ``b`` does or ``a`` always yields a true output. An iteration, ``empty``, ``try``, a fold, a run of
+defs and any other call may give none.
 
 A program :func:`yields_truthy` when one of its outputs is neither ``null`` nor ``false``: a number, a literal other
 than ``false`` and ``null``, an array construction, a string or an object construction that yields, a builtin whose
-output category is always true, a comma either side of which does, ``a // b`` when either side does, a pipe or an
-``as`` whose source yields and whose body does, and an ``if`` whose conditions yield and whose every branch, its
-``else`` included, does. ``a // b`` runs ``b`` only where ``a`` gives no such output.
+output category is always true, a comma or a ``//`` one of whose operands does, a pipe whose stages before the last
+yield and whose last stage does, and an ``if`` whose conditions yield and whose every branch, its ``else`` included,
+does. ``a // b`` runs ``b`` only where ``a`` gives no such output.
+
+A chain of path steps is walked along its targets in a loop, and every other chain is one node of its parts
+(:class:`~tai42_kit.utils.data.jq_reads.syntax.JqParser`), so only real nesting costs recursion.
 """
 
-from tai42_kit.utils.data.jq_reads.syntax import SyntaxNode
+from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.values import BUILTIN_OUTPUTS, TRUTHY_CATEGORIES
 
 __all__ = ["yields", "yields_truthy"]
 
 _ALWAYS = frozenset({"identity", "recurse", "number", "literal", "var", "collect"})
-_WHEN_ALL_PARTS = frozenset(
-    {"key", "number_index", "number_indexes", "slice", "dynamic_index", "pipe", "as", "compare", "consume_op", "entry"}
-)
+_WHEN_ALL_PARTS = frozenset({"pipe", "as", "compare", "consume_op", "arithmetic", "entry"})
+# The path steps that yield where their target and their operands (a dynamic index, a slice's bounds) do.
+_STEPS_WHEN_ALL_PARTS = frozenset({"key", "number_index", "number_indexes", "slice", "dynamic_index"})
 
 
 def yields(node: SyntaxNode) -> bool:
     """Whether every run of ``node`` that does not raise gives at least one output."""
+    while node.kind in _STEPS_WHEN_ALL_PARTS:
+        target, *operands = node.children
+        if not all(yields(operand) for operand in operands):
+            return False
+        node = target
     kind = node.kind
     if kind in _ALWAYS:
         return True
@@ -34,7 +43,8 @@ def yields(node: SyntaxNode) -> bool:
     if kind == "comma":
         return any(yields(child) for child in node.children)
     if kind == "alt":
-        return yields_truthy(node.children[0]) or yields(node.children[1])
+        *firsts, last = node.children
+        return any(yields_truthy(first) for first in firsts) or yields(last)
     if kind == "if":
         return all(yields(child) for child in node.children) and all(yields(branch[0]) for branch in node.extra)
     return kind == "call" and not node.children and node.name in BUILTIN_OUTPUTS
@@ -51,9 +61,9 @@ def yields_truthy(node: SyntaxNode) -> bool:
         return yields(node)
     if kind in ("comma", "alt"):
         return any(yields_truthy(child) for child in node.children)
-    if kind in ("pipe", "as"):
-        source, body = node.children
-        return yields(source) and yields_truthy(body)
+    if kind == "pipe":
+        *heads, last = node.children
+        return all(yields(head) for head in heads) and yields_truthy(last)
     if kind == "if":
         children = node.children
         conditions, branches = children[0::2], children[1::2]

@@ -1,98 +1,28 @@
 """The read analysis under a neutral typing: the reads of each construct, the refusals, the defs, the variables, a
 modelled call, the read listener, and the typed failures and constant comparisons."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pytest
 
 from tai42_kit.utils.data.jq_reads import (
     ConstantComparison,
-    FunctionModel,
     IndexFailure,
-    ReadListener,
     ReadSet,
     SourceReads,
     SourceType,
     parse,
 )
-from tai42_kit.utils.data.jq_reads.paths import ElementStep, PathSegment
-from tai42_kit.utils.data.jq_reads.schema_fields import DECLARED_TYPE_CATEGORY, FieldDecl, object_schema_facts
+from tai42_kit.utils.data.jq_reads.paths import ElementStep
+from tai42_kit.utils.data.jq_reads.schema_fields import FieldDecl
 from tai42_kit.utils.data.jq_reads.syntax import JqLiteral
-from tai42_kit.utils.data.jq_reads.values import ANY, Alt, Origin, Value
 
-_OBJECT = frozenset({"object"})
-_ARRAY = frozenset({"array"})
-_SCHEMA = object_schema_facts(
-    {
-        "type": "object",
-        "properties": {
-            "count": {"type": "integer"},
-            "label": {"type": "string", "enum": ["low", "high"]},
-            "items": {"type": "array"},
-        },
-    }
-)
-
-
-def _lookup_result(args: Sequence[PathSegment]) -> Value:
-    return frozenset({Alt("string", None)})
-
-
-def _lookup_reads(args: Sequence[PathSegment]) -> Mapping[str, PathSegment]:
-    (key,) = args
-    return {"table": key}
-
-
-@dataclass(frozen=True)
-class _Panel:
-    """A neutral consumer: ``.left`` and ``.right`` are its sources, ``.meta`` and ``.info`` typed fields it does not
-    hand, ``.left.typed`` an object of declared fields, ``.right.list`` an array; ``lookup/1`` reads ``$table``."""
-
-    document: bool = False
-    closed: bool = True
-    fields: Mapping[str, SourceType] = field(
-        default_factory=lambda: {
-            "left": SourceType(_OBJECT),
-            "right": SourceType(_OBJECT, entries={"list": _ARRAY}),
-            "meta": SourceType(_OBJECT, source=False),
-            "info": SourceType(_OBJECT, source=False),
-        }
-    )
-    variables: Mapping[str, SourceType] = field(default_factory=lambda: {"table": SourceType(_OBJECT)})
-
-    def field(self, origin: Origin) -> frozenset[str]:
-        if origin == ("left", "typed"):
-            return _OBJECT
-        declared = self.declaration(origin)
-        return ANY if declared is None else frozenset({DECLARED_TYPE_CATEGORY[declared.type]})
-
-    def element(self, origin: Origin) -> frozenset[str]:
-        return _OBJECT if origin == ("right", "list") else ANY
-
-    def declaration(self, origin: Origin) -> FieldDecl | None:
-        if origin[:2] == ("left", "typed") and len(origin) == 3 and isinstance(origin[2], str):
-            return _SCHEMA.fields.get(origin[2])
-        return None
-
-    def function(self, name: str, arity: int) -> FunctionModel | None:
-        return FunctionModel(_lookup_result, _lookup_reads) if (name, arity) == ("lookup", 1) else None
-
-
-class _Recorder(ReadListener):
-    def __init__(self) -> None:
-        self.keys: list[tuple[Origin, str]] = []
-        self.reaches: list[tuple[Origin, tuple[PathSegment, ...]]] = []
-
-    def key(self, origin: Origin, key: str) -> None:
-        self.keys.append((origin, key))
-
-    def reach(self, origin: Origin, steps: tuple[PathSegment, ...]) -> None:
-        self.reaches.append((origin, steps))
+from ._panel import OBJECT, Panel, Recorder
 
 
 def _read_set(text: str, prelude: str | None = None) -> ReadSet:
-    return parse(text, prelude).analyse(_Panel()).reads
+    return parse(text, prelude).analyse(Panel()).reads
 
 
 def _reads(text: str) -> tuple[set[str], bool, set[str], bool, str | None]:
@@ -134,7 +64,7 @@ NOTHING = (set(), False, set(), False, None)
         pytest.param("reduce .left.a[] as $x (0; . + $x)", ({"a"}, False, set(), False, None), id="reduce"),
         pytest.param("foreach .left.a[] as $x (0; . + 1; [$x, .])", ({"a"}, False, set(), False, None), id="foreach"),
         pytest.param(
-            "reduce empty as $x (.left; .) | .a", ({"a"}, True, set(), True, None), id="reduce-initial-passes-on"
+            "reduce empty as $x (.left; .) | .a", ({"a"}, True, set(), False, None), id="reduce-initial-passes-on"
         ),
         pytest.param('"value \\(.left.a)"', ({"a"}, False, set(), False, None), id="interpolation"),
         pytest.param('@base64 "\\(.right.k)"', (set(), False, {"k"}, False, None), id="format-string"),
@@ -200,6 +130,42 @@ def test_each_construct_reads_its_source_keys(
 # --- defs --------------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(".left | empty", NOTHING, id="empty"),
+        pytest.param('.left | error("fixed")', NOTHING, id="error-with-a-fixed-message"),
+        pytest.param(".left | error(.a)", ({"a"}, False, set(), False, None), id="error-with-a-read-message"),
+        pytest.param('try (.left | error("fixed")) catch .', NOTHING, id="caught-error-with-a-fixed-message"),
+        pytest.param(
+            '.left | if .a then .b else error("fixed") end',
+            ({"a", "b"}, False, set(), False, None),
+            id="error-in-an-else",
+        ),
+        pytest.param('def f: error("fixed"); .left | f, f', NOTHING, id="error-in-a-replayed-def"),
+        pytest.param("[.left.a[] | select(.k) // empty]", ({"a"}, False, set(), False, None), id="empty-fallback"),
+    ],
+)
+def test_empty_and_an_error_with_a_message_read_nothing_of_their_input(
+    text: str, expected: tuple[set[str], bool, set[str], bool, str | None]
+) -> None:
+    assert _reads(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "keys"),
+    [
+        (".left | error", set()),
+        ("(.left | error)?", set()),
+        (".left | .x // error", {"x"}),
+        ("try (.left | error) catch .", set()),
+    ],
+)
+def test_a_bare_error_reads_its_input_whole(text: str, keys: set[str]) -> None:
+    """A bare ``error`` raises its input."""
+    assert _reads(text) == (keys, True, set(), False, None)
+
+
 def test_an_uncalled_def_reads_nothing() -> None:
     assert _reads("def f: .left.a; .right.b") == (set(), False, {"b"}, False, None)
 
@@ -212,6 +178,14 @@ def test_a_filter_parameter_reads_where_the_body_applies_it() -> None:
     assert _reads("def pick(g): .left | g; pick(.k)") == ({"k"}, False, set(), False, None)
 
 
+def test_a_filter_parameter_passed_on_under_its_own_name_reads_the_argument() -> None:
+    assert _reads("def g(kept): kept; def f(kept): g(kept); f(.left.a)") == ({"a"}, False, set(), False, None)
+
+
+def test_a_defs_own_name_inside_its_body_is_its_recursive_call() -> None:
+    assert _reads("def f: if .k then f else .a end; .left | f") == ({"a", "k"}, True, set(), False, None)
+
+
 def test_a_recursive_def_consumes_its_input_whole() -> None:
     assert _reads("def f: if . then f else . end; .left.a | f") == ({"a"}, False, set(), False, None)
 
@@ -222,6 +196,16 @@ def test_a_recursive_call_consumes_what_its_def_captured_whole() -> None:
 
 def test_a_local_def_shadows_a_builtin() -> None:
     assert _reads("def length: .left.n; length") == ({"n"}, False, set(), False, None)
+
+
+def test_a_def_calls_the_def_its_name_had_where_it_was_made() -> None:
+    text = "def f: .left.a; def g: f; def f: .right.b; g, f"
+    assert _reads(text) == ({"a"}, False, {"b"}, False, None)
+
+
+def test_a_def_of_an_inner_run_shadows_the_outer_def_of_its_name() -> None:
+    text = "def f: .left.a; def g: f; (def f: .right.b; def h: f; g, h)"
+    assert _reads(text) == ({"a"}, False, {"b"}, False, None)
 
 
 # --- the typing ----------------------------------------------------------------------------------------------------
@@ -240,34 +224,34 @@ def test_a_variable_read_whole_is_whole(text: str) -> None:
 
 
 def test_a_document_source_records_its_top_level_keys() -> None:
-    reads = parse(".k.x // .j | $x").analyse(_Panel(document=True, closed=False, fields={})).reads
+    reads = parse(".k.x // .j | $x").analyse(Panel(document=True, closed=False, fields={})).reads
     assert reads.document == SourceReads(frozenset({"k", "j"}), whole=False)
 
 
 def test_a_key_off_a_closed_input_it_does_not_declare_reads_null() -> None:
-    assert parse(".absent.x").analyse(_Panel()).index_failures == ()
-    assert parse("(.absent | .x), .absent[0]").analyse(_Panel()).index_failures == ()
-    assert parse(".absent == 5").analyse(_Panel()).constant_comparisons == ()
+    assert parse(".absent.x").analyse(Panel()).index_failures == ()
+    assert parse("(.absent | .x), .absent[0]").analyse(Panel()).index_failures == ()
+    assert parse(".absent == 5").analyse(Panel()).constant_comparisons == ()
 
 
 def test_a_field_that_is_no_source_is_typed_but_not_recorded() -> None:
-    analysis = parse(".meta.k, .info[]").analyse(_Panel())
+    analysis = parse(".meta.k, .info[]").analyse(Panel())
     assert set(analysis.reads.fields) == {"left", "right"}
     assert all(not reads.keys and not reads.whole for reads in analysis.reads.fields.values())
 
 
 def test_a_declared_entry_types_its_key_step() -> None:
-    assert parse(".right.list.x").analyse(_Panel()).index_failures == (IndexFailure(("right", "list"), "x", "array"),)
+    assert parse(".right.list.x").analyse(Panel()).index_failures == (IndexFailure(("right", "list"), "x", "array"),)
 
 
 def test_an_element_is_typed_by_the_typing() -> None:
-    assert parse(".right.list[0][0]").analyse(_Panel()).index_failures == (
+    assert parse(".right.list[0][0]").analyse(Panel()).index_failures == (
         IndexFailure(("right", "list", ElementStep("0")), ElementStep("0"), "object"),
     )
 
 
 def test_a_declared_field_types_its_value_and_its_comparisons() -> None:
-    analysis = parse('.left.typed.count.x, (.left.typed.count == "a"), (.left.typed.label == "mid")').analyse(_Panel())
+    analysis = parse('.left.typed.count.x, (.left.typed.count == "a"), (.left.typed.label == "mid")').analyse(Panel())
     assert analysis.index_failures == (IndexFailure(("left", "typed", "count"), "x", "number"),)
     assert [(c.origin, c.kind) for c in analysis.constant_comparisons] == [
         (("left", "typed", "count"), "cross_type"),
@@ -279,30 +263,30 @@ def test_a_declared_field_types_its_value_and_its_comparisons() -> None:
 
 
 def test_a_modelled_call_reads_the_variable_entry_it_names_and_yields_its_value() -> None:
-    analysis = parse('lookup("k") | .x').analyse(_Panel())
+    analysis = parse('lookup("k") | .x').analyse(Panel())
     assert analysis.reads.variables == {"table": SourceReads(frozenset({"k"}), whole=False)}
     assert analysis.index_failures == (IndexFailure(None, "x", "string"),)
-    assert parse("lookup(.left.a)").analyse(_Panel()).reads.variables == {"table": SourceReads(frozenset(), whole=True)}
+    assert parse("lookup(.left.a)").analyse(Panel()).reads.variables == {"table": SourceReads(frozenset(), whole=True)}
 
 
 @dataclass(frozen=True)
-class _Followed(_Panel):
+class _Followed(Panel):
     """The neutral consumer with ``$table`` a followed source."""
 
-    variables: Mapping[str, SourceType] = field(default_factory=lambda: {"table": SourceType(_OBJECT, followed=True)})
+    variables: Mapping[str, SourceType] = field(default_factory=lambda: {"table": SourceType(OBJECT, followed=True)})
 
 
 def test_a_followed_source_keeps_its_read_path_for_the_listener() -> None:
-    followed, plain = _Recorder(), _Recorder()
+    followed, plain = Recorder(), Recorder()
     assert parse("$table[.left.k]").analyse(_Followed(), followed).reads.variables["table"].whole
-    assert parse("$table[.left.k]").analyse(_Panel(), plain).reads.variables["table"].whole
+    assert parse("$table[.left.k]").analyse(Panel(), plain).reads.variables["table"].whole
     assert [steps for origin, steps in followed.reaches if origin == ("$table",)] == [(ElementStep(),)]
     assert [steps for origin, steps in plain.reaches if origin == ("$table",)] == [(), (ElementStep(),)]
 
 
 def test_the_listener_is_told_every_key_and_every_reach() -> None:
-    listener = _Recorder()
-    parse(".left.a.b, (.right | keys)").analyse(_Panel(), listener)
+    listener = Recorder()
+    parse(".left.a.b, (.right | keys)").analyse(Panel(), listener)
     assert [key for _origin, key in listener.keys] == ["left", "a", "b", "right"]
     assert (("right",), ()) in listener.reaches
 

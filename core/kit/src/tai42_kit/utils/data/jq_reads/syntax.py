@@ -5,17 +5,24 @@ first construct it cannot read. A comparison keeps its operator and a scalar lit
 against a literal can be judged (:func:`literal_value`).
 """
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
 from typing import Any, Final, NamedTuple
 
+from tai42_kit.utils.data.jq_reads.destructuring import (
+    ArrayPattern,
+    ObjectPattern,
+    Pattern,
+    PatternEntry,
+    VariablePattern,
+    destructure,
+)
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
+from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.tokens import Token, literal_string
 
 __all__ = [
     "JqLiteral",
     "JqParser",
-    "SyntaxNode",
     "literal_value",
 ]
 
@@ -23,37 +30,42 @@ _ASSIGNMENT_OPERATORS: Final = frozenset({"=", "|=", "+=", "-=", "*=", "/=", "%=
 _INPUT_FUNCTIONS: Final = frozenset({"input", "inputs"})
 
 
-@dataclass(frozen=True)
-class SyntaxNode:
-    """One node of a parsed program."""
-
-    kind: str
-    children: tuple["SyntaxNode", ...] = ()
-    # a field / key name, a variable or function name, an operator, a scalar literal's text, or the bound a
-    # one-bound slice gives ("lower" for `[i:]`, "upper" for `[:j]`)
-    name: str = ""
-    toks: tuple[Token, ...] = ()  # a string's token (its parsed interpolations are its children), or a def's params
-    extra: tuple[tuple["SyntaxNode", ...], ...] = field(default=())
-
-
 class JqParser:
     """A recursive-descent parser for the analysed jq subset, with jq's precedence.
 
-    Loosest to tightest: ``|`` (right), ``,``, ``E as $x | body`` (whose source is everything tighter than ``,``
-    and whose body runs to the end of the enclosing pipe), ``//`` (right), the assignments (``=``, ``|=``, ``+=``,
-    …, non-associative), ``or``, ``and``, the comparisons, ``+ -``, ``* / %``, unary ``-``, postfix terms. ``try``
+    Loosest to tightest: ``|`` (right), ``,``, ``//`` (right), the assignments (``=``, ``|=``, ``+=``, …,
+    non-associative), ``or``, ``and``, the comparisons, ``+ -``, ``* / %``, unary ``-``, postfix terms. ``try``
     takes a postfix term as its body and its handler. A unary ``-`` over a number literal is the negative literal.
-    ``def NAME(PARAMS): BODY; REST`` opens a pipe and scopes over REST, the rest of that pipe.
+    The source of ``E as $x | body`` is everything tighter than ``,`` and its body runs to the end of the enclosing
+    pipe, as the libjq 1.8 that runs the programs groups it: ``a // b as $x | body`` is ``(a // b) as $x | body``
+    and ``try a as $x | body`` is ``(try a) as $x | body``.
+    A run of ``def NAME(PARAMS): BODY;`` opens a pipe; each def scopes over the defs after it and REST, the rest of
+    that pipe.
+
+    A chain of one operator is one node of its parts, read in a loop, so a long flat program is a wide tree, never a
+    deep one: a ``pipe`` holds its stages, among them the binding stages
+    (:data:`~tai42_kit.utils.data.jq_reads.syntax_node.BINDING_STAGES`: an ``as`` holds its source and binds for the
+    stages after it, a ``defs`` holds its run of defs); a ``comma`` holds its operands, an ``alt`` its operands
+    (``a // b // c`` is ``a // (b // c)``), a ``consume_op`` ``and`` / ``or`` its operands, and an ``arithmetic``
+    node the operands of ``+ -`` or of ``* / %`` with the operators between them. A comma whose last operand binds
+    (``a, E as $x | REST``) holds a pipe of that binding and REST as its last operand.
+
+    A destructuring pattern (``E as [$a, {k: $b}] | REST``, and after ``as`` in ``reduce`` / ``foreach``) is parsed
+    into the plain ``as`` stages it stands for (:func:`~tai42_kit.utils.data.jq_reads.destructuring.destructure`);
+    in a fold they open its update and its extract.
 
     A call is resolved as jq resolves it, by name and arity in the scope it stands in: a ``local_call`` of a def or
     a def's parameter, a ``recursive_call`` of a def inside its own body, else a ``call`` of a builtin.
     """
 
-    def __init__(self, tokens: Sequence[Token], functions: Mapping[str, str] | None = None) -> None:
-        """Parse ``tokens`` (ending in ``eof``) where ``functions`` maps each bound ``name/arity`` to its call kind."""
+    def __init__(self, tokens: Sequence[Token]) -> None:
+        """Parse ``tokens`` (ending in ``eof``)."""
         self._toks = tokens
         self._i = 0
-        self._functions: Mapping[str, str] = functions or {}
+        # each bound ``name/arity`` and its call kind, at the point the parser stands
+        self._functions: dict[str, str] = {}
+        # the fresh variables bound to the values patterns destructure, so far
+        self._destructured = 0
 
     def _peek(self) -> Token:
         return self._toks[self._i]
@@ -90,23 +102,56 @@ class JqParser:
 
     def parse_pipe(self) -> SyntaxNode:
         """A pipe, the loosest production."""
-        self._refuse_definition()
-        if self._at("kw", "def"):
-            return self._parse_def()
-        left = self._parse_comma()
-        if self._at_op("|"):
+        return self._parse_stages([])
+
+    def _parse_stages(self, stages: list[SyntaxNode]) -> SyntaxNode:
+        """The pipe of ``stages`` and the stages after them, up to the end of the pipe.
+
+        A binding or a run of defs scopes over the rest of the pipe; the defs are unbound where the pipe ends.
+        """
+        bound: list[tuple[str, str | None]] = []
+        while True:
+            self._refuse_definition()
+            if self._at("kw", "def"):
+                stages.append(self._parse_defs(bound))
+                continue
+            operands = [self._parse_alternative()]
+            while self._at_op(","):
+                self._next()
+                operands.append(self._parse_alternative())
+            if self._at("kw", "as"):
+                binding = self._parse_binding(operands.pop())
+                if not operands:
+                    stages.extend(binding)
+                    continue
+                stages.append(SyntaxNode("comma", (*operands, self._parse_stages(binding))))
+                break
+            stages.append(_joined("comma", operands))
+            if not self._at_op("|"):
+                break
             self._next()
-            right = self.parse_pipe()
-            return SyntaxNode("pipe", (left, right))
-        return left
+        self._unbind(bound)
+        return _joined("pipe", stages)
 
     def _refuse_definition(self) -> None:
         tok = self._peek()
         if tok.kind == "kw" and tok.text in {"label", "import", "include"}:
             raise UnboundedProgramError(f"'{tok.text}'")
 
+    def _parse_defs(self, bound: list[tuple[str, str | None]]) -> SyntaxNode:
+        """A run of defs, ``def NAME: BODY; …``: one ``defs`` stage of each def in order.
+
+        A def is bound for the defs after it and for the rest of the pipe; ``bound`` keeps what it shadows.
+        """
+        defs: list[SyntaxNode] = []
+        while self._at("kw", "def"):
+            definition = self._parse_def()
+            self._bind(f"{definition.name}/{len(definition.toks)}", "local_call", bound)
+            defs.append(definition)
+        return SyntaxNode("defs", tuple(defs))
+
     def _parse_def(self) -> SyntaxNode:
-        """``def NAME: BODY; REST`` or ``def NAME(P; …): BODY; REST``; a parameter is a filter or a ``$x`` value."""
+        """``def NAME: BODY;`` or ``def NAME(P; …): BODY;``; a parameter is a filter or a ``$x`` value."""
         self._next()
         name = self._next()
         if name.kind != "ident":
@@ -120,14 +165,27 @@ class JqParser:
                 params.append(self._parse_param())
             self._expect_op(")")
         self._expect_op(":")
-        key, outer = f"{name.text}/{len(params)}", self._functions
-        self._functions = {**outer, key: "recursive_call", **{f"{param.text}/0": "local_call" for param in params}}
+        bound: list[tuple[str, str | None]] = []
+        self._bind(f"{name.text}/{len(params)}", "recursive_call", bound)
+        for param in params:
+            self._bind(f"{param.text}/0", "local_call", bound)
         body = self.parse_pipe()
         self._expect_op(";")
-        self._functions = {**outer, key: "local_call"}
-        rest = self.parse_pipe()
-        self._functions = outer
-        return SyntaxNode("def", (body, rest), name=name.text, toks=tuple(params))
+        self._unbind(bound)
+        return SyntaxNode("def", (body,), name=name.text, toks=tuple(params))
+
+    def _bind(self, key: str, kind: str, bound: list[tuple[str, str | None]]) -> None:
+        """Bind ``key`` to the call ``kind``, keeping in ``bound`` what it shadows so :meth:`_unbind` restores it."""
+        bound.append((key, self._functions.get(key)))
+        self._functions[key] = kind
+
+    def _unbind(self, bound: list[tuple[str, str | None]]) -> None:
+        """Restore every binding ``bound`` shadowed, latest first."""
+        for key, shadowed in reversed(bound):
+            if shadowed is None:
+                del self._functions[key]
+            else:
+                self._functions[key] = shadowed
 
     def _parse_param(self) -> Token:
         tok = self._next()
@@ -135,37 +193,79 @@ class JqParser:
             raise UnboundedProgramError(_describe_unexpected(tok, "a parameter name"))
         return tok
 
-    def _parse_comma(self) -> SyntaxNode:
-        node = self._parse_binding()
-        while self._at_op(","):
-            self._next()
-            node = SyntaxNode("comma", (node, self._parse_binding()))
-        return node
-
-    def _parse_binding(self) -> SyntaxNode:
-        source = self._parse_alternative()
-        if not self._at("kw", "as"):
-            return source
-        self._next()
-        name = self._parse_binding_name()
+    def _parse_binding(self, source: SyntaxNode) -> list[SyntaxNode]:
+        """``source as PATTERN |``: the ``as`` stages binding the pattern's variables for the rest of the pipe."""
+        self._expect_kw("as")
+        name, stages = self._parse_binding_pattern()
         self._expect_op("|")
-        body = self.parse_pipe()
-        return SyntaxNode("as", (source, body), name=name)
+        return [SyntaxNode("as", (source,), name=name), *stages]
 
-    def _parse_binding_name(self) -> str:
-        tok = self._next()
-        if tok.kind != "var":
-            raise UnboundedProgramError("a destructuring binding")
+    def _parse_binding_pattern(self) -> tuple[str, tuple[SyntaxNode, ...]]:
+        """The pattern after ``as``: the name its value is bound to, and the stages binding its variables from it.
+
+        The alternative ``P1 ?// P2`` is refused: an error raised by the body under one alternative's bindings re-runs
+        the body under the next one, a control flow no plain binding stands for.
+        """
+        pattern = self._parse_pattern()
         if self._at_op("?//"):
             raise UnboundedProgramError("a destructuring alternative '?//'")
-        return tok.text
+        return destructure(pattern, self._fresh_variable)
+
+    def _fresh_variable(self) -> str:
+        """A variable name no program can write: ``#`` opens a comment, so no identifier holds it."""
+        self._destructured += 1
+        return f"destructured#{self._destructured}"
+
+    def _parse_pattern(self) -> Pattern:
+        tok = self._next()
+        if tok.kind == "var":
+            return VariablePattern(tok.text)
+        if tok.kind == "op" and tok.text == "[":
+            elements = [self._parse_pattern()]
+            while self._at_op(","):
+                self._next()
+                elements.append(self._parse_pattern())
+            self._expect_op("]")
+            return ArrayPattern(tuple(elements))
+        if tok.kind == "op" and tok.text == "{":
+            entries = [self._parse_pattern_entry()]
+            while self._at_op(","):
+                self._next()
+                entries.append(self._parse_pattern_entry())
+            self._expect_op("}")
+            return ObjectPattern(tuple(entries))
+        raise UnboundedProgramError(_describe_unexpected(tok, "a binding pattern"))
+
+    def _parse_pattern_entry(self) -> PatternEntry:
+        """``$name``, ``$name: PATTERN``, or a key (a word, a string, ``(E)``) and ``: PATTERN``."""
+        tok = self._next()
+        if tok.kind == "var":
+            if not self._at_op(":"):
+                return PatternEntry(tok.text, tok.text, None)
+            self._next()
+            return PatternEntry(tok.text, tok.text, self._parse_pattern())
+        key: str | SyntaxNode
+        if tok.kind in {"ident", "kw"}:
+            key = tok.text
+        elif tok.kind == "str":
+            literal = literal_string(tok)
+            key = self._parse_string(tok) if literal is None else literal
+        elif tok.kind == "fmt" and self._at("str"):
+            key = self._parse_string(self._next(), name=f"@{tok.text}")
+        elif tok.kind == "op" and tok.text == "(":
+            key = self.parse_pipe()
+            self._expect_op(")")
+        else:
+            raise UnboundedProgramError(_describe_unexpected(tok, "a pattern key"))
+        self._expect_op(":")
+        return PatternEntry(key, None, self._parse_pattern())
 
     def _parse_alternative(self) -> SyntaxNode:
-        left = self._parse_assignment()
-        if self._at_op("//"):
+        operands = [self._parse_assignment()]
+        while self._at_op("//"):
             self._next()
-            return SyntaxNode("alt", (left, self._parse_alternative()))
-        return left
+            operands.append(self._parse_assignment())
+        return _joined("alt", operands)
 
     def _parse_assignment(self) -> SyntaxNode:
         left = self._parse_or()
@@ -180,18 +280,18 @@ class JqParser:
         return node
 
     def _parse_or(self) -> SyntaxNode:
-        node = self._parse_and()
+        operands = [self._parse_and()]
         while self._at("kw", "or"):
             self._next()
-            node = SyntaxNode("consume_op", (node, self._parse_and()), name="or")
-        return node
+            operands.append(self._parse_and())
+        return _joined("consume_op", operands, name="or")
 
     def _parse_and(self) -> SyntaxNode:
-        node = self._parse_comparison()
+        operands = [self._parse_comparison()]
         while self._at("kw", "and"):
             self._next()
-            node = SyntaxNode("consume_op", (node, self._parse_comparison()), name="and")
-        return node
+            operands.append(self._parse_comparison())
+        return _joined("consume_op", operands, name="and")
 
     def _parse_comparison(self) -> SyntaxNode:
         node = self._parse_additive()
@@ -202,18 +302,19 @@ class JqParser:
         return node
 
     def _parse_additive(self) -> SyntaxNode:
-        node = self._parse_multiplicative()
-        while self._peek().kind == "op" and self._peek().text in {"+", "-"}:
-            tok = self._next()
-            node = SyntaxNode("consume_op", (node, self._parse_multiplicative()), name=tok.text)
-        return node
+        return self._parse_arithmetic(frozenset({"+", "-"}), self._parse_multiplicative)
 
     def _parse_multiplicative(self) -> SyntaxNode:
-        node = self._parse_unary()
-        while self._peek().kind == "op" and self._peek().text in {"*", "/", "%"}:
-            tok = self._next()
-            node = SyntaxNode("consume_op", (node, self._parse_unary()), name=tok.text)
-        return node
+        return self._parse_arithmetic(frozenset({"*", "/", "%"}), self._parse_unary)
+
+    def _parse_arithmetic(self, operators: frozenset[str], parse_operand: Callable[[], SyntaxNode]) -> SyntaxNode:
+        """A left-associative chain of the ``operators`` of one precedence: one ``arithmetic`` node of its operands."""
+        operands = [parse_operand()]
+        between: list[Token] = []
+        while self._peek().kind == "op" and self._peek().text in operators:
+            between.append(self._next())
+            operands.append(parse_operand())
+        return operands[0] if len(operands) == 1 else SyntaxNode("arithmetic", tuple(operands), toks=tuple(between))
 
     def _parse_unary(self) -> SyntaxNode:
         if self._at_op("-"):
@@ -360,15 +461,14 @@ class JqParser:
     def _parse_fold(self, which: str) -> SyntaxNode:
         source = self._parse_alternative()
         self._expect_kw("as")
-        name = self._parse_binding_name()
+        name, stages = self._parse_binding_pattern()
         self._expect_op("(")
         init = self.parse_pipe()
         self._expect_op(";")
-        update = self.parse_pipe()
-        parts = [source, init, update]
+        parts = [source, init, _bound(stages, self.parse_pipe())]
         if which == "foreach" and self._at_op(";"):
             self._next()
-            parts.append(self.parse_pipe())
+            parts.append(_bound(stages, self.parse_pipe()))
         self._expect_op(")")
         return SyntaxNode(which, tuple(parts), name=name)
 
@@ -391,8 +491,16 @@ class JqParser:
 
     def _parse_string(self, tok: Token, name: str = "") -> SyntaxNode:
         """A string term; its interpolations are parsed in the scope the string stands in."""
-        interpolations = (JqParser(program, self._functions).parse_program() for program in tok.interpolations)
-        return SyntaxNode("string", tuple(interpolations), name=name, toks=(tok,))
+        interpolations = tuple(self._parse_interpolation(program) for program in tok.interpolations)
+        return SyntaxNode("string", interpolations, name=name, toks=(tok,))
+
+    def _parse_interpolation(self, tokens: Sequence[Token]) -> SyntaxNode:
+        """An interpolation's own tokens, parsed as a whole program with this parser's bindings."""
+        outer = self._toks, self._i
+        self._toks, self._i = tokens, 0
+        node = self.parse_program()
+        self._toks, self._i = outer
+        return node
 
     def _parse_object(self) -> SyntaxNode:
         entries: list[SyntaxNode] = []
@@ -445,13 +553,13 @@ class JqParser:
         return SyntaxNode("entry", (key, SyntaxNode("dynamic_index", (SyntaxNode("identity"), key))))
 
     def _parse_object_value(self) -> SyntaxNode:
-        node = self._parse_alternative()
-        if self._at_op("|"):
+        stages = [self._parse_alternative()]
+        while self._at_op("|"):
             self._next()
-            return SyntaxNode("pipe", (node, self._parse_object_value()))
+            stages.append(self._parse_alternative())
         if self._at("kw", "as"):
             raise UnboundedProgramError("a binding inside an object value")
-        return node
+        return _joined("pipe", stages)
 
 
 _TERM_PARSERS: Final[dict[str, Callable[[JqParser, Token], SyntaxNode]]] = {
@@ -468,14 +576,29 @@ _TERM_PARSERS: Final[dict[str, Callable[[JqParser, Token], SyntaxNode]]] = {
 }
 
 
+def _joined(kind: str, parts: list[SyntaxNode], name: str = "") -> SyntaxNode:
+    """The ``kind`` node of ``parts``, or the one part alone."""
+    return parts[0] if len(parts) == 1 else SyntaxNode(kind, tuple(parts), name=name)
+
+
+def _bound(stages: tuple[SyntaxNode, ...], body: SyntaxNode) -> SyntaxNode:
+    """``body`` run after the binding ``stages``: a fold's update or extract, with its pattern's variables bound."""
+    return SyntaxNode("pipe", (*stages, body)) if stages else body
+
+
 def _comma_numbers(node: SyntaxNode) -> list[str] | None:
     """The number literals a comma of number literals (``1, 2``) yields, in order; ``None`` for any other node."""
     if node.kind == "number":
         return [node.name]
     if node.kind != "comma":
         return None
-    first, second = (_comma_numbers(child) for child in node.children)
-    return None if first is None or second is None else first + second
+    numbers: list[str] = []
+    for child in node.children:
+        found = _comma_numbers(child)
+        if found is None:
+            return None
+        numbers += found
+    return numbers
 
 
 def _describe_unexpected(tok: Token, expected: str) -> str:

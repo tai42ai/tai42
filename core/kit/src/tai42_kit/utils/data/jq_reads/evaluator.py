@@ -57,24 +57,28 @@ from their defs' scopes.
 No builtin is modelled beyond the output category of ``type`` (a string), ``not`` (a boolean) and ``length`` (a number)
 (:data:`~tai42_kit.utils.data.jq_reads.values.BUILTIN_OUTPUTS`): a builtin call consumes its input and
 the outputs of its arguments, so ``length``, ``keys``, ``to_entries``, ``getpath``, ``paths``, ``del``, ``map`` or
-``select`` over the ``.`` or a whole source read it whole. A call's arguments see the ``.`` as a value of unknown
-category (its reads are still recorded) and every other input as unknown: what a builtin passes its filter argument is
-not followed, so nothing is asserted inside it from the input's type. A dynamic index (``.a[$k]``) asserts nothing. A
-call the typing models (:class:`~tai42_kit.utils.data.jq_reads.typing.FunctionModel`) consumes the same, then reads
-the variable entries its model names and yields the value its model gives.
+``select`` over the ``.`` or a whole source read it whole. ``empty`` and ``error(msg)`` consume no input: ``empty``
+yields nothing and ``error(msg)`` raises its message, the output of its argument, which it consumes; a bare
+``error`` raises its input, so it consumes it. The message of ``error(msg)`` runs on the ``.`` itself, as jq runs
+it. Every other call's arguments see the ``.`` as a value of unknown category (its reads are still
+recorded) and every other input as unknown: what a builtin passes its filter argument is not followed, so
+nothing is asserted inside it from the input's type. A dynamic index (``.a[$k]``) asserts nothing. A call the typing
+models (:class:`~tai42_kit.utils.data.jq_reads.typing.FunctionModel`) consumes the same, then reads the variable
+entries its model names and yields the value its model gives.
 
 A program that leaves the analysed subset raises :class:`UnboundedProgramError`, as does one whose analysis takes more
 than ``_STEP_BUDGET`` steps. A step is the evaluation of a syntax node, an alternative of the value it is given or of
 the value it yields, a binding of a scope it builds (a def, an ``as``, a fold's variable, a call's parameters over its
 def's scope), a read refined by a condition a junction or a pipe is built from, or a pair of an alternative of a path
 expression's target and one of its input; the rest of the analysis's work follows its steps, so the budget bounds its
-time for every program. The work grows far faster than the program: a def's body is evaluated anew at every call, so
-each def of a chain that calls the one before it twice doubles it, and a stage of a pipe that may take one of two reads
-(an ``if`` whose branches step to different keys, a comma of two keys) doubles the alternatives of the value the next
-stage is given.
+time for every program. A def's body is evaluated once per distinct call and replayed after
+(:mod:`~tai42_kit.utils.data.jq_reads.memo`), so a chain of defs that each call the one before twice the same way
+costs a replay per call; a call whose input or arguments differ is evaluated again, and a stage of a pipe that may take
+one of two reads (an ``if`` whose branches step to different keys, a comma of two keys) doubles the alternatives of the
+value the next stage is given.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from typing import Final
 
@@ -83,6 +87,7 @@ from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.facts import Analysis, ConstantComparison, IndexFailure
 from tai42_kit.utils.data.jq_reads.functions import Scope, call, captured, define
 from tai42_kit.utils.data.jq_reads.listener import ReadListener
+from tai42_kit.utils.data.jq_reads.memo import CallMemo, Numbering, TracedReads
 from tai42_kit.utils.data.jq_reads.narrowing import (
     EQUALITY_OPERATORS,
     EVERYWHERE,
@@ -96,7 +101,8 @@ from tai42_kit.utils.data.jq_reads.narrowing import (
 )
 from tai42_kit.utils.data.jq_reads.paths import ElementStep, PathSegment, read_path
 from tai42_kit.utils.data.jq_reads.recorder import ReadRecorder
-from tai42_kit.utils.data.jq_reads.syntax import SyntaxNode, literal_value
+from tai42_kit.utils.data.jq_reads.syntax import literal_value
+from tai42_kit.utils.data.jq_reads.syntax_node import BINDING_STAGES, SyntaxNode
 from tai42_kit.utils.data.jq_reads.typing import Typing
 from tai42_kit.utils.data.jq_reads.values import ANY, BUILTIN_OUTPUTS, Alt, Origin, Value
 
@@ -104,11 +110,14 @@ __all__ = ["TOO_DEEP", "evaluate"]
 
 TOO_DEEP: Final = "nesting too deep to analyse"
 """The fallback reason of a program nested deeper than the analysis recurses."""
-_STEP_BUDGET: Final = 20_000
+_STEP_BUDGET: Final = 2_000_000
+"""Stops an analysis that would not end in time."""
 _TOO_MANY_STEPS: Final = "too many evaluation steps to analyse"
 _KEY_FAILS: Final = frozenset({"array", "string", "number", "boolean"})
 # The builtins whose argument is a path expression into their input.
 _PATH_BUILTINS: Final = frozenset({"path", "del", "pick"})
+_INPUT_FREE_BUILTINS: Final = frozenset({"empty/0", "error/1"})
+"""The builtins, by ``name/arity``, whose input reaches neither their output nor their error."""
 
 
 def evaluate(node: SyntaxNode, typing: Typing, listener: ReadListener) -> Analysis:
@@ -148,12 +157,38 @@ def _extend(origin: Origin | None, step: PathSegment) -> Origin | None:
 class _Analysis:
     def __init__(self, typing: Typing, listener: ReadListener) -> None:
         self._typing = typing
-        self.reads = ReadRecorder(typing, listener)
         self.index_failures: dict[IndexFailure, None] = {}
         self.constant_comparisons: dict[ConstantComparison, None] = {}
         self._narrowing = Narrowing()
         self._copies = 0
         self._steps = 0
+        self._calls = CallMemo(self._narrowing, self._numbering, self._advance, self._charge)
+        self.reads = TracedReads(ReadRecorder(typing, listener), self._calls)
+
+    # --- the numbering and the findings a call's trace replays --------------------------------------------------
+
+    def _numbering(self) -> Numbering:
+        return Numbering(self._narrowing.bound, self._copies)
+
+    def _advance(self, made: Numbering) -> None:
+        self._narrowing.advance(made.bindings)
+        self._copies += made.copies
+
+    def _add_failure(self, failure: IndexFailure) -> None:
+        """Record ``failure``, and where a run reaches hold it for the calls open (:meth:`CallMemo.finding`).
+
+        One found where no run reaches is dropped where that part ends (:meth:`_reached`), so it is no effect of the
+        call.
+        """
+        if self._narrowing.reaches:
+            self._calls.finding(self._add_failure, failure)
+        self.index_failures[failure] = None
+
+    def _add_comparison(self, comparison: ConstantComparison) -> None:
+        """Record ``comparison``, held for the calls open as :meth:`_add_failure` holds a failure."""
+        if self._narrowing.reaches:
+            self._calls.finding(self._add_comparison, comparison)
+        self.constant_comparisons[comparison] = None
 
     # --- path steps ---------------------------------------------------------------------------------------------
 
@@ -170,7 +205,7 @@ class _Analysis:
             (alt,) = value
             result = typed(alt)
             if result is None:
-                self.index_failures[_index_failure(alt, step)] = None
+                self._add_failure(_index_failure(alt, step))
                 return frozenset()
             return result
         out: set[Alt] = set()
@@ -186,7 +221,7 @@ class _Analysis:
                 survivors.add(alt.origin)
         failures = [_index_failure(alt, step) for alt in failing if alt.origin not in survivors]
         for failure in sorted(failures, key=lambda failure: (failure.category == "null", repr(failure))):
-            self.index_failures[failure] = None
+            self._add_failure(failure)
         return frozenset(out)
 
     def key_step(self, value: Value, key: str) -> Value:
@@ -277,18 +312,10 @@ class _Analysis:
     def _condition(self, node: SyntaxNode, v: Value, env: Scope, bound: int) -> Condition:
         """The value ``node`` produces as a condition, evaluated once, and what it refines where it holds and fails.
 
-        ``bound`` is the narrowing's bindings taken where the test started. A pipe narrows by its last stage, read on
-        the earlier stages' result: an element the earlier stages bind is one value inside the condition only.
+        ``bound`` is the narrowing's bindings taken where the test started.
         """
         if node.kind == "pipe":
-            head_node, tail_node = node.children
-            if is_not(tail_node):
-                head = self._condition(head_node, v, env, bound)
-                return Condition(self.eval(tail_node, head.value, env), head.fails, head.holds)
-            head_value = self.eval(head_node, v, env)
-            tail = self._condition(tail_node, head_value, env, self._narrowing.bound)
-            self._charge_refinements(tail)
-            return Narrowing.scoped(tail._replace(value=self._refined(tail.value)), bound)
+            return self._pipe_condition(node.children, v, env, bound)
         if node.kind == "compare":
             compared = self._compare(node, v, env, bound)
             return compared._replace(value=self._refined(compared.value))
@@ -302,36 +329,97 @@ class _Analysis:
         literal = Narrowing.literal(node)
         return Condition(value, *(literal if literal is not None else Narrowing.truthiness(value, bound)))
 
+    def _pipe_condition(self, stages: Sequence[SyntaxNode], v: Value, env: Scope, bound: int) -> Condition:
+        """The pipe of ``stages`` as a condition: it narrows by its last stage, read on the earlier stages' result.
+
+        An element the earlier stages bind is one value inside the condition only, so what each stage's rest refines
+        is scoped to where that stage starts; a pipe ending in ``not`` decides as the reverse of the stage before it.
+        From a binding stage on, the rest of the pipe is a condition by its value.
+        """
+        starts: list[int] = []
+        index = 0
+        while True:
+            stage, after = stages[index], len(stages) - index - 1
+            if stage.kind in BINDING_STAGES:
+                value = self._refined(self._eval_stages(stages[index:], v, env))
+                condition = Condition(value, *Narrowing.truthiness(value, bound))
+                break
+            if not after:
+                condition = self._condition(stage, v, env, bound)
+                break
+            if after == 1 and is_not(stages[-1]):
+                head = self._condition(stage, v, env, bound)
+                condition = Condition(self.eval(stages[-1], head.value, env), head.fails, head.holds)
+                break
+            starts.append(bound)
+            v = self.eval(stage, v, env)
+            bound = self._narrowing.bound
+            index += 1
+        for start in reversed(starts):
+            self._charge_refinements(condition)
+            condition = Narrowing.scoped(condition._replace(value=self._refined(condition.value)), start)
+        return condition
+
     def _eval_identity(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         return v
 
     def _eval_pipe(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        return self.eval(node.children[1], self.eval(node.children[0], v, env), env)
+        return self._eval_stages(node.children, v, env)
+
+    def _eval_stages(self, stages: Sequence[SyntaxNode], v: Value, env: Scope) -> Value:
+        """The value of the pipe of ``stages`` from the input ``v``: each stage runs on the value of the one before.
+
+        A binding stage passes its input on and binds for the stages after it: ``E as $x`` the value of ``E`` on its
+        input, a run of defs each of its defs.
+        """
+        for stage in stages:
+            if stage.kind == "as":
+                env = env.binding(self._charge, {stage.name: self.eval(stage.children[0], v, env)})
+            elif stage.kind == "defs":
+                env = define(stage.children, env, self._charge)
+            else:
+                v = self.eval(stage, v, env)
+        return v
 
     def _eval_comma(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        return self.eval(node.children[0], v, env) | self.eval(node.children[1], v, env)
+        out: set[Alt] = set()
+        for operand in node.children:
+            out |= self.eval(operand, v, env)
+        return frozenset(out)
 
     def _eval_alt(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        """``a // b``: ``a``'s outputs that are neither ``false`` nor ``null``, else ``b``.
+        """``a // b // …``: each operand's outputs that are neither ``false`` nor ``null``, and the last one's outputs.
 
-        ``b`` runs only where ``a`` yields no other output, so it is evaluated where ``a`` is falsy.
+        ``a // b // c`` is ``a // (b // c)``: an operand runs only where every operand before it yields no other
+        output, so it is evaluated where each of them is falsy.
         """
-        bound = self._narrowing.bound
-        first = self.eval(node.children[0], v, env)
-        falsy = self._narrowing.falsy(node.children[0], first, bound=bound)
-        fallback = self._eval_branch(node.children[1], v, env, falsy)
-        return frozenset(alt for alt in first if alt.category != "null") | fallback
-
-    def _eval_as(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        bound = self.eval(node.children[0], v, env)
-        return self.eval(node.children[1], v, env.binding(self._charge, {node.name: bound}))
+        *firsts, last = node.children
+        out: set[Alt] = set()
+        with ExitStack() as fallen_through:
+            reached = True
+            for operand in firsts:
+                bound = self._narrowing.bound
+                value = self.eval(operand, v, env)
+                if reached:
+                    out.update(alt for alt in value if alt.category != "null")
+                falsy = self._narrowing.falsy(operand, value, bound=bound)
+                reached = fallen_through.enter_context(self._reached(falsy))
+            value = self.eval(last, v, env)
+            if reached:
+                out |= value
+        return frozenset(out)
 
     def _eval_consumed(self, node: SyntaxNode, v: Value, env: Scope) -> None:
         for child in node.children:
             self.reads.consume(self.eval(child, v, env))
 
+    def _eval_arithmetic(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+        """An arithmetic chain: its operands are consumed."""
+        self._eval_consumed(node, v, env)
+        return _computed("any")
+
     def _eval_operator(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        """An arithmetic or logical operator: its operands are consumed."""
+        """A unary ``-`` or a logical operator: the operand of ``-`` is consumed."""
         if node.name in JUNCTION_OPERATORS:
             return self._eval_junction(node, v, env)
         self._eval_consumed(node, v, env)
@@ -341,18 +429,23 @@ class _Analysis:
         return self._junction(node, v, env, self._narrowing.bound).value
 
     def _junction(self, node: SyntaxNode, v: Value, env: Scope, bound: int) -> Condition:
-        """``a and b`` / ``a or b``: ``b`` runs only where ``a`` holds (``and``) or fails (``or``)."""
-        left_node, right_node = node.children
-        left = self._condition(left_node, v, env, bound)
-        self.reads.consume(left.value)
-        with self._reached(Narrowing.right_side(node, left)) as reached:
-            right = self._condition(right_node, v, env, bound)
-            self.reads.consume(right.value)
-        self._charge_refinements(left)
-        if not reached:
-            return Condition(_computed("boolean"), *Narrowing.junction(node, left, None))
-        self._charge_refinements(right)
-        return Condition(_computed("boolean"), *Narrowing.junction(node, left, right))
+        """``a and b and …`` / ``a or b or …``, read as ``(a and b) and …``.
+
+        Each operand after the first runs only where the junction of those before it holds (``and``) or fails
+        (``or``).
+        """
+        first, *others = node.children
+        joined = self._condition(first, v, env, bound)
+        self.reads.consume(joined.value)
+        for operand in others:
+            with self._reached(Narrowing.right_side(node, joined)) as reached:
+                right = self._condition(operand, v, env, bound)
+                self.reads.consume(right.value)
+            self._charge_refinements(joined)
+            if reached:
+                self._charge_refinements(right)
+            joined = Condition(_computed("boolean"), *Narrowing.junction(node, joined, right if reached else None))
+        return joined
 
     def _charge_refinements(self, condition: Condition) -> None:
         """Charge the reads ``condition`` refines, which a refinement built from it copies."""
@@ -378,9 +471,11 @@ class _Analysis:
 
     def _operand(self, node: SyntaxNode, v: Value, env: Scope) -> Operand:
         """A comparison operand's value, and the value whose ``type`` it computes (``type``, or ``X | type``)."""
-        if node.kind == "pipe" and computes_type(node.children[1]):
-            head = self.eval(node.children[0], v, env)
-            tail = self._operand(node.children[1], head, env)
+        if node.kind == "pipe" and computes_type(node):
+            *heads, last = node.children
+            for head in heads:
+                v = self.eval(head, v, env)
+            tail = self._operand(last, v, env)
             return Operand(node, self._refined(tail.value), tail.type_subject)
         value = self.eval(node, v, env)
         return Operand(node, value, v if computes_type(node) else None)
@@ -389,7 +484,7 @@ class _Analysis:
         """Record ``operand op <other>`` when its result is the same on every run."""
         comparison = constant_comparison(operand, other, op, self._typing.declaration)
         if comparison is not None:
-            self.constant_comparisons[comparison] = None
+            self._add_comparison(comparison)
 
     def _eval_assign(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         """``path op value``: the path's steps are reads of ``v``; the result is ``v`` with the path rewritten."""
@@ -409,16 +504,37 @@ class _Analysis:
         carried = frozenset(Alt("any", alt.origin, self._copies) for alt in v if whole(alt))
         return carried | _computed("any")
 
-    def _eval_key(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        return self.key_step(self.eval(node.children[0], v, env), node.name)
+    def _eval_path(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+        """A chain of path steps (``.a[0].b``), walked along its targets in a loop.
 
-    def _eval_number_index(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+        Each step is a syntax node evaluated on the input ``v``, as its own evaluation would: what it does before its
+        target is evaluated runs outermost step first, then the steps are taken on the target's value innermost first,
+        each one's value refined where it is.
+        """
+        chain = [node]
+        while chain[-1].children[0].kind in _PATH_STEPS:
+            chain.append(chain[-1].children[0])
+        takes: list[Callable[[Value], Value]] = []
+        for step in chain:
+            if step is not node:
+                self._charge(1 + len(v))
+            takes.append(_PATH_STEPS[step.kind](self, step, v, env))
+        value = self.eval(chain[-1].children[0], v, env)
+        for step, take in zip(reversed(chain), reversed(takes), strict=True):
+            value = take(value)
+            if step is not node:
+                self._charge(len(value))
+                value = self._refined(value)
+        return value
+
+    def _take_key(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
+        return lambda target: self.key_step(target, node.name)
+
+    def _take_number_index(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
         step = ElementStep(node.name)
-        return self._step(
-            self.eval(node.children[0], v, env), step, lambda a: self._element_alt(a, step, iterate=False)
-        )
+        return lambda target: self._step(target, step, lambda a: self._element_alt(a, step, iterate=False))
 
-    def _eval_number_indexes(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _take_number_indexes(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
         """Several number indexes (``.a[0, 1]``): each raises where one would; their elements are several values."""
         step = ElementStep(node.name)
 
@@ -429,28 +545,31 @@ class _Analysis:
             self.reads.consume(element)
             return _computed("any")
 
-        return self._step(self.eval(node.children[0], v, env), step, typed)
+        return lambda target: self._step(target, step, typed)
 
-    def _eval_iterate(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
+    def _take_iterate(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
         step = self._narrowing.iteration_step()
-        return self._step(self.eval(node.children[0], v, env), step, lambda a: self._element_alt(a, step, iterate=True))
+        return lambda target: self._step(target, step, lambda a: self._element_alt(a, step, iterate=True))
 
-    def _eval_dynamic_index(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        target = self.eval(node.children[0], v, env)
-        self.reads.consume(self.eval(node.children[1], v, env))
-        self.reads.consume(frozenset(alt for alt in target if self.reads.is_whole_source(alt)))
-        for alt in target:
-            self.reads.record_reach(alt.origin, ElementStep())
-        return _computed("any")
+    def _take_dynamic_index(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
+        def take(target: Value) -> Value:
+            self.reads.consume(self.eval(node.children[1], v, env))
+            self.reads.consume(frozenset(alt for alt in target if self.reads.is_whole_source(alt)))
+            for alt in target:
+                self.reads.record_reach(alt.origin, ElementStep())
+            return _computed("any")
 
-    def _eval_slice(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        target, *bounds = node.children
+        return take
+
+    def _take_slice(self, node: SyntaxNode, v: Value, env: Scope) -> Callable[[Value], Value]:
+        """A slice's bounds are evaluated before its target."""
+        bounds = node.children[1:]
         for bound in bounds:
             self.reads.consume(self.eval(bound, v, env))
         texts = [bound.name if bound.kind == "number" else "" for bound in bounds]
         lower, upper = ("", *texts) if node.name == "upper" else (*texts, "") if node.name == "lower" else texts
         step = ElementStep(f"{lower}:{upper}")
-        return self._step(self.eval(target, v, env), step, self._slice_alt)
+        return lambda target: self._step(target, step, self._slice_alt)
 
     def _eval_recurse(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         self.reads.consume(v)
@@ -469,8 +588,9 @@ class _Analysis:
         return _computed("string")
 
     def _eval_var(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        if node.name in env.variables:
-            return env.variables[node.name]
+        bound = env.variable(node.name)
+        if bound is not None:
+            return bound
         root = f"${node.name}"
         self.reads.record_variable(root)
         declared = self._typing.variables.get(node.name)
@@ -488,12 +608,12 @@ class _Analysis:
             out |= self.eval(node.children[1], _computed("any"), env)
         return out
 
-    def _eval_def(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        return self.eval(node.children[1], v, define(node, env, self._charge))
-
     def _eval_call(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         """A builtin call, or a call the typing models."""
-        self._consume_call(node, v, env)
+        if f"{node.name}/{len(node.children)}" in _INPUT_FREE_BUILTINS:
+            self._consume_arguments(node, v, env)  # the message reads the call's input as any program does
+        else:
+            self._consume_call(node, v, env)
         model = self._typing.function(node.name, len(node.children))
         if model is not None:
             arguments = tuple(_literal_step(argument) for argument in node.children)
@@ -506,7 +626,7 @@ class _Analysis:
     def _eval_recursive_call(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         """A def's call of itself: its output is unknown, so all it may return is consumed (module docstring)."""
         self._consume_call(node, v, env)
-        for part, scope in captured(env.functions[f"{node.name}/{len(node.children)}"]):
+        for part, scope in captured(env.bound_function(f"{node.name}/{len(node.children)}")):
             self._charge(1)
             if part.kind == "var":
                 self.reads.consume(self._eval_var(part, v, scope))
@@ -516,6 +636,10 @@ class _Analysis:
         """Consume a builtin call's input and the outputs of its arguments (see the module docstring)."""
         self.reads.consume(v)
         argument_input = frozenset(Alt("any", (), alt.copy) if alt.origin == () else Alt("any", None) for alt in v)
+        self._consume_arguments(node, argument_input, env)
+
+    def _consume_arguments(self, node: SyntaxNode, argument_input: Value, env: Scope) -> None:
+        """Consume the outputs of a call's arguments, each evaluated on ``argument_input``."""
         for argument in node.children:
             value = self.eval(argument, argument_input, env)
             if node.name in _PATH_BUILTINS:
@@ -524,7 +648,7 @@ class _Analysis:
             self.reads.consume(value)
 
     def _eval_local_call(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
-        return call(self.eval, self._charge, node, v, env)
+        return call(self.eval, self._charge, self._calls.call, node, v, env)
 
     def _eval_if(self, node: SyntaxNode, v: Value, env: Scope) -> Value:
         out: set[Alt] = set()
@@ -543,7 +667,7 @@ class _Analysis:
         return frozenset(out)
 
     def _eval_branch(self, branch: SyntaxNode, v: Value, env: Scope, refinement: Refinement) -> Value:
-        """The value of an ``if`` branch, or of the right side of ``//``, where ``refinement`` holds."""
+        """The value of an ``if`` branch where ``refinement`` holds."""
         with self._reached(refinement) as reached:
             value = self.eval(branch, v, env)
         return value if reached else frozenset()
@@ -609,17 +733,17 @@ _EVALUATORS: Final[dict[str, Callable[[_Analysis, SyntaxNode, Value, Scope], Val
     "pipe": _Analysis._eval_pipe,
     "comma": _Analysis._eval_comma,
     "alt": _Analysis._eval_alt,
-    "as": _Analysis._eval_as,
     "assign": _Analysis._eval_assign,
     "compare": _Analysis._eval_compare,
     "consume_op": _Analysis._eval_operator,
+    "arithmetic": _Analysis._eval_arithmetic,
     "collect": _Analysis._eval_collect,
-    "key": _Analysis._eval_key,
-    "number_index": _Analysis._eval_number_index,
-    "number_indexes": _Analysis._eval_number_indexes,
-    "iterate": _Analysis._eval_iterate,
-    "dynamic_index": _Analysis._eval_dynamic_index,
-    "slice": _Analysis._eval_slice,
+    "key": _Analysis._eval_path,
+    "number_index": _Analysis._eval_path,
+    "number_indexes": _Analysis._eval_path,
+    "iterate": _Analysis._eval_path,
+    "dynamic_index": _Analysis._eval_path,
+    "slice": _Analysis._eval_path,
     "recurse": _Analysis._eval_recurse,
     "number": _Analysis._eval_number,
     "literal": _Analysis._eval_literal,
@@ -633,5 +757,14 @@ _EVALUATORS: Final[dict[str, Callable[[_Analysis, SyntaxNode, Value, Scope], Val
     "call": _Analysis._eval_call,
     "local_call": _Analysis._eval_local_call,
     "recursive_call": _Analysis._eval_recursive_call,
-    "def": _Analysis._eval_def,
 }
+
+_PATH_STEPS: Final[dict[str, Callable[[_Analysis, SyntaxNode, Value, Scope], Callable[[Value], Value]]]] = {
+    "key": _Analysis._take_key,
+    "number_index": _Analysis._take_number_index,
+    "number_indexes": _Analysis._take_number_indexes,
+    "iterate": _Analysis._take_iterate,
+    "dynamic_index": _Analysis._take_dynamic_index,
+    "slice": _Analysis._take_slice,
+}
+"""What each path step does before its target is evaluated, and the step it then takes on the target's value."""

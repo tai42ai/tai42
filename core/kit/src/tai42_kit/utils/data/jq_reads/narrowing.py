@@ -51,7 +51,8 @@ from typing import Final, NamedTuple
 
 from tai42_kit.utils.data.jq_reads.outputs import yields, yields_truthy
 from tai42_kit.utils.data.jq_reads.paths import ElementStep
-from tai42_kit.utils.data.jq_reads.syntax import SyntaxNode, literal_value
+from tai42_kit.utils.data.jq_reads.syntax import literal_value
+from tai42_kit.utils.data.jq_reads.syntax_node import BINDING_STAGES, SyntaxNode
 from tai42_kit.utils.data.jq_reads.values import CONCRETE_CATEGORIES, TRUTHY_CATEGORIES, Alt, Read, Value
 
 __all__ = [
@@ -122,10 +123,23 @@ class Narrowing:
         self._bindings += 1
         return ElementStep(binding=self._bindings)
 
+    def advance(self, count: int) -> None:
+        """Count ``count`` bindings as made: those of an evaluation replayed rather than run again."""
+        self._bindings += count
+
     @property
     def bound(self) -> int:
         """The bindings made so far: taken before a test is evaluated, the bindings in force where it starts."""
         return self._bindings
+
+    @property
+    def state(self) -> tuple[frozenset[tuple[Read, frozenset[str]]], bool]:
+        """All an evaluation starting here reads of the narrowing: the refinement in force, and whether a run reaches.
+
+        The bindings made so far are not part of it: an evaluation compares only the bindings it makes with each
+        other, and every one it makes is later than all it is given.
+        """
+        return frozenset(self._allowed.items()), self.reaches
 
     @staticmethod
     def compose(first: Refinement, second: Refinement) -> Refinement:
@@ -339,10 +353,14 @@ def is_not(node: SyntaxNode) -> bool:
 
 
 def computes_type(node: SyntaxNode) -> bool:
-    """Whether ``node`` computes the jq ``type`` of a value: ``type``, or a pipe whose last stage does."""
+    """Whether ``node`` computes the jq ``type`` of a value: ``type``, or a binding-free pipe whose last stage does."""
     if node.kind == "call":
         return node.name == "type" and not node.children
-    return node.kind == "pipe" and computes_type(node.children[1])
+    return (
+        node.kind == "pipe"
+        and not any(stage.kind in BINDING_STAGES for stage in node.children)
+        and computes_type(node.children[-1])
+    )
 
 
 def _possible(subject: Value, allowed: frozenset[str]) -> frozenset[str]:

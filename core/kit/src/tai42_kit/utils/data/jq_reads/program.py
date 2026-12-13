@@ -12,7 +12,8 @@ from tai42_kit.utils.data.jq_reads.evaluator import TOO_DEEP, evaluate
 from tai42_kit.utils.data.jq_reads.facts import Analysis, ReadSet
 from tai42_kit.utils.data.jq_reads.listener import ReadListener
 from tai42_kit.utils.data.jq_reads.prelude_defs import reached_prelude_defs
-from tai42_kit.utils.data.jq_reads.syntax import JqParser, SyntaxNode
+from tai42_kit.utils.data.jq_reads.syntax import JqParser
+from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.tokens import tokenize
 from tai42_kit.utils.data.jq_reads.typing import Typing
 
