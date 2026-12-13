@@ -29,7 +29,7 @@ from tai42_contract.backend import (
     ScheduleRecord,
 )
 
-from tai42_skeleton.app import tool_rename_referees
+from tai42_skeleton.app import tool_referees
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.backup.sections import _export_schedules, _import_schedules
 from tai42_skeleton.manifest import Manifest
@@ -186,7 +186,7 @@ async def test_export_reads_the_tool_the_backend_splits_from_its_own_key():
     async with app.app_context(_manifest()):
         await schedules_ops.create_schedule("demo_report", {"payload": "x"}, cadence=_CRON, schedule_name="m")
         records = await schedules_ops.export_schedules_raw()
-        holders = await tool_rename_referees._schedule_referee(frozenset({"demo_report", "plain_task"}))
+        holders = await tool_referees._schedule_referee(frozenset({"demo_report", "plain_task"}))
     assert records == [
         ScheduleRecord(
             name="m",

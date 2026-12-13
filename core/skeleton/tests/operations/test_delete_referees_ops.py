@@ -4,17 +4,25 @@ A registered delete referee whose answer for a removed name is non-empty BLOCKS 
 with a 409 that NAMES the holder (nothing is torn down, no cascade runs); an empty answer lets
 the delete proceed; a referee that RAISES fails the delete loudly and the preset survives. A
 delete removes the preset and every extension branch tool bound off it, so every veto, every
-cascade and the overlay cleanup cover each of those names. Generic fixtures only (echo).
+cascade and the overlay cleanup cover each of those names. The platform's own holders — a
+hook, a schedule, a parked interaction, state records, a tool-extensions entry, a conversation
+route, a setting — refuse the delete and show in its preview. Generic fixtures only (echo).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.conversations as conversations_pkg
 from tai42_skeleton.app import instance
@@ -27,6 +35,9 @@ from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.owned_records import FixtureRecord, registered_records
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
+from .._fakes.stored_settings import serve_stored_settings
+from .._fakes.templated_setting import HANDLER_ENV, prompted_settings_registered
+from .._interactions_store import configure_interactions_store
 
 pytestmark = [
     pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
@@ -382,3 +393,134 @@ def test_a_quarantined_delete_cascades_and_clears_its_own_name_only(versioning_p
             assert not instance.app.preset_manager.is_quarantined("weather")
 
     asyncio.run(run())
+
+
+# -- the platform's own holders of a deleted name -------------------------------------------
+
+
+def _hook_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    import tai42_skeleton.hooks.cache as hooks_cache
+
+    async def list_hooks() -> dict[str, Any]:
+        return {"relay-hook": SimpleNamespace(name="relay-hook", tool="p")}
+
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
+    registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
+    return "hook 'relay-hook'"
+
+
+def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    import tai42_skeleton.operations.schedules as schedules_mod
+
+    async def export() -> list[ScheduleRecord]:
+        return [
+            ScheduleRecord(
+                name="nightly",
+                tool="p",
+                kwargs={},
+                cadence=IntervalCadence(every=30.0),
+                paused=False,
+                ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
+            )
+        ]
+
+    monkeypatch.setattr(schedules_mod, "export_schedules_raw", export)
+    registered_records(monkeypatch, {"schedules": {"nightly": FixtureRecord(owner="deployment")}})
+    return "schedule 'nightly'"
+
+
+def _park_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    import tai42_kit.clients as kit_clients
+
+    from tai42_skeleton.interactions.store import InteractionStore
+
+    async def parked(_self: Any, _redis: Any) -> list[str]:
+        return ["p"]
+
+    async def due(_self: Any, _redis: Any) -> list[str]:
+        return []
+
+    configure_interactions_store(monkeypatch)
+    reset_all_settings()
+    monkeypatch.setattr(kit_clients, "client_ctx", client_ctx_yielding(object()))
+    monkeypatch.setattr(InteractionStore, "parked_continuation_tools", parked)
+    monkeypatch.setattr(InteractionStore, "continuation_due_tools", due)
+    return "1 parked interaction park resuming into 'p'"
+
+
+def _state_records_hold_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    import tai42_skeleton.states.db as states_db
+    import tai42_skeleton.states.store as states_store
+
+    async def outstanding(_self: Any, _targets: list[str]) -> list[Any]:
+        return []
+
+    async def counts(_self: Any, _kind: str, names: list[str]) -> dict[str, int]:
+        return {name: 2 for name in names if name == "p"}
+
+    monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
+    monkeypatch.setattr(states_store.PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
+    monkeypatch.setattr(states_store.PostgresStatesStore, "count_records_for_targets", counts)
+    return "2 state records under target tool/p"
+
+
+def _tool_extensions_entry_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setitem(instance.app.admin.live_manifest_typed.tool_extensions, "p", [["exta"]])
+    return "tool-extensions map entry for 'p'"
+
+
+def _route_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
+    _bind_routes(monkeypatch, _Route("r1", "p"))
+    registered_records(monkeypatch, {"routes": {"r1": FixtureRecord(owner="deployment")}})
+    return "conversation route 'r1' targets 'p'"
+
+
+@pytest.mark.usefixtures("admin_caller")
+@pytest.mark.parametrize(
+    "hold",
+    [
+        _hook_holds_p,
+        _schedule_holds_p,
+        _park_holds_p,
+        _state_records_hold_p,
+        _tool_extensions_entry_holds_p,
+        _route_holds_p,
+    ],
+    ids=["hook", "schedule", "parked-interaction", "state-records", "tool-extensions", "conversation-route"],
+)
+def test_a_platform_holder_of_the_preset_refuses_the_delete_and_the_preview_lists_it(
+    versioning_pg, monkeypatch: pytest.MonkeyPatch, hold: Callable[[pytest.MonkeyPatch], str]
+) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p")
+            summary = hold(monkeypatch)
+            preview = await preset_ops.preset_referees(name="p", action="delete")
+            assert summary in [holder["summary"] for holder in preview["holders"]]
+            with pytest.raises(ConflictError) as caught:
+                await preset_ops.delete_preset("p")
+            assert f"- {summary}\n" in caught.value.message
+            assert instance.app.preset_manager.is_registered("p")
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+def test_a_setting_naming_the_preset_refuses_the_delete_and_the_preview_lists_it(
+    versioning_pg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    summary = f"setting {HANDLER_ENV!r} names 'p' at handler"
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p")
+            serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps({"tool": "p", "tool_kwargs": {}})})
+            preview = await preset_ops.preset_referees(name="p", action="delete")
+            assert [holder["summary"] for holder in preview["holders"]] == [summary]
+            with pytest.raises(ConflictError) as caught:
+                await preset_ops.delete_preset("p")
+            assert f"- {summary}\n" in caught.value.message
+            assert instance.app.preset_manager.is_registered("p")
+
+    with prompted_settings_registered():
+        asyncio.run(run())

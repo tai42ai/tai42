@@ -26,7 +26,7 @@ from tests._ask_delivery import delivery_window
 from tests._fakes.addressing_channels import AddressingChannel
 from tests._fakes.configuration_race import Pause
 
-from tai42_skeleton.app import tool_rename_referees as referees_module
+from tai42_skeleton.app import tool_referees as referees_module
 from tai42_skeleton.channels import notifications_sink as notifications_sink_module
 from tai42_skeleton.channels import send_receipts as send_receipts_module
 from tai42_skeleton.channels.settings import channels_settings

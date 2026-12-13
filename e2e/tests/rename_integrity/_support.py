@@ -1,5 +1,5 @@
-"""Shared helpers for the rename-integrity legs: create a preset (optionally carrying
-the backend ``schedule_task`` branch), register a recurring schedule or a hook that
+"""Shared helpers for the rename- and delete-integrity legs: create a preset (optionally
+carrying the backend ``schedule_task`` branch), register a recurring schedule or a hook that
 references it, and read the referees union. Every reference maker names its holder so a
 leg asserts the exact 409 and the union."""
 
@@ -31,7 +31,7 @@ async def create_preset(stack: TaiStack, name: str, *, schedulable: bool = False
 
 async def schedule_preset(stack: TaiStack, preset: str, schedule_name: str) -> None:
     """Register an inert recurring schedule whose dispatch target is ``preset`` (its
-    ``schedule_task`` branch fires the preset), so the schedule referee holds a rename."""
+    ``schedule_task`` branch fires the preset), so the schedule referee holds a rename or a delete."""
     await stack.api().post(
         "/api/schedules",
         json={
@@ -48,7 +48,7 @@ async def unschedule(stack: TaiStack, schedule_name: str) -> None:
 
 
 async def register_hook(stack: TaiStack, uniq: Callable[[str], str], preset: str) -> str:
-    """Register a hook whose ``tool`` is ``preset`` so the hook referee holds a rename;
+    """Register a hook whose ``tool`` is ``preset`` so the hook referee holds a rename or a delete;
     returns the hook name (a lowercase URL-segment-safe identifier)."""
     hook_name = uniq("hook").replace("_", "-")
     await stack.api().post(
@@ -66,13 +66,18 @@ async def delete_hook(stack: TaiStack, hook_name: str) -> None:
     await stack.api().delete(f"/api/hooks/{hook_name}")
 
 
-async def referees(stack: TaiStack, preset: str) -> list[str]:
-    """The rename preview door's holder summaries for ``preset``."""
-    body = await stack.api().get(f"/api/presets/{preset}/referees?action=rename")
-    assert body["action"] == "rename"
+async def referees(stack: TaiStack, preset: str, action: str = "rename") -> list[str]:
+    """The ``action`` preview door's holder summaries for ``preset``."""
+    body = await stack.api().get(f"/api/presets/{preset}/referees?action={action}")
+    assert body["action"] == action
     return [holder["summary"] for holder in body["holders"]]
 
 
 async def rename_raw(stack: TaiStack, preset: str, new_name: str):
     """Attempt a rename, returning the raw response so a leg reads its status + body."""
     return await stack.api().request_raw("POST", f"/api/presets/{preset}/rename", json={"new_name": new_name})
+
+
+async def delete_raw(stack: TaiStack, preset: str):
+    """Attempt a delete, returning the raw response so a leg reads its status + body."""
+    return await stack.api().request_raw("DELETE", f"/api/presets/{preset}")

@@ -1,7 +1,7 @@
 """A preset's extension branch tools over the REAL presets doors: a branch a preset
 produces (``<preset>_sync_task``) is refused as another preset's base, a live holder of
-that branch name blocks the preset's rename (the rename moves the branch with it), and a
-branch of a plain tool stays a valid base.
+that branch name blocks the preset's rename and its delete (each moves or removes the branch
+with it), and a branch of a plain tool stays a valid base.
 
 Runs on the seams stack: its backend loads ``sync_task``, so a preset carrying that
 extension binds a ``<preset>_sync_task`` branch, and its hooks door gives the branch a
@@ -15,7 +15,7 @@ import pytest
 
 from tai42_e2e.stack import TaiStack
 
-from ._support import delete_hook, referees, register_hook, rename_raw
+from ._support import delete_hook, delete_raw, referees, register_hook, rename_raw
 
 pytestmark = pytest.mark.needs("kind:versioning", "probe-tools", "kind:backend", "setting:extension:sync_task")
 
@@ -75,6 +75,24 @@ async def test_hook_on_a_preset_branch_blocks_rename(seams_stack: TaiStack, uniq
         await delete_hook(seams_stack, hook_name)
     # With the hook gone the rename proceeds.
     proceeded = await rename_raw(seams_stack, name, uniq("renamed"))
+    assert proceeded.status_code == 200, proceeded.text
+
+
+@pytest.mark.needs("setting:ACCESS_CONTROL_ENABLE=false")
+async def test_hook_on_a_preset_branch_blocks_delete(seams_stack: TaiStack, uniq: Callable[[str], str]) -> None:
+    name = uniq("branched")
+    branch = await _create_sync_task_preset(seams_stack, name)
+    hook_name = await register_hook(seams_stack, uniq, branch)
+    try:
+        blocked = await delete_raw(seams_stack, name)
+        assert blocked.status_code == 409, blocked.text
+        assert hook_name in blocked.json()["error"], blocked.text
+        # The referees door reports the same branch holder for the preset's delete.
+        assert any(hook_name in holder for holder in await referees(seams_stack, name, "delete"))
+    finally:
+        await delete_hook(seams_stack, hook_name)
+    # With the hook gone the delete proceeds.
+    proceeded = await delete_raw(seams_stack, name)
     assert proceeded.status_code == 200, proceeded.text
 
 

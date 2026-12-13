@@ -2,9 +2,10 @@
 
 A gate refuses on exactly the holders its preview door reports, because both read the same
 gather. Every gather only reads: a referee answers holders and changes nothing. A gather judges
-one configuration (:class:`JudgedConfig`): the holders it carries itself — the stored presets
-composing a tool, the settings calling it, the tool-extensions map extending it — are the
-gather's own legs over it; every other holder store answers through its referee. The refusal and
+one configuration (:class:`JudgedConfig`). A rename and a delete read one configuration holder
+set (:func:`configuration_holders`): the settings calling a tool and the tool-extensions map
+extending it — the gather's own legs over the configuration — then every referee registered on
+the action's seam. The rename alone adds the stored presets composing the tool. The refusal and
 the preview render the caller's view: a holder the caller may not read — under a feature tag the
 caller's role may not read, or a record of an owned kind outside the caller's reach — is shown as
 a count, never by name.
@@ -13,7 +14,7 @@ a count, never by name.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.tools import ReferenceHolder, ToolDeleteReferee, ToolRenameReferee
@@ -23,7 +24,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations import reference_graph
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.reference_check import RegistryReference
-from tai42_skeleton.operations.reference_graph import StoredPresets, routes_bound_to
+from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.ownership import records_in_reach
 from tai42_skeleton.template.referee_answers import checked_holders, is_holder_list, referee_name
 from tai42_skeleton.template.stored_refs import StoredRefSetting
@@ -65,19 +66,28 @@ async def _asked_once(
 
 @dataclass(frozen=True)
 class JudgedConfig:
-    """The configuration a holder check judges: the stored presets, the settings env and the tool-extensions map.
+    """The configuration a holder check judges: the stored presets, the walked settings and the tool-extensions map.
 
     A rename, a delete and their previews judge the live one (:meth:`live`); the unpick check of a
-    config write judges the write's candidate. The settings are walked at the first ask and kept for
-    the rest of the check; a settings value the platform cannot read raises.
+    config write judges the write's candidate. :meth:`build` walks the settings once; a settings
+    value the platform cannot read raises there.
     """
 
     presets: StoredPresets
-    env: Mapping[str, str]
+    settings_references: Sequence[tuple[StoredRefSetting, Sequence[RegistryReference]]]
     tool_extensions: Mapping[str, Sequence[Any]]
-    _settings_walk: list[list[tuple[StoredRefSetting, list[RegistryReference]]]] = field(
-        default_factory=list, init=False, repr=False, compare=False
-    )
+
+    @classmethod
+    async def build(
+        cls, presets: StoredPresets, env: Mapping[str, str], tool_extensions: Mapping[str, Sequence[Any]]
+    ) -> JudgedConfig:
+        """Over ``presets``, the settings ``env`` gives walked now, and ``tool_extensions``."""
+        walked = await reference_graph.settings_references(env)
+        return cls(
+            presets=presets,
+            settings_references=tuple((setting, tuple(refs)) for setting, refs in walked),
+            tool_extensions=tool_extensions,
+        )
 
     @classmethod
     async def live(cls, op_name: str) -> JudgedConfig:
@@ -86,18 +96,13 @@ class JudgedConfig:
 
         presets = await StoredPresets.read()
         env = await ConfigService.from_app().read_deployment_settings(op_name)
-        return cls(presets=presets, env=env, tool_extensions=instance.app.admin.live_manifest_typed.tool_extensions)
+        return await cls.build(presets, env, instance.app.admin.live_manifest_typed.tool_extensions)
 
-    async def _setting_references(self) -> list[tuple[StoredRefSetting, list[RegistryReference]]]:
-        if not self._settings_walk:
-            self._settings_walk.append(await reference_graph.settings_references(self.env))
-        return self._settings_walk[0]
-
-    async def setting_holders(self, names: Collection[str]) -> dict[str, list[ReferenceHolder]]:
+    def setting_holders(self, names: Collection[str]) -> dict[str, list[ReferenceHolder]]:
         """One setting holder per distinct ``(setting, held name, site)`` whose value calls a tool in ``names``."""
         held: set[tuple[str, str, str]] = set()
         holders: dict[str, list[ReferenceHolder]] = {}
-        for setting, refs in await self._setting_references():
+        for setting, refs in self.settings_references:
             for ref in refs:
                 if ref.registry != "tool" or ref.name not in names:
                     continue
@@ -124,6 +129,22 @@ class JudgedConfig:
         }
 
 
+async def configuration_holders(
+    names: Sequence[str], config: JudgedConfig, referees: Sequence[_ByNameReferee]
+) -> list[dict[str, list[ReferenceHolder]]]:
+    """The holders of ``names`` a rename and a delete both read, each answer keyed by held name.
+
+    The settings in ``config`` calling one of ``names``, then its tool-extensions entries, then
+    each of ``referees``' answers in registration order, each asked once for every name together.
+    """
+    return [config.setting_holders(names), config.tool_extension_holders(names), *await _asked_once(referees, names)]
+
+
+def _in_order(answers: Sequence[Mapping[str, list[ReferenceHolder]]], names: Sequence[str]) -> list[ReferenceHolder]:
+    """Each answer's holders of ``names``, answer by answer, each in ``names``' order."""
+    return [holder for answer in answers for name in names for holder in answer.get(name, [])]
+
+
 async def rename_holders_by_tool(
     tools: Mapping[str, Sequence[str]], config: JudgedConfig
 ) -> dict[str, list[ReferenceHolder]]:
@@ -131,26 +152,17 @@ async def rename_holders_by_tool(
 
     ``tools`` maps each tool to the extension branches bound off it. A tool's holders are the
     OTHER presets in ``config`` whose active body composes the tool or one of its branches, then
-    the settings calling the tool or a branch, then its tool-extensions entries, then every rename
-    referee's answer for the tool and each of its branches, in that order. The settings and the
-    tool-extensions legs and every rename referee are asked once, for every tool and branch together.
+    the :func:`configuration_holders` of the tool and its branches over the rename referees.
     """
     names = list(dict.fromkeys(name for tool, branches in tools.items() for name in (tool, *branches)))
-    answers = [
-        await config.setting_holders(names),
-        config.tool_extension_holders(names),
-        *await _asked_once(instance.app.tools.rename_referees(), names),
-    ]
+    answers = await configuration_holders(names, config, instance.app.tools.rename_referees())
     by_tool: dict[str, list[ReferenceHolder]] = {}
     for tool, branches in tools.items():
-        holders = [
+        composers = [
             holder_kinds.PRESET.holder(name=composer, summary=f"preset {composer!r}")
             for composer in await config.presets.composers_of(tool)
         ]
-        for answer in answers:
-            for name in (tool, *branches):
-                holders.extend(answer.get(name, []))
-        by_tool[tool] = holders
+        by_tool[tool] = [*composers, *_in_order(answers, [tool, *branches])]
     return by_tool
 
 
@@ -160,26 +172,12 @@ async def rename_holders(name: str, branches: Sequence[str], config: JudgedConfi
 
 
 async def delete_holders(name: str, branches: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
-    """Every live holder a delete of ``name`` would strand in ``config``.
+    """Every live holder a delete of ``name`` and its ``branches`` would strand in ``config``.
 
-    The settings calling one of ``[name, *branches]``, then every delete veto's answer, each in
-    those names' order (the settings leg and each veto asked once, for all of them together); then
-    one holder per conversation route bound to one of those names, sorted by route; a route bound
-    to a branch names the branch.
+    The :func:`configuration_holders` of those names over the delete referees.
     """
     names = list(dict.fromkeys([name, *branches]))
-    holders: list[ReferenceHolder] = []
-    answers = [await config.setting_holders(names), *await _asked_once(instance.app.tools.delete_referees(), names)]
-    for answer in answers:
-        for tool_name in names:
-            holders.extend(answer.get(tool_name, []))
-    routes = await routes_bound_to({name, *branches})
-    for route_name, route in sorted(routes.items()):
-        summary = f"conversation route {route_name!r}"
-        if route.target_name != name:
-            summary = f"{summary} targets {route.target_name!r}"
-        holders.append(holder_kinds.CONVERSATION_ROUTE.holder(name=route_name, summary=summary))
-    return holders
+    return _in_order(await configuration_holders(names, config, instance.app.tools.delete_referees()), names)
 
 
 async def detach_holders(state: str, template: str) -> list[ReferenceHolder]:

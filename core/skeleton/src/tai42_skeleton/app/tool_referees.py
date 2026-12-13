@@ -1,16 +1,16 @@
-"""The platform's tool-rename referees: the in-house holders of a tool name a rename moves.
+"""The platform's tool referees: the in-house holders of a tool name a rename moves or a delete removes.
 
-Armed skeleton-side at boot, every epoch (never through the public ``register_rename_referee``
-seam; they are not plugins). Asked once for every tool name a rename moves, each referee
-answers, keyed by name, one :class:`~tai42_contract.tools.ReferenceHolder` per live reference
-its store still has on that name: a schedule firing it, a hook targeting it, a conversation
-route pointing at it, a parked interaction whose resume continuation is it, a pending state
-save under it, or state records keyed under it as a ``tool`` subject target. The settings and
-the tool-extensions map are not referees: they are the holder gather's own legs over the
-configuration it judges (:class:`~tai42_skeleton.operations.holders.JudgedConfig`). Every
-referee only reads (the rename preview and the unpick check of a config write call them). An
+Armed skeleton-side at boot and every reload, on the rename and the delete seam alike, through
+the same public seams plugins use. Asked once for every tool name an action moves or removes,
+each referee answers, keyed by name, one :class:`~tai42_contract.tools.ReferenceHolder` per live
+reference its store still has on that name: a schedule firing it, a hook targeting it, a
+conversation route pointing at it, a parked interaction whose resume continuation is it, a
+pending state save under it, or state records keyed under it as a ``tool`` subject target. The
+settings and the tool-extensions map are not referees: they are the holder gather's own legs
+over the configuration it judges (:class:`~tai42_skeleton.operations.holders.JudgedConfig`).
+Every referee only reads (the previews and the unpick check of a config write call them). An
 empty answer is no objection; a raising referee fails the gate loudly: an unreadable holder
-store must never let a stranding rename through.
+store must never let a stranding rename or delete through.
 
 The feature-OFF case is not an error: a referee whose backing store is unconfigured has no
 holders and returns an empty answer.
@@ -52,11 +52,11 @@ async def _schedule_referee(names: frozenset[str]) -> dict[str, list[ReferenceHo
         return {}
     except UnknownToolError as exc:
         # Markers present but the backend registers no export tool: its schedules' dispatch
-        # targets cannot be read, so a stranding rename cannot be ruled out — block loudly,
+        # targets cannot be read, so a stranding rename or delete cannot be ruled out — block loudly,
         # never a silent miss.
         raise RuntimeError(
             f"schedule referee: scheduling backend registers no {exc.tool_name!r}; schedule holders "
-            "cannot be verified, rename blocked"
+            "cannot be verified, the rename or delete is blocked"
         ) from exc
     # A paused (``paused: true``) schedule is resumable, so it is a live strandable
     # reference and counts exactly like a running one.
@@ -82,24 +82,20 @@ async def _hook_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder
 
 
 async def _conversation_route_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    from tai42_skeleton.conversations import get_conversations_manager
-    from tai42_skeleton.operations import NotSupportedError
+    # A referee is asked a set of names and cannot tell the preset from its branches, so each
+    # holder names the route's target.
+    from tai42_skeleton.operations.reference_graph import routes_bound_to
 
-    try:
-        routes, _ = await get_conversations_manager().list_routes()
-    except NotSupportedError:
-        # A backend without the routes capability holds no routes — no objection.
-        return {}
+    routes = await routes_bound_to(set(names))
     return _by_name(
         (
             route.target_name,
             holder_kinds.CONVERSATION_ROUTE.holder(
-                name=route.route_name,
-                summary=f"conversation route {route.route_name!r}",
+                name=route_name,
+                summary=f"conversation route {route_name!r} targets {route.target_name!r}",
             ),
         )
-        for route in routes.values()
-        if route.target_kind == "tool" and route.target_name in names
+        for route_name, route in sorted(routes.items())
     )
 
 
@@ -117,7 +113,7 @@ async def _parked_interaction_referee(names: frozenset[str]) -> dict[str, list[R
         # BOTH live holder indices, each walked in FULL (never the capped list_pending):
         # an OPEN park still in pending:expiry, AND an answered/expired park whose durable
         # continuation-due record the reaper still re-fires as run_tool(<tool>). A park
-        # resolves out of the first index into the second on answer/expiry, so a rename
+        # resolves out of the first index into the second on answer/expiry, so a rename or delete
         # landing in that window would strand the continuation unless both are counted.
         parked = Counter(tool for tool in await store.parked_continuation_tools(r) if tool in names)
         due = Counter(tool for tool in await store.continuation_due_tools(r) if tool in names)
@@ -148,7 +144,7 @@ async def _parked_interaction_referee(names: frozenset[str]) -> dict[str, list[R
 
 
 async def _states_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    # A ``tool`` target renamed would strand every state record keyed under it — the
+    # A ``tool`` target renamed or deleted would strand every state record keyed under it — the
     # subject scope ``(tool, <name>)`` no longer names a live target — and every pending
     # save still outstanding under it. A read: nothing is applied, so the preview and the gate
     # see the same holders. Every asked name is read in the same two statements. Feature-off
@@ -202,10 +198,10 @@ def _pending_save_summary(row_id: int, status: str, where: str) -> str:
 
 
 def register_platform_tool_referees() -> None:
-    """Arm the platform-internal referees on the live app's rename referee collection.
+    """Arm the platform-internal referees on the live app's rename and delete referee collections.
 
-    A startup/reload handler (the collection is reset each ``start()``, so this re-arms
-    every epoch). One registration per in-house holder store.
+    A startup/reload handler (the collections are reset each ``start()``, so this re-arms
+    every epoch). One registration per in-house holder store on each seam.
     """
     for referee in (
         _schedule_referee,
@@ -215,3 +211,4 @@ def register_platform_tool_referees() -> None:
         _states_referee,
     ):
         tai42_app.tools.register_rename_referee(referee)
+        tai42_app.tools.register_delete_referee(referee)

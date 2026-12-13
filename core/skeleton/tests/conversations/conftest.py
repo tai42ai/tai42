@@ -369,6 +369,7 @@ def _preset_tool(base: Any, name: str) -> Any:
 class _OpsFakeTools:
     def __init__(self, tools: dict[str, Any]) -> None:
         self._tools = tools
+        self._delete_referees: list[Any] = []
 
     async def get_tool(self, key: str) -> object:
         from tai42_skeleton.tools.binding import UnknownToolError
@@ -388,9 +389,15 @@ class _OpsFakeTools:
         # No tool in this registry carries extension branches.
         return []
 
+    def register_rename_referee(self, _referee: Any) -> None:
+        # No test of this suite renames a tool.
+        return None
+
+    def register_delete_referee(self, referee: Any) -> None:
+        self._delete_referees.append(referee)
+
     def delete_referees(self) -> list[Any]:
-        # No delete veto is registered.
-        return []
+        return list(self._delete_referees)
 
 
 class _FakeStorage:

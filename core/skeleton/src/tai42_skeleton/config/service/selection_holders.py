@@ -84,9 +84,7 @@ class _CandidateOnce:
 
     async def get(self) -> JudgedConfig:
         if self._config is None:
-            self._config = JudgedConfig(
-                presets=await StoredPresets.read(), env=self._env, tool_extensions=self._after.tool_extensions
-            )
+            self._config = await JudgedConfig.build(await StoredPresets.read(), self._env, self._after.tool_extensions)
         return self._config
 
 

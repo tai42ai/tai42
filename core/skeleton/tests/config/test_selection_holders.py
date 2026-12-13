@@ -414,7 +414,7 @@ async def test_a_raising_referee_propagates_and_nothing_is_written(world: _World
 async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_skeleton.app import tool_rename_referees
+    from tai42_skeleton.app import tool_referees
     from tai42_skeleton.states import db as states_db
     from tai42_skeleton.states.store import PostgresStatesStore
 
@@ -428,7 +428,7 @@ async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
     monkeypatch.setattr(PostgresStatesStore, "__init__", lambda self: None)
     monkeypatch.setattr(PostgresStatesStore, "count_records_for_targets", count)
     monkeypatch.setattr(PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
-    instance.app.tools.register_rename_referee(tool_rename_referees._states_referee)
+    instance.app.tools.register_rename_referee(tool_referees._states_referee)
 
     with pytest.raises(ConflictError) as caught:
         await _tool_filter(world, _entry(include=["acme_read"]))
@@ -774,7 +774,8 @@ async def test_unpick_holders_lists_a_preset_once_when_both_legs_name_it(world: 
     world.referee("acme_send", "preset", "notify")
 
     holders = await unpick_holders(
-        ["acme_send"], JudgedConfig(presets=StoredPresets({"notify": _body("acme_send")}), env={}, tool_extensions={})
+        ["acme_send"],
+        JudgedConfig(presets=StoredPresets({"notify": _body("acme_send")}), settings_references=(), tool_extensions={}),
     )
 
     assert [(h.kind, h.name, h.summary) for h in holders["acme_send"]] == [

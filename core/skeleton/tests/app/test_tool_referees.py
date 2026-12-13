@@ -1,16 +1,16 @@
-"""The tool-rename referee seam and the platform-internal referees.
+"""The tool-rename referee registry and the platform-internal tool referees.
 
 Covers the ``ToolRenameRefereeRegistry`` body behind
 ``app.tools.register_rename_referee`` (register / duplicate-raise / snapshot / reset),
-the facet round-trip, and each platform-internal referee answering the rename gate on a
-LIVE reference: a schedule firing the name, a hook targeting it, a conversation route
-pointing at it, a parked interaction whose resume continuation is it, and state records
-or a pending save under it. The parks referee walks the FULL ``pending:expiry`` index — a target park seeded BEYOND
-the ``list_pending`` cap is still found, proving the referee never inherits that audit's
-500-member ceiling.
+the platform arming every referee on the rename and the delete seam, and each
+platform-internal referee answering on a LIVE reference: a schedule firing the name, a hook
+targeting it, a conversation route pointing at it, a parked interaction whose resume
+continuation is it, and state records or a pending save under it. The parks referee walks the
+FULL ``pending:expiry`` index — a target park seeded BEYOND the ``list_pending`` cap is still
+found, proving the referee never inherits that audit's 500-member ceiling.
 
 Generic fixtures only (echo / alerts / acme). A referee raising is a LOUD failure the
-rename gate must never swallow — asserted at the seam.
+gates must never swallow — asserted at the seam.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from tai42_contract.tools import ReferenceHolder, ToolRenameReferee
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.app import instance, tool_rename_referees
+from tai42_skeleton.app import instance, tool_referees
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.store.reads import _PENDING_LIST_DEFAULT_LIMIT
 from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
@@ -121,7 +121,7 @@ async def test_schedule_referee_blocks_on_operator_named_schedule(monkeypatch) -
     import tai42_skeleton.operations.schedules as schedules_mod
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    holders = await _ask(tool_rename_referees._schedule_referee, "echo")
+    holders = await _ask(tool_referees._schedule_referee, "echo")
     assert holders == [
         ReferenceHolder(
             kind="schedule",
@@ -150,7 +150,7 @@ async def test_schedule_referee_answers_every_asked_name_from_one_export(monkeyp
     import tai42_skeleton.operations.schedules as schedules_mod
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    answer = await tool_rename_referees._schedule_referee(frozenset({"echo", "alerts", "unused"}))
+    answer = await tool_referees._schedule_referee(frozenset({"echo", "alerts", "unused"}))
     assert answer == {
         "echo": [
             ReferenceHolder(
@@ -179,7 +179,7 @@ async def test_schedule_referee_reads_the_tool_field_whatever_the_backend_key(mo
     import tai42_skeleton.operations.schedules as schedules_mod
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    assert await _ask(tool_rename_referees._schedule_referee, "echo") == [
+    assert await _ask(tool_referees._schedule_referee, "echo") == [
         ReferenceHolder(
             kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'", owned_kind="schedules"
         )
@@ -193,7 +193,7 @@ async def test_schedule_referee_empty_when_no_match(monkeypatch) -> None:
     import tai42_skeleton.operations.schedules as schedules_mod
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    assert await _ask(tool_rename_referees._schedule_referee, "echo") == []
+    assert await _ask(tool_referees._schedule_referee, "echo") == []
 
 
 async def test_schedule_referee_feature_off_is_empty(monkeypatch) -> None:
@@ -205,7 +205,7 @@ async def test_schedule_referee_feature_off_is_empty(monkeypatch) -> None:
     import tai42_skeleton.operations.schedules as schedules_mod
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    assert await _ask(tool_rename_referees._schedule_referee, "echo") == []
+    assert await _ask(tool_referees._schedule_referee, "echo") == []
 
 
 async def test_schedule_referee_raises_when_export_tool_absent_with_markers_present(monkeypatch) -> None:
@@ -221,7 +221,7 @@ async def test_schedule_referee_raises_when_export_tool_absent_with_markers_pres
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     with pytest.raises(RuntimeError, match="registers no 'backend_export_schedules'"):
-        await _ask(tool_rename_referees._schedule_referee, "echo")
+        await _ask(tool_referees._schedule_referee, "echo")
 
 
 async def test_schedule_referee_propagates_an_unreadable_export(monkeypatch) -> None:
@@ -236,7 +236,7 @@ async def test_schedule_referee_propagates_an_unreadable_export(monkeypatch) -> 
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     with pytest.raises(OperationFailedError):
-        await _ask(tool_rename_referees._schedule_referee, "echo")
+        await _ask(tool_referees._schedule_referee, "echo")
 
 
 # -- platform referee: hooks -------------------------------------------------
@@ -254,7 +254,7 @@ async def test_hook_referee_blocks_on_matching_tool(monkeypatch) -> None:
     import tai42_skeleton.hooks.cache as hooks_cache
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=fake_list_hooks))
-    holders = await _ask(tool_rename_referees._hook_referee, "echo")
+    holders = await _ask(tool_referees._hook_referee, "echo")
     assert holders == [
         ReferenceHolder(kind="hook", tag="hooks", name="alerts-hook", summary="hook 'alerts-hook'", owned_kind="hooks")
     ]
@@ -278,7 +278,7 @@ async def test_conversation_route_referee_blocks_on_tool_target(monkeypatch) -> 
     monkeypatch.setattr(
         conversations_mod, "get_conversations_manager", lambda: SimpleNamespace(list_routes=fake_list_routes)
     )
-    holders = await _ask(tool_rename_referees._conversation_route_referee, "echo")
+    holders = await _ask(tool_referees._conversation_route_referee, "echo")
     # Only the tool-kind route targeting the name blocks; an agent-kind route with the
     # same target_name does not.
     assert holders == [
@@ -286,10 +286,32 @@ async def test_conversation_route_referee_blocks_on_tool_target(monkeypatch) -> 
             kind="conversation route",
             tag="conversations",
             name="acme-route",
-            summary="conversation route 'acme-route'",
+            summary="conversation route 'acme-route' targets 'echo'",
             owned_kind="routes",
         )
     ]
+
+
+async def test_conversation_route_referee_groups_each_route_under_its_target_by_route_name(monkeypatch) -> None:
+    routes: dict[str, object] = {
+        "r1": SimpleNamespace(route_name="zeta-route", target_kind="tool", target_name="echo"),
+        "r2": SimpleNamespace(route_name="beta-route", target_kind="tool", target_name="echo_exta"),
+        "r3": SimpleNamespace(route_name="alpha-route", target_kind="tool", target_name="echo"),
+    }
+
+    async def fake_list_routes() -> tuple[dict[str, object], int]:
+        return routes, 0
+
+    import tai42_skeleton.conversations as conversations_mod
+
+    monkeypatch.setattr(
+        conversations_mod, "get_conversations_manager", lambda: SimpleNamespace(list_routes=fake_list_routes)
+    )
+    answer = await tool_referees._conversation_route_referee(frozenset({"echo", "echo_exta"}))
+    assert {name: [holder.summary for holder in holders] for name, holders in answer.items()} == {
+        "echo": ["conversation route 'alpha-route' targets 'echo'", "conversation route 'zeta-route' targets 'echo'"],
+        "echo_exta": ["conversation route 'beta-route' targets 'echo_exta'"],
+    }
 
 
 # -- platform referee: parked interactions -----------------------------------
@@ -359,7 +381,7 @@ async def test_parked_referee_walks_full_index_beyond_list_pending_cap(fake_redi
     import tai42_kit.clients as kit_clients
 
     monkeypatch.setattr(kit_clients, "client_ctx", client_ctx_yielding(fake_redis))
-    holders = await _ask(tool_rename_referees._parked_interaction_referee, "echo")
+    holders = await _ask(tool_referees._parked_interaction_referee, "echo")
     assert holders == [
         ReferenceHolder(
             kind="parked interactions",
@@ -370,7 +392,7 @@ async def test_parked_referee_walks_full_index_beyond_list_pending_cap(fake_redi
         )
     ]
     # A name no park resumes into draws no objection.
-    assert await _ask(tool_rename_referees._parked_interaction_referee, "alerts") == []
+    assert await _ask(tool_referees._parked_interaction_referee, "alerts") == []
 
 
 async def test_parked_referee_blocks_on_answered_continuation_awaiting_redelivery(fake_redis, monkeypatch) -> None:
@@ -406,7 +428,7 @@ async def test_parked_referee_blocks_on_answered_continuation_awaiting_redeliver
     import tai42_kit.clients as kit_clients
 
     monkeypatch.setattr(kit_clients, "client_ctx", client_ctx_yielding(fake_redis))
-    holders = await _ask(tool_rename_referees._parked_interaction_referee, "echo")
+    holders = await _ask(tool_referees._parked_interaction_referee, "echo")
     assert holders == [
         ReferenceHolder(
             kind="answered continuations",
@@ -417,7 +439,7 @@ async def test_parked_referee_blocks_on_answered_continuation_awaiting_redeliver
         )
     ]
     # A name no continuation resumes into draws no objection.
-    assert await _ask(tool_rename_referees._parked_interaction_referee, "alerts") == []
+    assert await _ask(tool_referees._parked_interaction_referee, "alerts") == []
 
 
 async def test_continuation_due_tools_raises_on_torn_record(fake_redis, monkeypatch) -> None:
@@ -443,7 +465,7 @@ async def test_parked_referee_feature_off_is_empty(monkeypatch) -> None:
     monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     reset_all_settings()
-    assert await _ask(tool_rename_referees._parked_interaction_referee, "echo") == []
+    assert await _ask(tool_referees._parked_interaction_referee, "echo") == []
 
 
 # -- states referee ----------------------------------------------------------
@@ -486,7 +508,7 @@ async def test_states_referee_blocks_on_records_under_the_tool_target(monkeypatc
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
     _outstanding(monkeypatch, [])
     _counts(monkeypatch, {"echo": 3})
-    holders = await _ask(tool_rename_referees._states_referee, "echo")
+    holders = await _ask(tool_referees._states_referee, "echo")
     assert holders == [
         ReferenceHolder(
             kind="state records",
@@ -496,7 +518,7 @@ async def test_states_referee_blocks_on_records_under_the_tool_target(monkeypatc
             summary="3 state records under target tool/echo",
         )
     ]
-    assert await _ask(tool_rename_referees._states_referee, "other") == []
+    assert await _ask(tool_referees._states_referee, "other") == []
 
 
 async def test_states_referee_reads_every_asked_name_in_two_statements(monkeypatch) -> None:
@@ -506,7 +528,7 @@ async def test_states_referee_reads_every_asked_name_in_two_statements(monkeypat
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
     outstanding_asks = _outstanding(monkeypatch, [(4, "pending")])
     count_asks = _counts(monkeypatch, {"alerts": 2})
-    answer = await tool_rename_referees._states_referee(frozenset({"echo", "alerts", "other"}))
+    answer = await tool_referees._states_referee(frozenset({"echo", "alerts", "other"}))
     assert {name: [holder.summary for holder in holders] for name, holders in answer.items()} == {
         "alerts": ["2 state records under target tool/alerts"],
         "echo": ["pending state save 4 under target tool/echo is not applied yet"],
@@ -528,7 +550,7 @@ async def test_states_referee_names_each_outstanding_save_and_applies_none(monke
         raise AssertionError("a referee never drains a target")
 
     monkeypatch.setattr(instance, "_app", SimpleNamespace(states=SimpleNamespace(drain_target_saves=_no_drain)))
-    holders = await _ask(tool_rename_referees._states_referee, "echo")
+    holders = await _ask(tool_referees._states_referee, "echo")
     assert [(holder.kind, holder.name, holder.locator) for holder in holders] == [
         ("pending save", "4", {"status": "failed"}),
         ("pending save", "7", {"status": "pending"}),
@@ -550,7 +572,7 @@ async def test_states_referee_raises_on_an_unknown_save_status(monkeypatch) -> N
     _outstanding(monkeypatch, [(5, "mystery")])
     _counts(monkeypatch, {})
     with pytest.raises(ValueError, match="unknown status 'mystery'"):
-        await _ask(tool_rename_referees._states_referee, "echo")
+        await _ask(tool_referees._states_referee, "echo")
 
 
 async def test_states_referee_singular_record_wording(monkeypatch) -> None:
@@ -559,7 +581,7 @@ async def test_states_referee_singular_record_wording(monkeypatch) -> None:
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
     _outstanding(monkeypatch, [])
     _counts(monkeypatch, {"echo": 1})
-    holders = await _ask(tool_rename_referees._states_referee, "echo")
+    holders = await _ask(tool_referees._states_referee, "echo")
     assert [holder.summary for holder in holders] == ["1 state record under target tool/echo"]
 
 
@@ -567,18 +589,23 @@ async def test_states_referee_feature_off_is_empty(monkeypatch) -> None:
     import tai42_skeleton.states.db as states_db
 
     monkeypatch.setattr(states_db, "states_store_configured", lambda: False)
-    assert await _ask(tool_rename_referees._states_referee, "echo") == []
+    assert await _ask(tool_referees._states_referee, "echo") == []
 
 
-def test_the_platform_arms_its_store_referees_on_the_rename_seam(monkeypatch) -> None:
-    registered: list = []
-    fake_app = SimpleNamespace(tools=SimpleNamespace(register_rename_referee=registered.append))
-    monkeypatch.setattr(tool_rename_referees, "tai42_app", fake_app)
-    tool_rename_referees.register_platform_tool_referees()
-    assert registered == [
-        tool_rename_referees._schedule_referee,
-        tool_rename_referees._hook_referee,
-        tool_rename_referees._conversation_route_referee,
-        tool_rename_referees._parked_interaction_referee,
-        tool_rename_referees._states_referee,
+def test_the_platform_arms_every_store_referee_on_the_rename_and_the_delete_seam(monkeypatch) -> None:
+    rename: list = []
+    delete: list = []
+    fake_app = SimpleNamespace(
+        tools=SimpleNamespace(register_rename_referee=rename.append, register_delete_referee=delete.append)
+    )
+    monkeypatch.setattr(tool_referees, "tai42_app", fake_app)
+    tool_referees.register_platform_tool_referees()
+    every = [
+        tool_referees._schedule_referee,
+        tool_referees._hook_referee,
+        tool_referees._conversation_route_referee,
+        tool_referees._parked_interaction_referee,
+        tool_referees._states_referee,
     ]
+    assert rename == every
+    assert delete == every

@@ -33,8 +33,12 @@ _MANIFEST = {
 }
 
 
-def _config(env: dict[str, str] | None = None, tool_extensions: dict[str, Any] | None = None) -> JudgedConfig:
-    return JudgedConfig(presets=StoredPresets({}), env=env or {}, tool_extensions=tool_extensions or {})
+async def _config(env: dict[str, str]) -> JudgedConfig:
+    return await JudgedConfig.build(presets=StoredPresets({}), env=env, tool_extensions={})
+
+
+def _extended(tool_extensions: dict[str, Any]) -> JudgedConfig:
+    return JudgedConfig(presets=StoredPresets({}), settings_references=(), tool_extensions=tool_extensions)
 
 
 def _setting_holder(tool: str, site: str) -> ReferenceHolder:
@@ -50,7 +54,7 @@ def _setting_holders(value: dict[str, Any], names: frozenset[str]) -> dict[str, 
     answers: list[dict[str, list[ReferenceHolder]]] = []
 
     async def body() -> None:
-        answers.append(await _config({HANDLER_ENV: json.dumps(value)}).setting_holders(names))
+        answers.append((await _config({HANDLER_ENV: json.dumps(value)})).setting_holders(names))
 
     with prompted_settings_registered():
         run_in_app_context(_MANIFEST, body)
@@ -92,14 +96,15 @@ def test_the_settings_leg_answers_one_holder_for_a_tool_named_twice_at_one_site(
     assert _setting_holders(value, frozenset({"echo"})) == {"echo": [_setting_holder("echo", "handler")]}
 
 
-async def test_the_settings_leg_propagates_a_malformed_value_naming_the_setting() -> None:
-    with prompted_settings_registered():
-        config = _config({HANDLER_ENV: json.dumps({"tool": 1})})
-        with pytest.raises(ValueError, match=f"^setting {HANDLER_ENV} is not a valid value: "):
-            await config.setting_holders(frozenset({"render_items"}))
+async def test_a_configuration_over_a_malformed_setting_raises_naming_the_setting() -> None:
+    with (
+        prompted_settings_registered(),
+        pytest.raises(ValueError, match=f"^setting {HANDLER_ENV} is not a valid value: "),
+    ):
+        await _config({HANDLER_ENV: json.dumps({"tool": 1})})
 
 
-def test_the_settings_leg_walks_the_settings_once_per_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_configuration_walks_the_settings_once_when_built(monkeypatch: pytest.MonkeyPatch) -> None:
     walks: list[None] = []
     walk = reference_graph.settings_references
 
@@ -111,9 +116,10 @@ def test_the_settings_leg_walks_the_settings_once_per_configuration(monkeypatch:
     value = {"tool": "render_items", "tool_kwargs": {"items": []}}
 
     async def body() -> None:
-        config = _config({HANDLER_ENV: json.dumps(value)})
-        await config.setting_holders(frozenset({"render_items"}))
-        await config.setting_holders(frozenset({"call_with"}))
+        config = await _config({HANDLER_ENV: json.dumps(value)})
+        assert len(walks) == 1
+        config.setting_holders(frozenset({"render_items"}))
+        config.setting_holders(frozenset({"call_with"}))
 
     with prompted_settings_registered():
         run_in_app_context(_MANIFEST, body)
@@ -124,7 +130,7 @@ def test_the_settings_leg_walks_the_settings_once_per_configuration(monkeypatch:
 
 
 def test_the_tool_extensions_leg_holds_a_tool_its_map_extends() -> None:
-    assert _config(tool_extensions={"echo": [["ext-a"]]}).tool_extension_holders(frozenset({"echo"})) == {
+    assert _extended({"echo": [["ext-a"]]}).tool_extension_holders(frozenset({"echo"})) == {
         "echo": [
             ReferenceHolder(
                 kind="tool extensions", tag="extensions", name="echo", summary="tool-extensions map entry for 'echo'"
@@ -134,7 +140,7 @@ def test_the_tool_extensions_leg_holds_a_tool_its_map_extends() -> None:
 
 
 def test_the_tool_extensions_leg_answers_nothing_for_a_tool_its_map_does_not_extend() -> None:
-    assert _config(tool_extensions={"alerts": [["ext-a"]]}).tool_extension_holders(frozenset({"echo"})) == {}
+    assert _extended({"alerts": [["ext-a"]]}).tool_extension_holders(frozenset({"echo"})) == {}
 
 
 # -- the live configuration ------------------------------------------------------------------
@@ -148,10 +154,17 @@ async def test_the_live_configuration_reads_the_deployment_settings_and_the_live
     monkeypatch.setattr(instance, "_app", SimpleNamespace(admin=SimpleNamespace(live_manifest_typed=live)))
     monkeypatch.setattr(StoredPresets, "read", classmethod(lambda cls: _stored_presets()))
     serve_stored_settings(monkeypatch, {HANDLER_ENV: "{}"})
+    walked: list[dict[str, str]] = []
+
+    async def walk(env: Any) -> list[Any]:
+        walked.append(dict(env))
+        return []
+
+    monkeypatch.setattr(reference_graph, "settings_references", walk)
 
     config = await JudgedConfig.live("test_live_configuration")
 
-    assert config.env[HANDLER_ENV] == "{}"
+    assert [env[HANDLER_ENV] for env in walked] == ["{}"]
     assert config.tool_extensions == {"echo": [["ext-a"]]}
     assert config.presets.bodies == {}
 
