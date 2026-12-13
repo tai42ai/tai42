@@ -1,19 +1,31 @@
-"""A template's stored folders: its skills, then each folder in what its kind's schema validated."""
+"""A template's stored folders: its skills, then each folder its kind's schema serialized, where its dump wrote it."""
 
 from __future__ import annotations
 
+import dataclasses
+import json
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, TypedDict
 
 import pytest
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_serializer, model_serializer
+from pydantic import (
+    AliasGenerator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_serializer,
+    model_serializer,
+)
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic_core.core_schema import SerializerFunctionWrapHandler
-from tai42_contract.sessions import AgentTemplateBody, StoredFolder
+from tai42_contract.sessions import STORED_FOLDER_ORDINAL_KEY, AgentTemplateBody, StoredFolder
 
 from tai42_skeleton.sessions.template_folders import (
     TemplateFolder,
-    UnmirroredDumpError,
+    UnstoredFolderError,
     kind_settings_folders,
     template_folders,
 )
@@ -56,7 +68,11 @@ def _node(settings: dict[str, Any], path: _Path) -> Any:
 def _assert_found(
     settings: dict[str, Any], found: list[TemplateFolder], expected: list[tuple[str, str, _Path | None]]
 ) -> None:
-    """Each folder has the expected label and field, and ``stored`` is its own mapping at the path in ``settings``."""
+    """Each folder has the expected label and field, ``stored`` is its own mapping at the path in ``settings``.
+
+    ``settings`` carries no ordinal stamp anywhere.
+    """
+    assert STORED_FOLDER_ORDINAL_KEY not in json.dumps(settings)
     assert [(each.label, each.field) for each in found] == [(label, field) for label, field, _ in expected]
     for each, (_, _, path) in zip(found, expected, strict=True):
         if path is None:
@@ -223,12 +239,79 @@ def test_a_folder_under_a_mapping_is_found_under_the_key_the_dump_writes(
     _assert_found(settings, found, [(f"kind_settings.by.{dumped_key}", "kind_settings", ("by", dumped_key))])
 
 
-class _WrappedFolder(BaseModel):
+@pydantic_dataclass
+class _ComputedInDataclass:
+    source: str
+
+    @computed_field
+    @property
+    def docs(self) -> StoredFolder:
+        return StoredFolder(name="c", source=self.source)
+
+
+class _DataclassComputedFolder(BaseModel):
+    dc: _ComputedInDataclass
+
+
+class _FolderBesideExcludedKey(TypedDict):
+    docs: StoredFolder
+    secret: Annotated[str, Field(exclude=True)]
+
+
+class _TypedDictFolder(BaseModel):
+    td: _FolderBesideExcludedKey
+
+
+@dataclasses.dataclass
+class _SerializationAliased:
+    docs: Annotated[StoredFolder, Field(serialization_alias="DOCS")]
+
+
+class _AliasedInStdlibDataclass(BaseModel):
+    d: _SerializationAliased
+
+
+@dataclasses.dataclass
+class _Plain:
     docs: StoredFolder
 
-    @field_serializer("docs")
-    def _wrapped(self, docs: StoredFolder) -> dict[str, Any]:
-        return {"wrapped": docs.model_dump(mode="json")}
+
+class _GeneratedAliases(BaseModel):
+    model_config = ConfigDict(alias_generator=AliasGenerator(serialization_alias=str.upper))
+
+    d: _Plain
+
+
+def _folder_from_mapping(value: object) -> object:
+    return StoredFolder.model_validate(value) if isinstance(value, dict) else value
+
+
+class _AnyBuilt(BaseModel):
+    anything: Annotated[Any, BeforeValidator(_folder_from_mapping)] = None
+
+
+@pytest.mark.parametrize(
+    ("schema", "kind_settings", "places"),
+    [
+        (_DataclassComputedFolder, {"dc": {"source": "s"}}, [("kind_settings.dc.docs", ("dc", "docs"))]),
+        (_TypedDictFolder, {"td": {"docs": _FOLDER, "secret": "x"}}, [("kind_settings.td.docs", ("td", "docs"))]),
+        (_AliasedInStdlibDataclass, {"d": {"docs": _FOLDER}}, [("kind_settings.d.DOCS", ("d", "DOCS"))]),
+        (_GeneratedAliases, {"d": {"docs": _FOLDER}}, [("kind_settings.D.DOCS", ("D", "DOCS"))]),
+        (_AnyBuilt, {"anything": _FOLDER}, [("kind_settings.anything", ("anything",))]),
+    ],
+    ids=[
+        "pydantic-dataclass-computed",
+        "typed-dict-excluded-key",
+        "stdlib-dataclass-serialization-alias",
+        "stdlib-dataclass-parent-alias-generator",
+        "any-built-by-validator",
+    ],
+)
+def test_a_folder_is_found_where_the_dump_writes_it_whatever_member_holds_it(
+    schema: type[BaseModel], kind_settings: dict[str, Any], places: list[tuple[str, _Path]]
+) -> None:
+    settings, found = kind_settings_folders(schema, kind_settings)
+    _assert_found(settings, found, [(label, "kind_settings", path) for label, path in places])
 
 
 class _DroppedMember(BaseModel):
@@ -241,26 +324,26 @@ class _DroppedMember(BaseModel):
         return dumped
 
 
-class _TextedShelf(BaseModel):
-    shelf: list[StoredFolder]
+class _CopiedMember(BaseModel):
+    docs: StoredFolder
 
-    @field_serializer("shelf")
-    def _texted(self, shelf: list[StoredFolder]) -> str:
-        return ",".join(folder.name for folder in shelf)
+    @model_serializer(mode="wrap")
+    def _copied(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        dumped = handler(self)
+        dumped["again"] = dict(dumped["docs"])
+        return dumped
+
+
+class _JsonTextedFolder(BaseModel):
+    docs: StoredFolder
+
+    @field_serializer("docs", mode="wrap")
+    def _texted(self, docs: StoredFolder, handler: SerializerFunctionWrapHandler) -> str:
+        return json.dumps(handler(docs))
 
 
 class _MixedKeys(BaseModel):
     by: dict[int | str, StoredFolder]
-
-
-class _ExcludedFolder(BaseModel):
-    docs: StoredFolder
-    hidden: StoredFolder = Field(exclude=True)
-
-
-class _ExcludedIfFolder(BaseModel):
-    docs: StoredFolder
-    hidden: StoredFolder = Field(exclude_if=lambda _: True)
 
 
 class _TextedRoot(BaseModel):
@@ -271,37 +354,74 @@ class _TextedRoot(BaseModel):
         return self.note
 
 
+_NOT_CARRIED = "its schema's dump does not carry the folder n from s it serialized"
+
+
 @pytest.mark.parametrize(
     ("schema", "kind_settings", "text"),
     [
-        (_WrappedFolder, {"docs": _FOLDER}, "at kind_settings.docs: no folder n from s there"),
-        (_DroppedMember, {"docs": _FOLDER}, "at kind_settings: no member docs"),
+        (_DroppedMember, {"docs": _FOLDER}, _NOT_CARRIED),
+        (_JsonTextedFolder, {"docs": _FOLDER}, _NOT_CARRIED),
+        (_MixedKeys, {"by": {"1": _FOLDER, 1: _FOLDER}}, _NOT_CARRIED),
         (
-            _TextedShelf,
-            {"shelf": [_FOLDER, {"name": "m", "source": "t"}]},
-            "at kind_settings.shelf: 2 members validated, str dumped",
+            _CopiedMember,
+            {"docs": _FOLDER},
+            "its schema's dump writes the folder at kind_settings.docs again at kind_settings.again",
         ),
-        (_MixedKeys, {"by": {"1": _FOLDER, 1: _FOLDER}}, "at kind_settings.by: 2 members validated, 1 dumped"),
-        (_ExcludedFolder, {"docs": _FOLDER, "hidden": _FOLDER}, "at kind_settings: no member hidden"),
-        (_ExcludedIfFolder, {"docs": _FOLDER, "hidden": _FOLDER}, "at kind_settings: no member hidden"),
-        (_TextedRoot, {"note": "n"}, "at kind_settings: no mapping there"),
+        (_TextedRoot, {"note": "n"}, "its schema's dump is str, not an object"),
     ],
-    ids=[
-        "wrapped-folder",
-        "dropped-member",
-        "list-as-text",
-        "two-keys-one-json-key",
-        "excluded-folder",
-        "excluded-if-folder",
-        "root-as-text",
-    ],
+    ids=["dropped-member", "folder-as-json-text", "two-keys-one-json-key", "copied-folder", "root-as-text"],
 )
-def test_a_dump_that_does_not_mirror_what_the_schema_validated_raises_at_the_place(
+def test_a_dump_that_does_not_carry_each_folder_it_serialized_once_in_an_object_raises(
     schema: type[BaseModel], kind_settings: dict[Any, Any], text: str
 ) -> None:
-    with pytest.raises(UnmirroredDumpError) as raised:
+    with pytest.raises(UnstoredFolderError) as raised:
         kind_settings_folders(schema, kind_settings)
-    assert str(raised.value) == f"its schema's dump does not mirror what it validated {text}"
+    assert str(raised.value) == text
+
+
+class _WrappedFolder(BaseModel):
+    docs: StoredFolder
+
+    @field_serializer("docs")
+    def _wrapped(self, docs: StoredFolder) -> dict[str, Any]:
+        return {"wrapped": docs.model_dump(mode="json")}
+
+
+class _TextedShelf(BaseModel):
+    shelf: list[StoredFolder]
+
+    @field_serializer("shelf")
+    def _texted(self, shelf: list[StoredFolder]) -> str:
+        return ",".join(folder.name for folder in shelf)
+
+
+class _FolderByHand(BaseModel):
+    docs: StoredFolder
+
+    @field_serializer("docs")
+    def _by_hand(self, docs: StoredFolder) -> dict[str, str]:
+        return {"name": docs.name, "source": docs.source}
+
+
+class _OwnSerializedFolder(StoredFolder):
+    @model_serializer
+    def _own(self) -> dict[str, str]:
+        return {"name": self.name, "source": self.source}
+
+
+class _OwnSerializedBeside(BaseModel):
+    docs: _OwnSerializedFolder
+
+
+class _ExcludedFolder(BaseModel):
+    docs: StoredFolder
+    hidden: StoredFolder = Field(exclude=True)
+
+
+class _ExcludedIfFolder(BaseModel):
+    docs: StoredFolder
+    hidden: StoredFolder = Field(exclude_if=lambda _: True)
 
 
 class _StampedBeside(BaseModel):
@@ -385,6 +505,27 @@ _STORED_FOLDER = {**_FOLDER, "files": None}
             {"source": "s", "reference-docs": {"name": "c", "source": "s", "files": None}},
             [("kind_settings.reference-docs", ("reference-docs",))],
         ),
+        (
+            _WrappedFolder,
+            {"docs": _FOLDER},
+            {"docs": {"wrapped": _STORED_FOLDER}},
+            [("kind_settings.docs.wrapped", ("docs", "wrapped"))],
+        ),
+        (
+            _ExcludedFolder,
+            {"docs": _FOLDER, "hidden": _FOLDER},
+            {"docs": _STORED_FOLDER},
+            [("kind_settings.docs", ("docs",))],
+        ),
+        (
+            _ExcludedIfFolder,
+            {"docs": _FOLDER, "hidden": _FOLDER},
+            {"docs": _STORED_FOLDER},
+            [("kind_settings.docs", ("docs",))],
+        ),
+        (_TextedShelf, {"shelf": [_FOLDER, {"name": "m", "source": "t"}]}, {"shelf": "n,m"}, []),
+        (_FolderByHand, {"docs": _FOLDER}, {"docs": _FOLDER}, []),
+        (_OwnSerializedBeside, {"docs": _FOLDER}, {"docs": _FOLDER}, []),
     ],
     ids=[
         "member-serialized-as-text",
@@ -395,9 +536,15 @@ _STORED_FOLDER = {**_FOLDER, "files": None}
         "typed-dict-excluded-key",
         "no-folder-member-serialized-as-text",
         "computed-folder",
+        "folder-moved-by-a-nested-dump",
+        "excluded-folder",
+        "excluded-if-folder",
+        "folders-written-as-text",
+        "folder-written-by-hand",
+        "folder-subclass-with-its-own-serializer",
     ],
 )
-def test_a_dump_reshaped_where_no_folder_is_stored_as_written_with_each_folder_at_its_place(
+def test_a_dump_is_stored_as_the_kind_s_serializer_wrote_it_with_each_folder_it_serialized_at_its_place(
     schema: type[BaseModel], kind_settings: dict[Any, Any], stored: dict[str, Any], places: list[tuple[str, _Path]]
 ) -> None:
     settings, found = kind_settings_folders(schema, kind_settings)

@@ -10,7 +10,17 @@ from typing import Annotated, Any
 
 import pytest
 from fastmcp.exceptions import ToolError
-from pydantic import AliasChoices, AliasPath, BaseModel, BeforeValidator, Field, RootModel, field_serializer
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    RootModel,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_serializer,
+)
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.agent import PRESET_NAME_PATTERN
@@ -776,6 +786,18 @@ class _ReshapedSettings(BaseModel):
         return {"wrapped": docs.model_dump(mode="json")}
 
 
+class _DroppedSettings(BaseModel):
+    """A kind's settings whose own serializer drops its folder from the dump after the folder serialized."""
+
+    docs: StoredFolder
+
+    @model_serializer(mode="wrap")
+    def _dropped(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        dumped = handler(self)
+        del dumped["docs"]
+        return dumped
+
+
 class _StampedSettings(BaseModel):
     """A kind's settings whose own serializer writes a member holding no folder as text."""
 
@@ -790,6 +812,7 @@ _KINDS: dict[str, type[BaseModel]] = {
     "sub": SubFolder,
     "keyed": _KeyedSettings,
     "reshaped": _ReshapedSettings,
+    "dropped": _DroppedSettings,
     "stamped": _StampedSettings,
     "computed": ComputedFolder,
 }
@@ -925,8 +948,9 @@ def test_a_save_stores_a_folder_keyed_by_an_enum_under_its_dump_key_with_its_fil
             {"source": "notes"},
             {"source": "notes", "reference-docs": {"name": "c", "source": "notes", "files": ["notes/n.md"]}},
         ),
+        ("reshaped", {"docs": _NOTES}, {"docs": {"wrapped": _PINNED_NOTES}}),
     ],
-    ids=["member-serialized-as-text", "computed-folder"],
+    ids=["member-serialized-as-text", "computed-folder", "folder-moved-by-the-kind-s-serializer"],
 )
 def test_a_save_stores_the_dump_as_the_kind_s_serializer_wrote_it_with_each_folder_pinned(
     kind: str, kind_settings: dict[str, Any], stored: dict[str, Any]
@@ -972,18 +996,15 @@ def test_a_folder_carrying_files_is_refused_whatever_the_schema_s_shape(
     _in_shaped_app(body)
 
 
-def test_a_kind_whose_serializer_moves_a_folder_fails_the_save_loudly_naming_the_kind_and_the_folder() -> None:
+def test_a_kind_whose_serializer_drops_a_folder_it_serialized_fails_the_save_naming_the_kind_and_the_folder() -> None:
     async def body() -> None:
         with pytest.raises(
             RuntimeError,
-            match=(
-                r"^kind reshaped: its schema's dump does not mirror what it validated at kind_settings\.docs:"
-                r" no folder n from notes there$"
-            ),
+            match=r"^kind dropped: its schema's dump does not carry the folder n from notes it serialized$",
         ):
             await _as(
                 "alice",
-                lambda: template_writes.validate_agent(**_fields(kind="reshaped", kind_settings={"docs": _NOTES})),
+                lambda: template_writes.validate_agent(**_fields(kind="dropped", kind_settings={"docs": _NOTES})),
             )
 
     _in_shaped_app(body)
@@ -1017,6 +1038,11 @@ def test_a_source_that_is_no_store_key_has_no_stored_file_under_it_and_no_store_
                 "kind_settings.shelf[0]",
                 "kind_settings",
             ),
+            (
+                {"kind": "reshaped", "kind_settings": {"docs": {"name": "n", "source": source}}},
+                "kind_settings.docs.wrapped",
+                "kind_settings",
+            ),
         ]
         for over, label, field in cases:
             with pytest.raises(BadRequestError) as refused:
@@ -1025,7 +1051,7 @@ def test_a_source_that_is_no_store_key_has_no_stored_file_under_it_and_no_store_
             assert refused.value.extra == {"field": field}
         assert recording.listed == []
 
-    _in_app(body)
+    _in_shaped_app(body)
 
 
 def test_a_canonical_source_lists_the_source_and_one_slash(

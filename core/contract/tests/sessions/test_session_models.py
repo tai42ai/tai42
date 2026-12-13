@@ -142,8 +142,12 @@ def test_a_stored_folder_names_a_non_empty_source() -> None:
 
 
 def test_a_stored_folder_s_request_schema_holds_its_name_and_source_and_its_read_schema_its_files() -> None:
-    assert set(StoredFolder.model_json_schema()["properties"]) == {"name", "source"}
-    assert set(StoredFolder.model_json_schema(mode="serialization")["properties"]) == {"name", "source", "files"}
+    request = StoredFolder.model_json_schema()
+    read = StoredFolder.model_json_schema(mode="serialization")
+    assert set(request["properties"]) == {"name", "source"}
+    assert set(read["properties"]) == {"name", "source", "files"}
+    assert request[STORED_FOLDER_ANNOTATION_KEY] is True
+    assert read[STORED_FOLDER_ANNOTATION_KEY] is True
 
 
 def test_a_stored_folder_inside_a_kind_s_settings_schema_is_its_name_and_source() -> None:

@@ -22281,7 +22281,7 @@
       },
       "StoredFolder-Input": {
         "additionalProperties": false,
-        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.",
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.\n\nA folder a kind's own serializer writes by hand or as text, or through a subclass whose own\nserializer replaces this type's, is no stored folder in the stored form: no files are pinned to it.",
         "properties": {
           "name": {
             "title": "Name",
@@ -22303,7 +22303,7 @@
       },
       "StoredFolder-Output": {
         "additionalProperties": false,
-        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.",
+        "description": "Every stored file whose id begins with ``<source>/``, written under ``<name>/``.\n\n``files`` is the platform's: the ids the save resolved, which a read returns and no request\ncarries, so a request body's schema holds ``name`` and ``source`` alone. Its schema carries\nthe mark in both modes, so a reader of a kind's schema finds the type by it, never by a title.\n\nA folder a kind's own serializer writes by hand or as text, or through a subclass whose own\nserializer replaces this type's, is no stored folder in the stored form: no files are pinned to it.",
         "properties": {
           "files": {
             "anyOf": [
