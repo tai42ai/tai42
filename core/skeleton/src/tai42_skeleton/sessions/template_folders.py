@@ -16,26 +16,35 @@ from pydantic import BaseModel, RootModel
 from pydantic.fields import FieldInfo
 from tai42_contract.sessions import AgentTemplateBody, StoredFolder
 
-#: A place in ``kind_settings``: each step a member's key or a list item's index.
-type SettingsPlace = tuple[str | int, ...]
+#: A place in the stored ``kind_settings``: each step a member's key or a list item's index as the dump writes it.
+type _Place = tuple[str | int, ...]
+
+
+class UnmirroredDumpError(RuntimeError):
+    """The schema's dump does not hold, at a place, what the schema validated there: its own serializer reshaped it."""
+
+    def __init__(self, place: _Place, detail: str) -> None:
+        """Name the place in the stored ``kind_settings`` and what the dump holds there instead."""
+        super().__init__(f"its schema's dump does not mirror what it validated at {_place_text(place)}: {detail}")
 
 
 @dataclass(frozen=True, slots=True)
 class TemplateFolder:
-    """One stored folder of a template: how a refusal names it, the body member it is in, and its place there.
+    """One stored folder of a template: how a refusal names it, the body member it is in, and its stored mapping.
 
-    ``place`` is the folder's place in the stored ``kind_settings``; ``None`` for a skill.
+    ``stored`` is the folder's own mapping in the stored ``kind_settings``, where a save pins
+    ``files``; ``None`` for a skill.
     """
 
     label: str
     field: str
     folder: StoredFolder
-    place: SettingsPlace | None
+    stored: dict[str, Any] | None
 
 
 def _skill_folders(body: AgentTemplateBody) -> Iterator[TemplateFolder]:
     for skill in body.skills:
-        yield TemplateFolder(label=f"skill {skill.name}", field="skills", folder=skill, place=None)
+        yield TemplateFolder(label=f"skill {skill.name}", field="skills", folder=skill, stored=None)
 
 
 def _dumped_key(name: str, info: FieldInfo | None) -> str | None:
@@ -47,39 +56,64 @@ def _dumped_key(name: str, info: FieldInfo | None) -> str | None:
     return info.serialization_alias or name
 
 
-def _members(value: object) -> Iterator[tuple[str | int, object]]:
-    """Each member of ``value`` under the key or index its dump gives it."""
+def _dumped_size(dumped: object, shape: type[dict[Any, Any]] | type[list[Any]]) -> str:
+    """How many members ``dumped`` holds where it has ``shape``; its type's name where it has another."""
+    return str(len(dumped)) if isinstance(dumped, shape) else type(dumped).__name__
+
+
+def _dumped_fields(
+    named: Iterator[tuple[str, FieldInfo | None, object]], dumped: object, place: _Place
+) -> Iterator[tuple[str | int, object, Any]]:
+    """Each named field's value and its node in ``dumped``, under the key the dump writes it at."""
+    if not isinstance(dumped, dict):
+        raise UnmirroredDumpError(place, "no mapping there")
+    for name, info, member in named:
+        key = _dumped_key(name, info)
+        if key is None:
+            continue
+        if key not in dumped:
+            raise UnmirroredDumpError(place, f"no member {key}")
+        yield key, member, dumped[key]
+
+
+def _members(value: object, dumped: object, place: _Place) -> Iterator[tuple[str | int, object, Any]]:
+    """Each member of ``value``, its key or index and its own node read off ``dumped``, its dump at ``place``."""
     if isinstance(value, BaseModel):
-        for name, info in type(value).model_fields.items():
-            key = _dumped_key(name, info)
-            if key is not None:
-                yield key, getattr(value, name)
-        yield from (value.model_extra or {}).items()
+        model_fields = type(value).model_fields
+        named = ((name, info, getattr(value, name)) for name, info in model_fields.items())
+        extras = ((name, None, member) for name, member in (value.model_extra or {}).items())
+        yield from _dumped_fields(named, dumped, place)
+        yield from _dumped_fields(extras, dumped, place)
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         infos: Mapping[str, FieldInfo] = getattr(type(value), "__pydantic_fields__", {})
-        for each in dataclasses.fields(value):
-            key = _dumped_key(each.name, infos.get(each.name))
-            if key is not None:
-                yield key, getattr(value, each.name)
+        named = ((each.name, infos.get(each.name), getattr(value, each.name)) for each in dataclasses.fields(value))
+        yield from _dumped_fields(named, dumped, place)
     elif isinstance(value, Mapping):
-        for key, member in value.items():
-            yield str(key), member
+        if not isinstance(dumped, dict) or len(dumped) != len(value):
+            raise UnmirroredDumpError(place, f"{len(value)} members validated, {_dumped_size(dumped, dict)} dumped")
+        for member, (key, dumped_member) in zip(value.values(), dumped.items(), strict=True):
+            yield key, member, dumped_member
     elif isinstance(value, Sequence | AbstractSet) and not isinstance(value, str | bytes | bytearray):
-        yield from enumerate(value)
+        if not isinstance(dumped, list) or len(dumped) != len(value):
+            raise UnmirroredDumpError(place, f"{len(value)} members validated, {_dumped_size(dumped, list)} dumped")
+        for index, (member, dumped_member) in enumerate(zip(value, dumped, strict=True)):
+            yield index, member, dumped_member
 
 
-def _found(value: object, place: SettingsPlace = ()) -> Iterator[tuple[SettingsPlace, StoredFolder]]:
-    """Each ``StoredFolder`` ``value`` holds, at its place in ``value``'s ``mode="json", by_alias=True`` dump."""
+def _found(value: object, dumped: object, place: _Place = ()) -> Iterator[tuple[_Place, StoredFolder, dict[str, Any]]]:
+    """Each ``StoredFolder`` ``value`` holds, with its place and its own mapping in ``dumped``, ``value``'s dump."""
     if isinstance(value, StoredFolder):
-        yield place, value
+        if not isinstance(dumped, dict) or (dumped.get("name"), dumped.get("source")) != (value.name, value.source):
+            raise UnmirroredDumpError(place, f"no folder {value.name} from {value.source} there")
+        yield place, value, dumped
     elif isinstance(value, RootModel):
-        yield from _found(value.root, place)
+        yield from _found(value.root, dumped, place)
     else:
-        for key, member in _members(value):
-            yield from _found(member, (*place, key))
+        for key, member, dumped_member in _members(value, dumped, place):
+            yield from _found(member, dumped_member, (*place, key))
 
 
-def _place_text(place: SettingsPlace) -> str:
+def _place_text(place: _Place) -> str:
     """``kind_settings`` and the place's members by name joined by ``.``, a list item as ``[<i>]``."""
     text = "kind_settings"
     for step in place:
@@ -92,13 +126,14 @@ def kind_settings_folders(
 ) -> tuple[dict[str, Any], list[TemplateFolder]]:
     """``kind_settings`` as ``schema`` validated and dumped it, and each folder the validated value holds, at its place.
 
-    A ``kind_settings`` the schema refuses raises its ``ValidationError``.
+    A ``kind_settings`` the schema refuses raises its ``ValidationError``; a dump that does not
+    hold what the schema validated raises :class:`UnmirroredDumpError`.
     """
     validated = schema.model_validate(kind_settings)
     settings = validated.model_dump(mode="json", by_alias=True)
     folders = [
-        TemplateFolder(label=_place_text(place), field="kind_settings", folder=folder, place=place)
-        for place, folder in _found(validated)
+        TemplateFolder(label=_place_text(place), field="kind_settings", folder=folder, stored=stored)
+        for place, folder, stored in _found(validated, settings)
     ]
     return settings, folders
 
@@ -108,4 +143,4 @@ def template_folders(body: AgentTemplateBody, settings_folders: list[TemplateFol
     return [*_skill_folders(body), *settings_folders]
 
 
-__all__ = ["SettingsPlace", "TemplateFolder", "kind_settings_folders", "template_folders"]
+__all__ = ["TemplateFolder", "UnmirroredDumpError", "kind_settings_folders", "template_folders"]

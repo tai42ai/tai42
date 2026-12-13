@@ -21,7 +21,7 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
 from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kind
 from tai42_skeleton.sessions.network_tier import ceiling_refusal
-from tai42_skeleton.sessions.template_folders import TemplateFolder, kind_settings_folders
+from tai42_skeleton.sessions.template_folders import TemplateFolder, UnmirroredDumpError, kind_settings_folders
 
 
 async def _refuse_tools(tools: list[str]) -> None:
@@ -56,6 +56,8 @@ def _kind_settings_folders(
             f"kind_settings is not valid for kind {body.kind}: {refusals_text(schema, exc)}",
             extra={"field": "kind_settings"},
         ) from exc
+    except UnmirroredDumpError as exc:
+        raise RuntimeError(f"kind {body.kind}: {exc}") from exc
 
 
 async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:

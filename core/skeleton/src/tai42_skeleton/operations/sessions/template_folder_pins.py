@@ -13,7 +13,7 @@ from tai42_contract.sessions import AgentTemplateBody, StoredFolder
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.ownership import records_in_reach
-from tai42_skeleton.sessions.template_folders import SettingsPlace, TemplateFolder, template_folders
+from tai42_skeleton.sessions.template_folders import TemplateFolder, template_folders
 from tai42_skeleton.storage.ownership import FILE_FEATURE, stored_file_ownership
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
@@ -33,36 +33,15 @@ async def _pinned_files(placed: TemplateFolder) -> list[str]:
     return files
 
 
-def _put(settings: dict[str, Any], placed: TemplateFolder, place: SettingsPlace, files: list[str], kind: str) -> None:
-    """Write ``files`` into ``placed``'s folder's own mapping at ``place`` of ``settings``, its schema's dump.
-
-    The dump holds the folder there unless the kind's own serializer moved it; that raises
-    ``RuntimeError`` naming the kind and the folder.
-    """
-    moved = RuntimeError(
-        f"kind {kind}: its schema's dump holds no folder {placed.folder.name} from {placed.folder.source}"
-        f" at {placed.label}"
-    )
-    target: Any = settings
-    try:
-        for step in place:
-            target = target[step]
-        held = (target["name"], target["source"]) == (placed.folder.name, placed.folder.source)
-    except (KeyError, IndexError, TypeError) as exc:
-        raise moved from exc
-    if not held:
-        raise moved
-    target["files"] = files
-
-
 async def pinned_template(
     body: AgentTemplateBody, settings: dict[str, Any], settings_folders: list[TemplateFolder]
 ) -> AgentTemplateBody:
     """``body`` with every stored folder's ``files`` pinned, storing ``settings``, its ``kind_settings``'s dump.
 
-    ``settings_folders`` are the folders of ``settings``. A folder carrying ``files``, whatever
-    its value, is refused before any listing, and a folder under which the saver reads no stored
-    file is refused, each naming the folder and its body member as ``field``.
+    ``settings_folders`` are the folders of ``settings``; each settings folder's files are written
+    into its own mapping of ``settings``. A folder carrying ``files``, whatever its value, is
+    refused before any listing, and a folder under which the saver reads no stored file is
+    refused, each naming the folder and its body member as ``field``.
     """
     placed = template_folders(body, settings_folders)
     for each in placed:
@@ -73,10 +52,10 @@ async def pinned_template(
     skills: list[StoredFolder] = []
     for each in placed:
         files = await _pinned_files(each)
-        if each.place is None:
+        if each.stored is None:
             skills.append(each.folder.model_copy(update={"files": files}))
         else:
-            _put(settings, each, each.place, files, body.kind)
+            each.stored["files"] = files
     return body.model_copy(update={"skills": skills, "kind_settings": settings})
 
 

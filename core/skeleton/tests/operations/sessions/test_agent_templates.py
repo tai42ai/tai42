@@ -11,7 +11,6 @@ from typing import Annotated, Any
 import pytest
 from fastmcp.exceptions import ToolError
 from pydantic import AliasChoices, AliasPath, BaseModel, BeforeValidator, Field, RootModel, field_serializer
-from pydantic.dataclasses import dataclass
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.agent import PRESET_NAME_PATTERN
@@ -57,6 +56,7 @@ from ..._fakes.stored_file_ownership import (
 )
 from ..._http_requests import json_request
 from ..._http_responses import response_json
+from ...sessions._folder_shapes import Held, Nested, Role, RootFolder, SubFolder, copied_dict, folder_from_text
 from ...versioning.conftest import FakeVersioningPg
 from ._kinds import NeutralKind, kind_item
 
@@ -728,11 +728,6 @@ class _Shelf(RootModel[list[StoredFolder]]):
     pass
 
 
-@dataclass
-class _Held:
-    folder: StoredFolder
-
-
 class _ShapedSettings(BaseModel):
     """A kind's settings in the shapes a schema may give a member: aliases, coerced keys, a root model, a dataclass."""
 
@@ -742,38 +737,23 @@ class _ShapedSettings(BaseModel):
     by_slot: dict[int, StoredFolder] = Field(default_factory=dict[int, StoredFolder])
     counts: dict[int, int] = Field(default_factory=dict[int, int])
     shelf: _Shelf | None = None
-    held: _Held | None = None
+    held: Held | None = None
     pair: tuple[StoredFolder, ...] = ()
-
-
-class _Nested(BaseModel):
-    f: StoredFolder
-    g: int
-
-
-def _copied(value: object) -> object:
-    return dict(value) if isinstance(value, dict) else value
-
-
-def _from_text(value: object) -> object:
-    return {"name": "t", "source": value} if isinstance(value, str) else value
 
 
 class _BuiltSettings(BaseModel):
     """A kind's settings whose folders its own validators build, or a default holds."""
 
-    either: _Nested | dict[str, Any] | None = None
-    copied: Annotated[StoredFolder | None, BeforeValidator(_copied)] = None
-    texted: Annotated[StoredFolder | None, BeforeValidator(_from_text)] = None
+    either: Nested | dict[str, Any] | None = None
+    copied: Annotated[StoredFolder | None, BeforeValidator(copied_dict)] = None
+    texted: Annotated[StoredFolder | None, BeforeValidator(folder_from_text)] = None
     fallback: StoredFolder = StoredFolder(name="fb", source="notes")
 
 
-class _RootFolder(RootModel[StoredFolder]):
-    pass
+class _KeyedSettings(BaseModel):
+    """A kind's settings keyed by an enum, which its dump writes by the member's value."""
 
-
-class _SubFolder(StoredFolder):
-    pass
+    by: dict[Role, StoredFolder] = Field(default_factory=dict[Role, StoredFolder])
 
 
 class _ReshapedSettings(BaseModel):
@@ -789,8 +769,9 @@ class _ReshapedSettings(BaseModel):
 _KINDS: dict[str, type[BaseModel]] = {
     "shaped": _ShapedSettings,
     "built": _BuiltSettings,
-    "root": _RootFolder,
-    "sub": _SubFolder,
+    "root": RootFolder,
+    "sub": SubFolder,
+    "keyed": _KeyedSettings,
     "reshaped": _ReshapedSettings,
 }
 
@@ -833,7 +814,7 @@ _SHAPED = {
         ({"by_slot": {"1": _NOTES}}, {"by_slot": {"1": _PINNED_NOTES}}),
         ({"counts": {"1": 2}}, {"counts": {"1": 2}}),
         ({"shelf": [_NOTES]}, {"shelf": [_PINNED_NOTES]}),
-        ({"held": {"folder": _NOTES}}, {"held": {"folder": _PINNED_NOTES}}),
+        ({"held": {"the-folder": _NOTES}}, {"held": {"the-folder": _PINNED_NOTES}}),
         ({"pair": [_NOTES]}, {"pair": [_PINNED_NOTES]}),
     ],
     ids=[
@@ -879,7 +860,7 @@ _PINNED_FALLBACK = {"name": "fb", "source": "notes", "files": ["notes/n.md"]}
         ("built", {"copied": _NOTES}, {**_UNSET_FOLDERS, "copied": _PINNED_NOTES, "fallback": _PINNED_FALLBACK}),
         (
             "built",
-            {"texted": "notes"},
+            {"texted": "t:notes"},
             {
                 **_UNSET_FOLDERS,
                 "texted": {"name": "t", "source": "notes", "files": ["notes/n.md"]},
@@ -901,14 +882,25 @@ def test_a_save_pins_every_folder_the_schema_validated_and_none_it_discarded(
     _in_shaped_app(body)
 
 
+def test_a_save_stores_a_folder_keyed_by_an_enum_under_its_dump_key_with_its_files_pinned(
+    versioning_pg: FakeVersioningPg,
+) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant", kind="keyed", kind_settings={"by": {"lead": _NOTES}})
+        (version,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
+        assert version["kind_settings"] == {"by": {"lead": _PINNED_NOTES}}
+
+    _in_shaped_app(body)
+
+
 @pytest.mark.parametrize(
     ("kind", "kind_settings", "refusal"),
     [
         ("shaped", {"shelf": [{**_NOTES, "files": ["any-id"]}]}, "kind_settings.shelf[0]: files is the platform's"),
         (
             "shaped",
-            {"held": {"folder": {**_NOTES, "files": ["any-id"]}}},
-            "kind_settings.held.folder: files is the platform's",
+            {"held": {"the-folder": {**_NOTES, "files": ["any-id"]}}},
+            "kind_settings.held.the-folder: files is the platform's",
         ),
         ("shaped", {"by_slot": {"1": {**_NOTES, "files": None}}}, "kind_settings.by_slot.1: files is the platform's"),
         (
@@ -938,7 +930,10 @@ def test_a_kind_whose_serializer_moves_a_folder_fails_the_save_loudly_naming_the
     async def body() -> None:
         with pytest.raises(
             RuntimeError,
-            match=r"^kind reshaped: its schema's dump holds no folder n from notes at kind_settings\.docs$",
+            match=(
+                r"^kind reshaped: its schema's dump does not mirror what it validated at kind_settings\.docs:"
+                r" no folder n from notes there$"
+            ),
         ):
             await _as(
                 "alice",
