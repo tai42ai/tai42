@@ -23,6 +23,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "aioitertools",
         "aiosignal",
         "annotated_types",
+        "anyio",
         "attr",
         "boto3",
         "botocore",

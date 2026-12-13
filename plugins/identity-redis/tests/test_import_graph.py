@@ -23,6 +23,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "_cffi_backend",
         "_openssl",
         "annotated_types",
+        "anyio",
         "attr",
         "attrs",
         "cryptography",

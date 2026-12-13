@@ -17,6 +17,7 @@ ALLOWED_FIRST_PARTY = frozenset({PACKAGE, "tai42_contract", "tai42_kit"})
 ALLOWED_THIRD_PARTY = frozenset(
     {
         "annotated_types",
+        "anyio",
         "click",
         "dotenv",
         "httpx",
