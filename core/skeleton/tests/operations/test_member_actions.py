@@ -261,6 +261,7 @@ async def test_directory_rows_carry_handle_and_matching_action_keys(
     catalog = await member_actions_ops.list_member_actions()
 
     row = directory.members[0]
+    assert row.handle is not None
     assert _decode_handle(row.handle) == ("neutral", "usr-1")
     # The row's opaque action keys are exactly the catalog keys for its applicable actions.
     assert row.action_keys == [_encode_action_key("neutral", "poke")]

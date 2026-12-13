@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import inspect
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
 
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -501,7 +502,7 @@ def test_member_row_of_a_person_the_platform_holds_names_no_provider():
 
 @pytest.mark.parametrize("field", ["email", "handle"])
 def test_member_row_refuses_an_empty_provider_text(field: str):
-    row = {
+    row: dict[str, Any] = {
         "id": "usr-1",
         "email": "a@x.test",
         "handle": "h",
