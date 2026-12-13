@@ -33,15 +33,16 @@ from tai42_skeleton.tools import holder_kinds
 _ByNameReferee = ToolRenameReferee | ToolDeleteReferee
 
 
-def bound_branches(name: str) -> list[str]:
-    """The extension branch tools bound off preset ``name``, in registration order.
+async def removed_by_delete(name: str) -> list[str]:
+    """The tool names a delete of preset ``name`` removes from the live namespace.
 
-    ``[]`` for a quarantined record: it was never registered, so a tool holding its name is a
-    different tool and the branches bound off it are that tool's.
+    ``[]`` when a live tool that is not the preset holds ``name``: the record was never
+    registered, so its delete removes nothing — no holder is asked about, no cascade runs, no
+    overlay row changes. Otherwise ``name`` and the extension branch tools bound off it.
     """
-    if instance.app.preset_manager.is_quarantined(name):
+    if await instance.app.preset_manager.name_conflicts(name):
         return []
-    return instance.app.tools.branches_of(name)
+    return [name, *instance.app.tools.branches_of(name)]
 
 
 def _checked_by_name(referee: object, answer: object, asked: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
@@ -171,16 +172,11 @@ async def rename_holders(name: str, branches: Sequence[str], config: JudgedConfi
     return (await rename_holders_by_tool({name: branches}, config))[name]
 
 
-async def delete_holders(name: str, branches: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
-    """Every live holder a delete of ``name`` and its ``branches`` would strand in ``config``.
+async def delete_holders(names: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
+    """Every live holder a delete removing ``names`` would strand in ``config``.
 
-    The :func:`configuration_holders` of those names over the delete referees. ``[]`` for a
-    quarantined record: its delete removes no registration, so it strands no holder, and a tool
-    holding its name is a different tool whose holders are not the record's.
+    The :func:`configuration_holders` of ``names`` over the delete referees.
     """
-    if instance.app.preset_manager.is_quarantined(name):
-        return []
-    names = list(dict.fromkeys([name, *branches]))
     return _in_order(await configuration_holders(names, config, instance.app.tools.delete_referees()), names)
 
 

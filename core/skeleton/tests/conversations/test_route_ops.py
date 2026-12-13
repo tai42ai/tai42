@@ -1558,7 +1558,7 @@ async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch
     instance.app.tools.register_delete_referee(tool_referees._conversation_route_referee)
     config = await JudgedConfig.build(presets=StoredPresets({}), env={}, tool_extensions={})
 
-    holders = await delete_holders("echo-preset", [], config)
+    holders = await delete_holders(["echo-preset"], config)
     assert [holder.model_dump() for holder in holders] == [
         {
             "kind": "conversation route",
@@ -1570,7 +1570,7 @@ async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch
         }
     ]
     # A preset no route targets has no route holder.
-    assert await delete_holders("other-preset", [], config) == []
+    assert await delete_holders(["other-preset"], config) == []
 
 
 async def test_a_route_bound_to_a_branch_of_the_preset_is_a_delete_holder_naming_the_branch(wired, monkeypatch):
@@ -1597,7 +1597,7 @@ async def test_a_route_bound_to_a_branch_of_the_preset_is_a_delete_holder_naming
 
     # ``echo-tool`` stands in for a branch the preset ``echo-preset`` binds.
     holders = await delete_holders(
-        "echo-preset", ["echo-tool"], await JudgedConfig.build(presets=StoredPresets({}), env={}, tool_extensions={})
+        ["echo-preset", "echo-tool"], await JudgedConfig.build(presets=StoredPresets({}), env={}, tool_extensions={})
     )
     assert [holder.summary for holder in holders] == ["conversation route 'r1' targets 'echo-tool'"]
 

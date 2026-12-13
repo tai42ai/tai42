@@ -13,16 +13,17 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
+from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, ValidationRejectedError, operation
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import (
     JudgedConfig,
-    bound_branches,
     delete_holders,
     holders_preview,
+    removed_by_delete,
     rename_holders,
 )
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
+from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.models import PresetRefereesQuery
 from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach, reached_bodies
@@ -189,24 +190,26 @@ async def require_preset(name: str, act: OwnershipAct) -> PresetOwnership:
 @operation(
     summary="List live holders of this preset",
     tags=["presets"],
-    errors=[OperationFailedError, ValidationRejectedError, *USE_ERRORS],
+    errors=[ConflictError, OperationFailedError, ValidationRejectedError, *USE_ERRORS],
     request_model=PresetRefereesQuery,
     response_model=HoldersPreview,
 )
 async def preset_referees(name: str, action: Literal["rename", "delete"]) -> dict[str, Any]:
     """Every live holder a rename or delete of this preset would be refused on — the gate's own gather.
 
-    ``action`` picks the gather: ``rename`` answers what the rename door blocks on, ``delete``
-    what the delete door blocks on, each over the preset and every extension branch tool bound
-    off it. A read of the preset: 404 for a name out of the caller's reach; a referee raising
-    propagates loudly, exactly as at the gate.
+    ``action`` picks the gather: ``rename`` answers what the rename door blocks on — a 409 for
+    a conflicted record, which the rename refuses first — over the preset and every extension
+    branch tool bound off it; ``delete`` what the delete door blocks on, over the tool names the
+    delete removes. A read of the preset: 404 for a name out of the caller's reach; a referee
+    raising propagates loudly, exactly as at the gate.
     """
     if action not in ("rename", "delete"):
         raise ValidationRejectedError(f"action is 'rename' or 'delete', got {action!r}")
     await require_preset(name, OwnershipAct.READ)
-    branches = bound_branches(name)
     if action == "rename":
-        holders = await rename_holders(name, branches, await JudgedConfig.live("preset_referees"))
+        refuse_conflicted(name)
+        config = await JudgedConfig.live("preset_referees")
+        holders = await rename_holders(name, instance.app.tools.branches_of(name), config)
     else:
-        holders = await delete_holders(name, branches, await JudgedConfig.live("preset_referees"))
+        holders = await delete_holders(await removed_by_delete(name), await JudgedConfig.live("preset_referees"))
     return await holders_preview(action, holders)

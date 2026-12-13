@@ -42499,7 +42499,7 @@
     },
     "/api/presets/{name}": {
       "delete": {
-        "description": "Delete a preset.\n\nThe owner's act. Order: the owner's reach (a ``404`` for a name out of it) → refuse with a\n409 listing every holder of the preset or one of its extension branch tools → every delete\ncascade for each of those names → removal → the overlay rows of those names cleared. A\ncascade that raises fails the delete before anything is removed: its typed operation error\nas it is, any other raise as a ``500`` naming the cascade's reason; the cascades already run\nare not undone. A non-conflicted record is soft-deleted and its base + branch tools torn\ndown (one ``list_changed``); a conflicted record is removed store-side ONLY (HARD delete +\ndrop the quarantine entry), touching no registration and firing no emit. Both branches fan\nthe removal out on the bus and embed the per-worker fleet report under ``fanout``.",
+        "description": "Delete a preset.\n\nThe owner's act. Order: the owner's reach (a ``404`` for a name out of it) → refuse with a\n409 listing every holder of a tool name the delete removes (the preset and its extension\nbranch tools) → every delete cascade for each of those names → removal → the overlay rows\nof those names cleared. A cascade that raises fails the delete before anything is removed:\nits typed operation error as it is, any other raise as a ``500`` naming the cascade's\nreason; the cascades already run are not undone. A non-conflicted record is soft-deleted\nand its base + branch tools torn down (one ``list_changed``). A conflicted record whose\nname a live tool holds removes nothing: no holder is asked about, no cascade runs, no\noverlay row changes. Any other conflicted record is held, cascaded and cleared exactly as a\nlive preset is. A conflicted record is removed store-side ONLY (HARD delete + drop the\nquarantine entry), touching no registration and firing no emit. Both branches fan the\nremoval out on the bus and embed the per-worker fleet report under ``fanout``.",
         "operationId": "delete_api_presets_name",
         "parameters": [
           {
@@ -42696,7 +42696,7 @@
     },
     "/api/presets/{name}/referees": {
       "get": {
-        "description": "Every live holder a rename or delete of this preset would be refused on — the gate's own gather.\n\n``action`` picks the gather: ``rename`` answers what the rename door blocks on, ``delete``\nwhat the delete door blocks on, each over the preset and every extension branch tool bound\noff it. A read of the preset: 404 for a name out of the caller's reach; a referee raising\npropagates loudly, exactly as at the gate.",
+        "description": "Every live holder a rename or delete of this preset would be refused on — the gate's own gather.\n\n``action`` picks the gather: ``rename`` answers what the rename door blocks on — a 409 for\na conflicted record, which the rename refuses first — over the preset and every extension\nbranch tool bound off it; ``delete`` what the delete door blocks on, over the tool names the\ndelete removes. A read of the preset: 404 for a name out of the caller's reach; a referee\nraising propagates loudly, exactly as at the gate.",
         "operationId": "get_api_presets_name_referees",
         "parameters": [
           {

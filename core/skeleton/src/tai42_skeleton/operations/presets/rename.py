@@ -20,10 +20,11 @@ from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import JudgedConfig, bound_branches, holders_refusal, rename_holders
+from tai42_skeleton.operations.holders import JudgedConfig, holders_refusal, rename_holders
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import _enforce_registration_tier
+from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.models import PresetRename
 from tai42_skeleton.operations.presets.ownership import preset_owner_write
 from tai42_skeleton.operations.presets.read import require_preset
@@ -98,7 +99,7 @@ async def _rebind_new_then_drop_old(mgr: Any, store: Any, name: str, new_name: s
         if isinstance(reload_exc, PresetNameConflictError):
             raise ConflictError(f"preset name {new_name!r} collides with an existing tool") from reload_exc
         raise
-    new_branches = bound_branches(new_name)
+    new_branches = instance.app.tools.branches_of(new_name)
 
     # The cascades run once the new name is bound (the new branch names are only real then)
     # and before the old name is torn down, so a cascade raising is still undone.
@@ -216,11 +217,8 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
         raise BadRequestError("new name must differ from the current name")
 
     mgr = instance.app.preset_manager
-    # A conflicted record was never registered and its name may be owned by a foreign
-    # tool — rename must not touch it, nor launder a quarantined record into a clean
-    # name (the delete-only stance save/rollback take).
-    if mgr.is_quarantined(name):
-        raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
+    # Rename must not launder a quarantined record into a clean name.
+    refuse_conflicted(name)
 
     # The owner's edit; a name out of the caller's reach (none on a store-less deploy) is a 404.
     await require_preset(name, OwnershipAct.EDIT)
@@ -234,7 +232,7 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # renaming a fenced base tool's preset is admin-fenced too. Runs BEFORE the store move.
     await _enforce_registration_tier(active_body.base_tool)
     # The one read of the branch tools the rename moves; the gate and the overlay re-key share it.
-    branches = bound_branches(name)
+    branches = instance.app.tools.branches_of(name)
 
     await _check_rename_target(mgr, new_name)
 

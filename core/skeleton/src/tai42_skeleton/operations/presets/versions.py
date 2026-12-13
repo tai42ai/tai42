@@ -38,6 +38,7 @@ from tai42_skeleton.operations.presets.authoring import (
     _write_validator_error,
 )
 from tai42_skeleton.operations.presets.bound_route_gate import RollbackWrite, SaveWrite, assert_bound_routes_still_bind
+from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.models import PresetRollback, PresetVersionSave, PresetVersionTags
 from tai42_skeleton.operations.presets.ownership import preset_owner_write, reached_preset
 from tai42_skeleton.operations.presets.views import _save_version_response, _wire_snapshot
@@ -171,8 +172,7 @@ async def _save_version_core(
     """
     store = instance.app.presets.store
     await reached_preset(name, OwnershipAct.NEW_VERSION)
-    if instance.app.preset_manager.is_quarantined(name):
-        raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
+    refuse_conflicted(name)
 
     # Read the active record + body BEFORE any write: the carried-forward base tool
     # + description come from it, the prior active version is captured for the
@@ -335,8 +335,7 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     """
     store = instance.app.presets.store
     await reached_preset(name, OwnershipAct.NEW_VERSION)
-    if instance.app.preset_manager.is_quarantined(name):
-        raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
+    refuse_conflicted(name)
 
     try:
         prior_record = await store.get_preset(name)

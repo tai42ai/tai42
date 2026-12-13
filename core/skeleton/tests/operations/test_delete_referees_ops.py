@@ -21,6 +21,7 @@ import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
+from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
@@ -86,6 +87,14 @@ async def _allows(_names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
 
 async def _boom(_names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
     raise RuntimeError("referee store unreadable")
+
+
+async def _store_and_rehydrate(name: str, base_tool: str) -> None:
+    """A stored preset over ``base_tool``, rehydrated into quarantine: ``name`` a live tool, or the base absent."""
+    body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs={}, extensions=[])
+    await instance.app.versioning.store.create("preset", name, body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS)
+    await instance.app.preset_manager.rehydrate()
+    assert instance.app.preset_manager.is_quarantined(name)
 
 
 class _Route:
@@ -366,31 +375,38 @@ def test_the_delete_clears_the_overlay_row_of_the_preset_and_each_branch(version
     asyncio.run(run())
 
 
-def test_a_quarantined_delete_cascades_and_clears_its_own_name_only(versioning_pg) -> None:
+@pytest.mark.usefixtures("admin_caller")
+def test_a_delete_of_a_record_whose_name_a_live_tool_holds_removes_nothing(versioning_pg) -> None:
+    asked: list[frozenset[str]] = []
     cleaned: list[str] = []
+
+    async def _holds_weather(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        asked.append(names)
+        return {name: [_NODE_HOLDER] for name in names}
 
     async def _cleanup(name: str) -> None:
         cleaned.append(name)
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            # A stored preset whose name is a live tool rehydrates into quarantine; the live tool's
-            # own branches are not the record's.
-            body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create(
-                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
-            )
-            await instance.app.preset_manager.rehydrate()
-            assert instance.app.preset_manager.is_quarantined("weather")
+            # A stored preset whose name is a live tool rehydrates into quarantine; the live tool,
+            # its overlay rows and whatever a plugin keeps against its name are not the record's.
+            await _store_and_rehydrate("weather", "echo")
             meta = instance.app.tool_meta.store
             for name in ("weather", "weather_exta"):
                 await meta.upsert_meta(name, display_name=name, folder_id=None, tags=[], hidden=True)
+            instance.app.tools.register_delete_referee(_holds_weather)
             instance.app.tools.register_delete_cascade(_cleanup)
-            await preset_ops.delete_preset("weather")
-            assert cleaned == ["weather"]
-            assert await meta.get_meta("weather") is None
+            result = await preset_ops.delete_preset("weather")
+            assert result["deleted"] is True
+            assert asked == [frozenset()]
+            assert cleaned == []
+            assert await meta.get_meta("weather") is not None
             assert await meta.get_meta("weather_exta") is not None
+            with pytest.raises(DocumentNotFoundError):
+                await instance.app.versioning.store.get("preset", "weather")
             assert not instance.app.preset_manager.is_quarantined("weather")
+            assert await instance.app.tools.has_tool("weather")
 
     asyncio.run(run())
 
@@ -556,3 +572,123 @@ def test_a_quarantined_delete_takes_no_holder_of_the_live_tool_of_its_name(
 
     with prompted_settings_registered():
         asyncio.run(run())
+
+
+# -- a conflicted record whose name no live tool holds ---------------------------------------
+
+
+@pytest.mark.usefixtures("admin_caller")
+def test_a_base_missing_record_held_by_a_plugin_is_refused_and_the_referee_asked_with_its_name(
+    versioning_pg,
+) -> None:
+    asked: list[frozenset[str]] = []
+    cleaned: list[str] = []
+
+    async def _holds(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        asked.append(names)
+        return {name: [_NODE_HOLDER] for name in names}
+
+    async def _cleanup(name: str) -> None:
+        cleaned.append(name)
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _store_and_rehydrate("relay", "absent_base")
+            instance.app.tools.register_delete_referee(_holds)
+            instance.app.tools.register_delete_cascade(_cleanup)
+            with pytest.raises(ConflictError) as caught:
+                await preset_ops.delete_preset("relay")
+            assert caught.value.message == (
+                "preset 'relay' cannot be deleted — held by:\n- node 'n1' binding references it\n"
+                "remove those references first"
+            )
+            assert asked == [frozenset({"relay"})]
+            assert cleaned == []
+            assert instance.app.preset_manager.is_quarantined("relay")
+            assert (await instance.app.versioning.store.get("preset", "relay")).name == "relay"
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+def test_a_base_missing_record_named_by_a_hook_is_refused(versioning_pg, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tai42_skeleton.hooks.cache as hooks_cache
+
+    async def list_hooks() -> dict[str, Any]:
+        return {"relay-hook": SimpleNamespace(name="relay-hook", tool="relay")}
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _store_and_rehydrate("relay", "absent_base")
+            monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
+            registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
+            with pytest.raises(ConflictError) as caught:
+                await preset_ops.delete_preset("relay")
+            assert "- hook 'relay-hook'\n" in caught.value.message
+            assert instance.app.preset_manager.is_quarantined("relay")
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+def test_an_unheld_base_missing_record_is_deleted_cascaded_and_its_overlay_row_cleared(versioning_pg) -> None:
+    cleaned: list[str] = []
+
+    async def _cleanup(name: str) -> None:
+        cleaned.append(name)
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _store_and_rehydrate("relay", "absent_base")
+            meta = instance.app.tool_meta.store
+            await meta.upsert_meta("relay", display_name="relay", folder_id=None, tags=[], hidden=True)
+            instance.app.tools.register_delete_referee(_allows)
+            instance.app.tools.register_delete_cascade(_cleanup)
+            result = await preset_ops.delete_preset("relay")
+            assert result["deleted"] is True
+            assert cleaned == ["relay"]
+            assert await meta.get_meta("relay") is None
+            assert not instance.app.preset_manager.is_quarantined("relay")
+
+    asyncio.run(run())
+
+
+# -- the preview door over a conflicted record ------------------------------------------------
+
+
+@pytest.mark.usefixtures("admin_caller")
+@pytest.mark.parametrize(
+    ("name", "base_tool", "holder_summaries"),
+    [("weather", "echo", []), ("relay", "absent_base", ["node 'n1' binding references it"])],
+    ids=["live-tool-holds-the-name", "base-missing"],
+)
+def test_the_delete_preview_of_a_conflicted_record_reads_the_names_its_delete_removes(
+    versioning_pg, name: str, base_tool: str, holder_summaries: list[str]
+) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _store_and_rehydrate(name, base_tool)
+            instance.app.tools.register_delete_referee(_blocks)
+            preview = await preset_ops.preset_referees(name=name, action="delete")
+            assert [holder["summary"] for holder in preview["holders"]] == holder_summaries
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+@pytest.mark.parametrize(
+    ("name", "base_tool"),
+    [("weather", "echo"), ("relay", "absent_base")],
+    ids=["live-tool-holds-the-name", "base-missing"],
+)
+def test_the_rename_preview_of_a_conflicted_record_is_refused_as_its_rename_is(
+    versioning_pg, name: str, base_tool: str
+) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _store_and_rehydrate(name, base_tool)
+            with pytest.raises(ConflictError) as caught:
+                await preset_ops.preset_referees(name=name, action="rename")
+            assert caught.value.message == f"preset {name!r} is conflicted and is delete-only"
+
+    asyncio.run(run())
