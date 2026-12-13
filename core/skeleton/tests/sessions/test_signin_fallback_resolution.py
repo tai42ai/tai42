@@ -1,8 +1,9 @@
 """A kind's sign-in fall-back at a session's resolution: handed only as a credential ``{way, fields}`` of its connector.
 
-The owner holds no connection of the kind's connector and the deployment shares none, so the order
-reaches the setting; a value that is no credential of the installed connector refuses the turn,
-``credential_unresolved`` with the setting's name in the text.
+Where the owner holds no connection of the kind's installed connector and the deployment shares
+none, the order reaches the setting; a value that is no credential of that connector refuses the
+turn, ``credential_unresolved`` with the setting's name in the text. A connector not installed
+refuses the turn at the resolver, before the setting is read.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ _SETTING = "NEUTRAL_FALLBACK"
 _CONNECTOR_ID = "neutral_signin"
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def no_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     """The owner holds no connection of the connector and the deployment shares none."""
 
@@ -59,7 +60,7 @@ def _held() -> HeldSession:
     return held_session(cast(Any, None), kind=kind, record=SimpleNamespace(owner="p-owner"))
 
 
-@pytest.mark.usefixtures("installed")
+@pytest.mark.usefixtures("installed", "no_connection")
 async def test_a_credential_of_the_connector_is_handed_under_the_setting_s_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -75,7 +76,7 @@ async def test_a_credential_of_the_connector_is_handed_under_the_setting_s_name(
     assert held.credential_record == [{"setting": _SETTING}]
 
 
-@pytest.mark.usefixtures("installed")
+@pytest.mark.usefixtures("installed", "no_connection")
 @pytest.mark.parametrize(
     ("value", "refusal"),
     [
@@ -101,16 +102,18 @@ async def test_a_value_that_is_no_credential_of_the_connector_refuses_naming_the
     assert held.credentials == {}
 
 
-async def test_a_fall_back_whose_connector_is_not_installed_refuses_naming_the_setting(
+async def test_a_kind_whose_sign_in_connector_is_not_installed_is_refused_by_the_resolver_before_its_fall_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(_SETTING, json.dumps({"way": "form", "fields": {"token": "t-1"}}))
+    held = _held()
 
     with (
         tai42_app.bound(instance.build_app()),
         connector_registry.registrations_fresh(),
         pytest.raises(CredentialUnresolvedError) as refused,
     ):
-        await resolve_credentials(_held(), None)
+        await resolve_credentials(held, None)
 
-    assert str(refused.value) == f"{_SETTING}: connector {_CONNECTOR_ID} is not installed"
+    assert str(refused.value) == f"connector {_CONNECTOR_ID} is not installed"
+    assert held.credentials == {}
