@@ -1,4 +1,4 @@
-"""The index of the error codes the kind writes or its frames carry."""
+"""The index of the error codes on a Claude Code session's log."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from enum import StrEnum
 
 
 class ErrorCode(StrEnum):
-    """Every error code the kind writes, and the platform's two that a ``turn_opened`` carries."""
+    """Every error code the kind writes, and the two the platform writes where an engine's turn does not open."""
 
     # The engine's start.
     ENGINE_START_FAILED = "engine_start_failed"
