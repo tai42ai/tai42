@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, ProcessError
+from claude_agent_sdk import ProcessError
 
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import ABSENT, Attachment
@@ -345,7 +345,6 @@ async def test_a_subprocess_is_idle_until_its_first_word(tmp_path: Path) -> None
         await engine.read(frames.state_changed("running"))
         assert not engine.drive.is_idle
         engine.drive.release_subprocess()
-        engine.drive.use_subprocess(engine.claude.client(ClaudeAgentOptions()), ())
         assert engine.drive.is_idle
 
 

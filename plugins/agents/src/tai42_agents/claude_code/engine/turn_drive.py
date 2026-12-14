@@ -237,7 +237,6 @@ class TurnDrive:
     def use_subprocess(self, client: ClaudeSDKClient, transcript: Iterable[Mapping[str, Any]]) -> None:
         """Take the client just connected, on the conversation ``transcript`` holds."""
         self._client = client
-        self._is_idle = True
         self._cost.resume(transcript)
         self._connect_report.expect()
 
@@ -260,6 +259,7 @@ class TurnDrive:
     def release_subprocess(self) -> None:
         """Let the client go, to be disconnected; what it was asked and has not answered is asked no more."""
         self._client = None
+        self._is_idle = True
         for request in self._requests:
             request.cancel()
 
