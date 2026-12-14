@@ -123,9 +123,7 @@ async def check_creating_claim_renewed_through_a_slow_create(
         raise AssertionError(f"a recovery acted on a create in flight: {acts}")
     session = create.result()
     try:
-        ran = await session.exec(["true"], timeout_seconds=30)
-        if ran.exit_code != 0:
-            raise AssertionError(f"an exec in a session created slowly failed: {ran}")
+        await expect_exec_works(session, "an exec in a session created slowly")
     finally:
         await session.destroy()
 
@@ -333,9 +331,7 @@ async def check_recovery_leaves_what_came_up_since_it_read_the_rows(
     try:
         if not await computes_on(sandbox, key) or any(key in act for act in acts):
             raise AssertionError(f"the recovery ended a compute whose row appeared after it read the rows: {acts}")
-        ran = await session.exec(["true"], timeout_seconds=30)
-        if ran.exit_code != 0:
-            raise AssertionError(f"an exec in a session created during a recovery failed: {ran}")
+        await expect_exec_works(session, "an exec in a session created during a recovery")
     finally:
         await session.destroy()
 

@@ -443,8 +443,6 @@ async def check_a_recovery_and_a_create_on_one_key(sandbox: ManagedSandbox, conf
     try:
         if not await computes_on(sandbox, key):
             raise AssertionError("a recovery ended the compute of a create in flight")
-        ran = await session.exec(["true"], timeout_seconds=30)
-        if ran.exit_code != 0:
-            raise AssertionError(f"an exec in a session created during a recovery failed: {ran}")
+        await expect_exec_works(session, "an exec in a session created during a recovery")
     finally:
         await session.destroy()
