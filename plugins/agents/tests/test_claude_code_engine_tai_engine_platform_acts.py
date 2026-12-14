@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tai42_agents.claude_code.engine import background_work
 from tai42_agents.claude_code.engine.protocol import (
     ABSENT,
     Absent,
@@ -412,6 +415,174 @@ async def test_a_held_agents_acts_end_with_the_claude_code_they_came_from() -> N
         assert sent(holder, AskFrame) == []
 
 
+# --- An act behind messages that are not read yet -------------------------------------------
+
+
+class SlowRead:
+    """The read of a finished work's result, which lasts until the test ends it."""
+
+    def __init__(self) -> None:
+        self._may_end = threading.Event()
+        self._failure: Exception | None = None
+
+    def result(self, *_: object) -> tuple[str, None]:
+        assert self._may_end.wait(DEADLINE_SECONDS)
+        if self._failure is not None:
+            raise self._failure
+        return "done", None
+
+    def end(self, failure: Exception | None = None) -> None:
+        self._failure = failure
+        self._may_end.set()
+
+
+@contextmanager
+def a_slow_read(life: Life, monkeypatch: pytest.MonkeyPatch) -> Iterator[SlowRead]:
+    """Have Claude Code write the end of a work, behind which every later message stays unread."""
+    slow = SlowRead()
+    monkeypatch.setattr(background_work, "finished_result", slow.result)
+    life.claude.play(
+        frames.task_started("b", run_id="rb", tool_use_id="tb"),
+        frames.task_notification("b", run_id="rb", tool_use_id="tb"),
+    )
+    try:
+        yield slow
+    finally:
+        slow.end()
+
+
+async def received(life: Life) -> None:
+    """Wait until the engine has every message played, and every act asked for, whether or not they are read."""
+    # A call comes after its hook's answer, so a request answered after each shows it is there.
+    for _ in range(2):
+        assert await listed(life) == ["status"]
+
+
+async def nothing_is_left(life: Life, holder: Holder) -> None:
+    """Wait until the life is over, and with it every task but the test's."""
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        await asyncio.wait({life.running, holder.reading})
+        while asyncio.all_tasks() != {asyncio.current_task()}:
+            await asyncio.sleep(0.001)
+
+
+@pytest.mark.parametrize("is_received_before", [False, True])
+@asynchronous
+async def test_a_refused_agents_acts_wait_for_the_unread_start_that_resumes_it(
+    monkeypatch: pytest.MonkeyPatch, is_received_before: bool
+) -> None:
+    async with a_life() as (life, holder):
+        life.claude.play(frames.result(await a_turn_with_a_tool(life, holder)))
+        await holder.next(TurnDoneFrame)
+        life.claude.play(frames.task_started("k", run_id="r1", tool_use_id="t"), frames.result())
+        refused = await holder.next(EngineTurnFrame)
+        holder.send(TurnOpenedFrame(seq=refused.seq, error="turn 1 ran since the event"), turn(2, STATUS))
+        await life.next_message()
+        with a_slow_read(life, monkeypatch) as slow:
+            life.claude.play(frames.task_started("k", run_id="r2", tool_use_id="t2"))
+            if is_received_before:
+                await received(life)
+            asking = asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w", agent_id="k"))
+            calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+            await received(life)
+            assert not asking.done()
+            assert not calling.done()
+            slow.end()
+            asked, call = await holder.next(AskFrame), await holder.next(CallFrame)
+            assert (asked.turn, asked.work_id) == (call.turn, call.work_id) == (2, "r2")
+
+
+@pytest.mark.parametrize("agent_id", [None, "k"])
+@asynchronous
+async def test_the_acts_of_a_turn_whose_beginning_is_unread_are_not_the_ended_turns(
+    monkeypatch: pytest.MonkeyPatch, agent_id: str | None
+) -> None:
+    async with a_life() as (life, holder):
+        uuid = await a_turn_with_a_tool(life, holder)
+        life.claude.play(frames.task_started("k", run_id="r1", tool_use_id="t", is_backgrounded=False))
+        with a_slow_read(life, monkeypatch) as slow:
+            life.claude.play(
+                frames.task_notification("k", run_id="r1", tool_use_id="t"),
+                frames.result(uuid),
+                frames.text_delta("a"),
+                frames.task_started("k", run_id="r2", tool_use_id="t2", is_backgrounded=False),
+            )
+            calling = asyncio.create_task(
+                life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id=agent_id)
+            )
+            asking = asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w", agent_id=agent_id))
+            await received(life)
+            assert sent(holder, CallFrame) == []
+            assert sent(holder, AskFrame) == []
+            slow.end()
+            begun = await holder.next(EngineTurnFrame)
+            holder.send(TurnOpenedFrame(seq=begun.seq, turn=2))
+            call, asked = await holder.next(CallFrame), await holder.next(AskFrame)
+            assert (call.turn, call.work_id) == (asked.turn, asked.work_id) == (2, ABSENT)
+            assert not calling.done()
+            assert not asking.done()
+
+
+@asynchronous
+async def test_a_tool_not_described_in_a_turn_whose_beginning_is_unread_is_that_turns_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn(1, STATUS))
+        uuid = await life.next_message()
+        with a_slow_read(life, monkeypatch) as slow:
+            life.claude.play(frames.result(uuid), frames.text_delta("a"))
+            listing = asyncio.create_task(listed(life))
+            await until(lambda: life.engine._bridge._listing.locked())
+            slow.end()
+            begun = await holder.next(EngineTurnFrame)
+            holder.send(TurnOpenedFrame(seq=begun.seq, turn=2))
+            await holder.next(DescribeFrame)
+            holder.send(DescribeResultFrame(name="status", error="no such tool"))
+            assert await end_of(listing) == []
+            assert [(frame.turn, frame.event.name) for frame in sent(holder, EventFrame)][-1] == (2, "error")
+
+
+@asynchronous
+async def test_an_act_behind_a_read_that_fails_ends_with_the_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with a_life() as (life, holder):
+        await a_turn_with_a_tool(life, holder)
+        with a_slow_read(life, monkeypatch) as slow:
+            asking = asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w"))
+            calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u"))
+            await received(life)
+            slow.end(OSError("the output is gone"))
+            for act in (asking, calling):
+                with pytest.raises(ConnectionError):
+                    await end_of(act)
+            await nothing_is_left(life, holder)
+        with pytest.raises(OSError, match=r"^the output is gone$"):
+            await life.running
+        assert sent(holder, AskFrame) == []
+        assert sent(holder, CallFrame) == []
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+@asynchronous
+async def test_an_act_behind_a_read_ends_with_the_claude_code_that_exits(
+    monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    async with a_life() as (life, holder):
+        await a_turn_with_a_tool(life, holder)
+        with a_slow_read(life, monkeypatch) as slow:
+            acts = [
+                asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w")),
+                asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u")),
+            ]
+            await received(life)
+            life.claude.die(exit_code)
+            for act in acts:
+                with pytest.raises(ConnectionError):
+                    await end_of(act)
+            slow.end()
+            await nothing_is_left(life, holder)
+
+
 # --- The shutdown ---------------------------------------------------------------------------
 
 
@@ -460,3 +631,21 @@ async def test_a_call_that_waits_is_not_sent_where_the_shutdown_cuts_the_interru
         assert [frame.turn for frame in sent(holder, TurnDoneFrame)] == [1]
         assert sent(holder, CallFrame) == []
         await life.running
+
+
+@asynchronous
+async def test_a_shutdown_ends_the_acts_behind_a_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with a_life() as (life, holder):
+        await a_turn_with_a_tool(life, holder)
+        with a_slow_read(life, monkeypatch):
+            asking = asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w"))
+            calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u"))
+            await received(life)
+            holder.send(ShutdownFrame(id="end"))
+            assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+            for act in (asking, calling):
+                with pytest.raises(ConnectionError):
+                    await end_of(act)
+            await nothing_is_left(life, holder)
+            assert sent(holder, AskFrame) == []
+            assert sent(holder, CallFrame) == []

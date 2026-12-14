@@ -76,6 +76,7 @@ class Engine:
         self._tasks = EngineTasks(
             lineage=lineage,
             turn_in_flight=lambda: self._drive.turn_in_flight(),
+            read_received=lambda: self._drive.read_received(),
             event_result_max_bytes=start_frame.event_result_max_bytes,
             outbox_dir=workspace / ".outbox",
         )

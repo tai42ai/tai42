@@ -86,6 +86,10 @@ class Person:
         return self.end
 
 
+async def _read_received() -> None:
+    """Nothing is unread."""
+
+
 async def _turn_in_flight() -> int:
     return TURN
 
@@ -353,7 +357,11 @@ def test_the_ask_of_an_agent_with_no_turn_and_no_work_is_denied_and_not_sent(
 async def _tasks(*starts: dict[str, Any]) -> EngineTasks:
     """The tasks of agents started in turn 1."""
     tasks = EngineTasks(
-        lineage=TaskLineage(), turn_in_flight=_turn_in_flight, event_result_max_bytes=64, outbox_dir=Path(".outbox")
+        lineage=TaskLineage(),
+        turn_in_flight=_turn_in_flight,
+        read_received=_read_received,
+        event_result_max_bytes=64,
+        outbox_dir=Path(".outbox"),
     )
     for start in starts:
         raw = {"type": "system", "subtype": "task_started", "description": "d", "uuid": "u", "session_id": "s"}

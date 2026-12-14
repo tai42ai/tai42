@@ -172,6 +172,9 @@ class TurnDrive:
         self._held_errors: list[EngineEvent] = []
         self._messages = MessageTable()
         self._client: ClaudeSDKClient | None = None
+        # What was received of the client and is not read yet, from its first reading to its release; an event
+        # among the messages is set once every one before it is read.
+        self._unread: asyncio.Queue[Message | asyncio.Event | None] | None = None
         # Each request the client has not answered, which its release ends.
         self._requests: set[asyncio.Task[dict[str, Any]]] = set()
         self._is_idle = True
@@ -213,10 +216,23 @@ class TurnDrive:
         return self._unacknowledged_turn
 
     async def turn_in_flight(self) -> int:
-        """The number of the turn that runs, awaited where it has none yet."""
+        """The number of the turn that runs once every message received is read, awaited where it has none yet."""
+        await self.read_received()
         while self._turn is None or not self._is_numbered.is_set():
             await self._is_numbered.wait()
         return self._turn.number
+
+    async def read_received(self) -> None:
+        """Wait until every message received so far is read.
+
+        The SDK hands on a request of Claude Code's at once, past the messages written before it. Where the
+        reading ended first, this waits until the request is cancelled with its subprocess.
+        """
+        if self._unread is None:
+            return
+        is_read = asyncio.Event()
+        self._unread.put_nowait(is_read)
+        await is_read.wait()
 
     def acknowledge_turn_done(self, turn: int) -> None:
         """Close the turn whose ``turn_done`` the holder acknowledged."""
@@ -249,12 +265,15 @@ class TurnDrive:
         A disconnect ends them too: this returns once every message before it is read, and no turn begins after.
         Cancelled before the disconnect, it reads none of those that are left.
         """
-        unread: asyncio.Queue[Message | None] = asyncio.Queue()
+        unread = self._unread = asyncio.Queue[Message | asyncio.Event | None]()
         receiving = asyncio.create_task(_receive(self._connected(), unread))
         try:
-            while (message := await unread.get()) is not None:
+            while (received := await unread.get()) is not None:
+                if isinstance(received, asyncio.Event):
+                    received.set()
+                    continue
                 async with self._one_at_a_time:
-                    await self._read(message)
+                    await self._read(received)
             await receiving
         finally:
             receiving.cancel()
@@ -266,6 +285,7 @@ class TurnDrive:
         asked no more.
         """
         self._client = None
+        self._unread = None
         self._is_idle = True
         for request in self._requests:
             request.cancel()
@@ -624,7 +644,7 @@ class TurnDrive:
         return self._client
 
 
-async def _receive(client: ClaudeSDKClient, unread: asyncio.Queue[Message | None]) -> None:
+async def _receive(client: ClaudeSDKClient, unread: asyncio.Queue[Message | asyncio.Event | None]) -> None:
     # The SDK stops reading the subprocess at a hundred unread messages, the answer to a request behind them too.
     try:
         async for message in client.receive_messages():

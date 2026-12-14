@@ -170,6 +170,50 @@ async def test_an_act_between_two_turns_waits_for_the_second_ones_number(tmp_pat
 
 
 @asynchronous
+async def test_what_was_received_is_read_once_every_message_before_is(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        may_read = engine.work.may_read = asyncio.Event()
+        uuid = await engine.sent_turn(1)
+        engine.claude.play(frames.task_updated("k", run_id="r", patch={}), frames.result(uuid))
+        await engine.until(lambda: engine.work.read_in != [])
+        received = asyncio.create_task(engine.drive.read_received())
+        acting = asyncio.create_task(engine.drive.turn_in_flight())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not received.done()
+        assert not acting.done()
+        may_read.set()
+        await received
+        assert engine.is_done(1)
+        await engine.sent_turn(2)
+        assert await acting == 2
+
+
+@asynchronous
+async def test_nothing_is_received_before_a_subprocess_is_read_nor_once_it_is_released(tmp_path: Path) -> None:
+    engine = TurnEngine(tmp_path)
+    await engine.drive.read_received()
+    async with engine.running():
+        await engine.read()
+        engine.drive.release_subprocess()
+        await engine.drive.read_received()
+
+
+@asynchronous
+async def test_what_comes_once_the_reading_ended_is_read_no_more(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.sent_turn(1)
+        (reading, *_) = engine.tasks
+        engine.claude.die(exit_code=0)
+        await engine.until(reading.done)
+        acting = asyncio.create_task(engine.drive.turn_in_flight())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not acting.done()
+        acting.cancel()
+
+
+@asynchronous
 async def test_a_turn_without_a_subprocess_ends_with_its_message_unsent(tmp_path: Path) -> None:
     async def refuse() -> bool:
         engine.drive.report_error(ErrorCode.RESUME_FAILED, "no such conversation")

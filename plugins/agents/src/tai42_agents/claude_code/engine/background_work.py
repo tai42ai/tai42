@@ -69,16 +69,18 @@ class EngineTasks:
         *,
         lineage: TaskLineage,
         turn_in_flight: Callable[[], Awaitable[int]],
+        read_received: Callable[[], Awaitable[None]],
         event_result_max_bytes: int,
         outbox_dir: Path,
     ) -> None:
         """Hold no task.
 
-        ``lineage`` knows the tasks a refused turn started, and a result past ``event_result_max_bytes`` is kept
-        whole under ``outbox_dir``.
+        ``lineage`` knows the tasks a refused turn started, ``read_received`` returns once every message
+        received so far is read, and a result past ``event_result_max_bytes`` is kept whole under ``outbox_dir``.
         """
         self._lineage = lineage
         self._turn_in_flight = turn_in_flight
+        self._read_received = read_received
         self._event_result_max_bytes = event_result_max_bytes
         self._outbox_dir = outbox_dir
         self._runs: dict[str, Task] = {}
@@ -114,6 +116,7 @@ class EngineTasks:
 
         ``None`` where the session refused the turn the run started in.
         """
+        await self._read_received()
         async with self._changed:
             await self._changed.wait_for(lambda: self._is_settled(agent_id))
             if self._lineage.is_refused(agent_id):

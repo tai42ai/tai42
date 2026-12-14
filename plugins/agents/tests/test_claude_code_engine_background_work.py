@@ -75,6 +75,10 @@ async def _turn_in_flight() -> int:
     return IN_FLIGHT
 
 
+async def _read_received() -> None:
+    """Nothing is unread."""
+
+
 @pytest.fixture
 def lineage() -> TaskLineage:
     return TaskLineage()
@@ -82,7 +86,13 @@ def lineage() -> TaskLineage:
 
 @pytest.fixture
 def tasks(lineage: TaskLineage, outbox: Path) -> EngineTasks:
-    return EngineTasks(lineage=lineage, turn_in_flight=_turn_in_flight, event_result_max_bytes=BOUND, outbox_dir=outbox)
+    return EngineTasks(
+        lineage=lineage,
+        turn_in_flight=_turn_in_flight,
+        read_received=_read_received,
+        event_result_max_bytes=BOUND,
+        outbox_dir=outbox,
+    )
 
 
 # --- Which tasks are works ------------------------------------------------------------------
@@ -419,6 +429,33 @@ def test_a_resumed_agents_act_waits_for_the_start_that_resumed_it(tasks: EngineT
     asyncio.run(go())
 
 
+def test_an_agents_act_is_judged_once_what_was_received_before_it_is_read(lineage: TaskLineage, outbox: Path) -> None:
+    async def go() -> None:
+        is_read = asyncio.Event()
+
+        async def read_received() -> None:
+            await is_read.wait()
+
+        tasks = EngineTasks(
+            lineage=lineage,
+            turn_in_flight=_turn_in_flight,
+            read_received=read_received,
+            event_result_max_bytes=BOUND,
+            outbox_dir=outbox,
+        )
+        await _refuse(tasks, lineage, start_message("t", "r1"))
+        waiting = await _settled(tasks.work_of("t"))
+        assert not waiting.done()
+        resumed = start_message("t", "r2")
+        lineage.read_start(resumed)
+        await _admit_read(tasks, lineage, resumed, 2)
+        is_read.set()
+        async with asyncio.timeout(5):
+            assert await waiting == Binding(turn=2, work_id="r2")
+
+    asyncio.run(go())
+
+
 def test_whose_work_waits_for_the_agents_start(tasks: EngineTasks) -> None:
     async def go() -> None:
         waiting = asyncio.create_task(tasks.work_of("t"))
@@ -441,7 +478,11 @@ def test_an_act_waits_for_its_turn_while_the_messages_are_read(outbox: Path) -> 
             return IN_FLIGHT
 
         tasks = EngineTasks(
-            lineage=TaskLineage(), turn_in_flight=turn_in_flight, event_result_max_bytes=BOUND, outbox_dir=outbox
+            lineage=TaskLineage(),
+            turn_in_flight=turn_in_flight,
+            read_received=_read_received,
+            event_result_max_bytes=BOUND,
+            outbox_dir=outbox,
         )
         await tasks.read(started("t", background=False), 1)
         waiting = asyncio.create_task(tasks.work_of("t"))
@@ -461,7 +502,11 @@ def test_a_turn_that_cannot_be_told_raises(outbox: Path) -> None:
 
     async def go() -> None:
         tasks = EngineTasks(
-            lineage=TaskLineage(), turn_in_flight=turn_in_flight, event_result_max_bytes=BOUND, outbox_dir=outbox
+            lineage=TaskLineage(),
+            turn_in_flight=turn_in_flight,
+            read_received=_read_received,
+            event_result_max_bytes=BOUND,
+            outbox_dir=outbox,
         )
         await tasks.read(started("t", background=False), 1)
         with pytest.raises(LookupError, match=r"^no turn$"):
