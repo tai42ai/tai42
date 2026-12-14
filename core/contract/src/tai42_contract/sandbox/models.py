@@ -184,10 +184,10 @@ class SandboxSessionSpec(BaseModel):
     cpu: float | None = None
     memory_mb: int | None = None
 
-    # Where the home disk mounts, an absolute path (the image user's home). ``None`` is one
-    # disk: the workspace is the sandbox whole and the home lives inside it. A set value is
-    # the second durable disk of a persistent session, kept across sleeps.
-    home_path: str | None = None
+    # The image user's home, an absolute path the caller names. A persistent session's second
+    # durable disk mounts there, kept across sleeps; an ephemeral session's home is its
+    # compute's own directory there and dies with it.
+    home_path: str
 
     # The reap deadline for an idle session, in seconds; must be positive. ``None`` leaves the
     # session's lifetime to the consumer that owns it: the ledger never reaps it.
@@ -205,8 +205,8 @@ class SandboxSessionSpec(BaseModel):
 
     @field_validator("home_path")
     @classmethod
-    def _check_home_path(cls, value: str | None) -> str | None:
-        return None if value is None else check_home_path(value)
+    def _check_home_path(cls, value: str) -> str:
+        return check_home_path(value)
 
     @model_validator(mode="after")
     def _check_identity(self) -> Self:

@@ -121,6 +121,33 @@ class SandboxSpecRejectedError(SandboxRefusedError):
     __tai_error_kind__ = ErrorKind.BAD_INPUT
 
 
+class SandboxDurabilityChangeError(SandboxSpecRejectedError):
+    """An ephemeral spec over a workspace key whose durable disks stand: a session asleep on them, or disks kept."""
+
+    def __init__(self, workspace_key: str):
+        """Build the refusal over the durable disks of ``workspace_key``."""
+        super().__init__(f"workspace {workspace_key} has durable disks: a wake cannot change durability")
+        self.workspace_key = workspace_key
+
+
+class SandboxEnvironmentNotReadyError(SandboxRefusedError):
+    """A create naming a prepared environment that is not ready: never prepared, removed or still being prepared."""
+
+    def __init__(self, cache_key: str):
+        """Build the refusal for the environment of ``cache_key``."""
+        super().__init__(f"prepared environment {cache_key} is not ready")
+        self.cache_key = cache_key
+
+
+class SandboxCreateTakenOverError(SandboxError):
+    """A create whose claim another worker took before its session was running: a failure, the disks kept."""
+
+    def __init__(self, workspace_key: str):
+        """Build the failure of the create over ``workspace_key``."""
+        super().__init__(f"the create of workspace {workspace_key} was taken over by another worker")
+        self.workspace_key = workspace_key
+
+
 class SandboxVerbNotSupportedError(SandboxRefusedError):
     """The provider does not offer the verb: ``<verb>: not supported by <provider>``.
 
@@ -137,27 +164,39 @@ class SandboxVerbNotSupportedError(SandboxRefusedError):
 
 
 class SandboxWorkspaceHeldError(SandboxRefusedError):
-    """A ledger row holds the workspace key the call names, so the call is refused.
+    """A create over a workspace key whose session is ``creating`` or ``running``."""
 
-    The message names the row's state: ``a session is up on workspace <key>`` over a
-    ``creating`` or ``running`` row, ``a session is asleep on workspace <key>`` over an
-    ``asleep`` row.
-    """
-
-    def __init__(self, workspace_key: str, state: str):
-        """Build the refusal over the row of ``workspace_key`` in ``state``."""
-        held = "asleep" if state == "asleep" else "up"
-        super().__init__(f"a session is {held} on workspace {workspace_key}")
+    def __init__(self, workspace_key: str):
+        """Build the refusal over the session up on ``workspace_key``."""
+        super().__init__(f"a session is up on workspace {workspace_key}")
         self.workspace_key = workspace_key
-        self.state = state
 
 
-class SandboxSessionNotHeldError(SandboxRefusedError):
-    """A runtime act on a session whose runtime session this worker does not hold."""
+class SandboxWorkspaceHeldBySessionError(SandboxRefusedError):
+    """A removal of a workspace whose key a ledger row holds, whatever the row's state."""
+
+    def __init__(self, workspace_key: str, session_id: str):
+        """Build the refusal over ``workspace_key``, held by the row of ``session_id``."""
+        super().__init__(f"workspace {workspace_key} is held by session {session_id}")
+        self.workspace_key = workspace_key
+        self.session_id = session_id
+
+
+class SandboxSessionBeingCreatedError(SandboxRefusedError):
+    """A sleep or a destroy of a session whose create is still under way."""
+
+    def __init__(self, workspace_key: str):
+        """Build the refusal over the create under way on ``workspace_key``."""
+        super().__init__(f"a session is being created on workspace {workspace_key}")
+        self.workspace_key = workspace_key
+
+
+class SandboxEphemeralSleepError(SandboxRefusedError):
+    """A sleep of an ephemeral session, which has no disk that outlives its compute."""
 
     def __init__(self, session_id: str):
         """Build the refusal for ``session_id``."""
-        super().__init__(f"sandbox session {session_id} is not held by this worker")
+        super().__init__("an ephemeral session cannot sleep: its one disk dies with its compute")
         self.session_id = session_id
 
 
@@ -228,7 +267,7 @@ class SandboxNotATarStreamError(SandboxRefusedError):
 
 
 class SandboxDiskLostError(SandboxRefusedError):
-    """A wake over a disk whose marker is missing or names another id: the disk is not the session's own.
+    """A create over kept disks where a marker is missing or names another id: the disk is not the session's own.
 
     ``disk`` is ``workspace`` or ``home``; ``marker_id`` the id the marker carries, ``None`` where
     there is no marker.

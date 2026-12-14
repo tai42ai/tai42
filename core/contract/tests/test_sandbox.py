@@ -23,6 +23,7 @@ def _spec(**overrides: Any):
         "image": "registry.example/img@sha256:abc",
         "workspace_key": "ws-01",
         "durability": "ephemeral",
+        "home_path": "/home/user",
         "ttl_seconds": 3600,
     }
     base.update(overrides)
@@ -36,7 +37,6 @@ def test_session_spec_minimal_defaults():
     assert isinstance(spec, SandboxSessionSpec)
     assert spec.env == {}
     assert spec.network == "egress"
-    assert spec.home_path is None
     assert spec.prepared_environment is None
     assert spec.isolation is None
     assert spec.cpu is None
@@ -60,20 +60,35 @@ def test_ttl_seconds_is_required():
     from tai42_contract.sandbox import SandboxSessionSpec
 
     with pytest.raises(ValidationError, match="ttl_seconds"):
-        SandboxSessionSpec.model_validate({"image": "img", "durability": "ephemeral"})
+        SandboxSessionSpec.model_validate({"image": "img", "durability": "ephemeral", "home_path": "/home/user"})
+
+
+@pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
+def test_home_path_is_required_whatever_the_durability(durability: str):
+    from tai42_contract.sandbox import SandboxSessionSpec
+
+    spec = {"image": "img", "workspace_key": "ws-01", "durability": durability, "ttl_seconds": 60}
+    with pytest.raises(ValidationError, match="home_path"):
+        SandboxSessionSpec.model_validate(spec)
+    with pytest.raises(ValidationError, match="home_path"):
+        SandboxSessionSpec.model_validate({**spec, "home_path": None})
 
 
 def test_a_persistent_spec_with_no_workspace_key_is_refused_naming_the_field():
     from tai42_contract.sandbox import SandboxSessionSpec
 
     with pytest.raises(ValidationError, match="workspace_key"):
-        SandboxSessionSpec.model_validate({"image": "img", "durability": "persistent", "ttl_seconds": 60})
+        SandboxSessionSpec.model_validate(
+            {"image": "img", "durability": "persistent", "home_path": "/home/user", "ttl_seconds": 60}
+        )
 
 
 def test_an_ephemeral_spec_with_no_workspace_key_is_admitted():
     from tai42_contract.sandbox import SandboxSessionSpec
 
-    spec = SandboxSessionSpec.model_validate({"image": "img", "durability": "ephemeral", "ttl_seconds": 60})
+    spec = SandboxSessionSpec.model_validate(
+        {"image": "img", "durability": "ephemeral", "home_path": "/home/user", "ttl_seconds": 60}
+    )
     assert spec.workspace_key is None
 
 
@@ -349,7 +364,11 @@ def test_isolation_strength_orders_none_container_vm():
 
 def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusal_from_a_failure():
     from tai42_contract.sandbox import (
+        SandboxCreateTakenOverError,
         SandboxDiskLostError,
+        SandboxDurabilityChangeError,
+        SandboxEnvironmentNotReadyError,
+        SandboxEphemeralSleepError,
         SandboxError,
         SandboxExecTimeoutError,
         SandboxFileNotFoundError,
@@ -359,12 +378,13 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
         SandboxRefusedError,
+        SandboxSessionBeingCreatedError,
         SandboxSessionHasNoTtlError,
         SandboxSessionNotFoundError,
-        SandboxSessionNotHeldError,
         SandboxSpecRejectedError,
         SandboxUnavailableError,
         SandboxVerbNotSupportedError,
+        SandboxWorkspaceHeldBySessionError,
         SandboxWorkspaceHeldError,
     )
 
@@ -375,7 +395,11 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxSpecRejectedError,
         SandboxVerbNotSupportedError,
         SandboxWorkspaceHeldError,
-        SandboxSessionNotHeldError,
+        SandboxWorkspaceHeldBySessionError,
+        SandboxDurabilityChangeError,
+        SandboxSessionBeingCreatedError,
+        SandboxEphemeralSleepError,
+        SandboxEnvironmentNotReadyError,
         SandboxSessionHasNoTtlError,
         SandboxPathOutsideWorkspaceError,
         SandboxPlatformPathError,
@@ -386,7 +410,8 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
     for cls in refusals:
         assert issubclass(cls, SandboxRefusedError)
     assert issubclass(SandboxRefusedError, SandboxError)
-    for cls in (SandboxError, SandboxUnavailableError, SandboxExecTimeoutError):
+    for cls in (SandboxError, SandboxUnavailableError, SandboxExecTimeoutError, SandboxCreateTakenOverError):
+        assert issubclass(cls, SandboxError)
         assert not issubclass(cls, SandboxRefusedError)
 
 
@@ -420,18 +445,12 @@ def test_the_refusal_texts_are_the_contract_s_words():
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
         SandboxSessionHasNoTtlError,
-        SandboxSessionNotHeldError,
         SandboxVerbNotSupportedError,
-        SandboxWorkspaceHeldError,
     )
 
     refused = SandboxVerbNotSupportedError("sleep_session", "SomeSandbox")
     assert str(refused) == "sleep_session: not supported by SomeSandbox"
     assert (refused.verb, refused.provider) == ("sleep_session", "SomeSandbox")
-    assert str(SandboxWorkspaceHeldError("ws-1", "running")) == "a session is up on workspace ws-1"
-    assert str(SandboxWorkspaceHeldError("ws-1", "creating")) == "a session is up on workspace ws-1"
-    assert str(SandboxWorkspaceHeldError("ws-1", "asleep")) == "a session is asleep on workspace ws-1"
-    assert str(SandboxSessionNotHeldError("s1")) == "sandbox session s1 is not held by this worker"
     assert str(SandboxSessionHasNoTtlError("s1")) == "this session has no TTL"
     outside = SandboxPathOutsideWorkspaceError("../x", "/workspace")
     assert str(outside) == "path '../x' escapes the workspace root '/workspace'"
@@ -449,6 +468,63 @@ def test_the_refusal_texts_are_the_contract_s_words():
     assert str(SandboxDiskLostError("workspace", "k2")) == "workspace lost: marker of k2"
     assert str(SandboxDiskLostError("home", None)) == "home lost: no marker"
     assert str(SandboxDiskLostError("home", "k2")) == "home lost: marker of k2"
+
+
+def test_a_create_over_a_key_whose_session_is_up_is_refused_naming_the_key():
+    from tai42_contract.sandbox import SandboxWorkspaceHeldError
+
+    refused = SandboxWorkspaceHeldError("ws-1")
+    assert str(refused) == "a session is up on workspace ws-1"
+    assert refused.workspace_key == "ws-1"
+
+
+def test_a_removal_of_a_held_workspace_is_refused_naming_the_session_that_holds_it():
+    from tai42_contract.sandbox import SandboxWorkspaceHeldBySessionError
+
+    refused = SandboxWorkspaceHeldBySessionError("ws-1", "s1")
+    assert str(refused) == "workspace ws-1 is held by session s1"
+    assert (refused.workspace_key, refused.session_id) == ("ws-1", "s1")
+
+
+def test_an_ephemeral_spec_over_durable_disks_is_a_rejected_spec():
+    from tai42_contract.sandbox import SandboxDurabilityChangeError, SandboxSpecRejectedError
+
+    refused = SandboxDurabilityChangeError("ws-1")
+    assert isinstance(refused, SandboxSpecRejectedError)
+    assert str(refused) == "workspace ws-1 has durable disks: a wake cannot change durability"
+    assert refused.workspace_key == "ws-1"
+
+
+def test_a_sleep_or_a_destroy_of_a_session_being_created_is_refused_naming_the_key():
+    from tai42_contract.sandbox import SandboxSessionBeingCreatedError
+
+    refused = SandboxSessionBeingCreatedError("ws-1")
+    assert str(refused) == "a session is being created on workspace ws-1"
+    assert refused.workspace_key == "ws-1"
+
+
+def test_a_sleep_of_an_ephemeral_session_is_refused_with_its_reason():
+    from tai42_contract.sandbox import SandboxEphemeralSleepError
+
+    refused = SandboxEphemeralSleepError("s1")
+    assert str(refused) == "an ephemeral session cannot sleep: its one disk dies with its compute"
+    assert refused.session_id == "s1"
+
+
+def test_a_create_on_an_environment_that_is_not_ready_is_refused_naming_its_key():
+    from tai42_contract.sandbox import SandboxEnvironmentNotReadyError
+
+    refused = SandboxEnvironmentNotReadyError("sha256:ab")
+    assert str(refused) == "prepared environment sha256:ab is not ready"
+    assert refused.cache_key == "sha256:ab"
+
+
+def test_a_create_taken_over_by_another_worker_is_a_failure_naming_the_key():
+    from tai42_contract.sandbox import SandboxCreateTakenOverError
+
+    failed = SandboxCreateTakenOverError("ws-1")
+    assert str(failed) == "the create of workspace ws-1 was taken over by another worker"
+    assert failed.workspace_key == "ws-1"
 
 
 def test_the_marker_file_is_the_contract_s_name():
