@@ -1,6 +1,6 @@
 """The run of an interval act — the reap, the retention, the walk — over its items, each act it made named by its text.
 
-The act returns the texts and logs none; its caller logs them.
+The run returns the texts and logs none; its caller logs them.
 """
 
 from __future__ import annotations

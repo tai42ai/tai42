@@ -1,426 +1,670 @@
-"""The recovery's walk: each case one act under the key's hold, returned, and nothing silent."""
+"""The recovery's walk: each case one act, returned and logged, and what moved since its rows were read left alone."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from typing import Any
+import contextlib
+import json
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import timedelta
+from typing import Any, cast
 
 import pytest
-from tai42_contract.sandbox import SandboxActsFailedError, SandboxError, SandboxSessionSpec
+from tai42_contract.sandbox import (
+    PreparedEnvironment,
+    SandboxActsFailedError,
+    SandboxDurability,
+    SandboxError,
+    SandboxSessionSpec,
+)
 
-from tai42_kit.sandbox import LABEL_SESSION, LabelledObject
-from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
-from tai42_kit.sandbox.conformance_harness import held_runtime, raising, with_permissive_policy, wrapped_primitive
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tai42_kit.sandbox import ListedCompute, ListedEnvironment, ProviderObject, ProviderRef
+from tai42_kit.sandbox.claims import Claim, ClaimLostError
+from tai42_kit.sandbox.conformance_harness import raising, with_permissive_policy, wrapped_primitive
+from tai42_kit.sandbox.ledger import LapsedTakeOutcome, SessionRow
+from tai42_kit.time_testing import park_until, wait_reached
 
 from .fakes import FakeSandbox, session_spec
+from .ledger_cases import a_creating_row
+
+# The silence bound of a claim a test leaves to lapse, and a wait past it.
+_SHORT_SECONDS = 0.05
+_PAST_SHORT_SECONDS = 0.15
+
+_DURABILITIES: tuple[SandboxDurability, ...] = ("persistent", "ephemeral")
+
+type _Primitive = Callable[..., Awaitable[Any]]
 
 
 def _spec(key: str, durability: str = "persistent") -> SandboxSessionSpec:
     return session_spec(workspace_key=key, durability=durability)
 
 
-async def test_a_running_row_with_its_object_and_an_asleep_row_are_left_alone() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    live = await sandbox.create_session(_spec("live"))
-    slept = await sandbox.create_session(_spec("slept"))
-    await sandbox.sleep_session(slept.id)
-
-    assert await sandbox.recover_orphans() == []
-    assert (await live.info()).state == "running"
-    assert (await (await sandbox.get_session(slept.id)).info()).state_cause == "sleep"
+def _sandbox() -> FakeSandbox:
+    return with_permissive_policy(FakeSandbox())
 
 
-async def test_a_persistent_running_row_with_no_object_is_slept_recovered_with_its_finding() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(_spec("lost"))
-    sandbox.objects.clear()
-
-    acts = await sandbox.recover_orphans()
-
-    info = await (await sandbox.get_session(session.id)).info()
-    finding = f"the provider lists no object for the running row {session.id} on workspace lost"
-    assert (info.state, info.state_cause, info.state_detail) == ("asleep", "recovered", finding)
-    assert acts == [f"{finding}: slept it, its disks kept"]
-    assert sandbox.held_sessions._held.get(session.id) is None
+def _compute(
+    compute_id: str, key: str, row_id: str | None, durability: SandboxDurability = "persistent"
+) -> ListedCompute:
+    return ListedCompute(workspace_key=key, durability=durability, row_id=row_id, provider_ref={"id": compute_id})
 
 
-async def test_an_ephemeral_running_row_with_no_object_is_removed() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    await sandbox.create_session(_spec("lost-e", "ephemeral"))
-    sandbox.objects.clear()
-
-    await sandbox.recover_orphans()
-
-    assert await sandbox.session_ledger.read_key("lost-e") == (None, None)
+def _named(compute: ListedCompute) -> str:
+    return f"the compute {json.dumps(compute.provider_ref)} on workspace {compute.workspace_key}"
 
 
-async def test_a_row_held_over_work_in_flight_is_left_to_the_next_interval() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(_spec("held"))
-    sandbox.objects.clear()
-    row = await sandbox.session_ledger.read_row(session.id)
+async def _row(sandbox: FakeSandbox, row_id: str) -> SessionRow | None:
+    return await sandbox.session_ledger.read_row(row_id)
+
+
+async def _kept(sandbox: FakeSandbox, key: str) -> bool:
+    async with sandbox._store.client() as redis:
+        return bool(await cast("Any", redis.exists(sandbox._store.key("kept", key))))
+
+
+async def _slept(sandbox: FakeSandbox, key: str) -> SessionRow:
+    """A session of ``key`` whose compute ended and whose row is ``asleep``."""
+    session = await sandbox.create_session(_spec(key))
+    [own] = sandbox.objects_of(key)
+    await sandbox._destroy_compute(own.provider_ref)
+    await sandbox.session_ledger.write_asleep(session.id, cause="sleep")
+    row = await _row(sandbox, session.id)
     assert row is not None
-    act = Hold(HoldKind.ACT, new_token())
-    await sandbox.session_ledger.take("held", act, timeout_ms=60_000, row=row, over=())
-
-    assert await sandbox.recover_orphans() == []
-    assert (await session.info()).state == "running"
+    return row
 
 
-async def test_an_object_with_no_row_is_destroyed_with_its_disks_kept() -> None:
-    orphan = LabelledObject(workspace_key="stray", durability="persistent", descriptor="obj-stray")
-    sandbox = FakeSandbox(orphans=[orphan])
-
-    assert await sandbox.recover_orphans() == [
-        "destroyed the object obj-stray with no row on workspace stray, disks kept"
-    ]
-    assert sandbox.destroyed == [("obj-stray", False)]
+async def _lapsed_create(sandbox: FakeSandbox, key: str, durability: SandboxDurability = "persistent") -> SessionRow:
+    """The ``creating`` row of a create that stopped renewing its claim."""
+    row = a_creating_row(key, durability=durability)
+    await sandbox.session_ledger.take_for_create(row, Claim.new(_SHORT_SECONDS))
+    await asyncio.sleep(_PAST_SHORT_SECONDS)
+    return row
 
 
-async def test_an_act_whose_destroy_raises_is_aborted_and_raised_with_the_others_done() -> None:
-    orphans = [
-        LabelledObject(workspace_key="bad", durability="ephemeral", descriptor="obj-bad"),
-        LabelledObject(workspace_key="good", durability="ephemeral", descriptor="obj-good"),
-    ]
-    sandbox = FakeSandbox(orphans=orphans)
-    failure = SandboxError("engine refused")
-    original = sandbox._destroy_labelled_object
+def _around_the_listing(
+    *, before: Callable[[], Awaitable[object]] | None = None, after: Callable[[], Awaitable[object]] | None = None
+) -> Callable[[_Primitive], _Primitive]:
+    """Run ``before`` and ``after`` around a walk's listing, which follows its read of the rows."""
 
-    async def destroy(obj: LabelledObject) -> bool:
-        if obj.descriptor == "obj-bad":
-            raise failure
-        return await original(obj)
-
-    with (
-        wrapped_primitive(sandbox, "_destroy_labelled_object", lambda _original: destroy),
-        pytest.raises(SandboxActsFailedError) as raised,
-    ):
-        await sandbox.recover_orphans()
-    assert raised.value.exceptions == (failure,)
-    assert raised.value.__notes__ == ["made: destroyed the object obj-good with no row on workspace good, disks kept"]
-    assert ("obj-good", False) in sandbox.destroyed
-    assert await sandbox.session_ledger.read_hold("bad") is None
-
-
-async def test_a_failed_walk_act_leaves_the_key_as_its_take_found_it() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(_spec("abort"))
-    sandbox.objects.clear()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(sandbox.held_sessions, "end", raising(SandboxError("end failed"))(sandbox.held_sessions.end))
-        with pytest.raises(SandboxActsFailedError):
-            await sandbox.recover_orphans()
-    row, hold = await sandbox.session_ledger.read_key("abort")
-    assert row is not None
-    assert (row.state, hold) == ("running", None)
-    assert session.id == row.id
-
-
-@pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
-async def test_a_create_that_finishes_after_the_walk_listed_its_rows_is_left_alone(durability: str) -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    creator = with_permissive_policy(sandbox.peer())
-    may_come_up = asyncio.Event()
-
-    def held_create(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        async def _create(*args: Any, **kwargs: Any) -> Any:
-            await park_until(may_come_up)
-            return await original(*args, **kwargs)
-
-        return _create
-
-    with wrapped_primitive(creator, "_create_session_resources", held_create):
-        creating = asyncio.create_task(creator.create_session(_spec("in-flight", durability)))
-        async with asyncio.timeout(WAIT_TIMEOUT_S):
-            while (await sandbox.session_ledger.read_hold("in-flight")) is None:
-                await asyncio.sleep(0)
-
-        def create_done_after_listing(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-            async def _list() -> Any:
-                listed = await original()
-                may_come_up.set()
-                await creating
-                return listed
-
-            return _list
-
-        with wrapped_primitive(sandbox, "_list_labelled_objects", create_done_after_listing):
-            assert await sandbox.recover_orphans() == []
-        session = await creating
-
-    info = await session.info()
-    assert (info.state, info.state_cause) == ("running", None)
-    assert sandbox.objects_of("in-flight")
-    assert await sandbox.recover_orphans() == []
-    assert sandbox.objects_of("in-flight")
-
-
-async def test_a_persistent_session_slept_and_woken_after_the_walk_listed_its_rows_is_left_alone() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    peer = with_permissive_policy(sandbox.peer())
-    session = await sandbox.create_session(_spec("woken"))
-
-    def slept_and_woken_around_listing(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: _Primitive) -> _Primitive:
         async def _list() -> Any:
-            await sandbox.sleep_session(session.id)
+            if before is not None:
+                await before()
             listed = await original()
-            await peer.create_session(_spec("woken"))
+            if after is not None:
+                await after()
             return listed
-
-        return _list
-
-    with wrapped_primitive(sandbox, "_list_labelled_objects", slept_and_woken_around_listing):
-        assert await sandbox.recover_orphans() == []
-
-    row, hold = await sandbox.session_ledger.read_key("woken")
-    assert row is not None
-    assert (row.id, row.state, row.state_cause, hold) == (session.id, "running", None, None)
-    assert sandbox.objects_of("woken")
-    assert peer.held_sessions._held.get(session.id) is not None
-
-
-def _raising_after_made(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    async def _create(*args: Any, **kwargs: Any) -> Any:
-        await original(*args, **kwargs)
-        raise SandboxError("the start's reply was lost")
-
-    return _create
-
-
-async def _leftover_of_a_raising_create(sandbox: FakeSandbox, spec: SandboxSessionSpec) -> LabelledObject:
-    """The object a create whose primitive made its compute and then raised leaves standing on ``spec``'s key."""
-    key = str(spec.workspace_key)
-    before = sandbox.objects_of(key)
-    with wrapped_primitive(sandbox, "_create_session_resources", _raising_after_made), pytest.raises(SandboxError):
-        await sandbox.create_session(spec)
-    [leftover] = [obj for obj in sandbox.objects_of(key) if obj not in before]
-    return leftover
-
-
-@pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
-async def test_a_failed_create_s_leftover_beside_its_retried_session_is_destroyed_alone(durability: str) -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    leftover = await _leftover_of_a_raising_create(sandbox, _spec("retried", durability))
-    session = await sandbox.create_session(_spec("retried", durability))
-    [own] = [obj for obj in sandbox.objects_of("retried") if obj != leftover]
-    assert own.descriptor == held_runtime(session).id
-    destroyed_before = len(sandbox.destroyed)
-
-    acts = await sandbox.recover_orphans()
-
-    assert acts == [
-        f"destroyed the leftover object(s) {leftover.descriptor} on workspace retried beside its running row "
-        f"{session.id}, disks kept"
-    ]
-    assert sandbox.destroyed[destroyed_before:] == [(leftover.descriptor, False)]
-    assert sandbox.objects_of("retried") == [own]
-    assert (await session.info()).state == "running"
-    assert (await session.exec(["true"], timeout_seconds=5)).exit_code == 0
-    assert await sandbox.recover_orphans() == []
-
-
-async def test_a_failed_wake_s_leftover_beside_its_retried_wake_is_destroyed_alone() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(_spec("rewoken"))
-    await sandbox.sleep_session(session.id)
-    leftover = await _leftover_of_a_raising_create(sandbox, _spec("rewoken"))
-    woken = await sandbox.create_session(_spec("rewoken"))
-    [own] = [obj for obj in sandbox.objects_of("rewoken") if obj != leftover]
-    failed_wake, retried_wake = sandbox.created_specs[-2:]
-    assert woken.id == session.id
-    assert failed_wake.labels[LABEL_SESSION] == retried_wake.labels[LABEL_SESSION] == session.id
-    destroyed_before = len(sandbox.destroyed)
-
-    acts = await sandbox.recover_orphans()
-
-    assert acts == [
-        f"destroyed the leftover object(s) {leftover.descriptor} on workspace rewoken beside its running row "
-        f"{session.id}, disks kept"
-    ]
-    assert sandbox.destroyed[destroyed_before:] == [(leftover.descriptor, False)]
-    assert sandbox.objects_of("rewoken") == [own]
-    assert (await woken.info()).state == "running"
-    assert await sandbox.recover_orphans() == []
-
-
-async def test_a_persistent_running_row_whose_object_is_gone_is_slept_and_its_key_s_leftover_destroyed() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    leftover = await _leftover_of_a_raising_create(sandbox, _spec("lost-own"))
-    session = await sandbox.create_session(_spec("lost-own"))
-    [own] = [obj for obj in sandbox.objects_of("lost-own") if obj != leftover]
-    del sandbox.objects[own.descriptor]
-    destroyed_before = len(sandbox.destroyed)
-
-    acts = await sandbox.recover_orphans()
-
-    finding = f"the provider lists no object for the running row {session.id} on workspace lost-own"
-    assert acts == [f"{finding}: slept it, destroyed the leftover object(s) {leftover.descriptor}, its disks kept"]
-    info = await (await sandbox.get_session(session.id)).info()
-    assert (info.state, info.state_cause, info.state_detail) == ("asleep", "recovered", finding)
-    assert (leftover.descriptor, False) in sandbox.destroyed[destroyed_before:]
-    assert not sandbox.objects_of("lost-own")
-    assert sandbox.held_sessions._held.get(session.id) is None
-    assert await sandbox.recover_orphans() == []
-
-
-async def test_an_ephemeral_running_row_whose_object_is_gone_is_removed_and_its_key_s_leftover_destroyed() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    leftover = await _leftover_of_a_raising_create(sandbox, _spec("lost-own-e", "ephemeral"))
-    session = await sandbox.create_session(_spec("lost-own-e", "ephemeral"))
-    [own] = [obj for obj in sandbox.objects_of("lost-own-e") if obj != leftover]
-    del sandbox.objects[own.descriptor]
-    destroyed_before = len(sandbox.destroyed)
-
-    acts = await sandbox.recover_orphans()
-
-    finding = f"the provider lists no object for the running row {session.id} on workspace lost-own-e"
-    assert acts == [
-        f"{finding}: removed it, destroyed the leftover object(s) {leftover.descriptor}, its one disk gone with its "
-        "object"
-    ]
-    assert await sandbox.session_ledger.read_key("lost-own-e") == (None, None)
-    assert (leftover.descriptor, False) in sandbox.destroyed[destroyed_before:]
-    assert not sandbox.objects_of("lost-own-e")
-    assert await sandbox.recover_orphans() == []
-
-
-async def test_an_object_under_an_asleep_row_is_destroyed_with_its_disks_kept_and_the_row_left_asleep() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(_spec("left"))
-    await session.put_file("kept.txt", b"kept")
-    await sandbox.sleep_session(session.id)
-    leftover = await _leftover_of_a_raising_create(sandbox, _spec("left"))
-    destroyed_before = len(sandbox.destroyed)
-
-    acts = await sandbox.recover_orphans()
-
-    assert acts == [
-        f"destroyed the object(s) {leftover.descriptor} on workspace left under its asleep row {session.id}, disks kept"
-    ]
-    assert sandbox.destroyed[destroyed_before:] == [(leftover.descriptor, False)]
-    assert not sandbox.objects_of("left")
-    row, hold = await sandbox.session_ledger.read_key("left")
-    assert row is not None
-    assert (row.id, row.state, row.state_cause, hold) == (session.id, "asleep", "sleep", None)
-    assert sandbox._persistent["left"] == {"/ws/left/kept.txt": b"kept"}
-    assert await sandbox.recover_orphans() == []
-
-
-async def test_an_asleep_row_whose_key_a_wake_holds_after_the_walk_listed_its_rows_is_left_alone() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    waker = with_permissive_policy(sandbox.peer())
-    slept = await sandbox.create_session(_spec("waking"))
-    await sandbox.sleep_session(slept.id)
-    made = asyncio.Event()
-    may_finish = asyncio.Event()
-
-    def held_after_made(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        async def _create(*args: Any, **kwargs: Any) -> Any:
-            runtime = await original(*args, **kwargs)
-            made.set()
-            await park_until(may_finish)
-            return runtime
-
-        return _create
-
-    with wrapped_primitive(waker, "_create_session_resources", held_after_made):
-        waking: asyncio.Task[Any] | None = None
-
-        def wake_started_inside_listing(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-            async def _list() -> Any:
-                nonlocal waking
-                waking = asyncio.create_task(waker.create_session(_spec("waking")))
-                await park_until(made)
-                return await original()
-
-            return _list
-
-        with wrapped_primitive(sandbox, "_list_labelled_objects", wake_started_inside_listing):
-            assert await sandbox.recover_orphans() == []
-        assert waking is not None
-        assert sandbox.objects_of("waking")
-        may_finish.set()
-        woken = await waking
-
-    info = await woken.info()
-    assert (info.state, info.state_cause) == ("running", None)
-    assert sandbox.objects_of("waking")
-    assert await sandbox.recover_orphans() == []
-    assert sandbox.objects_of("waking")
-
-
-def _frozen_listing(
-    listing: list[LabelledObject],
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
-    def _wrap(_original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        async def _list() -> list[LabelledObject]:
-            return list(listing)
 
         return _list
 
     return _wrap
 
 
-async def _two_walks_over_one_listing(sandbox: FakeSandbox) -> tuple[list[str], list[str]]:
-    """Two walks whose object listings were both read before either walk's acts."""
-    listing = await sandbox._list_labelled_objects()
-    with wrapped_primitive(sandbox, "_list_labelled_objects", _frozen_listing(listing)):
-        return await sandbox.recover_orphans(), await sandbox.recover_orphans()
+def _refusing_to_end(compute_id: str, failure: Exception) -> Callable[[_Primitive], _Primitive]:
+    def _wrap(original: _Primitive) -> _Primitive:
+        async def _destroy(provider_ref: ProviderRef) -> bool:
+            if provider_ref["id"] == compute_id:
+                raise failure
+            return await original(provider_ref)
+
+        return _destroy
+
+    return _wrap
 
 
-async def test_two_walks_whose_listings_hold_one_object_with_no_row_report_its_destroy_once() -> None:
-    sandbox = FakeSandbox(orphans=[LabelledObject(workspace_key="stray", durability="persistent", descriptor="o-1")])
+@contextlib.asynccontextmanager
+async def _create_in_flight(sandbox: FakeSandbox, spec: SandboxSessionSpec) -> AsyncIterator[asyncio.Event]:
+    """A create on another worker whose compute is up and whose row is ``creating``, until the event is set."""
+    creator = with_permissive_policy(sandbox.peer())
+    made, may_finish = asyncio.Event(), asyncio.Event()
 
-    first, second = await _two_walks_over_one_listing(sandbox)
+    def held(original: _Primitive) -> _Primitive:
+        async def _materialise(*args: Any) -> None:
+            made.set()
+            await park_until(may_finish)
+            await original(*args)
 
-    assert first == ["destroyed the object o-1 with no row on workspace stray, disks kept"]
-    assert second == []
+        return _materialise
 
-
-async def test_two_walks_whose_listings_hold_one_object_under_an_asleep_row_report_its_destroy_once() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(_spec("left-twice"))
-    await sandbox.sleep_session(session.id)
-    leftover = await _leftover_of_a_raising_create(sandbox, _spec("left-twice"))
-
-    first, second = await _two_walks_over_one_listing(sandbox)
-
-    assert first == [
-        f"destroyed the object(s) {leftover.descriptor} on workspace left-twice under its asleep row {session.id}, "
-        "disks kept"
-    ]
-    assert second == []
-
-
-async def test_two_walks_whose_listings_hold_one_leftover_beside_a_running_row_report_its_destroy_once() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    leftover = await _leftover_of_a_raising_create(sandbox, _spec("beside-twice"))
-    session = await sandbox.create_session(_spec("beside-twice"))
-
-    first, second = await _two_walks_over_one_listing(sandbox)
-
-    assert first == [
-        f"destroyed the leftover object(s) {leftover.descriptor} on workspace beside-twice beside its running row "
-        f"{session.id}, disks kept"
-    ]
-    assert second == []
+    with wrapped_primitive(creator, "_materialise_environment", held):
+        creating = asyncio.create_task(creator.create_session(spec))
+        await wait_reached(made, "the create's compute")
+        yield may_finish
+        may_finish.set()
+        session = await creating
+    assert (await session.info()).state == "running"
+    assert sandbox.objects_of(str(spec.workspace_key))
 
 
-async def test_a_walk_names_only_the_objects_its_destroy_removed() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(_spec("half-gone"))
-    await sandbox.sleep_session(session.id)
-    gone = await _leftover_of_a_raising_create(sandbox, _spec("half-gone"))
-    standing = await _leftover_of_a_raising_create(sandbox, _spec("half-gone"))
-    listing = await sandbox._list_labelled_objects()
-    del sandbox.objects[gone.descriptor]
+# -- the rows ----------------------------------------------------------------
 
-    with wrapped_primitive(sandbox, "_list_labelled_objects", _frozen_listing(listing)):
-        acts = await sandbox.recover_orphans()
+
+@pytest.mark.parametrize("durability", _DURABILITIES)
+async def test_a_running_row_with_its_compute_is_left_alone(durability: str) -> None:
+    sandbox = _sandbox()
+    session = await sandbox.create_session(_spec("live", durability))
+    before = await _row(sandbox, session.id)
+
+    assert await sandbox.recover_orphans() == []
+
+    assert await _row(sandbox, session.id) == before
+    assert sandbox.objects_of("live")
+
+
+async def test_an_asleep_row_with_no_compute_is_left_alone() -> None:
+    sandbox = _sandbox()
+    slept = await _slept(sandbox, "slept")
+
+    assert await sandbox.recover_orphans() == []
+    assert await _row(sandbox, slept.id) == slept
+
+
+async def test_a_persistent_running_row_with_no_compute_is_slept_recovered_with_its_finding() -> None:
+    sandbox = _sandbox()
+    session = await sandbox.create_session(_spec("lost"))
+    sandbox.objects.clear()
+
+    acts = await sandbox.recover_orphans()
+
+    finding = f"the provider lists no compute for the running row {session.id} on workspace lost"
+    assert acts == [f"{finding}: slept it, its disks kept"]
+    row = await _row(sandbox, session.id)
+    assert row is not None
+    assert (row.state, row.state_cause, row.state_detail) == ("asleep", "recovered", finding)
+    assert not await _kept(sandbox, "lost")
+    assert await sandbox.recover_orphans() == []
+
+
+async def test_an_ephemeral_running_row_with_no_compute_is_removed() -> None:
+    sandbox = _sandbox()
+    session = await sandbox.create_session(_spec("lost", "ephemeral"))
+    sandbox.objects.clear()
+
+    acts = await sandbox.recover_orphans()
 
     assert acts == [
-        f"destroyed the object(s) {standing.descriptor} on workspace half-gone under its asleep row {session.id}, "
-        "disks kept"
+        f"the provider lists no compute for the running row {session.id} on workspace lost: removed it, its one disk "
+        "gone with its compute"
     ]
+    assert await sandbox.session_ledger.read_workspace_row("lost") is None
+    assert await sandbox.session_ledger.list_rows() == []
+    assert not await _kept(sandbox, "lost")
+
+
+async def test_a_running_row_whose_key_lists_only_a_compute_of_no_row_has_lost_its_own() -> None:
+    sandbox = _sandbox()
+    session = await sandbox.create_session(_spec("lost"))
+    sandbox.objects.clear()
+    stray = _compute("stray", "lost", "a-row-gone")
+    sandbox.orphans.append(stray)
+
+    acts = await sandbox.recover_orphans()
+
+    assert acts == [
+        f"the provider lists no compute for the running row {session.id} on workspace lost: slept it, its disks kept",
+        f"ended {_named(stray)} with its disks kept, whose row a-row-gone is gone",
+    ]
+
+
+async def test_a_create_in_flight_is_left_alone_with_its_compute() -> None:
+    sandbox = _sandbox()
+    async with _create_in_flight(sandbox, _spec("in-flight")):
+        assert await sandbox.recover_orphans() == []
+
+
+@pytest.mark.parametrize("durability", _DURABILITIES)
+async def test_a_lapsed_creating_row_is_removed_and_its_compute_ended(durability: SandboxDurability) -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed", durability)
+    compute = _compute("half-made", "lapsed", row.id, durability)
+    sandbox.orphans.append(compute)
+
+    acts = await sandbox.recover_orphans()
+
+    disks = " with its disks kept" if durability == "persistent" else ""
+    assert acts == [
+        f"removed the creating row {row.id} on workspace lapsed whose claim lapsed, ended {_named(compute)}{disks}"
+    ]
+    assert sandbox.acts == [("destroy compute", "half-made")]
+    assert sandbox.orphans == []
+    assert await sandbox.session_ledger.list_rows() == []
+    assert await sandbox.session_ledger.read_workspace_row("lapsed") is None
+
+
+async def test_a_lapsed_creating_row_with_no_compute_is_removed() -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed")
+
+    assert await sandbox.recover_orphans() == [
+        f"removed the creating row {row.id} on workspace lapsed whose claim lapsed"
+    ]
+    assert await sandbox.session_ledger.list_rows() == []
+
+
+async def test_a_lapsed_first_create_that_recorded_no_disks_leaves_none_recorded() -> None:
+    sandbox = _sandbox()
+    await _lapsed_create(sandbox, "first")
+
+    await sandbox.recover_orphans()
+
+    assert not await _kept(sandbox, "first")
+
+
+async def test_a_lapsed_wake_leaves_its_disks_recorded_for_the_next_create() -> None:
+    sandbox = _sandbox()
+    await _slept(sandbox, "woken")
+    await _lapsed_create(sandbox, "woken")
+
+    await sandbox.recover_orphans()
+
+    assert await _kept(sandbox, "woken")
+    again = await sandbox.create_session(_spec("woken"))
+    assert (await again.info()).state == "running"
+
+
+async def test_a_lapsed_creating_row_whose_compute_does_not_end_is_removed_and_the_next_walk_ends_the_compute(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed")
+    sandbox.orphans += [_compute("stuck", "lapsed", row.id), _compute("second", "lapsed", row.id)]
+    failure = SandboxError("engine refused")
+
+    with (
+        caplog.at_level(logging.WARNING),
+        wrapped_primitive(sandbox, "_destroy_compute", _refusing_to_end("stuck", failure)),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
+        await sandbox.recover_orphans()
+
+    assert raised.value.subgroup(lambda error: error is failure) is not None
+    assert [compute.provider_ref["id"] for compute in sandbox.orphans] == ["stuck"]
+    assert await sandbox.session_ledger.list_rows() == []
+    assert (
+        f"removed the creating row {row.id} on workspace lapsed whose claim lapsed, the end of its computes not "
+        "finished" in caplog.text
+    )
+    assert await sandbox.recover_orphans() == [
+        f"ended {_named(_compute('stuck', 'lapsed', row.id))} with its disks kept, whose row {row.id} is gone"
+    ]
+
+
+async def test_a_walk_cancelled_while_it_ends_a_lapsed_create_s_compute_removes_the_row() -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed")
+    sandbox.orphans.append(_compute("slow", "lapsed", row.id))
+    ending = asyncio.Event()
+
+    def parked(_original: _Primitive) -> _Primitive:
+        async def _destroy(_provider_ref: ProviderRef) -> bool:
+            ending.set()
+            await park_until(asyncio.Event())
+            return True
+
+        return _destroy
+
+    with wrapped_primitive(sandbox, "_destroy_compute", parked):
+        walk = asyncio.create_task(sandbox.recover_orphans())
+        await wait_reached(ending, "the end of the compute")
+        walk.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await walk
+
+    assert await sandbox.session_ledger.list_rows() == []
+
+
+async def test_a_walk_whose_claim_on_a_lapsed_create_is_lost_leaves_the_row_to_its_new_holder() -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed")
+    sandbox.orphans.append(_compute("own", "lapsed", row.id))
+    taker = Claim.new(60)
+
+    def taken_meanwhile(original: _Primitive) -> _Primitive:
+        async def _destroy(provider_ref: ProviderRef) -> bool:
+            async with sandbox._store.client() as redis:
+                await cast("Any", redis.hset(sandbox._store.key("session", row.id), "claim_until", "0"))
+            assert await sandbox.session_ledger.take_lapsed_create(row.id, taker) is LapsedTakeOutcome.TAKEN
+            return await original(provider_ref)
+
+        return _destroy
+
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", taken_meanwhile),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
+        await sandbox.recover_orphans()
+
+    assert [type(error) for error in raised.value.exceptions] == [ClaimLostError]
+    held = await _row(sandbox, row.id)
+    assert held is not None
+    assert (held.state, held.claim) == ("creating", taker.token)
+
+
+async def test_a_row_slept_and_woken_after_the_rows_were_read_is_left_alone() -> None:
+    sandbox = _sandbox()
+    session = await sandbox.create_session(_spec("woken"))
+
+    async def sleep() -> None:
+        sandbox.clock += timedelta(seconds=1)
+        [own] = sandbox.objects_of("woken")
+        await sandbox._destroy_compute(own.provider_ref)
+        await sandbox.session_ledger.write_asleep(session.id, cause="sleep")
+
+    async def wake() -> None:
+        sandbox.clock += timedelta(seconds=1)
+        await sandbox.create_session(_spec("woken"))
+
+    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=sleep, after=wake)):
+        assert await sandbox.recover_orphans() == []
+
+    row = await _row(sandbox, session.id)
+    assert row is not None
+    assert (row.state, row.state_cause) == ("running", None)
+    assert sandbox.objects_of("woken")
+
+
+# -- the computes ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("durability", _DURABILITIES)
+async def test_a_compute_whose_row_is_gone_is_ended(durability: SandboxDurability) -> None:
+    sandbox = _sandbox()
+    stray = _compute("stray", "ws", "a-row-gone", durability)
+    sandbox.orphans.append(stray)
+
+    disks = " with its disks kept" if durability == "persistent" else ""
+    assert await sandbox.recover_orphans() == [f"ended {_named(stray)}{disks}, whose row a-row-gone is gone"]
+    assert sandbox.acts == [("destroy compute", "stray")]
+    assert await sandbox.recover_orphans() == []
+
+
+async def test_a_compute_naming_an_asleep_row_is_ended_and_the_row_left_asleep() -> None:
+    sandbox = _sandbox()
+    slept = await _slept(sandbox, "left")
+    disks = [dict(disk) for disk in sandbox.disks_of("left")]
+    left = _compute("left-up", "left", slept.id)
+    sandbox.orphans.append(left)
+
+    assert await sandbox.recover_orphans() == [
+        f"ended {_named(left)} with its disks kept, whose row {slept.id} is asleep"
+    ]
+    assert await _row(sandbox, slept.id) == slept
+    assert list(sandbox.disks_of("left")) == disks
+
+
+async def _no_row(_sandbox: FakeSandbox, _key: str) -> None:
+    return
+
+
+async def _running_row(sandbox: FakeSandbox, key: str) -> None:
+    await sandbox.create_session(_spec(key))
+
+
+async def _asleep_row(sandbox: FakeSandbox, key: str) -> None:
+    await _slept(sandbox, key)
+
+
+@pytest.mark.parametrize("rows_of", [_no_row, _running_row, _asleep_row])
+async def test_an_object_beside_a_compute_is_ended_where_no_create_holds_its_key(
+    rows_of: Callable[[FakeSandbox, str], Awaitable[None]],
+) -> None:
+    sandbox = _sandbox()
+    await rows_of(sandbox, "ws")
+    rows, computes = await sandbox.session_ledger.list_rows(), sandbox.objects_of("ws")
+    beside = _compute("beside", "ws", None)
+    sandbox.orphans.append(beside)
+
+    assert await sandbox.recover_orphans() == [
+        f"ended {_named(beside)} with its disks kept, which names no row and whose key no create holds"
+    ]
+    assert sandbox.orphans == []
+    assert (await sandbox.session_ledger.list_rows(), sandbox.objects_of("ws")) == (rows, computes)
+
+
+async def test_an_object_beside_a_compute_of_a_create_in_flight_is_left_alone() -> None:
+    sandbox = _sandbox()
+    beside = _compute("beside", "in-flight", None)
+    sandbox.orphans.append(beside)
+    async with _create_in_flight(sandbox, _spec("in-flight")):
+        assert await sandbox.recover_orphans() == []
+        assert sandbox.orphans == [beside]
+
+
+@pytest.mark.parametrize("durability", _DURABILITIES)
+async def test_a_session_created_after_the_rows_were_read_is_left_alone(durability: str) -> None:
+    sandbox = _sandbox()
+
+    async def create() -> None:
+        await sandbox.create_session(_spec("new", durability))
+
+    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=create)):
+        assert await sandbox.recover_orphans() == []
+
+    [row] = await sandbox.session_ledger.list_rows()
+    assert row.state == "running"
+    assert sandbox.objects_of("new")
+
+
+async def test_a_create_begun_after_the_rows_were_read_is_left_alone_with_the_object_beside_it() -> None:
+    sandbox = _sandbox()
+    beside = _compute("beside", "new", None)
+    sandbox.orphans.append(beside)
+    async with contextlib.AsyncExitStack() as creates:
+
+        async def begin() -> None:
+            await creates.enter_async_context(_create_in_flight(sandbox, _spec("new")))
+
+        with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=begin)):
+            assert await sandbox.recover_orphans() == []
+        assert sandbox.orphans == [beside]
+
+
+async def test_a_wake_begun_after_the_rows_were_read_is_left_alone() -> None:
+    sandbox = _sandbox()
+    await _slept(sandbox, "waking")
+    async with contextlib.AsyncExitStack() as creates:
+
+        async def begin() -> None:
+            await creates.enter_async_context(_create_in_flight(sandbox, _spec("waking")))
+
+        with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=begin)):
+            assert await sandbox.recover_orphans() == []
+
+
+async def test_a_compute_another_worker_ended_since_the_listing_is_no_act() -> None:
+    sandbox = _sandbox()
+    sandbox.orphans.append(_compute("stray", "ws", "a-row-gone"))
+
+    async def ended_elsewhere() -> None:
+        sandbox.orphans.clear()
+
+    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(after=ended_elsewhere)):
+        assert await sandbox.recover_orphans() == []
+
+
+# -- the environments --------------------------------------------------------
+
+
+def _environment(tag: str) -> PreparedEnvironment:
+    return PreparedEnvironment(image=f"img:{tag}", home_path="/home/user")
+
+
+def _removed(cache_key: str) -> str:
+    return f"removed the prepared environment {cache_key}, which no prepare holds and no ready row names"
+
+
+async def test_a_ready_environment_is_left_alone() -> None:
+    sandbox = _sandbox()
+    ref = await sandbox.prepare_environment(_environment("a"))
+
+    assert await sandbox.recover_orphans() == []
+    assert await sandbox.list_prepared_environments() == [ref]
+    assert ref.cache_key in sandbox.prepared
+
+
+@pytest.mark.parametrize("with_object", [True, False])
+async def test_an_environment_whose_prepare_s_claim_lapsed_is_removed_with_its_row(with_object: bool) -> None:
+    sandbox = _sandbox()
+    await sandbox.environment_ledger.take_free("env-key", Claim.new(_SHORT_SECONDS))
+    if with_object:
+        sandbox.prepared["env-key"] = "half-made"
+    await asyncio.sleep(_PAST_SHORT_SECONDS)
+
+    assert await sandbox.recover_orphans() == [_removed("env-key")]
+    assert sandbox.prepared == {}
+    assert await sandbox.environment_ledger.list_rows() == []
+
+
+async def test_an_environment_a_prepare_holds_is_left_alone() -> None:
+    sandbox = _sandbox()
+    claim = Claim.new(60)
+    await sandbox.environment_ledger.take_free("env-key", claim)
+    sandbox.prepared["env-key"] = "coming"
+
+    assert await sandbox.recover_orphans() == []
+    [row] = await sandbox.environment_ledger.list_rows()
+    assert (row.state, row.claim) == ("preparing", claim.token)
+    assert sandbox.prepared == {"env-key": "coming"}
+
+
+async def test_an_environment_with_no_row_is_removed_once_whatever_objects_list_it() -> None:
+    sandbox = _sandbox()
+    sandbox.prepared["env-key"] = "stray"
+    removals: list[str] = []
+
+    def listed_twice(original: _Primitive) -> _Primitive:
+        async def _list() -> list[ProviderObject]:
+            return [*await original(), ListedEnvironment(cache_key="env-key")]
+
+        return _list
+
+    def counted(original: _Primitive) -> _Primitive:
+        async def _remove(cache_key: str) -> None:
+            removals.append(cache_key)
+            await original(cache_key)
+
+        return _remove
+
+    with (
+        wrapped_primitive(sandbox, "_list_objects", listed_twice),
+        wrapped_primitive(sandbox, "_remove_environment", counted),
+    ):
+        assert await sandbox.recover_orphans() == [_removed("env-key")]
+
+    assert removals == ["env-key"]
+    assert sandbox.prepared == {}
+    assert await sandbox.environment_ledger.list_rows() == []
+
+
+async def test_an_environment_prepared_after_the_rows_were_read_is_left_alone() -> None:
+    sandbox = _sandbox()
+
+    async def prepare() -> None:
+        await sandbox.prepare_environment(_environment("new"))
+
+    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=prepare)):
+        assert await sandbox.recover_orphans() == []
+
+    [ref] = await sandbox.list_prepared_environments()
+    assert sandbox.prepared == {ref.cache_key: ref.ref}
+
+
+async def test_an_environment_whose_prepare_began_after_the_rows_were_read_is_left_alone() -> None:
+    sandbox = _sandbox()
+    claim = Claim.new(60)
+
+    async def begin() -> None:
+        await sandbox.environment_ledger.take_free("env-key", claim)
+        sandbox.prepared["env-key"] = "coming"
+
+    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=begin)):
+        assert await sandbox.recover_orphans() == []
+
+    assert sandbox.prepared == {"env-key": "coming"}
+    assert await sandbox.environment_ledger.renew("env-key", claim)
+
+
+async def test_an_environment_whose_removal_raises_loses_its_row_and_the_next_walk_removes_it() -> None:
+    sandbox = _sandbox()
+    sandbox.prepared["env-key"] = "stray"
+    failure = SandboxError("removal failed")
+
+    with (
+        wrapped_primitive(sandbox, "_remove_environment", raising(failure)),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
+        await sandbox.recover_orphans()
+
+    assert raised.value.exceptions == (failure,)
+    assert await sandbox.environment_ledger.list_rows() == []
+    assert await sandbox.recover_orphans() == [_removed("env-key")]
+
+
+# -- the walk ----------------------------------------------------------------
+
+
+async def test_an_ending_that_raises_is_raised_once_every_other_case_is_done() -> None:
+    sandbox = _sandbox()
+    lost = await sandbox.create_session(_spec("lost"))
+    sandbox.objects.clear()
+    good = _compute("good", "good", "gone-too")
+    sandbox.orphans += [_compute("bad", "bad", "a-row-gone"), good]
+    sandbox.prepared["env-key"] = "stray"
+    failure = SandboxError("engine refused")
+
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", _refusing_to_end("bad", failure)),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
+        await sandbox.recover_orphans()
+
+    assert raised.value.exceptions == (failure,)
+    assert failure.__notes__ == ['the act that failed: the end of the compute {"id": "bad"} on workspace bad']
+    assert raised.value.__notes__ == [
+        f"made: the provider lists no compute for the running row {lost.id} on workspace lost: slept it, its disks "
+        "kept",
+        f"made: ended {_named(good)} with its disks kept, whose row gone-too is gone",
+        f"made: {_removed('env-key')}",
+    ]
+    assert [compute.provider_ref["id"] for compute in sandbox.orphans] == ["bad"]
+
+
+async def test_each_act_is_logged_at_warning_as_it_is_returned(caplog: pytest.LogCaptureFixture) -> None:
+    sandbox = _sandbox()
+    await sandbox.create_session(_spec("lost"))
+    sandbox.objects.clear()
+    sandbox.orphans.append(_compute("stray", "ws", "a-row-gone"))
+
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.recovery"):
+        acts = await sandbox.recover_orphans()
+
+    assert len(acts) == 2
+    assert [(record.levelno, record.getMessage()) for record in caplog.records] == [
+        (logging.WARNING, f"sandbox recovery: {act}") for act in acts
+    ]
+
+
+async def test_a_listing_that_raises_fails_the_walk_with_nothing_changed() -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed")
+    failure = SandboxError("the runtime does not answer")
+
+    with wrapped_primitive(sandbox, "_list_objects", raising(failure)), pytest.raises(SandboxError) as raised:
+        await sandbox.recover_orphans()
+
+    assert raised.value is failure
+    assert await _row(sandbox, row.id) is not None
+
+
+async def test_two_walks_at_once_remove_one_lapsed_create_once() -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed")
+    sandbox.orphans.append(_compute("half-made", "lapsed", row.id))
+
+    walks = await asyncio.gather(sandbox.recover_orphans(), sandbox.peer().recover_orphans())
+
+    assert sorted(len(acts) for acts in walks) == [0, 1]
+    assert sandbox.orphans == []
+    assert await sandbox.session_ledger.list_rows() == []
