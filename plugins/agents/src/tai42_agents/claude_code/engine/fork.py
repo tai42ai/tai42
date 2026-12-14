@@ -19,6 +19,7 @@ from typing import Final
 from claude_agent_sdk import fork_session
 
 from .copy_store import projects_path, store_path
+from .cut_point import find_cut_point
 from .redaction import read_placed_values, redact_file
 from .transcript import Transcript, point_before, read_transcript, transcript_path
 from .turn_point import find_turn_point
@@ -58,8 +59,7 @@ def copy_conversation(
     if store.exists():
         shutil.rmtree(store)
     recorded = TurnsLedger(engine_home).read()
-    no_entries = Transcript((), frozenset())
-    transcript = no_entries if conversation_id is None else read_transcript(workspace, conversation_id)
+    transcript = read_transcript(workspace, conversation_id)
     if turn is None:
         last_entry = _last_entry_as_it_stands(recorded, transcript)
     else:
@@ -88,10 +88,9 @@ def _last_entry_as_it_stands(recorded: RecordedTurns, transcript: Transcript) ->
         if (entry := transcript.turn_entry(message)) is not None:
             return point_before(entry) or _Extent.NOTHING
     if cut is not None and cut.dropped_message is not None:
-        dropped = transcript.turn_entry(cut.dropped_message)
-        # Off the chain, the conversation has gone on from the cut and its end is past it.
-        if dropped is not None and dropped["uuid"] in transcript.chain:
-            return point_before(dropped) or _Extent.NOTHING
+        cut_point = find_cut_point(cut.dropped_message, transcript)
+        if cut_point is not None and not cut_point.is_spent:
+            return cut_point.entry or _Extent.NOTHING
     return _Extent.WHOLE
 
 

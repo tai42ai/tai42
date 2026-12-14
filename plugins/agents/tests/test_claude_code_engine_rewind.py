@@ -18,6 +18,14 @@ from ._claude_conversation_home import ConversationHome, Files
 from ._claude_sdk_fake import Connected, Disconnected, Requested
 
 ENGINE_IN_TURN = "the engine is running a turn of its own: rewind once it ends"
+NO_POINT = (
+    "turn 2 has no point in the engine's conversation: the conversation was cleared since, or Claude Code showed the "
+    "kind no message of it; name another turn"
+)
+OFF_THE_CHAIN = (
+    "turn 2 has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only its "
+    "summary, or its message was never answered; name another turn"
+)
 NO_MESSAGE = "the transcript holds no message of turn 2"
 NO_CHECKPOINT = "No file checkpoint found for this message."
 
@@ -145,7 +153,29 @@ def without_an_entry(home: RewindHome) -> bool:
     return False
 
 
-REFUSALS = [(running, ENGINE_IN_TURN), (without_an_entry, NO_MESSAGE)]
+def behind_a_compaction(home: RewindHome) -> bool:
+    home.run_turn(1)
+    home.run_turn(2)
+    home.script.compaction("what was said")
+    home.run_turn(3)
+    return False
+
+
+def never_answered(home: RewindHome) -> bool:
+    home.run_turn(1)
+    # The second of two messages Claude Code took in and left unanswered has the first as its point.
+    home.script.queued_command("one more", source_uuid="another")
+    home.script.queued_command("two", source_uuid="the-message")
+    home.turns.record_sent_turn(2, "the-message")
+    return False
+
+
+REFUSALS = [
+    (running, ENGINE_IN_TURN),
+    (without_an_entry, NO_MESSAGE),
+    (behind_a_compaction, OFF_THE_CHAIN),
+    (never_answered, OFF_THE_CHAIN),
+]
 
 
 @pytest.mark.parametrize(("arrange", "text"), REFUSALS)
@@ -179,6 +209,18 @@ def test_a_refusal_of_an_act_asked_again_gives_it_up(
     assert str(refused.value) == text
     assert not home.moved()
     assert "last-rewind" not in home.files()
+
+
+def test_a_rewind_to_a_turn_with_no_line_is_refused(home: RewindHome) -> None:
+    home.run_turn(1)
+    before = home.files()
+
+    with pytest.raises(RewindRefused) as refused:
+        home.rewind(2)
+
+    assert str(refused.value) == NO_POINT
+    assert not home.moved()
+    assert home.files() == before
 
 
 def test_a_restore_claude_code_refuses_refuses_the_rewind(home: RewindHome) -> None:

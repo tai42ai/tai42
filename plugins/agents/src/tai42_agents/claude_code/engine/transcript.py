@@ -45,8 +45,10 @@ def transcript_path(workspace: Path, conversation_id: str) -> Path:
     return Path.home() / TRANSCRIPTS_DIRECTORY / project_key_for_directory(workspace) / f"{conversation_id}.jsonl"
 
 
-def read_transcript(workspace: Path, conversation_id: str) -> Transcript:
-    """Read the conversation's transcript; it has no entry where Claude Code has written none.
+def read_transcript(workspace: Path, conversation_id: str | None) -> Transcript:
+    """Read the conversation's transcript.
+
+    It has no entry where Claude Code has written none, nor where there is no conversation, whose id is ``None``.
 
     A line that is no JSON object is skipped, as the SDK's reader skips it.
 
@@ -54,6 +56,8 @@ def read_transcript(workspace: Path, conversation_id: str) -> Transcript:
         OSError: the file is there and could not be read.
         UnicodeDecodeError: the file is not UTF-8.
     """
+    if conversation_id is None:
+        return Transcript((), frozenset())
     # The SDK's read comes first: what is written between the two is then missing from the chain alone, and
     # the chain's newest message is always among the entries.
     messages = get_session_messages(conversation_id, directory=str(workspace))

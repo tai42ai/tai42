@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -74,10 +75,9 @@ class Session:
         self.turns.record_sent_turn(number, message)
         return [self.script.user("a prompt", uuid=message), self.script.assistant("reply")]
 
-    def own_turn(self, message: str) -> None:
+    def own_turn(self, message: str) -> list[str]:
         self.turns.record_unopened(message)
-        self.script.user("the engine's own", uuid=message)
-        self.script.assistant("reply")
+        return [self.script.user("the engine's own", uuid=message), self.script.assistant("reply")]
 
 
 def read_entries(path: Path) -> list[dict[str, Any]]:
@@ -155,6 +155,18 @@ def test_a_fork_before_a_turn_behind_a_compaction_is_refused(session: Session) -
     )
 
 
+@pytest.mark.parametrize("is_sent", [False, True])
+def test_a_fork_before_a_turn_that_took_in_the_engines_own_ends_before_that_one(
+    session: Session, is_sent: bool
+) -> None:
+    kept = session.opening_turn()
+    own = session.own_turn(OWN_TURN)
+    session.turns.take_unopened(2, OWN_TURN)
+    asked = [session.script.user("two", uuid=TURN_2), session.script.assistant("reply")] if is_sent else []
+    assert session.copied(2) == kept
+    assert session.copied() == [*kept, *own, *asked]
+
+
 # --- As the conversation stands -------------------------------------------------------------
 
 
@@ -180,6 +192,32 @@ def test_a_turn_of_the_engines_own_with_no_entry_is_passed_over(session: Session
     assert session.copied() == kept
     session.own_turn(LATER_OWN_TURN)
     assert session.copied() == kept
+
+
+def a_platform_turn(session: Session) -> list[str]:
+    return session.turn(2, TURN_2)
+
+
+def a_turn_of_the_engines_own(session: Session) -> list[str]:
+    later = session.own_turn(LATER_OWN_TURN)
+    session.turns.open_unopened(2, LATER_OWN_TURN)
+    return later
+
+
+def a_turn_with_no_message(session: Session) -> list[str]:
+    session.turns.drop_unopened([OWN_TURN])
+    return [session.script.assistant("the task ended")]
+
+
+@pytest.mark.parametrize("a_later_turn", [a_platform_turn, a_turn_of_the_engines_own, a_turn_with_no_message])
+def test_a_turn_of_the_engines_own_the_session_never_opened_is_copied_once_a_later_one_is(
+    session: Session, a_later_turn: Callable[[Session], list[str]]
+) -> None:
+    kept = session.opening_turn()
+    own = session.own_turn(OWN_TURN)
+    assert session.copied() == kept
+    later = a_later_turn(session)
+    assert session.copied() == [*kept, *own, *later]
 
 
 def test_a_conversation_the_engine_began_by_itself_has_nothing_to_copy(session: Session) -> None:

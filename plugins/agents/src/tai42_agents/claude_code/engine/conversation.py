@@ -9,19 +9,17 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
 
 from claude_agent_sdk import ClaudeSDKClient, ConversationResetMessage, Message, ResultError, SystemMessage
 
 from .conversation_files import CONVERSATION_ID_FILE
+from .cut_point import find_cut_point
 from .error_codes import ErrorCode
 from .file_replacement import replace_file
 from .protocol import FrameError
 from .rewind_record import RewindRecord
-from .transcript import Transcript, point_before, read_transcript
+from .transcript import Transcript, read_transcript
 from .turns_ledger import TurnsLedger
-
-_NO_ENTRIES: Final = Transcript((), frozenset())
 
 
 @dataclass(frozen=True)
@@ -84,8 +82,7 @@ class Conversation:
 
     def transcript(self) -> Transcript:
         """The stored conversation's transcript as it stands, with no entry where no id is stored."""
-        stored = self.stored_id()
-        return _NO_ENTRIES if stored is None else read_transcript(self._workspace, stored)
+        return read_transcript(self._workspace, self.stored_id())
 
     def read_message(self, message: Message) -> None:
         """Follow the conversation through a message of the client's; every one of them is handed here.
@@ -133,18 +130,16 @@ class Conversation:
             self._path.unlink(missing_ok=True)
             self._turns.drop_cut()
         stored = self.stored_id()
-        if stored is None:
-            return ConnectPoint(None, None, _NO_ENTRIES)
         transcript = read_transcript(self._workspace, stored)
-        point = None
-        if cut is not None and cut.dropped_message is not None:
-            dropped = transcript.turn_entry(cut.dropped_message)
-            if dropped is not None and dropped["uuid"] in transcript.chain:
-                point = point_before(dropped)
-            elif dropped is not None:
-                # Claude Code has written on from the cut, so the conversation's end is past it.
-                self._turns.drop_cut()
-        return ConnectPoint(stored, point, transcript)
+        if stored is None or cut is None or cut.dropped_message is None:
+            return ConnectPoint(stored, None, transcript)
+        cut_point = find_cut_point(cut.dropped_message, transcript)
+        if cut_point is None:
+            return ConnectPoint(stored, None, transcript)
+        if cut_point.is_spent:
+            self._turns.drop_cut()
+            return ConnectPoint(stored, None, transcript)
+        return ConnectPoint(stored, cut_point.entry, transcript)
 
     def _end(self) -> None:
         self._path.unlink(missing_ok=True)

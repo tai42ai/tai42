@@ -54,6 +54,10 @@ def test_an_absent_file_reads_as_no_entries(workspace: Path) -> None:
     assert read_transcript(workspace, MESSAGE) == Transcript((), frozenset())
 
 
+def test_no_conversation_reads_as_no_entries(workspace: Path) -> None:
+    assert read_transcript(workspace, None) == Transcript((), frozenset())
+
+
 def test_an_empty_file_reads_as_no_entries(workspace: Path, script: ScriptedTranscript) -> None:
     script.path.parent.mkdir(parents=True)
     script.path.touch()
