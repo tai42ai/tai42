@@ -424,3 +424,76 @@ def test_a_setting_is_declared_once():
             settings=[{"key": "REGION"}, {"key": "REGION"}],  # pyright: ignore[reportArgumentType]
             description="d",
         )
+
+
+def test_an_agent_kind_item_shipping_a_connector_declares_its_signin_fallback_setting(
+    connector_block: Callable[..., dict[str, Any]],
+):
+    from tai42_contract.plugins import PluginItem, PluginItemKind
+
+    item = PluginItem.model_validate(
+        {
+            "kind": "agent-kind",
+            "name": "x",
+            "module": "a.b",
+            "connector": connector_block(),
+            "signin_fallback_setting": "FALLBACK_KEY",
+            "description": "d",
+        }
+    )
+    assert item.signin_fallback_setting == "FALLBACK_KEY"
+    unsigned = PluginItem(kind=PluginItemKind.AGENT_KIND, name="x", module="a.b", description="d")
+    assert unsigned.signin_fallback_setting is None
+
+
+_SIGNIN_FALLBACK_REFUSAL = (
+    "plugin item x: signin_fallback_setting FALLBACK_KEY, which only an agent-kind item shipping a connector declares"
+)
+
+
+@pytest.mark.parametrize(
+    ("kind", "connector_form"),
+    [
+        pytest.param("tool", "connector", id="another-kind-shipping-a-connector"),
+        pytest.param("agent-kind", None, id="agent-kind-with-no-connector"),
+        pytest.param("agent-kind", "uses_connector", id="agent-kind-using-a-connector"),
+    ],
+)
+def test_a_signin_fallback_setting_off_an_agent_kind_item_shipping_a_connector_is_refused(
+    connector_block: Callable[..., dict[str, Any]], kind: str, connector_form: str | None
+):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    item: dict[str, Any] = {
+        "kind": kind,
+        "name": "x",
+        "module": "a.b",
+        "signin_fallback_setting": "FALLBACK_KEY",
+        "description": "d",
+    }
+    if connector_form == "connector":
+        item["connector"] = connector_block()
+    elif connector_form == "uses_connector":
+        item["uses_connector"] = "acme"
+    with pytest.raises(ValidationError, match=_SIGNIN_FALLBACK_REFUSAL):
+        PluginItem.model_validate(item)
+
+
+def test_a_signin_fallback_setting_is_a_non_empty_key(connector_block: Callable[..., dict[str, Any]]):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError, match="signin_fallback_setting"):
+        PluginItem.model_validate(
+            {
+                "kind": "agent-kind",
+                "name": "x",
+                "module": "a.b",
+                "connector": connector_block(),
+                "signin_fallback_setting": "",
+                "description": "d",
+            }
+        )

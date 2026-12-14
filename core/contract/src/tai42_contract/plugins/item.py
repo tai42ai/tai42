@@ -44,8 +44,10 @@ class PluginItem(BaseModel):
 
     An item of a capability kind declares at most one connector, in one of two
     forms: ``connector``, the block it ships, or ``uses_connector``, the ``id`` of
-    a connector another installed item ships. ``settings`` declares the item's
-    settings; a secret one states ``stands_for: deployment``.
+    a connector another installed item ships. An ``agent-kind`` item that ships a
+    connector may state ``signin_fallback_setting``, its kind's sign-in fall-back
+    setting, readable without importing the kind's module; no other item declares it.
+    ``settings`` declares the item's settings; a secret one states ``stands_for: deployment``.
 
     ``routes`` declares the item's HTTP mount: REQUIRED for ``kind: router``,
     OPTIONAL for ``kind: channel``, and FORBIDDEN (must be absent) for every
@@ -67,6 +69,7 @@ class PluginItem(BaseModel):
     mcp: MCPConfig | None = None
     connector: ConnectorDescriptor | None = None
     uses_connector: str | None = None
+    signin_fallback_setting: str | None = Field(default=None, min_length=1)
     settings: list[ItemSetting] = Field(default_factory=list[ItemSetting])
     description: str
     tags: list[str] = Field(default_factory=list)
@@ -178,6 +181,15 @@ class PluginItem(BaseModel):
                     "which only an agent kind's sign-in connector declares"
                 )
 
+    def _check_signin_fallback_owner(self) -> None:
+        if self.signin_fallback_setting is None:
+            return
+        if self.kind is not PluginItemKind.AGENT_KIND or self.connector is None:
+            raise ValueError(
+                f"plugin item {self.name}: signin_fallback_setting {self.signin_fallback_setting}, "
+                "which only an agent-kind item shipping a connector declares"
+            )
+
     def _check_settings(self) -> None:
         keys = [setting.key for setting in self.settings]
         if len(keys) != len(set(keys)):
@@ -210,5 +222,6 @@ class PluginItem(BaseModel):
             self._check_data_item_shape(expected_block)
         self._check_routes_shape()
         self._check_connector_forms()
+        self._check_signin_fallback_owner()
         self._check_settings()
         return self
