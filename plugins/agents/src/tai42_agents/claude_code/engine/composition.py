@@ -5,28 +5,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from uuid import uuid4
 
 import claude_agent_sdk
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, TaskStartedMessage
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
 from .asks import Asks
+from .background_work import EngineTasks
+from .bridge_names import BRIDGE_TOOL_PREFIX
+from .bridge_server import BridgeServer
 from .credentials import read_placement
 from .delivery import Acknowledged, Delivery
 from .engine_log import with_last_lines
 from .engine_socket import EngineSocket
 from .error_codes import ErrorCode
 from .life import live
-from .message_table import TaskMessage
 from .options import build_options
+from .permission_callback import PermissionCallback
 from .protocol import (
     AnswerFrame,
     AskRaisedFrame,
+    CallResultFrame,
     CredentialsFrame,
+    DescribeResultFrame,
     FailFrame,
     InterruptFrame,
     KeptDownFrame,
@@ -40,8 +45,11 @@ from .protocol import (
 from .restart import ClaudeCodeSubprocess, EngineActivity, SubprocessStart
 from .shutdown import RedactOwed, Shutdown
 from .task_lineage import TaskLineage
-from .turn_drive import Binding, BoundEvent, TurnDrive
+from .turn_drive import TurnDrive
 from .turns_ledger import TurnsLedger
+
+#: The platform decides itself whether the session may call a tool of its own, so Claude Code asks nobody.
+_PLATFORM_PERMISSIONS: Final = {"blockWritesOutsideWorkingDirectories": True, "allow": [f"{BRIDGE_TOOL_PREFIX}*"]}
 
 _logger = logging.getLogger(__name__)
 
@@ -64,14 +72,21 @@ class Engine:
         self._workspace = workspace
         self._make_client = make_client
         self.delivery = Delivery(engine_id=engine_id, max_body_bytes=start_frame.frame_max_bytes, workspace=workspace)
+        lineage = TaskLineage()
+        self._tasks = EngineTasks(
+            lineage=lineage,
+            turn_in_flight=lambda: self._drive.turn_in_flight(),
+            event_result_max_bytes=start_frame.event_result_max_bytes,
+            outbox_dir=workspace / ".outbox",
+        )
         self._drive = TurnDrive(
             delivery=self.delivery,
             ledger=TurnsLedger(engine_home),
-            work=_UnkeptTasks(),
-            lineage=TaskLineage(),
+            work=self._tasks,
+            lineage=lineage,
             on_message=lambda message: None,
             connect_for_turn=lambda reach: self._subprocess.connect_for_turn(reach),
-            on_interrupted=lambda: None,
+            on_interrupted=lambda: self._bridge.stop_turn(),
             on_quieter=self._restart_where_due,
             with_log_tail=lambda text: with_last_lines(engine_home, start_frame.log_tail_lines, text),
             turn_timeout_seconds=start_frame.turn_timeout_seconds,
@@ -81,6 +96,16 @@ class Engine:
             delivery=self.delivery,
             wait_on_platform=self._drive.wait_on_platform,
             platform_answered=self._drive.platform_answered,
+        )
+        self._bridge = BridgeServer(
+            send=self.delivery.send,
+            turn_in_flight=self._drive.turn_in_flight,
+            work_of=self._tasks.work_of,
+            wait_on_platform=self._drive.wait_on_platform,
+            platform_answered=self._drive.platform_answered,
+        )
+        self._permissions = PermissionCallback(
+            work_of=self._tasks.work_of, turn_in_flight=self._drive.turn_in_flight, send_ask=self._asks.ask
         )
         self._subprocess = ClaudeCodeSubprocess(
             connect=self._connect,
@@ -138,6 +163,10 @@ class Engine:
                 self._begin(self._drive.run_engine_turn(opened))
             case Acknowledged(by=AskRaisedFrame() as raised):
                 self._asks.take_raised(raised)
+            case Acknowledged(by=DescribeResultFrame() as described):
+                self._bridge.take_describe_result(described)
+            case Acknowledged(by=CallResultFrame() as result):
+                self._bridge.take_call_result(result)
 
     def take(self, frame: KeptDownFrame) -> None:
         """Act on a new frame; a ``shutdown`` is answered at its end, every other one here."""
@@ -169,12 +198,18 @@ class Engine:
     # --- Claude Code ------------------------------------------------------------------------
 
     def _read_activity(self) -> EngineActivity:
-        return EngineActivity(is_idle=self._drive.is_idle, work_open=False, turn_open=self._drive.runs_turn)
+        return EngineActivity(
+            is_idle=self._drive.is_idle, work_open=bool(self._tasks.open_works()), turn_open=self._drive.runs_turn
+        )
 
     def _restart_where_due(self) -> None:
         self._begin(self._subprocess.restart_between_turns())
 
     async def _connect(self, start: SubprocessStart, *, in_turn: bool) -> bool:
+        if in_turn:
+            self._bridge.start_in_turn(start.reach)
+        else:
+            self._bridge.restart_between_turns()
         options = build_options(
             start.placement.options,
             workspace=self._workspace,
@@ -182,6 +217,10 @@ class Engine:
             credentials=start.placement.environment,
             cli_path=str(resources.files("claude_agent_sdk") / "_bundled" / "claude"),
             write_log_line=_write_log_line,
+            platform_servers=self._bridge.mcp_servers(),
+            platform_permissions=_PLATFORM_PERMISSIONS,
+            can_use_tool=self._permissions.decide_tool_call,
+            hooks=self._bridge.hook_matchers(),
         )
         client = self._make_client(options)
         await client.connect()
@@ -235,19 +274,6 @@ class Engine:
             _logger.error("a further failure of the engine's", exc_info=error)
         else:
             self._failure.set_exception(error)
-
-
-class _UnkeptTasks:
-    """The engine's tasks where no work of theirs is kept: none makes an event, and none is open."""
-
-    async def read(self, message: TaskMessage, turn_in_flight: int | None) -> Sequence[BoundEvent]:
-        return ()
-
-    def open_work_of(self, task_id: str | None) -> Binding | None:
-        return None
-
-    async def refuse_start(self, message: TaskStartedMessage) -> None:
-        return
 
 
 def _write_log_line(line: str) -> None:

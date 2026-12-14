@@ -37,13 +37,13 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
+from .bridge_names import BRIDGE_TOOL_PREFIX
 from .error_codes import ErrorCode
 from .protocol import EngineEvent
 
 TurnMessage = StreamEvent | AssistantMessage | UserMessage
 TaskMessage = TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage
 
-_BRIDGE_TOOL_PREFIX: Final = "mcp__tai42__"
 _BOUND_SUBTYPES: Final = frozenset({"error_max_turns", "error_max_budget_usd"})
 
 
@@ -136,7 +136,7 @@ def _result_error(result: ResultMessage, with_log_tail: Callable[[str], str]) ->
 
 
 def _is_own_tool_use(block: ContentBlock) -> TypeIs[ToolUseBlock]:
-    return isinstance(block, ToolUseBlock) and not block.name.startswith(_BRIDGE_TOOL_PREFIX)
+    return isinstance(block, ToolUseBlock) and not block.name.startswith(BRIDGE_TOOL_PREFIX)
 
 
 def _tool_results(message: UserMessage) -> Iterator[ToolResultBlock]:

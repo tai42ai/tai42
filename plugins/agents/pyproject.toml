@@ -84,6 +84,9 @@ dev = [
     # The claude_code engine's modules run on it in a session's image; their tests import it
     # here, at the version the lock holds.
     "claude-agent-sdk",
+    # The engine's bridge server is an ``mcp`` server of this major, whose ``Server`` takes its
+    # handlers by decorator.
+    "mcp>=1.23,<2",
     # Test-only: tests/test_config_util.py probes ``opentelemetry.context`` to prove a
     # root run leaves a caller's ambient attribution untouched (the builder attaches no
     # fresh context), and the monitoring tests record through the kit's OpenTelemetry

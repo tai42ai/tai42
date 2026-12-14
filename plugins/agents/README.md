@@ -165,8 +165,8 @@ caught too.
 
 The sources under `claude_code/engine` run inside the sandbox session, where
 `tai42_agents` is not installed. They import the standard library,
-`claude_agent_sdk` and each other, by relative imports that stay in their
-directory; the parsing half of the test holds them to that, and the
+`claude_agent_sdk`, its requirement `mcp`, and each other, by relative imports
+that stay in their directory; the parsing half of the test holds them to that, and the
 importing half reaches one only where a server module imports it.
 
 ## Development

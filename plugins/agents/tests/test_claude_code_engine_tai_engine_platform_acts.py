@@ -1,0 +1,376 @@
+"""The engine whole, in what its Claude Code has of the platform: its tools, its person's answers, its open works."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tai42_agents.claude_code.engine.protocol import (
+    ABSENT,
+    Absent,
+    AnswerFrame,
+    AskFrame,
+    AskRaisedFrame,
+    CallFrame,
+    CallResultFrame,
+    DescribeFrame,
+    DescribeResultFrame,
+    EngineTurnFrame,
+    EventFrame,
+    InterruptFrame,
+    ReachTool,
+    ShutdownFrame,
+    ShutdownResultFrame,
+    TurnDoneFrame,
+    TurnFrame,
+    TurnOpenedFrame,
+)
+
+from . import _claude_sdk_frames as frames
+from ._asynchronous import asynchronous, let_pass
+from ._claude_sdk_fake import Connected
+from ._claude_turn_engine import turn_frame
+from ._engine_home import DEADLINE_SECONDS, start_frame
+from ._engine_life import CANCELLED, Holder, Life, a_first_turn, a_life, credentials
+
+STATUS = ReachTool(name="status", description="Read a status")
+EVENTS = ReachTool(name="events", description="List the events")
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A socket's path is bounded by the kernel: it is named from the home, as the engine names it.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
+def turn(number: int, *reach: ReachTool) -> TurnFrame:
+    return replace(turn_frame(number), reach=list(reach))
+
+
+def described(name: str) -> DescribeResultFrame:
+    return DescribeResultFrame(name=name, definition={"name": name, "description": f"The {name}", "schema": {}})
+
+
+def call_result(call: CallFrame, result: str) -> CallResultFrame:
+    return CallResultFrame(call_id=call.call_id, ok=True, result=result)
+
+
+def tool_text(answer: dict[str, Any]) -> tuple[str, bool]:
+    (content,) = answer["content"]
+    return content["text"], answer["isError"]
+
+
+def sent[F](holder: Holder, kind: type[F]) -> list[F]:
+    return [frame for frame in holder.read if isinstance(frame, kind)]
+
+
+def work_events(holder: Holder) -> list[tuple[int, str | Absent, str, dict[str, Any]]]:
+    return [
+        (frame.turn, frame.work_id, frame.event.name, frame.event.data)
+        for frame in sent(holder, EventFrame)
+        if frame.event.name.startswith("background.")
+    ]
+
+
+def errors(holder: Holder) -> list[str]:
+    return [frame.event.data["code"] for frame in sent(holder, EventFrame) if frame.event.name == "error"]
+
+
+async def until(is_so: Callable[[], object]) -> None:
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        while not is_so():
+            await asyncio.sleep(0.001)
+
+
+async def end_of[T](task: asyncio.Task[T]) -> T:
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        return await task
+
+
+async def listed(life: Life) -> list[str]:
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        return [tool["name"] for tool in await life.claude.list_tools("tai42")]
+
+
+async def a_turn_with_a_tool(life: Life, holder: Holder) -> str:
+    """Run turn 1 to where Claude Code has listed its one tool, and return its message's uuid."""
+    holder.send(turn(1, STATUS))
+    uuid = await life.next_message()
+    listing = asyncio.create_task(listed(life))
+    await holder.next(DescribeFrame)
+    holder.send(described("status"))
+    assert await end_of(listing) == ["status"]
+    return uuid
+
+
+# --- The platform's tools -------------------------------------------------------------------
+
+
+@asynchronous
+async def test_claude_code_starts_with_the_platforms_server_its_hook_and_its_permissions() -> None:
+    async with a_life() as (life, holder):
+        holder.send(credentials("c-2", settings={"permissions": {"allow": ["Read"]}}), turn(1))
+        await life.next_message()
+        options = (await life.claude.next(Connected)).options
+        assert isinstance(options.mcp_servers, dict)
+        assert list(options.mcp_servers) == ["tai42"]
+        assert options.hooks is not None
+        assert [(event, [hook.matcher for hook in hooks]) for event, hooks in options.hooks.items()] == [
+            ("PreToolUse", ["mcp__tai42__.*"])
+        ]
+        assert json.loads(str(options.settings)) == {
+            "permissions": {"allow": ["Read", "mcp__tai42__*"], "blockWritesOutsideWorkingDirectories": True}
+        }
+
+
+@asynchronous
+async def test_a_tool_is_described_once_for_each_claude_code_started_in_a_turn() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn(1, STATUS, EVENTS))
+        uuid = await life.next_message()
+        listing = asyncio.create_task(listed(life))
+        await holder.next(DescribeFrame, 2)
+        holder.send(described("events"), described("status"))
+        assert await end_of(listing) == ["status", "events"]
+        assert await listed(life) == ["status", "events"]
+        life.claude.play(frames.result(uuid))
+        await holder.next(TurnDoneFrame)
+
+        # Other credentials between turns start another, on the reach and the definitions there are.
+        holder.send(credentials("c-2", model="two"))
+        await until(lambda: life.disconnects() == 1 and len(life.clients) == 2)
+        holder.send(turn(2, EVENTS, STATUS))
+        uuid = await life.next_message()
+        assert await listed(life) == ["status", "events"]
+        assert [frame.name for frame in sent(holder, DescribeFrame)] == ["status", "events"]
+        life.claude.play(frames.result(uuid))
+        await holder.next(TurnDoneFrame, 2)
+
+        holder.send(turn(3, STATUS))
+        await life.next_message()
+        assert len(life.clients) == 3
+        listing = asyncio.create_task(listed(life))
+        assert (await holder.next(DescribeFrame, 3)).name == "status"
+        holder.send(described("status"))
+        assert await end_of(listing) == ["status"]
+
+
+@asynchronous
+async def test_a_turns_call_gets_the_platforms_result_and_its_clock_stands_meanwhile() -> None:
+    async with a_life() as (life, holder):
+        life.claude.answer("interrupt", CANCELLED)
+        await a_turn_with_a_tool(life, holder)
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {"id": "a"}, tool_use_id="u"))
+        call = await holder.next(CallFrame)
+        assert (call.turn, call.work_id, call.name, call.arguments) == (1, ABSENT, "status", {"id": "a"})
+        let_pass(2 * start_frame().turn_timeout_seconds)
+        holder.send(credentials("c-2", model="one"))
+        await holder.taken("c-2")
+        assert errors(holder) == []
+        holder.send(call_result(call, "up"))
+        assert tool_text(await end_of(calling)) == ('"up"', False)
+        let_pass(start_frame().turn_timeout_seconds)
+        await until(lambda: errors(holder) == ["turn_timeout"])
+
+
+@asynchronous
+async def test_a_call_of_a_stopped_turn_is_not_sent_under_the_next() -> None:
+    async with a_life() as (life, holder):
+        life.claude.answer("interrupt", CANCELLED)
+        holder.send(turn(1))
+        uuid = await life.next_message()
+        assert await listed(life) == []
+        # Its agent's start is not read yet, so the call waits.
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+        # A request answered after the call's hook was asked for: the hook has run.
+        assert await listed(life) == []
+        holder.send(InterruptFrame(id="stop", turn=1))
+        await life.requested()
+        life.claude.play(frames.interrupted_result(uuid))
+        await holder.next(TurnDoneFrame)
+
+        holder.send(turn(2))
+        await life.next_message()
+        life.claude.play(frames.task_started("k", run_id="r", tool_use_id="t", is_backgrounded=False))
+        assert tool_text(await end_of(calling)) == ("call u was stopped with its turn", True)
+        assert sent(holder, CallFrame) == []
+
+
+# --- The person's answers -------------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_turns_permission_question_gets_the_persons_decision() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn(1))
+        await life.next_message()
+        asking = asyncio.create_task(life.claude.ask_permission("Bash", {"command": "ls"}, tool_use_id="u"))
+        asked = await holder.next(AskFrame)
+        assert (asked.turn, asked.work_id) == (1, ABSENT)
+        assert asked.question.startswith("Bash\n")
+        holder.send(
+            AskRaisedFrame(seq=asked.seq, ask_id="ask-1"),
+            AnswerFrame(id="a-1", ask_id="ask-1", outcome="answered", answer={"decision": "deny"}),
+        )
+        answer = await end_of(asking)
+        assert (answer["behavior"], answer["message"]) == ("deny", "the person denied Bash")
+
+
+# --- Background work ------------------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_work_acts_after_its_turn_and_holds_back_a_restart_until_its_end() -> None:
+    async with a_life() as (life, holder):
+        uuid = await a_turn_with_a_tool(life, holder)
+        life.claude.play(
+            frames.task_started("k", run_id="r", tool_use_id="t", description="look"),
+            frames.task_started("f", run_id="s", tool_use_id="v", is_backgrounded=False),
+            frames.result(uuid),
+        )
+        await holder.next(TurnDoneFrame)
+        holder.send(credentials("c-2", model="two"))
+        await holder.taken("c-2")
+
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+        call = await holder.next(CallFrame)
+        assert (call.turn, call.work_id) == (1, "r")
+        holder.send(call_result(call, "up"))
+        assert tool_text(await end_of(calling)) == ('"up"', False)
+        asking = asyncio.create_task(
+            life.claude.ask_permission("Bash", {"command": "ls"}, tool_use_id="w", agent_id="k")
+        )
+        asked = await holder.next(AskFrame)
+        assert (asked.turn, asked.work_id) == (1, "r")
+        holder.send(AskRaisedFrame(seq=asked.seq, error="no one is there"))
+        assert (await end_of(asking))["message"] == "no one is there"
+        assert life.disconnects() == 0
+
+        life.claude.play(
+            frames.task_updated("k", run_id="r", patch={"status": "completed"}),
+            frames.task_notification("k", run_id="r", tool_use_id="t", summary="found it"),
+        )
+        await until(lambda: len(life.clients) == 2)
+        assert work_events(holder) == [
+            (1, ABSENT, "background.started", {"work_id": "r", "label": "look"}),
+            (1, "r", "background.finished", {"work_id": "r", "ok": True, "result": "found it"}),
+        ]
+
+
+@asynchronous
+async def test_a_works_call_stops_no_turns_clock() -> None:
+    async with a_life() as (life, holder):
+        life.claude.answer("interrupt", CANCELLED)
+        await a_turn_with_a_tool(life, holder)
+        life.claude.play(frames.task_started("k", run_id="r", tool_use_id="t"))
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+        call = await holder.next(CallFrame)
+        assert call.work_id == "r"
+        let_pass(start_frame().turn_timeout_seconds)
+        await until(lambda: errors(holder) == ["turn_timeout"])
+        # The stop of the turn does not end the work's call.
+        await life.requested()
+        holder.send(call_result(call, "up"))
+        assert tool_text(await end_of(calling)) == ('"up"', False)
+
+
+@asynchronous
+async def test_a_works_result_past_the_bound_is_whole_in_the_workspaces_outbox() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn(1))
+        await life.next_message()
+        life.claude.play(
+            frames.task_started("k", run_id="r", tool_use_id="t"),
+            frames.task_notification("k", run_id="r", tool_use_id="t", summary="x" * 65537),
+        )
+        await until(lambda: len(work_events(holder)) == 2)
+        _, _, _, finished = work_events(holder)[1]
+        assert finished["result"] == "x" * 65536
+        assert finished["result_path"] == ".outbox/1/r"
+        assert Path(".outbox/1/r").read_text() == "x" * 65537
+
+
+@asynchronous
+async def test_the_agent_of_a_refused_turn_reaches_neither_a_tool_nor_the_person() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.claude.answer("interrupt", CANCELLED)
+        life.claude.play(frames.text_delta("a"), frames.task_started("k", run_id="r", tool_use_id="t"))
+        asked = await holder.next(EngineTurnFrame)
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+        asking = asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w", agent_id="k"))
+        holder.send(TurnOpenedFrame(seq=asked.seq, error="turn 1 ran since the event"))
+        assert tool_text(await end_of(calling)) == ("bridge outside a turn names no open work", True)
+        assert (await end_of(asking))["message"] == "ask outside a turn names no open work"
+        assert sent(holder, CallFrame) == []
+        assert sent(holder, AskFrame) == []
+        assert work_events(holder) == []
+
+
+@asynchronous
+async def test_the_agent_of_a_refused_turn_resumed_in_another_acts_for_its_new_work() -> None:
+    async with a_life() as (life, holder):
+        life.claude.play(frames.result(await a_turn_with_a_tool(life, holder)))
+        await holder.next(TurnDoneFrame)
+        life.claude.answer("interrupt", CANCELLED)
+        life.claude.play(frames.text_delta("a"), frames.task_started("k", run_id="r", tool_use_id="t"))
+        asked = await holder.next(EngineTurnFrame)
+        holder.send(TurnOpenedFrame(seq=asked.seq, error="turn 1 ran since the event"))
+        await life.requested()
+        life.claude.play(frames.interrupted_result())
+
+        holder.send(turn(2, STATUS))
+        await life.next_message()
+        life.claude.play(frames.task_started("k", run_id="s", tool_use_id="t", description="look"))
+        await until(lambda: work_events(holder))
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+        call = await holder.next(CallFrame)
+        assert (call.turn, call.work_id) == (2, "s")
+        holder.send(call_result(call, "up"))
+        assert tool_text(await end_of(calling)) == ('"up"', False)
+        assert work_events(holder) == [(2, ABSENT, "background.started", {"work_id": "s", "label": "look"})]
+
+
+# --- The shutdown ---------------------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_shutdown_ends_a_turn_in_its_call_and_is_answered_once_the_call_is() -> None:
+    async with a_life() as (life, holder):
+        await a_turn_with_a_tool(life, holder)
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u"))
+        call = await holder.next(CallFrame)
+        holder.send(ShutdownFrame(id="end"))
+        await holder.next(TurnDoneFrame)
+        with pytest.raises(ConnectionError):
+            await end_of(calling)
+        assert sent(holder, ShutdownResultFrame) == []
+        holder.send(call_result(call, "up"))
+        assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+        await life.running
+
+
+@asynchronous
+async def test_a_call_that_waits_is_not_sent_where_the_shutdown_cuts_the_interrupt_of_its_turn() -> None:
+    async with a_life() as (life, holder):
+        life.claude.hold("interrupt")
+        await a_turn_with_a_tool(life, holder)
+        calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+        # A request answered after the call's hook was asked for: the hook has run.
+        assert await listed(life) == ["status"]
+        holder.send(InterruptFrame(id="stop", turn=1))
+        await life.requested()
+        holder.send(ShutdownFrame(id="end"))
+        assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+        with pytest.raises(ConnectionError):
+            await end_of(calling)
+        assert [frame.turn for frame in sent(holder, TurnDoneFrame)] == [1]
+        assert sent(holder, CallFrame) == []
+        await life.running

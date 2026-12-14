@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import socket
 import struct
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +13,8 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, __version__
 
 from tai42_agents.claude_code.engine import composition, tai_engine
-from tai42_agents.claude_code.engine.codec import read_up_frame, write_down_frame
-from tai42_agents.claude_code.engine.engine_socket import EngineSocket
-from tai42_agents.claude_code.engine.life import StartRefused, live
+from tai42_agents.claude_code.engine.codec import write_down_frame
+from tai42_agents.claude_code.engine.life import StartRefused
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
     AnswerFrame,
@@ -25,7 +22,6 @@ from tai42_agents.claude_code.engine.protocol import (
     AskRaisedFrame,
     AttachFrame,
     CredentialsFrame,
-    DownFrame,
     EngineTurnFrame,
     EventFrame,
     FailFrame,
@@ -39,7 +35,6 @@ from tai42_agents.claude_code.engine.protocol import (
     ShutdownFrame,
     ShutdownResultFrame,
     StartFrame,
-    TakenFrame,
     TurnDoneFrame,
     TurnOpenedFrame,
     UpFrame,
@@ -50,12 +45,11 @@ from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, start_frame, wait_until
+from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
 from ._refused_removal import refuse_to_remove
 
-ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
 IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 PEER = {"kind": "peer", "name": "main"}
-CANCELLED = {"still_queued": [], "cancelled": []}
 
 
 @pytest.fixture(autouse=True)
@@ -63,145 +57,6 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A socket's path is bounded by the kernel: it is named from the home, as the engine names it.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
-
-
-def credentials(id_: str, **options: Any) -> CredentialsFrame:
-    return CredentialsFrame(id=id_, signin=SettingSignin(setting="A_KEY"), secret=[], options=options)
-
-
-class Holder:
-    """One connection of the holder's, which acknowledges each event and each turn's end as it reads it."""
-
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        self._writer = writer
-        self.read: list[UpFrame] = []
-        self.is_acknowledging = True
-        #: The paths of the payloads read from the workspace.
-        self.spilled: list[str] = []
-        self.reading = asyncio.create_task(self._read(reader))
-
-    @classmethod
-    async def join(cls, *sent: DownFrame) -> Holder:
-        holder = cls(*await asyncio.open_unix_connection("engine.sock"))
-        holder.send(*sent)
-        return holder
-
-    def send(self, *sent: DownFrame) -> None:
-        self._writer.write(b"".join(write_down_frame(frame) for frame in sent))
-
-    async def _read(self, reader: asyncio.StreamReader) -> None:
-        while (frame := await read_up_frame(reader, max_body_bytes=262144, fetch=self._fetch)) is not None:
-            self.read.append(frame)
-            if self.is_acknowledging and isinstance(frame, EventFrame | TurnDoneFrame):
-                self.send(AckFrame(seq=frame.seq))
-
-    async def _fetch(self, path: str) -> bytes:
-        self.spilled.append(path)
-        return Path(path).read_bytes()
-
-    async def next[F](self, kind: type[F], count: int = 1) -> F:
-        """The ``count``-th frame of ``kind`` read on this connection."""
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while len(found := [frame for frame in self.read if isinstance(frame, kind)]) < count:
-                assert not self.reading.done(), f"the connection ended after {self.read}"
-                await asyncio.sleep(0.001)
-        return found[count - 1]
-
-    async def taken(self, *ids: str) -> None:
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while not set(ids) <= self.taken_ids():
-                assert not self.reading.done(), f"the connection ended after {self.read}"
-                await asyncio.sleep(0.001)
-
-    def taken_ids(self) -> set[str]:
-        return {frame.id for frame in self.read if isinstance(frame, TakenFrame)}
-
-    def events(self) -> list[tuple[int, str, str]]:
-        return [
-            (frame.turn, frame.event.name, frame.event.data.get("text") or frame.event.data.get("message", ""))
-            for frame in self.read
-            if isinstance(frame, EventFrame)
-        ]
-
-    async def to_the_end(self) -> UpFrame:
-        """The connection's last frame."""
-        await asyncio.wait_for(self.reading, DEADLINE_SECONDS)
-        return self.read[-1]
-
-    def close(self) -> None:
-        self.reading.cancel()
-        self._writer.close()
-
-
-class Life:
-    """One engine life on the working directory, its Claude Code scripted."""
-
-    def __init__(self, make_client: Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient] | None) -> None:
-        self.claude = ScriptedClaude()
-        self.clients: list[ClaudeSDKClient] = []
-        self._make_client = make_client or ScriptedClaude.client
-        frame = start_frame()
-        self.engine = composition.Engine(
-            frame,
-            engine_id=ENGINE_ID,
-            engine_home=Path(),
-            workspace=Path.cwd(),
-            make_client=self._client,
-            redact_owed=lambda: None,
-        )
-        engine_socket = EngineSocket(
-            Path(),
-            engine_id=ENGINE_ID,
-            sdk_version=SDK_VERSION,
-            delivery=self.engine.delivery,
-            handler=self.engine,
-            close_timeout_seconds=frame.exec_timeout_seconds,
-        )
-        Path("engine.log").touch()
-        self.listening = asyncio.Event()
-        self.running = asyncio.create_task(live(Path(), frame, engine_socket, self.engine.run, self.listening.set))
-
-    def _client(self, options: ClaudeAgentOptions) -> ClaudeSDKClient:
-        self.clients.append(self._make_client(self.claude, options))
-        return self.clients[-1]
-
-    async def next_message(self) -> str:
-        """The uuid of the next message Claude Code is sent."""
-        return (await self.claude.next(Queried)).message["uuid"]
-
-    async def requested(self, count: int = 1) -> None:
-        """Wait until Claude Code was sent ``count`` control requests."""
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while len(self.claude.requests) < count:
-                await asyncio.sleep(0.001)
-
-    async def acted(self) -> None:
-        """Wait until nothing the engine runs on a frame goes on."""
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while self.engine._acts:
-                await asyncio.sleep(0.001)
-
-    def disconnects(self) -> int:
-        return sum(isinstance(act, Disconnected) for act in self.claude.acts)
-
-
-@asynccontextmanager
-async def a_life(
-    make_client: Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient] | None = None,
-) -> AsyncIterator[tuple[Life, Holder]]:
-    """An engine life with its holder attached and credentials placed, ended with the test."""
-    life = Life(make_client)
-    await life.listening.wait()
-    holder = await Holder.join(ATTACH, credentials("c-1", model="one"))
-    try:
-        await holder.taken("c-1")
-        yield life, holder
-    finally:
-        holder.close()
-        life.running.cancel()
-        # What ended the life is asserted where a test expects an end.
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await life.running
 
 
 # --- A turn ---------------------------------------------------------------------------------
@@ -231,8 +86,12 @@ async def test_a_turn_runs_on_a_claude_code_started_with_what_was_placed(capsys:
             frames.task_started("k", run_id="r", tool_use_id="t"),
             frames.result(uuid, text="hi there"),
         )
-        assert await holder.next(TurnDoneFrame) == TurnDoneFrame(seq=4, turn=1)
-        assert holder.events() == [(1, "message.delta", "hi"), (1, "message.final", "hi there")]
+        assert await holder.next(TurnDoneFrame) == TurnDoneFrame(seq=5, turn=1)
+        assert holder.events() == [
+            (1, "message.delta", "hi"),
+            (1, "background.started", ""),
+            (1, "message.final", "hi there"),
+        ]
         assert turn.id in holder.taken_ids()
 
 
@@ -323,13 +182,6 @@ async def test_a_payload_past_the_bound_the_start_gives_is_spilled() -> None:
 
 
 # --- A turn of the engine's own -------------------------------------------------------------
-
-
-async def a_first_turn(life: Life, holder: Holder) -> None:
-    """Have a Claude Code connected, by a turn that ended."""
-    holder.send(turn_frame(1))
-    life.claude.play(frames.result(await life.next_message()))
-    await holder.next(TurnDoneFrame)
 
 
 @asynchronous
@@ -833,6 +685,8 @@ def test_a_daemon_begins_on_a_workspace_with_none_of_an_ended_ones_spills(
     left = tmp_path / ".outbox/1/frames/7"
     left.parent.mkdir(parents=True)
     left.write_text("{}")
+    # A work's whole result is the person's, beside the spills.
+    (tmp_path / ".outbox/1/a-work").write_text("its result")
     left_at_the_start: list[bool] = []
 
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
@@ -842,6 +696,7 @@ def test_a_daemon_begins_on_a_workspace_with_none_of_an_ended_ones_spills(
     monkeypatch.setattr(composition, "run_engine", run_engine)
     tai_engine._run_daemon(start_frame(), lambda: None)
     assert left_at_the_start == [False]
+    assert (tmp_path / ".outbox/1/a-work").read_text() == "its result"
 
 
 def test_a_spill_an_ended_engine_left_that_cannot_be_removed_refuses_the_start_with_the_way_out(

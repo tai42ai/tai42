@@ -1,0 +1,255 @@
+"""The engine's tasks, the works among them, and whose work an agent's act is.
+
+A task is a work where the engine runs it in the background and no tool call waits for it. A work is one
+run of its task: an agent resumed under its ``task_id`` is another work.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Final
+
+from claude_agent_sdk import TaskNotificationMessage, TaskStartedMessage, TaskUpdatedMessage
+
+from .protocol import ABSENT, Absent, EngineEvent
+from .task_lineage import TaskLineage
+
+_COMPLETED: Final = "completed"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Binding:
+    """Whose an act is: the turn's, or the open work's ``work_id`` names, ``turn`` then the one that started it."""
+
+    turn: int
+    work_id: str | Absent = ABSENT
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class BoundEvent:
+    """An event, and whose it is."""
+
+    binding: Binding
+    event: EngineEvent
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Task:
+    """One run of a task of the engine's; ``turn`` is the one its work belongs to."""
+
+    task_id: str
+    run_id: str
+    description: str
+    parent_task_id: str | None
+    backgrounded: bool
+    awaited: bool
+    turn: int
+    finished: bool = False
+
+    @property
+    def is_work(self) -> bool:
+        """Whether the run outlives the tool call that started it."""
+        return self.backgrounded and not self.awaited
+
+    @property
+    def work_id(self) -> str:
+        """The id the platform holds the work by."""
+        return self.run_id
+
+
+class EngineTasks:
+    """Every task run the engine reported, read from its task messages."""
+
+    def __init__(
+        self,
+        *,
+        lineage: TaskLineage,
+        turn_in_flight: Callable[[], Awaitable[int]],
+        event_result_max_bytes: int,
+        outbox_dir: Path,
+    ) -> None:
+        """Hold no task.
+
+        ``lineage`` knows the tasks a refused turn started, and a result past ``event_result_max_bytes`` is kept
+        whole under ``outbox_dir``.
+        """
+        self._lineage = lineage
+        self._turn_in_flight = turn_in_flight
+        self._event_result_max_bytes = event_result_max_bytes
+        self._outbox_dir = outbox_dir
+        self._runs: dict[str, Task] = {}
+        self._current_runs: dict[str, str] = {}
+        self._changed = asyncio.Condition()
+
+    async def read(
+        self, message: TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage, turn_in_flight: int | None
+    ) -> list[BoundEvent]:
+        """Take a task message, and return the events it makes; ``turn_in_flight`` is ``None`` between turns."""
+        if isinstance(message, TaskStartedMessage):
+            return await self._start(message, turn_in_flight)
+        if isinstance(message, TaskUpdatedMessage):
+            return await self._update(message)
+        return await self._finish(message)
+
+    async def refuse_start(self, message: TaskStartedMessage) -> None:
+        """Answer whoever waits for the task of a start the lineage has just taken as refused."""
+        async with self._changed:
+            self._changed.notify_all()
+
+    def open_work_of(self, task_id: str | None) -> Binding | None:
+        """The nearest open work from the task up, ``None`` where there is none."""
+        while task_id is not None and task_id in self._current_runs:
+            task = self._runs[self._current_runs[task_id]]
+            if task.is_work and not task.finished:
+                return Binding(turn=task.turn, work_id=task.work_id)
+            task_id = task.parent_task_id
+        return None
+
+    async def work_of(self, agent_id: str) -> Binding | None:
+        """Whose an act of the agent is, once the start of the run that acts is read: its open work's, else the turn's.
+
+        ``None`` where the session refused the turn the run started in.
+        """
+        async with self._changed:
+            await self._changed.wait_for(lambda: self._lineage.is_refused(agent_id) or self._runs_now(agent_id))
+            if self._lineage.is_refused(agent_id):
+                return None
+            work = self.open_work_of(agent_id)
+        return Binding(turn=await self._turn_in_flight()) if work is None else work
+
+    def open_works(self) -> set[str]:
+        """The ids of the works whose end is not read yet."""
+        return {task.work_id for task in self._runs.values() if task.is_work and not task.finished}
+
+    async def _start(self, message: TaskStartedMessage, turn_in_flight: int | None) -> list[BoundEvent]:
+        data = message.data
+        run_id = data.get("run_id")
+        if run_id is None:
+            raise ValueError(f"the engine started the task {message.task_id} with no run_id")
+        parent_task_id = data.get("parent_task_id")
+        parent_work = self.open_work_of(parent_task_id)
+        turn = turn_in_flight if parent_work is None else parent_work.turn
+        if turn is None:
+            raise ValueError(f"the engine started the task {message.task_id} in no turn and under no open work")
+        task = Task(
+            task_id=message.task_id,
+            run_id=run_id,
+            description=message.description,
+            parent_task_id=parent_task_id,
+            backgrounded=data.get("is_backgrounded") is True,
+            awaited=data.get("awaited") is True,
+            turn=turn,
+        )
+        self._current_runs[task.task_id] = run_id
+        await self._record(task)
+        return [self._started(task)] if task.is_work else []
+
+    async def _update(self, message: TaskUpdatedMessage) -> list[BoundEvent]:
+        # A run's end is its notification's to tell: the update that precedes it carries no output.
+        if message.patch.get("is_backgrounded") is not True:
+            return []
+        task = self._run_of(message)
+        if task.backgrounded or task.awaited or task.finished:
+            return []
+        task = replace(task, backgrounded=True)
+        await self._record(task)
+        return [self._started(task)]
+
+    async def _finish(self, message: TaskNotificationMessage) -> list[BoundEvent]:
+        task = self._run_of(message)
+        if task.finished:
+            return []
+        if not task.is_work:
+            await self._record(replace(task, finished=True))
+            return []
+        result, result_path = await asyncio.to_thread(
+            finished_result, message.data, self._event_result_max_bytes, self._outbox_dir, task.turn, task.work_id
+        )
+        data: dict[str, Any] = {"work_id": task.work_id, "ok": message.status == _COMPLETED, "result": result}
+        if result_path is not None:
+            data["result_path"] = result_path
+        await self._record(replace(task, finished=True))
+        return [
+            BoundEvent(
+                binding=Binding(turn=task.turn, work_id=task.work_id),
+                event=EngineEvent(name="background.finished", data=data),
+            )
+        ]
+
+    async def _record(self, task: Task) -> None:
+        async with self._changed:
+            self._runs[task.run_id] = task
+            self._changed.notify_all()
+
+    def _run_of(self, message: TaskUpdatedMessage | TaskNotificationMessage) -> Task:
+        run_id = message.data.get("run_id")
+        if run_id not in self._runs:
+            raise ValueError(f"the engine reported on a run it never started: task {message.task_id}, run_id {run_id}")
+        return self._runs[run_id]
+
+    def _runs_now(self, task_id: str) -> bool:
+        return task_id in self._current_runs and not self._runs[self._current_runs[task_id]].finished
+
+    def _started(self, task: Task) -> BoundEvent:
+        return BoundEvent(
+            binding=self.open_work_of(task.parent_task_id) or Binding(turn=task.turn),
+            event=EngineEvent(name="background.started", data={"work_id": task.work_id, "label": task.description}),
+        )
+
+
+def finished_result(
+    notification_data: Mapping[str, Any], event_result_max_bytes: int, outbox_dir: Path, turn: int, work_id: str
+) -> tuple[str, str | None]:
+    """A finished work's output, and the workspace-relative path that holds it whole where it passes the bound."""
+    summary: str = notification_data["summary"]
+    output_file: str = notification_data["output_file"]
+    # Where the summary is an agent's report, the output file is the agent's transcript.
+    if notification_data.get("summary_is_report") is True or output_file == "":
+        return _text_result(summary, event_result_max_bytes, outbox_dir, turn, work_id)
+    with Path(output_file).open("rb") as output:
+        content = output.read(event_result_max_bytes + 1)
+    text = f"{summary}\n{content.decode(errors='backslashreplace')}"
+    if len(content) <= event_result_max_bytes and len(_encoded(text)) <= event_result_max_bytes:
+        return text, None
+    whole = _whole_result_file(outbox_dir, turn, work_id)
+    shutil.copyfile(output_file, whole)
+    return _head(text, event_result_max_bytes), _workspace_path(whole, outbox_dir)
+
+
+def _text_result(
+    text: str, event_result_max_bytes: int, outbox_dir: Path, turn: int, work_id: str
+) -> tuple[str, str | None]:
+    encoded = _encoded(text)
+    if len(encoded) <= event_result_max_bytes:
+        return text, None
+    whole = _whole_result_file(outbox_dir, turn, work_id)
+    whole.write_bytes(encoded)
+    return _head(text, event_result_max_bytes), _workspace_path(whole, outbox_dir)
+
+
+def _whole_result_file(outbox_dir: Path, turn: int, work_id: str) -> Path:
+    path = outbox_dir / str(turn) / work_id
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _workspace_path(path: Path, outbox_dir: Path) -> str:
+    return path.relative_to(outbox_dir.parent).as_posix()
+
+
+def _encoded(text: str) -> bytes:
+    # The engine's text may hold a lone surrogate, which UTF-8 alone refuses.
+    return text.encode(errors="surrogatepass")
+
+
+def _head(text: str, max_bytes: int) -> str:
+    """The longest head of ``text``, a longer text than that, of at most ``max_bytes`` and of whole characters."""
+    encoded = _encoded(text)
+    end = max_bytes
+    while encoded[end] & 0xC0 == 0x80:
+        end -= 1
+    return encoded[:end].decode(errors="surrogatepass")
