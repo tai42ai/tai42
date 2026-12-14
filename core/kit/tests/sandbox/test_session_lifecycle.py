@@ -29,6 +29,7 @@ from tai42_kit.sandbox import KitSandboxSession, ListedCompute
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
+    followed_by,
     overridden_settings,
     raising,
     with_permissive_policy,
@@ -110,22 +111,6 @@ def _once_before(act: Callable[[], Awaitable[object]]) -> Callable[[_Primitive],
             if pending:
                 await pending.pop()()
             return await original(*args, **kwargs)
-
-        return _run
-
-    return _wrap
-
-
-def _once_after(act: Callable[[], Awaitable[object]]) -> Callable[[_Primitive], _Primitive]:
-    """Run ``act`` once the primitive's first call returned, before this worker writes the row."""
-    pending = [act]
-
-    def _wrap(original: _Primitive) -> _Primitive:
-        async def _run(*args: Any, **kwargs: Any) -> Any:
-            answer = await original(*args, **kwargs)
-            if pending:
-                await pending.pop()()
-            return answer
 
         return _run
 
@@ -465,7 +450,7 @@ async def test_a_destroy_overtaken_by_one_that_keeps_the_disks_leaves_no_removed
     sandbox, session = await _up()
     if state == "asleep":
         await sandbox.sleep_session(session.id)
-    keep = _once_after(lambda: _peer(sandbox).destroy_session(session.id, remove_workspace=False))
+    keep = followed_by(lambda: _peer(sandbox).destroy_session(session.id, remove_workspace=False))
 
     with wrapped_primitive(sandbox, "_remove_disks", keep):
         await sandbox.destroy_session(session.id)
@@ -525,7 +510,7 @@ async def test_a_session_slept_beside_a_recovery_reads_slept_and_is_no_lost_comp
     async def _recover() -> None:
         recovered.extend(await peer.recover_orphans())
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _once_after(_recover)):
+    with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_recover)):
         if verb == "sleep":
             await sandbox.sleep_session(session.id)
         else:
@@ -550,7 +535,7 @@ async def test_a_session_destroyed_beside_a_recovery_is_no_lost_compute(
     async def _recover() -> None:
         recovered.extend(await peer.recover_orphans())
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _once_after(_recover)):
+    with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_recover)):
         if verb == "destroy":
             await sandbox.destroy_session(session.id)
         else:

@@ -285,6 +285,24 @@ def delayed(seconds: float) -> Callable[[Callable[..., Awaitable[Any]]], Callabl
     return _wrap
 
 
+def followed_by(
+    act: Callable[[], Awaitable[object]],
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap that runs ``act`` once the primitive's first call returned."""
+    pending = [act]
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            answer = await original(*args, **kwargs)
+            if pending:
+                await pending.pop()()
+            return answer
+
+        return _run
+
+    return _wrap
+
+
 async def expect_refused(sandbox: ManagedSandbox, verb: str, call: Awaitable[object]) -> None:
     """Await ``call`` and assert it is the refusal of a verb the provider lacks, naming the provider."""
     try:

@@ -35,6 +35,7 @@ from tai42_kit.sandbox.conformance_harness import (
     expect_exec_works,
     expect_failure,
     expect_refusal,
+    followed_by,
     moved_clock,
     peer_of,
     persistent_spec,
@@ -267,24 +268,6 @@ async def check_touch_against_a_sleep(sandbox: ManagedSandbox, config: SandboxCo
             raise AssertionError("a touch of a slept session did not extend its expires_at")
     finally:
         await drop_key(sandbox, key)
-
-
-def followed_by(
-    act: Callable[[], Awaitable[object]],
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
-    """A :func:`wrapped_primitive` wrap that runs ``act`` once the primitive's first call returned."""
-    pending = [act]
-
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        async def _run(*args: Any, **kwargs: Any) -> Any:
-            answer = await original(*args, **kwargs)
-            if pending:
-                await pending.pop()()
-            return answer
-
-        return _run
-
-    return _wrap
 
 
 async def _recovered_beside(

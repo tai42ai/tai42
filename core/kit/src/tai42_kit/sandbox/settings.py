@@ -65,7 +65,8 @@ class SandboxSettings(RedisConnectionSettingsBase):
         gt=0,
         description=(
             "How long a create may stay silent before it counts as abandoned; one that renews its claim may run "
-            "longer. The end of a create that failed is cut at it."
+            "longer. The end of a create that failed is cut at it, and a session whose compute is being ended is "
+            "left alone by the recovery for as long."
         ),
     )
     prepare_timeout_seconds: float = Field(
