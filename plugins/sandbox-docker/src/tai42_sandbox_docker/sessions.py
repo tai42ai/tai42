@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from tai42_kit.sandbox import ManagedSandbox
 
     from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
-    from tai42_sandbox_docker.provider import DockerSandbox
+    from tai42_sandbox_docker.engine_connection import EngineConnection
 
 # The absolute container path the session workspace mounts at.
 WORKSPACE_PATH = "/workspace"
@@ -78,15 +78,6 @@ _ENGINE_STREAM_CLOSE_SECONDS = 2.0
 # an exited exec's stream, with as much again for the close to reach the attach. A stream still
 # open after that, the exec over, is the engine failing to end it.
 _STREAM_END_GRACE_SECONDS = 2 * _ENGINE_STREAM_CLOSE_SECONDS
-
-
-def engine_error(exc: DockerError) -> SandboxError:
-    """Wrap an engine :class:`DockerError` as a typed :class:`SandboxError`.
-
-    Carries the engine's own status and message (never any ``spec.env`` value — the
-    engine message describes the API failure, not the credential channel).
-    """
-    return SandboxError(f"docker engine error [{exc.status}]: {exc.message}")
 
 
 def merge_env(base: Mapping[str, SecretStr], overlay: Mapping[str, SecretStr] | None) -> dict[str, str]:
@@ -208,24 +199,22 @@ class DockerSandboxExecHandle(SiblingKillExecHandle):
 class DockerSandboxSession(ManagedSandboxSession):
     """One live session bound to a single engine container."""
 
-    # A Docker session's owner is always the Docker provider; the narrowed type lets a
-    # session route an engine disconnect back through it (resetting the readiness flag).
-    _sandbox: DockerSandbox
-
     def __init__(
         self,
         *,
         sandbox: ManagedSandbox,
+        engine: EngineConnection,
         session_id: str,
         container: Any,
         home_path: str,
         base_env: Mapping[str, SecretStr] | None,
     ) -> None:
-        """Bind the session to its engine ``container``, its home at ``home_path`` there.
+        """Bind the session to its ``container`` on ``engine``, its home at ``home_path`` there.
 
         ``base_env`` is the session's ``spec.env``, ``None`` where it has one this worker does not hold.
         """
         super().__init__(sandbox=sandbox, session_id=session_id)
+        self._engine = engine
         self._container = container
         self._home_path = home_path
         self._base_env = base_env
@@ -282,7 +271,7 @@ class DockerSandboxSession(ManagedSandboxSession):
             output,
             timeout_seconds=timeout_seconds,
             kill=lambda: kill_exec_group(
-                self._container, exec_obj, exec_id, self._sandbox._engine_error, self._sandbox._attach_exec
+                self._container, exec_obj, exec_id, self._engine.engine_error, self._engine.attach_exec
             ),
             exec_id=exec_id,
             grace_seconds=_STREAM_END_GRACE_SECONDS,
@@ -314,7 +303,7 @@ class DockerSandboxSession(ManagedSandboxSession):
         deadline = ExecDeadline.from_now(timeout_seconds)
 
         def failure_of(exc: BaseException) -> BaseException:
-            # The only TimeoutError the block can raise is the passed deadline's: _attach_exec
+            # The only TimeoutError the block can raise is the passed deadline's: attach_exec
             # re-types every error of the attach, a TimeoutError (an OSError) included, as
             # SandboxError. A caller's cancel landing in the deadline's own tick leaves the
             # deadline's scope as the CancelledError it is, so it stays the caller's cancellation.
@@ -325,22 +314,22 @@ class DockerSandboxSession(ManagedSandboxSession):
         async with (
             kill_on_failure(
                 lambda: kill_exec_group(
-                    self._container, exec_obj, exec_id, self._sandbox._engine_error, self._sandbox._attach_exec
+                    self._container, exec_obj, exec_id, self._engine.engine_error, self._engine.attach_exec
                 ),
                 exec_id,
                 failure_of=failure_of,
             ),
             asyncio.timeout_at(deadline.at),
         ):
-            attachment = await self._sandbox._attach_exec(exec_obj.id)
+            attachment = await self._engine.attach_exec(exec_obj.id)
         return DockerSandboxExecHandle(
             container=self._container,
             exec_obj=exec_obj,
             exec_id=exec_id,
             attachment=attachment,
             deadline=deadline,
-            retype=self._sandbox._engine_error,
-            attach=self._sandbox._attach_exec,
+            retype=self._engine.engine_error,
+            attach=self._engine.attach_exec,
         )
 
     async def stat_path(self, path: str) -> PathEntry | None:
@@ -372,7 +361,7 @@ class DockerSandboxSession(ManagedSandboxSession):
         try:
             await self._container.put_archive(existing_directory, archive)
         except DockerError as exc:
-            raise self._sandbox._engine_error(exc) from exc
+            raise self._engine.engine_error(exc) from exc
 
     async def get_file(self, path: str) -> bytes:
         """The bytes of the regular file at the resolved ``path``."""
@@ -426,7 +415,7 @@ class DockerSandboxSession(ManagedSandboxSession):
                 elif exc.status == 500 and exc.message.startswith("evalSymlinksInScope: too many links in "):
                     yield _FailedEvaluation.TOO_MANY_LINKS
                 else:
-                    raise self._sandbox._engine_error(exc) from exc
+                    raise self._engine.engine_error(exc) from exc
                 return
             await stack.enter_async_context(response)
             stat = json.loads(base64.b64decode(response.headers[PATH_STAT_HEADER]))
@@ -482,7 +471,7 @@ class DockerSandboxSession(ManagedSandboxSession):
                 environment=environment,
             )
         except DockerError as exc:
-            raise self._sandbox._engine_error(exc) from exc
+            raise self._engine.engine_error(exc) from exc
         return exec_id, exec_obj
 
     async def _drain(self, exec_obj: Any, stdin: bytes | None, output: OneShotOutput) -> int:
@@ -495,7 +484,7 @@ class DockerSandboxSession(ManagedSandboxSession):
         before it closes. An engine error, from the attach to the exit code, raises as
         :class:`SandboxError`.
         """
-        attachment = await self._sandbox._attach_exec(exec_obj.id)
+        attachment = await self._engine.attach_exec(exec_obj.id)
 
         async def read() -> None:
             while (chunk := await attachment.read()) is not None:
@@ -508,7 +497,7 @@ class DockerSandboxSession(ManagedSandboxSession):
             for chunk in attachment.take_received():
                 output.add(chunk)
             attachment.close()
-        return await read_exit_code(exec_obj, self._sandbox._engine_error)
+        return await read_exit_code(exec_obj, self._engine.engine_error)
 
 
 async def _feed_stdin(attachment: ExecAttachment, data: bytes) -> None:

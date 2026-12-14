@@ -884,6 +884,7 @@ def container_session(
     )
     return DockerSandboxSession(
         sandbox=sandbox,
+        engine=sandbox._engine,
         session_id=container.id,
         container=container,
         home_path="/home/user",

@@ -15,10 +15,11 @@ from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_SANDBOX, MARKER_WORKSPAC
 from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
+from tai42_sandbox_docker.container_config import volume_name
+from tai42_sandbox_docker.engine_connection import ENGINE_UNREACHABLE_STATUS, engine_error
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
-from tai42_sandbox_docker.provider import DockerSandbox, volume_name
-from tai42_sandbox_docker.readiness import ENGINE_UNREACHABLE_STATUS
-from tai42_sandbox_docker.sessions import WORKSPACE_PATH, DockerSandboxExecHandle, engine_error
+from tai42_sandbox_docker.provider import DockerSandbox
+from tai42_sandbox_docker.sessions import WORKSPACE_PATH, DockerSandboxExecHandle
 
 from .conftest import (
     GO_MODE_DIR,
@@ -112,13 +113,15 @@ async def test_write_stdin_on_a_closed_stream_raises() -> None:
 async def test_a_kill_that_loses_the_engine_makes_the_next_create_re_prove_the_firewall() -> None:
     container = bare_container()
     session = container_session(container)
-    session._sandbox._engine_verified = True
+    sandbox = session._sandbox
+    assert isinstance(sandbox, DockerSandbox)
+    sandbox._egress_gate._proven = True
     handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     container.exec_error = ENGINE_UNREACHABLE_STATUS
     container.execs[0].inspect_raises = True
     with pytest.raises(SandboxError, match="docker engine error"):
         await handle.kill()
-    assert session._sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_close_stdin_after_finished_is_noop() -> None:

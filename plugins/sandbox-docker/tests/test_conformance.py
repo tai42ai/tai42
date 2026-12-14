@@ -81,7 +81,7 @@ async def test_docker_sandbox_conformance() -> None:
         # and the connector it dials through are the resources to release, and an unclosed
         # aiohttp session or connector fails the run under ``filterwarnings = ["error"]``.
         for instance in (sandbox, *peers):
-            client = instance._client
+            client = instance._engine._client
             if client is not None:
                 await client.close()
                 await client.connector.close()

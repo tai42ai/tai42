@@ -6,7 +6,7 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxSessionSpec, SandboxSpecRejectedError
 
-from tai42_sandbox_docker.provider import (
+from tai42_sandbox_docker.container_config import (
     INTERNAL_NETWORK,
     build_container_config,
     home_volume_name,

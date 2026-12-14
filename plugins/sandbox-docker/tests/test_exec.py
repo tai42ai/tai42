@@ -23,13 +23,13 @@ from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResul
 
 from tai42_sandbox_docker import sessions
 from tai42_sandbox_docker.attach import ExecAttachment
+from tai42_sandbox_docker.engine_connection import engine_error
 from tai42_sandbox_docker.engine_endpoint import TcpEndpoint
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER, kill_exec_group
 from tai42_sandbox_docker.exec_status import read_exit_code
 from tai42_sandbox_docker.sessions import (
     WORKSPACE_PATH,
     DockerSandboxSession,
-    engine_error,
     merge_env,
 )
 

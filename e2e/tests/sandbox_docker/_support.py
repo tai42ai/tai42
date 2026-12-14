@@ -142,7 +142,7 @@ async def close_engine_client(sandbox: DockerSandbox) -> None:
     The provider exposes no public close; an unclosed aiohttp session or connector is a hard error
     under the harness's ``filterwarnings=error``.
     """
-    client = sandbox._client
+    client = sandbox._engine._client
     if client is not None:
         await client.close()
         await client.connector.close()

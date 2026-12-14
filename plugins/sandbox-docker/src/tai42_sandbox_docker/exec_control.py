@@ -18,7 +18,7 @@ The group kill reaches every process the argv started that is still in its group
 itself has exited too: the group's anchor keeps the group, and its id, until the wrapper ends,
 which it does once nothing holds the exec's output either, removing the pidfile. The anchor, and
 every process the argv started that outlives it, is reparented to the container's main process,
-the engine's init (:func:`~tai42_sandbox_docker.provider.build_container_config`), which reaps
+the engine's init (:func:`~tai42_sandbox_docker.container_config.build_container_config`), which reaps
 it. Every kill reports whether a process still holds the exec's output once it
 is done, from the output identity the wrapper records, as the last line of its stdout
 (:func:`~tai42_kit.sandbox.exec_status_scripts.kill_report`). The plugin reads the kill's

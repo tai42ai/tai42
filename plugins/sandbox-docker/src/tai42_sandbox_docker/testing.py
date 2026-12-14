@@ -15,7 +15,8 @@ from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import MARKER_WORKSPACE
 from tai42_kit.sandbox.ledger import SessionRow
 
-from tai42_sandbox_docker.provider import DockerSandbox
+from tai42_sandbox_docker.container_config import label_filter
+from tai42_sandbox_docker.engine_connection import EngineConnection
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 
 
@@ -28,10 +29,9 @@ def session_objects_reader(settings: DockerSandboxSettings) -> Callable[[Session
 
     async def describe(row: SessionRow) -> str:
         key = row.workspace_key
-        docker = DockerSandbox(settings=settings)._create_engine()
+        docker = await EngineConnection(lambda: settings).client()
         try:
-            filters = json.dumps({"label": [f"{MARKER_WORKSPACE}={key}"]})
-            containers = await docker.containers.list(all="true", filters=filters)
+            containers = await docker.containers.list(all="true", filters=label_filter(f"{MARKER_WORKSPACE}={key}"))
             if not containers:
                 raise SandboxError(f"the engine shows no container for workspace {key}")
             texts: list[str] = []

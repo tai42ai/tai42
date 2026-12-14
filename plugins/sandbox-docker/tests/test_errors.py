@@ -14,8 +14,9 @@ from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError
 from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_ROW, MARKER_SANDBOX, MARKER_WORKSPACE, ListedCompute
 from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
-from tai42_sandbox_docker import provider as provider_module
-from tai42_sandbox_docker.provider import INTERNAL_NETWORK, DockerSandbox, home_volume_name, volume_name
+from tai42_sandbox_docker import engine_connection
+from tai42_sandbox_docker.container_config import INTERNAL_NETWORK, home_volume_name, volume_name
+from tai42_sandbox_docker.provider import DockerSandbox
 
 from .conftest import (
     FakeContainer,
@@ -33,14 +34,14 @@ from .conftest import (
 async def test_engine_returns_injected_client_cached() -> None:
     client = object()
     sandbox = DockerSandbox(docker=client, settings=docker_settings())
-    assert await sandbox._engine() is client
-    assert await sandbox._engine() is client  # cached
+    assert await sandbox._engine.client() is client
+    assert await sandbox._engine.client() is client  # cached
 
 
 @pytest.mark.parametrize("host", ["unix:///var/run/docker.sock", "/var/run/docker.sock"])
 async def test_a_socket_host_is_dialed_through_a_unix_connector(host: str) -> None:
     sandbox = DockerSandbox(settings=docker_settings(host=host))
-    client = await sandbox._engine()
+    client = await sandbox._engine.client()
     assert client.docker_host == "unix://localhost"
     assert isinstance(client.connector, aiohttp.UnixConnector)
     assert client.connector.path == "/var/run/docker.sock"
@@ -52,8 +53,8 @@ async def test_an_mtls_host_is_dialed_over_https_through_a_tcp_connector(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = DockerSandbox(settings=docker_settings(host="tcp://engine:2376", tls_verify=True))
-    monkeypatch.setattr(sandbox, "_build_ssl_context", lambda settings: ssl.create_default_context())
-    client = await sandbox._engine()
+    monkeypatch.setattr(sandbox._engine, "_build_ssl_context", lambda settings: ssl.create_default_context())
+    client = await sandbox._engine.client()
     # Under mTLS the tcp:// endpoint is normalized to https:// so aiodocker runs TLS
     # over the client identity (a bare tcp:// would dial plaintext against :2376).
     assert client.docker_host == "https://engine:2376"
@@ -65,7 +66,7 @@ async def test_an_mtls_host_is_dialed_over_https_through_a_tcp_connector(
 @pytest.mark.parametrize("host", ["tcp://engine:2375", "https://engine:2376"])
 async def test_a_network_host_without_verify_is_dialed_as_given_through_a_tcp_connector(host: str) -> None:
     sandbox = DockerSandbox(settings=docker_settings(host=host, tls_verify=False))
-    client = await sandbox._engine()
+    client = await sandbox._engine.client()
     assert client.docker_host == host
     assert isinstance(client.connector, aiohttp.TCPConnector)
     await client.close()
@@ -76,19 +77,19 @@ async def test_engine_connection_failure_names_host(monkeypatch: pytest.MonkeyPa
     def _boom(*_, **__):
         raise OSError("connection refused")
 
-    monkeypatch.setattr(provider_module, "rest_connector", _boom)
+    monkeypatch.setattr(engine_connection, "rest_connector", _boom)
     sandbox = DockerSandbox(settings=docker_settings(host="tcp://engine:2376"))
     # The mTLS identity loads cleanly; the engine client's construction ITSELF refuses the
     # connection, so the raised error names SANDBOX_DOCKER_HOST — not the cert paths.
-    monkeypatch.setattr(sandbox, "_build_ssl_context", lambda settings: None)
+    monkeypatch.setattr(sandbox._engine, "_build_ssl_context", lambda settings: None)
     with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
-        await sandbox._engine()
+        await sandbox._engine.client()
 
 
 def test_build_ssl_context_missing_certs_raises() -> None:
     sandbox = DockerSandbox(settings=docker_settings())
     with pytest.raises(SandboxError, match="mTLS client identity"):
-        sandbox._build_ssl_context(docker_settings(tls_ca_path="/nonexistent/ca.pem"))
+        sandbox._engine._build_ssl_context(docker_settings(tls_ca_path="/nonexistent/ca.pem"))
 
 
 # -- persistent create ----------------------------------------------------------

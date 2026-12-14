@@ -37,9 +37,9 @@ pytestmark = [requires_engine, pytest.mark.needs("no-stack", "helper:docker-engi
 
 async def test_create_succeeds_with_readiness_probe_enabled() -> None:
     """With the readiness probe enabled, a create against the live firewalled engine
-    succeeds: the probe passed against the real DOCKER-USER chain and the engine is
-    marked verified."""
+    succeeds: the probe passed against the real DOCKER-USER chain and its
+    firewall is marked proven."""
     async with open_sandbox(readiness=True) as sandbox:
         session = await sandbox.create_session(egress_spec(workspace_key="readiness-live"))
         assert session.id, "the readiness probe passed but no session was created"
-        assert sandbox._engine_verified is True, "the create succeeded but the engine was not marked verified"
+        assert sandbox._egress_gate._proven is True, "the create succeeded but the firewall was not marked proven"

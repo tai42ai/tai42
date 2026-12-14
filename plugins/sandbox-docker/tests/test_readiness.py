@@ -20,6 +20,7 @@ from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_SANDBOX, MARKER_WORKSPAC
 from tai42_kit.sandbox.conformance_harness import runtime_of
 
 from tai42_sandbox_docker import readiness
+from tai42_sandbox_docker.engine_connection import ENGINE_UNREACHABLE_STATUS
 from tai42_sandbox_docker.engine_endpoint import TcpEndpoint, resolve_engine_endpoint
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.readiness import (
@@ -97,7 +98,7 @@ async def test_gate_refuses_when_deny_target_connects(fake_docker: FakeDocker) -
     with pytest.raises(SandboxError, match="not in force"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
     assert not _sessions(fake_docker)
     probes = _probes(fake_docker)
     assert len(probes) == 1
@@ -114,7 +115,7 @@ async def test_gate_refuses_when_allow_target_unreachable(fake_docker: FakeDocke
     with pytest.raises(SandboxError, match="over-blocking"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
     assert not _sessions(fake_docker)
 
 
@@ -128,7 +129,7 @@ async def test_gate_passes_and_creates_when_deny_drops_and_allow_connects(fake_d
     session = await sandbox.create_session(_spec())
 
     assert session is not None
-    assert sandbox._engine_verified is True
+    assert sandbox._egress_gate._proven is True
     assert len(_sessions(fake_docker)) == 1
     probes = _probes(fake_docker)
     assert len(probes) == 1
@@ -146,7 +147,7 @@ async def test_probe_runs_once_for_concurrent_creates(fake_docker: FakeDocker) -
 
     assert len(_probes(fake_docker)) == 1
     assert len(_sessions(fake_docker)) == 5
-    assert sandbox._engine_verified is True
+    assert sandbox._egress_gate._proven is True
 
 
 async def test_first_create_after_disconnect_reprobes(fake_docker: FakeDocker) -> None:
@@ -159,14 +160,14 @@ async def test_first_create_after_disconnect_reprobes(fake_docker: FakeDocker) -
 
     session = await runtime_of(await sandbox.create_session(_spec(workspace_key="s1")))
     assert isinstance(session, DockerSandboxSession)
-    assert sandbox._engine_verified is True
+    assert sandbox._egress_gate._proven is True
     assert len(_probes(fake_docker)) == 1
 
     # The daemon goes away: an exec surfaces aiodocker's connection-failure status.
-    session._container.exec_error = readiness.ENGINE_UNREACHABLE_STATUS
+    session._container.exec_error = ENGINE_UNREACHABLE_STATUS
     with pytest.raises(SandboxError):
         await session.exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=1 << 20)
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
     await sandbox.create_session(_spec(workspace_key="s2"))
     assert len(_probes(fake_docker)) == 2
@@ -211,7 +212,7 @@ async def test_gate_refuses_when_engine_host_is_a_local_socket(fake_docker: Fake
     assert str(raised.value) == _LOCAL_SOCKET_REFUSAL + "unix:///var/run/docker.sock"
 
     assert not _probes(fake_docker)
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_gate_refuses_when_engine_host_unresolvable(
@@ -231,7 +232,7 @@ async def test_gate_refuses_when_engine_host_unresolvable(
         await sandbox.create_session(_spec())
 
     assert not _probes(fake_docker)
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_gate_refuses_when_probe_resolv_conf_has_no_nameserver(fake_docker: FakeDocker) -> None:
@@ -244,7 +245,7 @@ async def test_gate_refuses_when_probe_resolv_conf_has_no_nameserver(fake_docker
     with pytest.raises(SandboxError, match="no nameserver"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
     probes = _probes(fake_docker)
     assert len(probes) == 1
     assert probes[0].deleted
@@ -260,7 +261,7 @@ async def test_probe_image_absent_under_never_refuses(fake_docker: FakeDocker) -
         await sandbox.create_session(_spec())
 
     assert not _probes(fake_docker)
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_disabled_probe_creates_session_without_probing(fake_docker: FakeDocker) -> None:
@@ -275,7 +276,7 @@ async def test_disabled_probe_creates_session_without_probing(fake_docker: FakeD
     assert session is not None
     assert not _probes(fake_docker)
     assert len(_sessions(fake_docker)) == 1
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_probe_container_is_hardened_egress_tier_and_labelled(fake_docker: FakeDocker) -> None:
@@ -339,7 +340,7 @@ async def test_a_probe_residue_sweep_disconnect_refuses_the_create(fake_docker: 
     with pytest.raises(SandboxError, match="cannot reach the Docker engine"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
     assert not _sessions(fake_docker)
 
 
@@ -353,7 +354,7 @@ async def test_gate_refuses_when_probe_times_out(fake_docker: FakeDocker) -> Non
     with pytest.raises(SandboxError, match="did not complete"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
     probes = _probes(fake_docker)
     assert len(probes) == 1
     assert probes[0].deleted
@@ -369,7 +370,7 @@ async def test_gate_refuses_when_probe_container_create_fails(fake_docker: FakeD
     with pytest.raises(SandboxError, match=r"\[500\]"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_gate_refuses_when_probe_container_create_disconnects(fake_docker: FakeDocker) -> None:
@@ -382,7 +383,7 @@ async def test_gate_refuses_when_probe_container_create_disconnects(fake_docker:
     with pytest.raises(SandboxError, match="cannot reach the Docker engine"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_probe_teardown_engine_error_is_surfaced(fake_docker: FakeDocker) -> None:
@@ -396,7 +397,7 @@ async def test_probe_teardown_engine_error_is_surfaced(fake_docker: FakeDocker) 
     with pytest.raises(SandboxError, match=r"\[500\]"):
         await sandbox.create_session(_spec())
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 async def test_probe_container_already_gone_at_teardown_is_swallowed(fake_docker: FakeDocker) -> None:
@@ -410,7 +411,7 @@ async def test_probe_container_already_gone_at_teardown_is_swallowed(fake_docker
     session = await sandbox.create_session(_spec())
 
     assert session is not None
-    assert sandbox._engine_verified is True
+    assert sandbox._egress_gate._proven is True
 
 
 async def test_destroy_disconnect_surfaces_and_resets_readiness(fake_docker: FakeDocker) -> None:
@@ -422,13 +423,13 @@ async def test_destroy_disconnect_surfaces_and_resets_readiness(fake_docker: Fak
     kit_session = await sandbox.create_session(_spec())
     session = await runtime_of(kit_session)
     assert isinstance(session, DockerSandboxSession)
-    assert sandbox._engine_verified is True
+    assert sandbox._egress_gate._proven is True
 
     session._container.delete_conn_error = True
     with pytest.raises(SandboxError, match="cannot reach the Docker engine"):
         await sandbox.destroy_session(kit_session.id)
 
-    assert sandbox._engine_verified is False
+    assert sandbox._egress_gate._proven is False
 
 
 # -- the derivation/predicate helpers --------------------------------------------

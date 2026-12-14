@@ -28,7 +28,7 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, moved_clock, runtime_of
 
-from tai42_sandbox_docker.provider import (
+from tai42_sandbox_docker.container_config import (
     INTERNAL_NETWORK,
     home_volume_name,
     volume_name,

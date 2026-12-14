@@ -194,7 +194,7 @@ async def test_the_rest_client_takes_tls_from_the_settings_never_from_the_enviro
     monkeypatch.setenv("DOCKER_CERT_PATH", str(tmp_path))
     sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{plain_engine}", tls_verify=False))
 
-    client = await sandbox._engine()
+    client = await sandbox._engine.client()
     try:
         assert await client.version() == {"ApiVersion": "1.43"}
     finally:
