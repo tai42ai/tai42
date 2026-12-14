@@ -1,0 +1,219 @@
+"""The sandbox network rule: the private ranges, each tier's netfilter rule bodies, and the reach policy's build.
+
+A reach policy is the deployment's reach beyond a tier's private side: the egress tier's public
+reach, from the allow-list, and the engine hosts every tier reaches, from the agent kinds'
+declarations. An entry that did not build carries its error and no address; a reach holds no
+private address.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
+from typing import Literal
+
+from tai42_contract.sandbox import SandboxNetwork
+
+from tai42_kit.net.url_guard import resolve_addresses
+
+type IpNetwork = IPv4Network | IPv6Network
+
+PRIVATE_RANGES: tuple[IpNetwork, ...] = tuple(
+    ip_network(cidr)
+    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")
+)
+
+_ALLOW_LIST = "TAI_SANDBOX_EGRESS_ALLOW"
+_ENGINE_HOSTS = "engine hosts"
+_WAY_HOSTS = "way hosts"
+
+
+@dataclass(frozen=True)
+class NetfilterRule:
+    """The match and the verdict of one ``iptables`` (``ip_version`` 4) or ``ip6tables`` (6) line."""
+
+    ip_version: Literal[4, 6]
+    arguments: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PublicReach:
+    """The egress tier's public reach: every public address, or, where ``is_list``, ``addresses`` alone."""
+
+    is_list: bool
+    addresses: tuple[IpNetwork, ...]
+
+
+@dataclass(frozen=True)
+class ReachEntry:
+    """One entry of a build: the networks it gives, or the ``error`` it did not build with and no network."""
+
+    name: str
+    addresses: tuple[IpNetwork, ...] = ()
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ReachPolicy:
+    """The result of one build, every entry held, built or not.
+
+    ``unread_kinds`` holds one entry per kind whose engine hosts could not be read.
+    """
+
+    allow_list: tuple[ReachEntry, ...]
+    engine_hosts: tuple[ReachEntry, ...]
+    unread_kinds: tuple[ReachEntry, ...]
+
+    @property
+    def entries(self) -> tuple[ReachEntry, ...]:
+        """Every entry of the build, the allow-list's first."""
+        return (*self.allow_list, *self.engine_hosts, *self.unread_kinds)
+
+    @property
+    def public_reach(self) -> PublicReach:
+        """The egress tier's public reach; a list none of whose entries built reaches nothing public."""
+        return PublicReach(is_list=bool(self.allow_list), addresses=_addresses(self.allow_list))
+
+    @property
+    def engine_host_addresses(self) -> tuple[IpNetwork, ...]:
+        """The addresses of the engine hosts that built, which every tier reaches."""
+        return _addresses(self.engine_hosts)
+
+
+def tier_rules(
+    tier: SandboxNetwork,
+    resolvers: Sequence[str],
+    internal_cidrs: Sequence[str],
+    reach: PublicReach | None,
+    engine_hosts: Sequence[IpNetwork],
+) -> list[NetfilterRule]:
+    """The rule bodies that give ``tier`` its meaning, in the order a chain holds them.
+
+    ``internal_cidrs`` is read for the ``internal`` tier alone and ``reach`` for the ``egress`` tier
+    alone, which cannot do without it.
+    """
+    rules: list[NetfilterRule] = []
+    for resolver in resolvers:
+        address = ip_address(resolver)
+        for protocol in ("udp", "tcp"):
+            match = ("-d", str(address), "-p", protocol, "--dport", "53")
+            rules.append(NetfilterRule(address.version, (*match, "-j", "ACCEPT")))
+    rules += _to_each(engine_hosts, "ACCEPT")
+    match tier:
+        case "none":
+            return rules + _to_anywhere("DROP")
+        case "internal":
+            cidrs = [ip_network(cidr, strict=False) for cidr in internal_cidrs]
+            return rules + _to_each(cidrs, "ACCEPT") + _to_anywhere("DROP")
+        case "egress":
+            if reach is None:
+                raise ValueError("the egress tier's rules need the public reach")
+            rules += _to_each(PRIVATE_RANGES, "DROP")
+            if not reach.is_list:
+                return rules + _to_anywhere("ACCEPT")
+            return rules + _to_each(reach.addresses, "ACCEPT") + _to_anywhere("DROP")
+        case _:
+            raise ValueError(f"unknown network tier {tier!r}")
+
+
+def _to_each(networks: Iterable[IpNetwork], verdict: str) -> list[NetfilterRule]:
+    return [NetfilterRule(network.version, ("-d", str(network), "-j", verdict)) for network in networks]
+
+
+def _to_anywhere(verdict: str) -> list[NetfilterRule]:
+    return [NetfilterRule(4, ("-j", verdict)), NetfilterRule(6, ("-j", verdict))]
+
+
+async def build_reach_policy(allow: Sequence[str], engine_hosts: Mapping[str, Callable[[], list[str]]]) -> ReachPolicy:
+    """Build the reach of the allow-list and of each agent kind's engine-hosts declaration, by the kind's name.
+
+    Each declaration is called once, here. An entry that cannot be built never stops the others.
+    """
+    hosts: list[str] = []
+    unread_kinds: list[ReachEntry] = []
+    for kind, declaration in engine_hosts.items():
+        declared = _read_declaration(kind, declaration)
+        if isinstance(declared, ReachEntry):
+            unread_kinds.append(declared)
+        else:
+            hosts += declared
+    allow_entries, host_entries = await asyncio.gather(
+        asyncio.gather(*(_allow_entry(entry) for entry in dict.fromkeys(allow))),
+        _host_entries(_ENGINE_HOSTS, hosts),
+    )
+    return ReachPolicy(tuple(allow_entries), host_entries, tuple(unread_kinds))
+
+
+async def resolve_way_hosts(hosts: Sequence[str]) -> tuple[ReachEntry, ...]:
+    """One entry per distinct way host of a session: its addresses, or the error its create is refused with."""
+    return await _host_entries(_WAY_HOSTS, hosts)
+
+
+def _read_declaration(kind: str, declaration: Callable[[], list[str]]) -> list[str] | ReachEntry:
+    """The host names the kind declares now, or the kind's one entry where it raises or answers anything else."""
+    name = f"agent kind {kind}"
+    try:
+        hosts: object = declaration()
+    except Exception as exc:
+        return ReachEntry(name, error=f"{name} declares no valid engine hosts: {exc}")
+    if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
+        return ReachEntry(name, error=f"{name} declares no valid engine hosts: {hosts!r}")
+    return hosts
+
+
+async def _allow_entry(entry: str) -> ReachEntry:
+    try:
+        network = _ipv4_form(ip_network(entry, strict=False))
+    except ValueError:
+        return await _host_entry(_ALLOW_LIST, entry)
+    if _is_private(network):
+        return ReachEntry(
+            entry, error=f"{_ALLOW_LIST}: {entry} overlaps a private range; the egress tier never reaches one"
+        )
+    return ReachEntry(entry, addresses=(network,))
+
+
+async def _host_entries(source: str, hosts: Iterable[str]) -> tuple[ReachEntry, ...]:
+    return tuple(await asyncio.gather(*(_host_entry(source, host) for host in dict.fromkeys(hosts))))
+
+
+async def _host_entry(source: str, host: str) -> ReachEntry:
+    answers = await _resolve(host)
+    if not answers:
+        return ReachEntry(host, error=f"{source}: {host} does not resolve")
+    networks: list[IpNetwork] = []
+    for answer in answers:
+        # A link-local answer may carry its interface (``fe80::1%eth0``), which no network takes.
+        network = _ipv4_form(ip_network(answer.partition("%")[0]))
+        if _is_private(network):
+            return ReachEntry(host, error=f"{source}: {host} resolves to {answer}, a private address")
+        networks.append(network)
+    return ReachEntry(host, addresses=tuple(dict.fromkeys(networks)))
+
+
+async def _resolve(host: str) -> list[str]:
+    """Every address of ``host``; empty where it does not resolve, as a string that is no host name does not."""
+    try:
+        return await resolve_addresses(host)
+    except (socket.gaierror, UnicodeError):
+        return []
+
+
+def _ipv4_form(network: IpNetwork) -> IpNetwork:
+    """The IPv4 network an IPv4-mapped IPv6 one stands for, which is where its traffic goes; any other as it is."""
+    if isinstance(network, IPv6Network) and network.prefixlen >= 96:
+        mapped = network.network_address.ipv4_mapped
+        if mapped is not None:
+            return IPv4Network((mapped, network.prefixlen - 96))
+    return network
+
+
+def _is_private(network: IpNetwork) -> bool:
+    return any(network.version == private.version and network.overlaps(private) for private in PRIVATE_RANGES)
+
+
+def _addresses(entries: Iterable[ReachEntry]) -> tuple[IpNetwork, ...]:
+    return tuple(dict.fromkeys(address for entry in entries for address in entry.addresses))
