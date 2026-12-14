@@ -92,6 +92,7 @@ def test_the_kept_frames_are_those_a_side_presents_again() -> None:
         (lambda: AnswerFrame(id="d", ask_id="a", outcome="answered"), "an answer goes with the outcome answered"),
         (lambda: AnswerFrame(id="d", ask_id="a", outcome="expired", answer=None), "an answer goes with the outcome"),
         (lambda: AnswerFrame(id="d", ask_id="a", outcome="withdrawn"), "a cause goes with the outcome withdrawn"),
+        (lambda: AnswerFrame(id="d", ask_id="a", outcome="expired", cause="c"), "a cause goes with the outcome"),
         (lambda: CallResultFrame(call_id="c", ok=False, result=1, error="e"), "a result goes with a call that is ok"),
         (lambda: CallResultFrame(call_id="c", ok=False), "an error goes with a call that is not ok"),
         (lambda: DescribeResultFrame(name="n"), "a describe_result carries a definition or an error"),

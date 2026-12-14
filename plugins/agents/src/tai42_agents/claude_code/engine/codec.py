@@ -4,8 +4,9 @@ A frame is a JSON object preceded by its byte length in decimal and a newline, `
 
 The reader refuses an up frame whose body passes the bound. The writer keeps an ``event``, a ``call`` and
 an ``ask`` under it by writing the payload, the one member that grows, whole to a workspace file, which
-``spilled`` names in the member's place. Every other up frame, and one of these three still over the bound
-without its payload, is written as it is, and so refused. A down frame has no bound.
+``spilled`` names in the member's place. Any other up frame is written as it is, whatever its size, and so is one
+of these three still over the bound without its payload: over the bound, the reader refuses it. A down frame has
+no bound.
 
 This module runs in the worker and, with no ``tai42_agents`` installed, in the session: it imports the
 protocol and the standard library alone.

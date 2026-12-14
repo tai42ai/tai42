@@ -211,7 +211,7 @@ class DescribeResultFrame:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class AckFrame:
-    """The acknowledgement of an ``event`` the log holds, a ``turn_done`` with its turn's ``figures``, or a ``fail``."""
+    """The acknowledgement of an ``event``, a ``turn_done`` with its turn's ``figures``, or a ``fail``."""
 
     type: ClassVar[str] = "ack"
 
