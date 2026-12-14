@@ -135,12 +135,14 @@ class ArqRedisSettings(RedisConnectionSettingsBase):
 
     model_config = SettingsConfigDict(env_prefix="ARQ_")
 
+    # A running worker keeps the pool it built at boot.
     redis_url: str | None = Field(
         default="redis://localhost:6379/0",
         description=(
             "Redis URL of the arq task queue; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the "
             "default applies."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
     socket_connect_timeout: float | None = Field(
         default=1,

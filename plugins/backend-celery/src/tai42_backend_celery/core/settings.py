@@ -40,12 +40,14 @@ class CeleryRedbeatRedisSettings(RedisConnectionSettingsBase):
 
     model_config = SettingsConfigDict(env_prefix="CELERY_REDBEAT_")
 
+    # A running worker or beat keeps the address its app was built on at boot.
     redis_url: str | None = Field(
         default="redis://localhost:6379/0",
         description=(
             "Redis URL of the Celery schedule store (RedBeat); unset falls back to TAI_DEFAULT_REDIS_URL, and with "
             "neither set the default applies."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
 
 
@@ -88,12 +90,14 @@ class CelerySettings(BackendDispatchSettings, DefaultNamespaceMixin, TaiBaseSett
         "result_backend": "redis_url",
     }
 
+    # A running worker or beat keeps the addresses its app was built on at boot.
     broker_url: str = Field(
         default="amqp://localhost:5672//",
         description=(
             "URL of the Celery broker. Unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the AMQP "
             "default applies."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
     result_backend: str = Field(
         default="redis://localhost:6379/0",
@@ -101,6 +105,7 @@ class CelerySettings(BackendDispatchSettings, DefaultNamespaceMixin, TaiBaseSett
             "URL of the Celery result backend. Unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the "
             "default applies."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
     # The connection behaviour of a Redis broker / result backend URL.
     broker_redis: CeleryBrokerRedisOptions = Field(default_factory=CeleryBrokerRedisOptions)
