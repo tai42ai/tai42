@@ -68,6 +68,7 @@ tai42_app.bind(_stub_app)
 
 # Imported AFTER the bind so the import-time registration lands in the stub.
 import tai42_sandbox_docker  # noqa: E402,F401
+from tai42_sandbox_docker.engine_connection import EngineConnection  # noqa: E402
 from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402
 from tai42_sandbox_docker.sessions import DockerSandboxSession  # noqa: E402
 from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
@@ -848,6 +849,11 @@ def docker_settings(**fields: Any) -> DockerSandboxSettings:
     settings: dict[str, Any] = {"host": "tcp://engine:2376"}
     settings.update(fields)
     return DockerSandboxSettings(**settings)
+
+
+def engine_error(exc: DockerError) -> SandboxError:
+    """``exc`` typed as the engine connection of every session types it."""
+    return EngineConnection(docker_settings).engine_error(exc)
 
 
 def docker_sandbox(fake_docker: FakeDocker, **settings_fields: Any) -> DockerSandbox:

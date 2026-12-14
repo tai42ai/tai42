@@ -16,7 +16,7 @@ from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
 from tai42_sandbox_docker.container_config import volume_name
-from tai42_sandbox_docker.engine_connection import ENGINE_UNREACHABLE_STATUS, engine_error
+from tai42_sandbox_docker.engine_connection import ENGINE_UNREACHABLE_STATUS
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH, DockerSandboxExecHandle
@@ -31,6 +31,7 @@ from .conftest import (
     bare_container,
     container_session,
     docker_sandbox,
+    engine_error,
     session_spec,
 )
 

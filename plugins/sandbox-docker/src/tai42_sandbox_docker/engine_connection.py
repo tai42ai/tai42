@@ -26,15 +26,6 @@ from tai42_sandbox_docker.settings import DockerSandboxSettings
 ENGINE_UNREACHABLE_STATUS = 900
 
 
-def engine_error(exc: DockerError) -> SandboxError:
-    """Wrap an engine :class:`DockerError` as a typed :class:`SandboxError`.
-
-    Carries the engine's own status and message (never any ``spec.env`` value — the
-    engine message describes the API failure, not the credential channel).
-    """
-    return SandboxError(f"docker engine error [{exc.status}]: {exc.message}")
-
-
 class EngineConnection:
     """The connection to the engine the settings name, made only when first used."""
 
@@ -140,12 +131,13 @@ class EngineConnection:
     def engine_error(self, exc: DockerError) -> SandboxError:
         """Re-type an engine :class:`DockerError` as a typed :class:`SandboxError`.
 
-        A connection-level status, on any engine call (create, exec, list, destroy), is ALSO told as the
-        daemon gone.
+        It carries the engine's own status and message (never any ``spec.env`` value — the engine
+        message describes the API failure, not the credential channel). A connection-level status, on
+        any engine call (create, exec, list, destroy), is ALSO told as the daemon gone.
         """
         if exc.status == ENGINE_UNREACHABLE_STATUS:
             self._tell_unreachable()
-        return engine_error(exc)
+        return SandboxError(f"docker engine error [{exc.status}]: {exc.message}")
 
     @contextlib.asynccontextmanager
     async def typed_errors(self) -> AsyncIterator[None]:

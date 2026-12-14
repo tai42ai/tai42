@@ -23,7 +23,6 @@ from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResul
 
 from tai42_sandbox_docker import sessions
 from tai42_sandbox_docker.attach import ExecAttachment
-from tai42_sandbox_docker.engine_connection import engine_error
 from tai42_sandbox_docker.engine_endpoint import TcpEndpoint
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER, kill_exec_group
 from tai42_sandbox_docker.exec_status import read_exit_code
@@ -40,6 +39,7 @@ from .conftest import (
     FakeExec,
     bare_container,
     container_session,
+    engine_error,
     is_kill_exec,
     wrapped_exec_id,
 )
