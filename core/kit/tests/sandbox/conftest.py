@@ -12,41 +12,37 @@ import pytest
 
 from tai42_kit.sandbox.conformance_harness import ledger_on
 
+# Where a session image's commands come from: the host's own (``None``), and busybox where the host has it.
+_BUSYBOX = shutil.which("busybox")
+_COMMAND_SOURCES = {"host-commands": None} | ({"busybox-commands": _BUSYBOX} if _BUSYBOX else {})
+
+
 # The ``ls`` on the host's PATH (coreutils on a Debian image), and busybox's applet, which a
 # session image may carry instead: each lists an fd link it cannot read in its own way.
-_LS_COMMANDS = ("ls-on-path", "busybox-ls")
-
-
-@pytest.fixture(params=_LS_COMMANDS)
+@pytest.fixture(params=list(_COMMAND_SOURCES.values()), ids=list(_COMMAND_SOURCES))
 def ls_command(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     """Run the test with the scripts' ``ls`` the one the param names, put first on PATH for the processes it starts."""
-    if request.param == "ls-on-path":
+    if request.param is None:
         return
-    busybox = shutil.which("busybox")
-    if busybox is None:
-        pytest.skip("busybox is not on this host")
     bin_dir: Path = tmp_path_factory.mktemp("busybox-ls")
-    (bin_dir / "ls").symlink_to(busybox)
+    (bin_dir / "ls").symlink_to(request.param)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
 
 # The commands the kit runs in a compute, as an image carries them: the host's own, or busybox's applets alone.
-_IMAGE_COMMANDS = ("sh", "dd", "cat", "find", "stat")
+_IMAGE_COMMANDS = ("sh", "dd", "cat", "env", "find", "stat")
 
 
-@pytest.fixture(params=["host-commands", "busybox-commands"])
+@pytest.fixture(params=list(_COMMAND_SOURCES.values()), ids=list(_COMMAND_SOURCES))
 def image_path(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> str:
     """The PATH of an image whose commands are the ones the param names."""
-    if request.param == "host-commands":
+    if request.param is None:
         return "/usr/bin:/bin"
-    busybox = shutil.which("busybox")
-    if busybox is None:
-        pytest.skip("busybox is not on this host")
     bin_dir: Path = tmp_path_factory.mktemp("busybox-image")
     for command in _IMAGE_COMMANDS:
-        (bin_dir / command).symlink_to(busybox)
+        (bin_dir / command).symlink_to(request.param)
     return str(bin_dir)
 
 
