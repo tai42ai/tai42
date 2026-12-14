@@ -56,7 +56,7 @@ Redis URL:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TAI_AGENTS_REDIS_URL` | falls back to `TAI_DEFAULT_REDIS_URL` | The agents plugin's Redis. It holds the park index and the workspace lease. With neither set there is no durable park index, so a park-capable run refuses the async ask loudly rather than parking where it cannot be resumed. The workspace lease serializes the turns of one `thread_id` across workers, so a threaded `claude_code` or `langchain_deep_agent` run needs this Redis even when it never parks; with neither set, such a run fails loudly when it takes the lease. A run with no `thread_id` takes no lease and does not touch Redis. |
+| `TAI_AGENTS_REDIS_URL` | falls back to `TAI_DEFAULT_REDIS_URL` | The agents plugin's Redis. It holds the park index and the workspace lease. With neither set there is no durable park index, so a park-capable run refuses the async ask loudly rather than parking where it cannot be resumed. The workspace lease serializes the turns of one `thread_id` across workers, so a threaded `langchain_deep_agent` run needs this Redis even when it never parks; with neither set, such a run fails loudly when it takes the lease. A run with no `thread_id` takes no lease and does not touch Redis. |
 
 The park index is the agents plugin's own Redis, independent of the checkpoint provider
 and the interactions store. It is the platform kit's shared park index library
@@ -105,7 +105,7 @@ nested run that async-parks, the agent parks on that **call** rather than blocki
 nested run reaches its terminal the agent's turn resumes with that terminal as the tool's
 result, and a non-success terminal comes back as a model-visible tool error.
 
-The parking agents (`tools_agent`, `langchain_deep_agent`, `claude_code`) set `parks = True`,
+The parking agents (`tools_agent`, `langchain_deep_agent`) set `parks = True`,
 so the platform declares their run tools as tools that can pause; the hidden `agent_resume` and
 `deliver_chained_park` tools declare it themselves (`meta={"tai42/pauses": True}`). A caller's
 park recognition accepts the park they return. A tool an agent calls that returns a park signal
@@ -152,7 +152,6 @@ Which faces carry it:
 | `refine_agent` | default at each role's model build |
 | `langchain_deep_agent` | default at the model build (the mark rides the deep agent's per-run system message) |
 | `retrieval_tools_agent` | excluded — its graph prepends the system prompt into the message list it rolls to the newest breakpoint, so a system mark there is stripped by any later turn mark; use `user_content_kwargs` to mark the user turn |
-| `claude_code` | not applicable — the system prompt is handed to the Agent SDK verbatim, never as a content block |
 
 ### Per-provider history shaping
 
@@ -190,7 +189,6 @@ its `VotingOutput`; the vqa agent runs one completion with no tools and no threa
 | `refine_agent` | `evaluator_message`, `critic_message`, `max_iterations`, `evaluator_llm_provider`, `critic_llm_provider`, `checkpoint_provider`, `evaluator_llm_kwargs`, `critic_llm_kwargs`, `evaluator_langgraph_config`, `critic_langgraph_config`, `user_content_kwargs` |
 | `voting_agent` | `judge_tools`, `voter_tools`, `judge_message`, `voter_message`, `judge_llm_provider`, `checkpoint_provider`, `judge_llm_kwargs`, `voters`, `judge_langgraph_config`, `voter_langgraph_config`, `user_content_kwargs` |
 | `vqa_agent` | `image_url`, `query`, `llm_provider`, `llm_kwargs` |
-| `claude_code` | `system_message`, `skills`, `inline_skills`, `max_turns`, `subagents` |
 
 Live in-process `tools` are the platform's framework-neutral `ClientTool` handles (from
 `tai42_app.tools.get_client_tools`, or any object with `name`, `description`, `input_schema` and
@@ -206,8 +204,8 @@ route refuses a start that sets a continuity key.
 
 ## Session credentials
 
-`claude_code` and `langchain_deep_agent` turn their operator `creds` list into what a
-session receives by one rule:
+`langchain_deep_agent` turns its operator `creds` list into what a session receives by one
+rule:
 
 | Entry | Resolved channel | Where it lands |
 | --- | --- | --- |
@@ -313,7 +311,7 @@ with `ModelReplayUnsupportedError`.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `TAI_AGENTS_CLAUDE_BASE_IMAGE` | required | The image a session's engine runs on, by digest: `<name>@sha256:<64 hex>`. A bare tag is refused. |
-| `TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL` | unset | Secret. The model credential the deployment pays for, an object `{way, fields}`: one of the kind's sign-in ways and that way's fields. A turn runs under it where its owner has no connection. |
+| `TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL` | unset | Secret. The model credential the deployment pays for, an object `{way, fields}`: one of the sign-in ways of [Providers](#providers) and that way's fields. A turn runs under it where its owner has no connection. |
 | `TAI_AGENTS_CLAUDE_MODEL` | unset | The model a template that names none runs. Unset, Claude Code's own default. |
 | `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | The most model turns one reply may take: the default of a template that says none, and the bound on one that does. |
 | `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | The most one reply may cost, in USD: the default of a template that says none, and the bound on one that does. Unset, no bound. |
@@ -325,12 +323,6 @@ with `ModelReplayUnsupportedError`.
 | `TAI_AGENTS_CLAUDE_SETTINGS` | unset | A Claude Code settings object for every session. It is joined with a template's key by key, and its keys win. An entry that would give the engine a second model credential or provider is refused. |
 | `TAI_AGENTS_CLAUDE_SDK_BUFFER_BYTES` | `1048576` | The longest line of Claude Code's output the Agent SDK reads. |
 | `TAI_AGENTS_CLAUDE_LOG_TAIL_LINES` | `20` | How many of the last lines of a process's log an error carries. |
-
-Session creds (`TAI_AGENTS_CLAUDE_CREDS`) are a list of static values or per-caller
-connection references injected into a CLEAN session env or a per-turn bearer
-credential-helper file — never the host env. A connection-reference cred resolves per-caller
-and fails closed on a door with no bound execution identity. See
-[Session credentials](#session-credentials) for the one rule both sandbox agents apply.
 
 **Adapter-proxied platform tools.** Granted `tool_names` run under the run's own execution
 identity through the same `run_tool` seam every agent uses — the session reaches no
@@ -350,6 +342,80 @@ Async `ask` parks are supported on threaded (conversation) runs and use the same
 `[park]` extra + `TAI_AGENTS_REDIS_URL` as the other parking agents (see
 [Async-park index](#async-park-index)); an async ask on a thread-less tool-face run is
 refused loudly (its ephemeral workspace could never be resumed).
+
+### Providers
+
+Claude Code calls its model under one sign-in: one way of the `claude_code` connector, with the
+fields that way asks for. A person connects their own from the Studio or the CLI:
+
+```bash
+tai connections connect claude_code --way bedrock_api_key \
+  --field aws_bearer_token_bedrock=... --field aws_region=us-east-1
+```
+
+A connection holds the fields of one way; a field of another way is refused. A turn runs under
+exactly one sign-in: the session owner's own connection, else the one the deployment shares, else
+`TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL`. With none of them the turn is refused. The deployment's
+credential is a JSON object that names a way and uses the same field keys:
+
+```json
+{"way": "api_key", "fields": {"anthropic_api_key": "..."}}
+```
+
+The engine receives each field as the environment variable of the same name in upper case
+(`aws_region` as `AWS_REGION`), and beside the fields the variables of the last column, each set
+to `1`. They select the provider and, for a gateway, turn the provider's own authentication off.
+
+| Way | Shown as | Fields | Also set |
+| --- | --- | --- | --- |
+| `api_key` | API key (Remote Control needs the full login) | `anthropic_api_key` | none |
+| `auth_token` | Bearer token (an Anthropic or gateway token) | `anthropic_auth_token` | none |
+| `setup_token` | Setup token (Remote Control needs the full login) | `claude_code_oauth_token` | none |
+| `login` | Claude sign-in (Remote Control available) | none | none |
+| `bedrock_api_key` | Amazon Bedrock API key | `aws_bearer_token_bedrock`, `aws_region` | `CLAUDE_CODE_USE_BEDROCK` |
+| `bedrock_aws_keys` | Amazon Bedrock with AWS access keys | `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token` (optional), `aws_region` | `CLAUDE_CODE_USE_BEDROCK` |
+| `mantle_aws_keys` | Amazon Bedrock Mantle with AWS access keys | `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token` (optional), `aws_region` | `CLAUDE_CODE_USE_MANTLE` |
+| `anthropic_aws_api_key` | Claude Platform on AWS API key | `anthropic_aws_api_key`, `anthropic_aws_workspace_id`, `aws_region` | `CLAUDE_CODE_USE_ANTHROPIC_AWS` |
+| `anthropic_aws_keys` | Claude Platform on AWS with AWS access keys | `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token` (optional), `anthropic_aws_workspace_id`, `aws_region` | `CLAUDE_CODE_USE_ANTHROPIC_AWS` |
+| `vertex_service_account` | Google Cloud Agent Platform service account | `google_application_credentials`, `anthropic_vertex_project_id`, `cloud_ml_region`, the region of a model (optional, below) | `CLAUDE_CODE_USE_VERTEX` |
+| `google_cloud_service_account` | Claude Models on Google Cloud service account | `google_application_credentials`, `anthropic_google_cloud_project`, `anthropic_google_cloud_workspace_id`, `anthropic_google_cloud_location` (optional) | `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` |
+| `foundry_api_key` | Microsoft Foundry API key | `anthropic_foundry_api_key`, `anthropic_foundry_resource` | `CLAUDE_CODE_USE_FOUNDRY` |
+| `foundry_auth_token` | Microsoft Foundry Entra token | `anthropic_foundry_auth_token`, `anthropic_foundry_resource` | `CLAUDE_CODE_USE_FOUNDRY` |
+| `bedrock_gateway` | Amazon Bedrock through a gateway | `anthropic_bedrock_base_url`, `anthropic_auth_token` (optional), `aws_region` (optional) | `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH` |
+| `mantle_gateway` | Amazon Bedrock Mantle through a gateway | `anthropic_bedrock_mantle_base_url`, `anthropic_auth_token` (optional), `aws_region` (optional) | `CLAUDE_CODE_USE_MANTLE`, `CLAUDE_CODE_SKIP_MANTLE_AUTH` |
+| `anthropic_aws_gateway` | Claude Platform on AWS through a gateway | `anthropic_aws_base_url`, `anthropic_aws_workspace_id`, `anthropic_auth_token` (optional) | `CLAUDE_CODE_USE_ANTHROPIC_AWS`, `CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH` |
+| `vertex_gateway` | Google Cloud Agent Platform through a gateway | `anthropic_vertex_base_url`, `anthropic_vertex_project_id`, `cloud_ml_region`, `anthropic_auth_token` (optional), the region of a model (optional, below) | `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_SKIP_VERTEX_AUTH` |
+| `google_cloud_gateway` | Claude Models on Google Cloud through a gateway | `anthropic_google_cloud_base_url`, `anthropic_google_cloud_project`, `anthropic_google_cloud_workspace_id` (optional), `anthropic_auth_token` (optional) | `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`, `CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH` |
+| `foundry_gateway` | Microsoft Foundry through a gateway | `anthropic_foundry_base_url`, `anthropic_foundry_api_key` (optional) | `CLAUDE_CODE_USE_FOUNDRY`, `CLAUDE_CODE_SKIP_FOUNDRY_AUTH` where `anthropic_foundry_api_key` is empty |
+
+- **`login`** asks for no field, because the platform holds nothing of that sign-in. It cannot be
+  the deployment's credential.
+- **`google_application_credentials`** takes the content of the service-account key file, not its
+  path. The engine receives the key as a file.
+- **The region of a model** overrides `cloud_ml_region` for the calls to that model:
+  `vertex_region_claude_3_5_haiku`, `vertex_region_claude_3_5_sonnet`,
+  `vertex_region_claude_3_7_sonnet`, `vertex_region_claude_4_0_opus`,
+  `vertex_region_claude_4_0_sonnet`, `vertex_region_claude_4_1_opus`,
+  `vertex_region_claude_4_5_opus`, `vertex_region_claude_4_5_sonnet`,
+  `vertex_region_claude_4_6_opus`, `vertex_region_claude_4_6_sonnet`,
+  `vertex_region_claude_4_7_opus`, `vertex_region_claude_4_8_opus`,
+  `vertex_region_claude_5_opus`, `vertex_region_claude_5_sonnet`,
+  `vertex_region_claude_5_5_opus`, `vertex_region_claude_5_5_sonnet`,
+  `vertex_region_claude_fable_5`, `vertex_region_claude_fable_5_1`,
+  `vertex_region_claude_fable_5_2`, `vertex_region_claude_haiku_4_5`,
+  `vertex_region_claude_haiku_5_5`.
+
+The ways "through a gateway" are for a gateway that speaks the provider's own format. For a
+gateway that speaks the Anthropic format, use `api_key` or `auth_token` and name the gateway's
+address in `TAI_AGENTS_CLAUDE_SETTINGS`:
+
+```json
+{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}
+```
+
+The way is the only place for a credential or a provider. A Claude Code settings object, the
+deployment's or a template's, is refused when its `env` names a variable of any way, or when it
+holds `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` or `gcpAuthRefresh`.
 
 ## refine_agent
 
