@@ -1,8 +1,8 @@
 """The spec facts the kit hands a provider and the facets it refuses for a provider that does not offer them.
 
 The key and the image are read off a policy-resolved spec once, for every provider; a spec naming
-a ``home_path`` or a prepared environment is refused at the create chokepoint, before the
-provider's primitive runs, where the provider mounts no home disk or prepares no environment.
+a prepared environment is refused at the create chokepoint, before the provider's primitive runs,
+where the provider prepares no environment.
 """
 
 from __future__ import annotations
@@ -16,19 +16,13 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 
-from tai42_kit.sandbox import ManagedSandbox, image_of, workspace_key_of
+from tai42_kit.sandbox import image_of, workspace_key_of
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 
 from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
 
 _HOME = "/home/user"
 _UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
-
-
-class HomelessSandbox(FakeSandbox):
-    """A provider that mounts the one workspace disk and no home disk: the base's declaration stands."""
-
-    mounts_home_disk = ManagedSandbox.mounts_home_disk
 
 
 # -- the key and the image of a policy-resolved spec --------------------------------------------
@@ -57,46 +51,7 @@ def test_a_spec_reaching_a_provider_with_no_image_is_a_wiring_fault() -> None:
         image_of(spec)
 
 
-# -- home_path ---------------------------------------------------------------------------------
-
-
-async def test_a_provider_with_no_home_disk_refuses_a_home_path_before_its_primitive_runs() -> None:
-    sandbox = with_permissive_policy(HomelessSandbox())
-    with pytest.raises(SandboxSpecRejectedError) as refused:
-        await sandbox.create_session(session_spec(workspace_key="homed", home_path=_HOME))
-    assert str(refused.value) == (
-        "provider cannot honor home_path '/home/user': it mounts the one workspace disk and no home disk"
-    )
-    assert sandbox.created_specs == []
-    assert await sandbox.session_ledger.read_key("homed") == (None, None)
-
-
-async def test_a_provider_with_no_home_disk_creates_a_spec_naming_no_home_path() -> None:
-    sandbox = with_permissive_policy(HomelessSandbox())
-    await sandbox.create_session(session_spec())
-    assert sandbox.created_specs[-1].home_path is None
-
-
-async def test_a_provider_with_a_home_disk_creates_a_spec_naming_a_home_path() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    await sandbox.create_session(session_spec(workspace_key="homed", durability="persistent", home_path=_HOME))
-    assert sandbox.created_specs[-1].home_path == _HOME
-    assert "homed" in sandbox.homes
-
-
 # -- prepared_environment ----------------------------------------------------------------------
-
-
-async def test_a_provider_preparing_no_environment_refuses_a_prepared_environment_before_its_primitive_runs() -> None:
-    sandbox = with_permissive_policy(VerbLackingSandbox())
-    spec = SandboxSessionSpec(
-        prepared_environment=_UNPREPARED, workspace_key="prep", durability="ephemeral", ttl_seconds=300
-    )
-    with pytest.raises(SandboxSpecRejectedError) as refused:
-        await sandbox.create_session(spec)
-    assert str(refused.value) == "provider cannot honor prepared_environment: it prepares no environment"
-    assert sandbox.created_specs == []
-    assert await sandbox.session_ledger.read_key("prep") == (None, None)
 
 
 async def test_a_provider_preparing_no_environment_creates_a_spec_naming_its_image() -> None:

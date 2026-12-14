@@ -1,12 +1,13 @@
 """The host-process compute record: how a provider whose compute is a process of the host lists it.
 
-One record per compute, :data:`RECORD_NAME`, in a compute directory named by its resolved path, one
-name for every worker whatever spelling of the parent each reads. A record reads in one of three
-states: not yet held (of this boot, naming no holder), held (of this boot, its holder standing with
-that identity) and dead (of another boot, or its holder gone or carrying another start time). The
-removal and the write each hold an exclusive ``flock(2)`` on the compute directory for their whole
-act, so neither runs inside the other; a record or a directory gone (``ENOENT``) at a read or a
-removal is another worker's removal.
+A compute is a session's, or the one a preparation of an environment runs in; its record carries the
+kit's markers saying which. One record per compute, :data:`RECORD_NAME`, in a compute directory
+named by its resolved path, one name for every worker whatever spelling of the parent each reads. A
+record reads in one of three states: not yet held (of this boot, naming no holder), held (of this
+boot, its holder standing with that identity) and dead (of another boot, or its holder gone or
+carrying another start time). The removal and the write each hold an exclusive ``flock(2)`` on the
+compute directory for their whole act, so neither runs inside the other; a record or a directory
+gone (``ENOENT``) at a read or a removal is another worker's removal.
 """
 
 from __future__ import annotations
@@ -22,13 +23,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Annotated, Final
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
-from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxSessionSpec
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from tai42_contract.sandbox import SandboxError
 
-from tai42_kit.sandbox.base import LABEL_SESSION, LabelledObject, workspace_key_of
 from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
+from tai42_kit.sandbox.markers import ComputeMarkers, EnvironmentMarkers
+from tai42_kit.sandbox.provider_seam import ListedCompute, ListedEnvironment, ProviderObject, ProviderRef
 
 RECORD_NAME = "compute.json"
 LOCK_WAIT_SECONDS: Final[float] = 0.05
@@ -61,13 +63,11 @@ class ComputeHolder(BaseModel):
 
 
 class ComputeRecord(BaseModel):
-    """A compute directory's record as written: the session's compute, the boot, the holder, the provider's fields."""
+    """A compute directory's record as written: whose compute it is, the boot, the holder, the provider's fields."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    workspace_key: str
-    session_id: str
-    durability: SandboxDurability
+    markers: Annotated[ComputeMarkers | EnvironmentMarkers, Field(discriminator="kind")]
     boot_id: str
     holder: ComputeHolder | None
     fields: dict[str, JsonValue]
@@ -89,12 +89,21 @@ class StandingCompute:
     state: ComputeState
 
     @property
-    def labelled_object(self) -> LabelledObject:
-        """The compute as the provider's listing names it, its descriptor the compute directory's resolved path."""
-        return LabelledObject(
-            workspace_key=self.record.workspace_key,
-            durability=self.record.durability,
-            descriptor=str(self.directory),
+    def provider_ref(self) -> ProviderRef:
+        """The compute's ref, as its record reads."""
+        return _ref_of(self.directory, self.record)
+
+    @property
+    def listed_object(self) -> ProviderObject:
+        """The compute as the provider's listing names it."""
+        markers = self.record.markers
+        if isinstance(markers, EnvironmentMarkers):
+            return ListedEnvironment(cache_key=markers.cache_key)
+        return ListedCompute(
+            workspace_key=markers.workspace_key,
+            durability=markers.durability,
+            row_id=markers.row_id,
+            provider_ref=self.provider_ref,
         )
 
 
@@ -104,10 +113,32 @@ EndHolder = Callable[[StandingCompute], Awaitable[None]]
 
 @dataclass(frozen=True)
 class MadeCompute:
-    """A compute directory a create made with its record, and an ephemeral session's workspace inside it."""
+    """A compute directory made with its record, and an ephemeral session's workspace inside it."""
 
     directory: Path
+    record: ComputeRecord
     scratch: Path | None
+
+    @property
+    def provider_ref(self) -> ProviderRef:
+        """The compute's ref, as its record was written."""
+        return _ref_of(self.directory, self.record)
+
+
+def _ref_of(directory: Path, record: ComputeRecord) -> ProviderRef:
+    """A compute's ref: its directory, and, once held, its holder's identity and the boot that identity is of."""
+    ref: ProviderRef = {"dir": str(directory)}
+    if record.holder is not None:
+        ref |= {"holder_pid": record.holder.pid, "holder_start": record.holder.start_time, "boot_id": record.boot_id}
+    return ref
+
+
+def compute_directory_of(provider_ref: ProviderRef) -> Path:
+    """The compute directory ``provider_ref`` names; raises :class:`SandboxError` where it names none."""
+    directory = provider_ref.get("dir")
+    if not isinstance(directory, str) or not os.path.isabs(directory):
+        raise SandboxError(f"the provider ref {provider_ref!r} names no compute directory")
+    return Path(directory)
 
 
 def current_boot_id() -> str:
@@ -121,60 +152,43 @@ def current_boot_id() -> str:
 async def write_compute_record(
     directory: Path,
     *,
-    workspace_key: str,
-    session_id: str,
-    durability: SandboxDurability,
+    markers: ComputeMarkers | EnvironmentMarkers,
     holder: ComputeHolder | None,
     fields: Mapping[str, JsonValue] | None = None,
-) -> None:
+) -> ComputeRecord:
     """Write ``directory``'s record, whole and flushed, under the directory's lock; a directory gone fails it."""
-    payload = ComputeRecord(
-        workspace_key=workspace_key,
-        session_id=session_id,
-        durability=durability,
-        boot_id=current_boot_id(),
-        holder=holder,
-        fields=dict(fields or {}),
-    ).model_dump_json()
+    record = ComputeRecord(markers=markers, boot_id=current_boot_id(), holder=holder, fields=dict(fields or {}))
     async with _directory_lock(directory) as directory_fd:
         if directory_fd is None:
             raise SandboxError(f"the compute directory {directory} is gone: its record cannot be written")
-        _write_record(directory, directory_fd, payload)
+        _write_record(directory, directory_fd, record.model_dump_json())
+    return record
 
 
 async def make_compute_directory(
     parent: Path,
-    spec: SandboxSessionSpec,
+    markers: ComputeMarkers | EnvironmentMarkers,
     *,
     end_holder: EndHolder,
     fields: Mapping[str, JsonValue] | None = None,
 ) -> MadeCompute:
-    """Make a fresh compute directory ``<parent>/<key>.<suffix>`` for ``spec`` with its record, this process its holder.
+    """Make a fresh compute directory ``<parent>/<key>.<suffix>`` with its record, this process its holder.
 
-    ``fields`` are the provider's fields of the record. The parent is resolved first. An ephemeral spec's
-    workspace is a fresh directory inside it. A record that cannot be written removes the directory, which no
-    reader knows yet; a workspace that cannot be made removes the directory through
-    :func:`remove_compute_directory`.
+    ``<key>`` is the key ``markers`` name; ``fields`` are the provider's fields of the record. The
+    parent is resolved first. An ephemeral session's workspace is a fresh directory inside it. A
+    record that cannot be written removes the directory, which no reader knows yet; a workspace that
+    cannot be made removes the directory through :func:`remove_compute_directory`.
     """
-    key = workspace_key_of(spec)
-    session_id = spec.labels.get(LABEL_SESSION)
-    if session_id is None:
-        raise SandboxError(f"a policy-resolved sandbox spec reached the provider with no {LABEL_SESSION!r} label")
     parent = parent.resolve()
-    directory = parent / f"{key}.{uuid.uuid4().hex}"
+    directory = parent / f"{markers.key}.{uuid.uuid4().hex}"
     try:
         os.makedirs(parent, exist_ok=True)
         os.mkdir(directory)
     except OSError as exc:
         raise SandboxError(f"the compute directory {directory} cannot be made: {exc}") from exc
     try:
-        await write_compute_record(
-            directory,
-            workspace_key=key,
-            session_id=session_id,
-            durability=spec.durability,
-            holder=ComputeHolder.of_process(os.getpid()),
-            fields=fields,
+        record = await write_compute_record(
+            directory, markers=markers, holder=ComputeHolder.of_process(os.getpid()), fields=fields
         )
     except SandboxError as failed:
         try:
@@ -182,14 +196,14 @@ async def make_compute_directory(
         except OSError as exc:
             failed.add_note(f"the compute directory {directory} could not be removed: {exc}")
         raise
-    if spec.durability == "persistent":
-        return MadeCompute(directory=directory, scratch=None)
+    if isinstance(markers, EnvironmentMarkers) or markers.durability == "persistent":
+        return MadeCompute(directory=directory, record=record, scratch=None)
     try:
         scratch = Path(tempfile.mkdtemp(dir=directory))
     except OSError as exc:
         await remove_compute_directory(directory, end_holder=end_holder)
         raise SandboxError(f"the workspace in the compute directory {directory} cannot be made: {exc}") from exc
-    return MadeCompute(directory=directory, scratch=scratch)
+    return MadeCompute(directory=directory, record=record, scratch=scratch)
 
 
 def list_compute_directories(parent: Path) -> list[Path]:
@@ -220,7 +234,7 @@ async def read_standing_computes(directories: Iterable[Path], *, end_holder: End
             continue
         await remove_fallen_compute(
             lambda directory=directory: remove_compute_directory(directory, end_holder=end_holder),
-            workspace_key=record.workspace_key,
+            owner=record.markers.owner,
             descriptor=str(directory),
             why=death,
         )
@@ -244,22 +258,22 @@ async def remove_compute_directory(directory: Path, *, end_holder: EndHolder) ->
         return _remove_record_last(directory, directory_fd, record)
 
 
-async def list_compute_objects(parent: Path, *, end_holder: EndHolder) -> list[LabelledObject]:
-    """The listing of a host-process provider: every compute standing under ``parent``, as its labelled object.
+async def list_compute_objects(parent: Path, *, end_holder: EndHolder) -> list[ProviderObject]:
+    """The listing of a host-process provider: every compute standing under ``parent``, as its listed object.
 
     A dead one's directory is removed and not listed, a directory with no record is passed over, and
     a ``parent`` not there lists nothing.
     """
     standing = await read_standing_computes(list_compute_directories(parent), end_holder=end_holder)
-    return [compute.labelled_object for compute in standing]
+    return [compute.listed_object for compute in standing]
 
 
-async def destroy_compute_object(obj: LabelledObject, *, end_holder: EndHolder) -> bool:
-    """Destroy a listed compute: its directory removed whole, a standing holder ended first; a gone one is a no-op.
+async def destroy_recorded_compute(provider_ref: ProviderRef, *, end_holder: EndHolder) -> bool:
+    """Destroy the compute of ``provider_ref``: its directory removed whole, a standing holder ended first.
 
-    Returns whether this call removed it (:func:`remove_compute_directory`).
+    A gone one is a no-op. Returns whether this call removed it (:func:`remove_compute_directory`).
     """
-    return await remove_compute_directory(Path(obj.descriptor), end_holder=end_holder)
+    return await remove_compute_directory(compute_directory_of(provider_ref), end_holder=end_holder)
 
 
 def _remove_record_last(directory: Path, directory_fd: int, record: ComputeRecord) -> bool:

@@ -1,8 +1,8 @@
 """The sandbox session lifecycle, implemented once for every provider.
 
-A provider implements only its runtime I/O — creating session resources and
-running ``exec`` / file transfers against them — by subclassing
-:class:`~tai42_kit.sandbox.base.ManagedSandbox` and
+A provider implements only its runtime I/O — the primitives of
+:class:`~tai42_kit.sandbox.provider_seam.ProviderPrimitives`, its objects carrying the kit's
+:mod:`~tai42_kit.sandbox.markers` — by subclassing :class:`~tai42_kit.sandbox.base.ManagedSandbox` and
 :class:`~tai42_kit.sandbox.session.ManagedSandboxSession`. Everything around that (the
 durable Redis ledger and its claims, TTL bookkeeping, the verbs at the chokepoint, the kit
 session every consumer receives with the exec and transfer bounds, the prepared
@@ -21,7 +21,7 @@ host-process compute record of :mod:`~tai42_kit.sandbox.host_compute_record`
 :func:`~tai42_kit.sandbox.host_compute_record.read_standing_computes`,
 :func:`~tai42_kit.sandbox.host_compute_record.remove_compute_directory`,
 :func:`~tai42_kit.sandbox.host_compute_record.list_compute_objects`,
-:func:`~tai42_kit.sandbox.host_compute_record.destroy_compute_object`). Every interactive exec handle is bounded
+:func:`~tai42_kit.sandbox.host_compute_record.destroy_recorded_compute`). Every interactive exec handle is bounded
 by the one :class:`~tai42_kit.sandbox.exec_deadline.ExecDeadline` its exec fixes as it starts.
 Both one-shot runners below end the exec at the exec output bound as at its timeout, the output
 kept to the bound in a :class:`~tai42_kit.sandbox.exec_bounds.OneShotOutput`.
@@ -49,16 +49,7 @@ ordering helpers are CONTRACT-defined (the contract cannot import the kit); the
 kit imports and CONSUMES them at the chokepoint.
 """
 
-from tai42_kit.sandbox.base import (
-    LABEL_DURABILITY,
-    LABEL_SANDBOX,
-    LABEL_SESSION,
-    LABEL_WORKSPACE,
-    LabelledObject,
-    ManagedSandbox,
-    image_of,
-    workspace_key_of,
-)
+from tai42_kit.sandbox.base import ManagedSandbox, image_of, workspace_key_of
 from tai42_kit.sandbox.conformance import run_sandbox_conformance
 from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, TierProbe, permissive_policy
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
@@ -69,7 +60,8 @@ from tai42_kit.sandbox.host_compute_record import (
     ComputeState,
     MadeCompute,
     StandingCompute,
-    destroy_compute_object,
+    compute_directory_of,
+    destroy_recorded_compute,
     list_compute_directories,
     list_compute_objects,
     make_compute_directory,
@@ -80,32 +72,62 @@ from tai42_kit.sandbox.host_compute_record import (
 from tai42_kit.sandbox.host_exec import HostExecHandle, run_host_process
 from tai42_kit.sandbox.host_process import HostProcess
 from tai42_kit.sandbox.kit_session import KitSandboxSession
+from tai42_kit.sandbox.markers import (
+    MARKER_DURABILITY,
+    MARKER_ENVIRONMENT,
+    MARKER_NETWORK,
+    MARKER_ROW,
+    MARKER_SANDBOX,
+    MARKER_WAY_HOSTS,
+    MARKER_WORKSPACE,
+    ComputeMarkers,
+    EnvironmentMarkers,
+)
+from tai42_kit.sandbox.provider_seam import (
+    ListedCompute,
+    ListedEnvironment,
+    ProviderObject,
+    ProviderPrimitives,
+    ProviderRef,
+    SandboxDiskGoneError,
+)
 from tai42_kit.sandbox.session import ManagedSandboxSession
 from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
 from tai42_kit.sandbox.stdin_feed import read_while_feeding
 
 __all__ = [
-    "LABEL_DURABILITY",
-    "LABEL_SANDBOX",
-    "LABEL_SESSION",
-    "LABEL_WORKSPACE",
+    "MARKER_DURABILITY",
+    "MARKER_ENVIRONMENT",
+    "MARKER_NETWORK",
+    "MARKER_ROW",
+    "MARKER_SANDBOX",
+    "MARKER_WAY_HOSTS",
+    "MARKER_WORKSPACE",
     "ComputeHolder",
+    "ComputeMarkers",
     "ComputeRecord",
     "ComputeState",
+    "EnvironmentMarkers",
     "ExecDeadline",
     "HostExecHandle",
     "HostProcess",
     "KitSandboxSession",
-    "LabelledObject",
+    "ListedCompute",
+    "ListedEnvironment",
     "MadeCompute",
     "ManagedSandbox",
     "ManagedSandboxSession",
+    "ProviderObject",
+    "ProviderPrimitives",
+    "ProviderRef",
     "SandboxConformanceConfig",
+    "SandboxDiskGoneError",
     "SandboxDispatchSettings",
     "SandboxSettings",
     "StandingCompute",
     "TierProbe",
-    "destroy_compute_object",
+    "compute_directory_of",
+    "destroy_recorded_compute",
     "image_of",
     "list_compute_directories",
     "list_compute_objects",

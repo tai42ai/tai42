@@ -17,6 +17,7 @@ carries NO consumer concept — the platform's own resolved knobs only.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.sandbox import network_openness
 
 from tai42_skeleton.operations import operation
 from tai42_skeleton.operations.response_models.sandbox import SandboxInfo
@@ -56,13 +57,14 @@ async def sandbox_info() -> dict:
     cls = type(sandbox)
     sessions = len(await sandbox.list_sessions())
     prepared = await sandbox.list_prepared_environments()
+    capabilities = await sandbox.capabilities()
     return {
         "present": True,
         "provider": cls.__qualname__,
         "module": cls.__module__,
         "sessions": sessions,
         "policy": policy_view,
-        "network_tiers": list(sandbox.network_tiers),
+        "network_tiers": sorted(capabilities.tiers, key=network_openness),
         "egress_allow_list": egress_allow_list,
         "prepared_environments": [ref.model_dump() for ref in prepared],
     }

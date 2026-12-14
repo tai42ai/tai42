@@ -18,8 +18,8 @@ from typing import Any, cast
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxFileNotFoundError,
+    SandboxRefusedError,
     SandboxSessionNotFoundError,
-    SandboxSessionNotHeldError,
 )
 
 from tai42_kit.sandbox.base import ManagedSandbox
@@ -84,7 +84,7 @@ async def check_durable_ledger(sandbox: ManagedSandbox, config: SandboxConforman
         for act in refused_acts:
             try:
                 await act
-            except SandboxSessionNotHeldError:
+            except SandboxRefusedError:
                 continue
             raise AssertionError("a reader's handle ran an act of the owner's")
     finally:

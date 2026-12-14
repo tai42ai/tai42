@@ -1,0 +1,137 @@
+"""The provider seam: the runtime I/O a provider implements, and the objects its listing names.
+
+The kit decides every case around these primitives; a primitive decides none. A
+``provider_ref`` is the provider's own JSON, written at the create and kept in the session's row:
+it alone names a compute to the primitives that act on one, on any worker.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import JsonValue
+from tai42_contract.sandbox import (
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    ProviderCapabilities,
+    SandboxDurability,
+    SandboxError,
+    SandboxResourceReading,
+    SandboxSessionSpec,
+    SandboxVerbNotSupportedError,
+)
+
+if TYPE_CHECKING:
+    from tai42_kit.sandbox.ledger import SessionRow
+    from tai42_kit.sandbox.session import ManagedSandboxSession
+
+type ProviderRef = dict[str, JsonValue]
+
+
+@dataclass(frozen=True)
+class ListedCompute:
+    """A compute that still stands, coming up or running, as its provider lists it.
+
+    ``row_id`` is the row id the object carries, ``None`` where it carries none.
+    """
+
+    workspace_key: str
+    durability: SandboxDurability
+    row_id: str | None
+    provider_ref: ProviderRef
+
+
+@dataclass(frozen=True)
+class ListedEnvironment:
+    """A prepared environment's object, or one still being prepared, as its provider lists it."""
+
+    cache_key: str
+
+
+type ProviderObject = ListedCompute | ListedEnvironment
+
+
+class SandboxDiskGoneError(SandboxError):
+    """A durable disk a compute was to come up over does not stand; nothing was made."""
+
+    def __init__(self, disk: Literal["workspace", "home"]) -> None:
+        """Build the failure for ``disk``."""
+        super().__init__(f"the {disk} disk does not stand")
+        self.disk = disk
+
+
+class ProviderPrimitives(ABC):
+    """What a provider implements of :class:`~tai42_kit.sandbox.base.ManagedSandbox`.
+
+    The acts every provider has are abstract. Each other one defaults to the refusal naming the
+    verb and the provider, so a provider implements what its :meth:`capabilities` declare.
+
+    A primitive that raises has removed what it half-made, the durable disks kept. The primitives
+    that end or remove an object are idempotent: one another worker ended or removed is the act done.
+    """
+
+    async def capabilities(self) -> ProviderCapabilities:
+        """The facets this provider offers; none unless the provider declares them."""
+        return ProviderCapabilities()
+
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        """Make the two durable disks of ``workspace_key`` where none stand; idempotent, and reads neither's content.
+
+        A pair it half-made it removes before it raises.
+        """
+        raise SandboxVerbNotSupportedError("the disks of a persistent session", type(self).__name__)
+
+    @abstractmethod
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        """Bring up the compute of ``row``'s session from ``spec``, with nothing run in it, and return its ref.
+
+        The object carries the kit's markers (:class:`~tai42_kit.sandbox.markers.ComputeMarkers`),
+        ``way_host_addresses`` among them. It makes no durable disk: a persistent ``spec`` comes up
+        over the key's disks, and one that does not stand raises :class:`SandboxDiskGoneError`
+        before anything is made. A facet it cannot honour raises ``SandboxSpecRejectedError``, never
+        a silent downgrade. A compute standing on the key is a leftover it removes, never adopts.
+        """
+
+    async def _materialise_environment(self, provider_ref: ProviderRef, spec: SandboxSessionSpec) -> None:
+        """Do the provider's own work in the compute before it serves the session; none unless it has some."""
+        return
+
+    async def _describe_compute(
+        self, provider_ref: ProviderRef
+    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        """The cpu and the memory the compute runs with, each its value or the reason it is not reported."""
+        unreported = SandboxResourceReading(reason=f"{type(self).__name__} does not report it")
+        return unreported, unreported
+
+    @abstractmethod
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        """End the compute and every exec in it, its durable disks kept; return whether this call ended it."""
+
+    async def _remove_disks(self, workspace_key: str) -> None:
+        """Remove both durable disks of ``workspace_key``."""
+        raise SandboxVerbNotSupportedError("remove_workspace", type(self).__name__)
+
+    @abstractmethod
+    async def _session(self, provider_ref: ProviderRef) -> ManagedSandboxSession:
+        """The runtime session of the compute, built from ``provider_ref`` alone."""
+
+    @abstractmethod
+    async def _list_objects(self) -> list[ProviderObject]:
+        """Every compute that still stands and every environment object carrying the kit's markers, and nothing else.
+
+        Never a kept disk. A compute that no longer stands is the provider's own leftover: removed
+        as the listing reads it, logged at warning where this call removed it, and not listed.
+        """
+
+    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
+        """Prepare ``definition`` under the name of ``cache_key`` and return its ref."""
+        raise SandboxVerbNotSupportedError("prepare_environment", type(self).__name__)
+
+    async def _remove_environment(self, cache_key: str) -> None:
+        """Remove the environment object this provider's prepare made for ``cache_key``, never one it did not make."""
+        raise SandboxVerbNotSupportedError("the removal of a prepared environment", type(self).__name__)

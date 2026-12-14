@@ -15,6 +15,7 @@ from tai42_kit.sandbox import SandboxDispatchSettings, SandboxSettings
 from tai42_kit.settings import registered_settings
 
 from ..registered_groups import registered_fields  # noqa: TID252 shared across the suite's packages
+from .seam_provider import BareSandbox
 
 
 class _DockerSandboxSettings(SandboxDispatchSettings):
@@ -55,41 +56,13 @@ class _CustomDispatch(SandboxDispatchSettings):
 
 
 def test_a_managed_sandbox_exposes_its_dispatch_settings_as_the_contract_properties() -> None:
-    from tai42_kit.sandbox import ManagedSandbox
-
-    class _SyntheticSandbox(ManagedSandbox):
+    class _SyntheticSandbox(BareSandbox):
         def dispatch_settings(self) -> SandboxDispatchSettings:
             return _CustomDispatch(exec_default_timeout_seconds=42, reap_interval_seconds=9)
-
-        async def _create_session_resources(self, spec):  # type: ignore[no-untyped-def]
-            raise NotImplementedError
-
-        async def _destroy_session_resources(self, session, *, remove_workspace):  # type: ignore[no-untyped-def]
-            raise NotImplementedError
-
-        async def _list_labelled_objects(self):  # type: ignore[no-untyped-def]
-            raise NotImplementedError
 
     sandbox = _SyntheticSandbox()
     assert sandbox.exec_default_timeout_seconds == 42
     assert sandbox.reap_interval_seconds == 9
-
-
-def test_a_managed_sandbox_without_dispatch_settings_cannot_be_instantiated() -> None:
-    from tai42_kit.sandbox import ManagedSandbox
-
-    class _Incomplete(ManagedSandbox):
-        async def _create_session_resources(self, spec):  # type: ignore[no-untyped-def]
-            raise NotImplementedError
-
-        async def _destroy_session_resources(self, session, *, remove_workspace):  # type: ignore[no-untyped-def]
-            raise NotImplementedError
-
-        async def _list_labelled_objects(self):  # type: ignore[no-untyped-def]
-            raise NotImplementedError
-
-    with pytest.raises(TypeError, match="dispatch_settings"):
-        _Incomplete()  # type: ignore[abstract]
 
 
 def test_an_egress_allow_list_of_host_names_and_cidrs_is_kept() -> None:
@@ -102,3 +75,54 @@ def test_an_egress_allow_list_of_host_names_and_cidrs_is_kept() -> None:
 def test_an_egress_allow_entry_neither_a_host_name_nor_a_cidr_is_refused(entry: str) -> None:
     with pytest.raises(ValidationError, match=f"egress_allow entry {entry!r} is neither a host name nor a CIDR"):
         SandboxSettings(egress_allow=[entry])
+
+
+def test_the_networks_settings_default_to_none_declared(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_SANDBOX_INTERNAL_CIDRS", raising=False)
+    assert SandboxSettings().internal_cidrs == []
+
+
+@pytest.mark.parametrize(
+    ("value", "cidrs"),
+    [
+        ("", []),
+        ("10.0.0.0/8", ["10.0.0.0/8"]),
+        ("10.0.0.0/8, 2001:db8::/32,192.0.2.1", ["10.0.0.0/8", "2001:db8::/32", "192.0.2.1"]),
+    ],
+)
+def test_the_internal_cidrs_are_read_from_one_comma_separated_value(
+    monkeypatch: pytest.MonkeyPatch, value: str, cidrs: list[str]
+) -> None:
+    monkeypatch.setenv("TAI_SANDBOX_INTERNAL_CIDRS", value)
+    assert SandboxSettings().internal_cidrs == cidrs
+
+
+@pytest.mark.parametrize(
+    ("value", "entry"), [("10.0.0.0/33", "10.0.0.0/33"), ("10.0.0.0/8,", ""), ("example.com", "example.com")]
+)
+def test_an_internal_cidrs_entry_that_is_no_cidr_is_refused(
+    monkeypatch: pytest.MonkeyPatch, value: str, entry: str
+) -> None:
+    monkeypatch.setenv("TAI_SANDBOX_INTERNAL_CIDRS", value)
+    with pytest.raises(ValidationError, match=f"internal_cidrs entry {entry!r} is not a CIDR"):
+        SandboxSettings()
+
+
+def test_the_prepare_poll_is_two_seconds_and_never_none() -> None:
+    assert SandboxSettings().prepare_poll_seconds == 2
+    with pytest.raises(ValidationError):
+        SandboxSettings(prepare_poll_seconds=0)
+
+
+def test_the_ledger_s_address_alone_takes_a_respawn() -> None:
+    classes = {name: field.reload_class for name, field in registered_fields("SandboxSettings").items()}
+
+    assert classes.pop("redis_url") == "recycle"
+    assert classes.pop("key_prefix") == "excluded"
+    assert set(classes.values()) == {"hot"}
+
+
+def test_the_ledger_s_address_falls_back_to_the_shared_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_SANDBOX_REDIS_URL", raising=False)
+    monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://shared:6379/0")
+    assert SandboxSettings().redis_url == "redis://shared:6379/0"

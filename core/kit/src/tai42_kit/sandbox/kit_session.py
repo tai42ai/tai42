@@ -38,7 +38,6 @@ from tai42_contract.sandbox import (
     SandboxRefusedError,
     SandboxSession,
     SandboxSessionInfo,
-    SandboxSessionNotHeldError,
 )
 
 from tai42_kit.sandbox.exec_bounds import BoundedExecHandle
@@ -106,7 +105,7 @@ class KitSandboxSession(SandboxSession):
 
     async def info(self) -> SandboxSessionInfo:
         """The session's observable state, read from its row on any handle."""
-        return await self._sandbox.session_info(self._row_id, runtime=self._runtime)
+        return await self._sandbox.session_info(self._row_id)
 
     def serves(self, row: SessionRow) -> bool:
         """Whether ``row`` is still the running row this handle was built on, not one another create brought up."""
@@ -115,7 +114,7 @@ class KitSandboxSession(SandboxSession):
     def _held_runtime(self) -> ManagedSandboxSession:
         """The runtime session this worker holds; a reader's handle is refused."""
         if self._runtime is None:
-            raise SandboxSessionNotHeldError(self._row_id)
+            raise SandboxRefusedError(f"sandbox session {self._row_id} is not held by this worker")
         return self._runtime
 
     async def exec(

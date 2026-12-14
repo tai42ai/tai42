@@ -18,9 +18,9 @@ from datetime import timedelta
 
 from tai42_contract.sandbox import (
     SandboxError,
+    SandboxRefusedError,
     SandboxSession,
     SandboxSessionNotFoundError,
-    SandboxSessionNotHeldError,
     SandboxWorkspaceHeldError,
 )
 
@@ -169,7 +169,7 @@ async def check_touch_against_an_act_that_ends_the_row(
     try:
         try:
             await (await peer.get_session(reader_case.id)).touch()
-        except SandboxSessionNotHeldError as refused:
+        except SandboxRefusedError as refused:
             if str(refused) != f"sandbox session {reader_case.id} is not held by this worker":
                 raise AssertionError(f"a reader's touch does not carry the contract's text: {refused}") from refused
         else:
