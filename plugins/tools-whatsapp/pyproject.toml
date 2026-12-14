@@ -30,7 +30,7 @@ dependencies = [
     "tai42-contract>=35.1,<36",
     # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
     # curl client the Graph REST module wires to.
-    "tai42-kit[curl]>=30.0,<31",
+    "tai42-kit[curl]>=30.1,<31",
     # Imported directly in the settings class: field/secret modelling.
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",
