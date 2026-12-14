@@ -50,8 +50,8 @@ class HolderActs(Protocol):
         """Write one event of an engine-originated turn."""
         ...
 
-    async def end_engine_turn(self, turn: int) -> None:
-        """End an engine-originated turn's events."""
+    async def end_engine_turn(self, turn: int, origin_kind: str | None) -> None:
+        """End an engine-originated turn's events, ``origin_kind`` the event's kind the engine named by its end."""
         ...
 
     async def open_engine_turn(self, origin: EngineOrigin, frame_id: str) -> int:
@@ -264,10 +264,10 @@ class _TurnRuntime:
         """Write one event of the bound work or turn."""
         await self._acts.emit_for_turn(self._turn, event)
 
-    async def end(self) -> None:
-        """End the bound turn's events."""
+    async def end(self, origin_kind: str | None = None) -> None:
+        """End the bound turn's events; ``origin_kind`` is the event's kind the engine named by the turn's end."""
         if self._acts.turn_is_running(self._turn):
-            await self._acts.end_engine_turn(self._turn)
+            await self._acts.end_engine_turn(self._turn, origin_kind)
 
     async def ask(
         self,

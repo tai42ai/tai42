@@ -527,9 +527,9 @@ class Holder:
         """Write one event of an engine-originated turn."""
         await engine_turns.emit_for_engine_turn(self, turn, event)
 
-    async def end_engine_turn(self, turn: int) -> None:
-        """End an engine-originated turn's events."""
-        await engine_turns.end_engine_turn(self, turn)
+    async def end_engine_turn(self, turn: int, origin_kind: str | None) -> None:
+        """End an engine-originated turn's events, ``origin_kind`` the event's kind the engine named by its end."""
+        await engine_turns.end_engine_turn(self, turn, origin_kind)
 
     async def open_engine_turn(self, origin: EngineOrigin, frame_id: str) -> int:
         """Open, or take up, an engine-originated turn."""

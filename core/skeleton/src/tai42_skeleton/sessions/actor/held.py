@@ -78,7 +78,8 @@ class RunningTurn:
     names, where one does. ``address`` is the address the turn answers to, ``None`` for none; ``answered`` whether a
     final of its own was sent there. ``engine_gone`` is the message of the kind's report of its engine's end during
     the turn, the turn's end writing it; ``end_writing`` is set once that end write has read it, a later report being
-    one between turns.
+    one between turns. ``origin_kind_unnamed`` is whether an engine turn's ``turn.started`` carries no origin kind,
+    and ``ended_origin_kind`` the kind its end then names, written on its ``turn.ended``.
     """
 
     number: int
@@ -100,6 +101,8 @@ class RunningTurn:
     answered: bool = False
     engine_gone: str | None = None
     end_writing: bool = False
+    origin_kind_unnamed: bool = False
+    ended_origin_kind: str | None = None
 
     async def until_ended(self) -> None:
         """Return once the turn is settled; raise its ``failure``."""

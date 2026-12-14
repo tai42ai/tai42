@@ -352,10 +352,15 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
 
 
 def turn_ended_data(turn: RunningTurn, duration_ms: int) -> dict[str, Any]:
-    """The turn's ``turn.ended`` data: whether it was stopped, its cause where its stop names one, its length."""
+    """The turn's ``turn.ended`` data: whether stopped, its stop's cause, its length, its end's origin kind.
+
+    The cause is written where its stop names one, the origin kind where its open named none and its end names one.
+    """
     data: dict[str, Any] = {"stopped": turn.stopped, "duration_ms": duration_ms}
     if turn.ended_cause is not None:
         data["cause"] = turn.ended_cause
+    if turn.ended_origin_kind is not None:
+        data["origin"] = {"source": "engine", "kind": turn.ended_origin_kind}
     return data
 
 

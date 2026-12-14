@@ -71,6 +71,11 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _origin_kind_unnamed(command: Command) -> bool:
+    """Whether the engine turn ``command`` opens names no origin kind on its ``turn.started``."""
+    return command.payload["origin"]["kind"] is None
+
+
 async def _logged_turn(holder: Holder, frame_id: str) -> tuple[int, bool] | None:
     """The turn whose ``turn.started`` carries ``frame_id``, and whether the log has ended it."""
     started = await newest_event(holder.held.session_id, "turn.started", frame_id=frame_id)
@@ -242,6 +247,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
                 run_id=turn_run_id(held.session_id, number),
                 started_at=_now(),
                 address=origin_address(record),
+                origin_kind_unnamed=_origin_kind_unnamed(command),
             )
             step.started(turn)
             await open_turn_row(write, held.session_id, turn)
@@ -280,6 +286,7 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
         run_id=turn_run_id(held.session_id, number),
         started_at=_now(),
         address=origin_address(held.record),
+        origin_kind_unnamed=_origin_kind_unnamed(taken[0]),
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
@@ -305,11 +312,17 @@ async def emit_for_engine_turn(holder: Holder, turn: int, event: KindEvent) -> N
         running.usage = usage
 
 
-async def end_engine_turn(holder: Holder, turn: int) -> None:
-    """End the engine turn's events: the holder writes its one ``turn.ended``; a turn already ended takes nothing."""
+async def end_engine_turn(holder: Holder, turn: int, origin_kind: str | None) -> None:
+    """End the engine turn's events: the holder writes its one ``turn.ended``; a turn already ended takes nothing.
+
+    ``origin_kind`` is written on the ``turn.ended`` of a turn whose ``turn.started`` named no kind, and read into
+    nothing for one whose open named it.
+    """
     running = holder.held.turn
     if running is None or running.number != turn or running.input_id is not None:
         return
+    if running.origin_kind_unnamed:
+        running.ended_origin_kind = origin_kind
     await end_turn(holder, running, usage=running.usage, failed=False)
 
 
