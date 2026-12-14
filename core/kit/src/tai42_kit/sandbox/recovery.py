@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -79,9 +80,12 @@ async def _make(case: _Case, acts: list[str]) -> None:
 
 
 def _row_cases(sandbox: ManagedSandbox, rows: list[SessionRow], computes: list[ListedCompute]) -> list[_Case]:
+    of_row: defaultdict[str | None, list[ListedCompute]] = defaultdict(list)
+    for compute in computes:
+        of_row[compute.row_id].append(compute)
     cases: list[_Case] = []
     for row in rows:
-        own = [compute for compute in computes if compute.row_id == row.id]
+        own = of_row.get(row.id, [])
         label = f"the recovery of the {row.state} row {row.id} on workspace {row.workspace_key}"
         if row.state == "creating":
             cases.append(_Case(label, lambda row=row, own=own: _end_lapsed_create(sandbox, row, own)))
