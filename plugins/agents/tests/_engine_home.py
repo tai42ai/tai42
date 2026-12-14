@@ -1,7 +1,8 @@
 """An engine home of a test's own, and the engine's processes on it, each ended with the test.
 
 The home holds the engine's code as the session does, ``engine/``, beside ``engine_probe``: an entry whose
-daemon is a small engine, told what to do by the ``options`` of its ``start`` frame.
+daemon is a small engine, told what to do by the ``options`` of its ``start`` frame. A home runs that entry,
+or the engine's own.
 """
 
 from __future__ import annotations
@@ -66,6 +67,8 @@ def daemon(frame, listening):
             pids.write(f"{child.pid}\\n")
     while options.get("until") and not Path(options["until"]).exists():
         time.sleep(0.01)
+    if "refuses" in options:
+        raise life.StartRefused(options["refuses"])
     if "raises" in options:
         raise RuntimeError(options["raises"])
     if "exits" in options:
@@ -114,8 +117,9 @@ def start_frame(**options: Any) -> StartFrame:
 class EngineHome:
     """The home at ``path``, and the processes started on it."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, entry: str = "engine_probe") -> None:
         self.path = path
+        self._entry = entry
         self._execs: list[subprocess.Popen[bytes]] = []
         code = path / "engine"
         code.mkdir()
@@ -128,7 +132,7 @@ class EngineHome:
     def run(self, command: str, *, output_bytes: int | str = OUTPUT_BYTES) -> subprocess.Popen[bytes]:
         """Run the entry as the holder does, from the home, its stdio on pipes."""
         process = subprocess.Popen(
-            [sys.executable, "-m", "engine_probe", command],
+            [sys.executable, "-m", self._entry, command],
             cwd=self.path,
             env={**os.environ, "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": str(output_bytes)},
             stdin=subprocess.PIPE,

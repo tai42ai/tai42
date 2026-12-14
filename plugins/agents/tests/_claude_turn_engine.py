@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from claude_agent_sdk import ClaudeAgentOptions, TaskNotificationMessage, TaskStartedMessage, TaskUpdatedMessage
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    Message,
+    TaskNotificationMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
+)
 
 from tai42_agents.claude_code.engine.delivery import Delivery, NumberedFrame
 from tai42_agents.claude_code.engine.protocol import (
@@ -21,7 +27,6 @@ from tai42_agents.claude_code.engine.protocol import (
     EngineTurnFrame,
     EventFrame,
     FiguresFrame,
-    InterruptFrame,
     ReachTool,
     TurnDoneFrame,
     TurnFrame,
@@ -65,6 +70,8 @@ class ScriptedWork:
 
     def __init__(self) -> None:
         self.read_in: list[tuple[str, str, int | None]] = []
+        self.refused: list[str] = []
+        self.refusal_failure: Exception | None = None
         self._open: dict[str, Bound] = {}
         self._parents: dict[str, str | None] = {}
 
@@ -86,6 +93,11 @@ class ScriptedWork:
         self._open[message.task_id] = Bound(turn, message.data["run_id"])
         return [self._event(above or Bound(turn), "background.started", message.data["run_id"])]
 
+    async def refuse_start(self, message: TaskStartedMessage) -> None:
+        if self.refusal_failure is not None:
+            raise self.refusal_failure
+        self.refused.append(message.task_id)
+
     def open_work_of(self, task_id: str | None) -> Bound | None:
         while task_id is not None:
             if task_id in self._open:
@@ -97,17 +109,6 @@ class ScriptedWork:
         return WorkEvent(binding, EngineEvent(name=name, data={"work_id": work_id}))
 
 
-class ConversationLog:
-    def __init__(self) -> None:
-        self.told: list[str] = []
-
-    def begin(self, conversation_id: str) -> None:
-        self.told.append(f"begin {conversation_id}")
-
-    def reset(self) -> None:
-        self.told.append("reset")
-
-
 @dataclass
 class TurnEngine:
     """A drive on a connected process, and what a test does and reads of it."""
@@ -117,7 +118,8 @@ class TurnEngine:
     transcript: Sequence[Mapping[str, Any]] = ()
     claude: ScriptedClaude = field(default_factory=ScriptedClaude)
     work: ScriptedWork = field(default_factory=ScriptedWork)
-    conversation: ConversationLog = field(default_factory=ConversationLog)
+    messages: list[Message] = field(default_factory=list[Message])
+    on_message: Callable[[Message], None] | None = None
     refusal = "turn 1 ran since the event"
     interrupts_answered: int = 0
     quieter: int = 0
@@ -133,7 +135,7 @@ class TurnEngine:
             delivery=self.delivery,
             ledger=self.ledger,
             work=self.work,
-            conversation=self.conversation,
+            on_message=self.on_message or self.messages.append,
             connect_for_turn=self._connect_for_turn,
             on_interrupted=self._count_interrupt,
             on_quieter=self._count_quieter,
@@ -186,7 +188,7 @@ class TurnEngine:
         return (await self.claude.next(Queried)).message["uuid"]
 
     def interrupt(self, number: int) -> asyncio.Task[None]:
-        return self.start(self.drive.interrupt(InterruptFrame(id=str(uuid4()), turn=number)))
+        return self.start(self.drive.interrupt(number))
 
     def open_engine_turn(self, number: int) -> asyncio.Task[None]:
         """Give the turn asked for last its number."""

@@ -32,7 +32,6 @@ from .protocol import (
     ShutdownResultFrame,
     TakenFrame,
     TurnDoneFrame,
-    TurnFrame,
     TurnOpenedFrame,
     UpFrame,
 )
@@ -174,7 +173,7 @@ class Delivery:
         """Whether ``frame`` is new, and so the caller's to act on and to ``reply`` to.
 
         One taken before is answered here with the reply it had, or, where its act still runs, by that
-        act's own ``reply``. A new ``turn`` answers the ``engine_turn`` it crossed, which is kept no more.
+        act's own ``reply``.
         """
         if frame.id in self._replies:
             reply = self._replies[frame.id]
@@ -182,8 +181,6 @@ class Delivery:
                 self._write_reply(reply)
             return False
         self._replies[frame.id] = None
-        if isinstance(frame, TurnFrame):
-            self.drop_engine_turn()
         return True
 
     def reply(self, reply: Reply) -> None:

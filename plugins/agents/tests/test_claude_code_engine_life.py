@@ -83,6 +83,10 @@ def test_a_step_that_fails_before_the_listen_is_the_starts_failure(home: EngineH
     assert not (home.path / "engine.sock").exists()
 
 
+def test_a_step_that_refuses_the_start_has_the_whole_of_its_text(home: EngineHome) -> None:
+    assert home.start(refuses="the engine cannot start on this home") == (1, "the engine cannot start on this home\n")
+
+
 def test_a_daemon_that_ends_with_no_word_is_the_starts_failure(home: EngineHome) -> None:
     assert home.start(exits=True) == (1, "the engine's daemon ended before it listened\n")
 

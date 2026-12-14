@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -40,9 +40,7 @@ from .protocol import (
     EngineEvent,
     EventFrame,
     FiguresFrame,
-    InterruptFrame,
     ReachTool,
-    TakenFrame,
     TurnDoneFrame,
     TurnFrame,
     TurnOpenedFrame,
@@ -95,16 +93,8 @@ class BackgroundWork(Protocol):
         """The nearest open work from the task up, ``None`` where there is none."""
         ...
 
-
-class Conversation(Protocol):
-    """Which conversation the engine is in."""
-
-    def begin(self, conversation_id: str) -> None:
-        """Keep the id of the conversation that runs, as each turn reports it."""
-        ...
-
-    def reset(self) -> None:
-        """Forget the conversation that ran: the person cleared it, and its turns with it."""
+    async def refuse_start(self, message: TaskStartedMessage) -> None:
+        """Take the start of a task in a turn that was refused: what its agent does is no turn's and no work's."""
         ...
 
 
@@ -137,7 +127,7 @@ class TurnDrive:
         delivery: Delivery,
         ledger: TurnsLedger,
         work: BackgroundWork,
-        conversation: Conversation,
+        on_message: Callable[[Message], None],
         connect_for_turn: Callable[[Sequence[ReachTool]], Awaitable[bool]],
         on_interrupted: Callable[[], None],
         on_quieter: Callable[[], None],
@@ -147,10 +137,10 @@ class TurnDrive:
         """Have no turn and no subprocess yet.
 
         Args:
-            delivery: Sends each frame, and takes the ``turn`` and ``interrupt`` frames.
+            delivery: Sends each frame.
             ledger: The first message of each turn.
             work: The engine's tasks.
-            conversation: Told of the conversation's id and of its reset.
+            on_message: Handed each message once, as it is read and before anything comes of it.
             connect_for_turn: Has a subprocess connected for a turn of that reach, ``False`` where it could
                 not; cancelled where the turn is stopped first.
             on_interrupted: Called once Claude Code has answered an interrupt.
@@ -161,7 +151,7 @@ class TurnDrive:
         self._delivery = delivery
         self._ledger = ledger
         self._work = work
-        self._conversation = conversation
+        self._on_message = on_message
         self._connect_for_turn = connect_for_turn
         self._on_interrupted = on_interrupted
         self._on_quieter = on_quieter
@@ -181,6 +171,8 @@ class TurnDrive:
 
         self._turn: _Turn | None = None
         self._unacknowledged_turn: int | None = None
+        # Begins the turn whose frame was taken, until that is done.
+        self._unbegun: Callable[[], Awaitable[_Turn | None]] | None = None
         # Every message sent, whose echo begins no turn of the engine's.
         self._sent: set[str] = set()
         # Set while a turn runs under its number.
@@ -207,7 +199,7 @@ class TurnDrive:
 
     @property
     def open_turn(self) -> int | None:
-        """The number of the turn whose ``turn_done`` is not acknowledged, where there is one."""
+        """The number of the turn whose ``turn_done`` is not acknowledged, where there is one: from its frame on."""
         return self._unacknowledged_turn
 
     async def turn_in_flight(self) -> int:
@@ -246,6 +238,7 @@ class TurnDrive:
         """Read the connected client's messages to their end, and raise what ended them.
 
         A disconnect ends them too: this returns once every message before it is read, and no turn begins after.
+        Cancelled before the disconnect, it reads none of those that are left.
         """
         unread: asyncio.Queue[Message | None] = asyncio.Queue()
         receiving = asyncio.create_task(_receive(self._connected(), unread))
@@ -262,8 +255,13 @@ class TurnDrive:
         self._client = None
 
     async def end_cut_turn(self) -> None:
-        """End the turn that runs, where one does, with what was read of it: its subprocess was disconnected."""
+        """End the open turn, where there is one, with what was read of it: its subprocess was disconnected.
+
+        One whose frame was taken and whose run was cancelled before it began is open too.
+        """
         async with self._one_at_a_time:
+            if self._unbegun is not None:
+                await self._begin(self._unbegun)
             if self._turn is not None:
                 if self._turn.sending is not None:
                     self._turn.sending.cancel()
@@ -279,15 +277,26 @@ class TurnDrive:
 
     # --- The frames that open and stop a turn -----------------------------------------------
 
-    async def run_turn(self, frame: TurnFrame) -> None:
-        """Run the platform turn of ``frame`` to its end, and take into it what Claude Code began before it."""
+    def run_turn(self, frame: TurnFrame) -> Coroutine[Any, Any, None]:
+        """Run the platform turn of ``frame`` to its end, and take into it what Claude Code began before it.
+
+        The turn is ``open_turn`` from the call itself, before any of it runs.
+        """
         message = str(uuid4())
-        async with self._one_at_a_time:
-            if not self._delivery.take(frame):
-                return
-            self._delivery.reply(TakenFrame(id=frame.id))
+
+        async def begin() -> _Turn:
+            self._delivery.drop_engine_turn()
             turn = self._open(frame.turn, message=message)
             await self._write_held(self._engine_turns.take_all(frame.turn))
+            return turn
+
+        self._unacknowledged_turn = frame.turn
+        self._unbegun = begin
+        return self._run_turn(frame, message, begin)
+
+    async def _run_turn(self, frame: TurnFrame, message: str, begin: Callable[[], Awaitable[_Turn]]) -> None:
+        async with self._one_at_a_time:
+            turn = await self._begin(begin)
         turn.sending = asyncio.create_task(self._send_message(turn, frame, message))
         timing = asyncio.create_task(self._stop_at_timeout(turn))
         tasks = {turn.sending, timing}
@@ -301,28 +310,45 @@ class TurnDrive:
             for task in tasks:
                 task.cancel()
 
-    async def run_engine_turn(self, frame: TurnOpenedFrame) -> None:
-        """Run the turn Claude Code began under the number ``frame`` gives it, or drop it where it is refused."""
+    def run_engine_turn(self, frame: TurnOpenedFrame) -> Coroutine[Any, Any, None]:
+        """Run the turn Claude Code began under the number ``frame`` gives it, or drop it where it is refused.
+
+        ``frame`` is the answer to an ``engine_turn`` still kept. A turn it numbers is ``open_turn`` from the
+        call itself, before any of it runs.
+        """
         if frame.turn is ABSENT:
-            await self._refuse_engine_turn(frame)
-            return
-        async with self._one_at_a_time:
-            held = self._engine_turns.open(frame.seq, frame.turn)
+            return self._refuse_engine_turn(frame)
+        seq, number = frame.seq, frame.turn
+
+        async def begin() -> _Turn | None:
+            held = self._engine_turns.open(seq, number)
             if held is None:
-                return
-            turn = self._open(frame.turn, message=None)
+                return None
+            turn = self._open(number, message=None)
             await self._write_held(held.messages)
+            return turn
+
+        self._unacknowledged_turn = number
+        self._unbegun = begin
+        return self._run_engine_turn(begin)
+
+    async def _run_engine_turn(self, begin: Callable[[], Awaitable[_Turn | None]]) -> None:
+        async with self._one_at_a_time:
+            turn = await self._begin(begin)
+            if turn is None:
+                return
             self._engine_turns.ask_next()
         await self._stop_at_timeout(turn)
 
-    async def interrupt(self, frame: InterruptFrame) -> None:
-        """Stop the turn ``frame`` names, where it runs and was not stopped yet."""
-        if not self._delivery.take(frame):
-            return
-        self._delivery.reply(TakenFrame(id=frame.id))
+    async def _begin[Begun: _Turn | None](self, begin: Callable[[], Awaitable[Begun]]) -> Begun:
+        self._unbegun = None
+        return await begin()
+
+    async def interrupt(self, number: int) -> None:
+        """Stop the turn of ``number``, where it runs and was not stopped yet."""
         async with self._one_at_a_time:
             turn = self._turn
-        if turn is not None and turn.number == frame.turn:
+        if turn is not None and turn.number == number:
             await self._stop(turn)
 
     async def _refuse_engine_turn(self, frame: TurnOpenedFrame) -> None:
@@ -331,6 +357,8 @@ class TurnDrive:
             if held is None:
                 return
             _logger.warning("the session refused a turn the engine began: %s", frame.error)
+            for message in held.messages:
+                await self._refuse_start(message)
             self._engine_turns.ask_next()
         if not held.has_ended:
             await self._connected().interrupt()
@@ -347,7 +375,6 @@ class TurnDrive:
             is_sent=message is None,
         )
         self._turn = turn
-        self._unacknowledged_turn = number
         errors, self._held_errors = self._held_errors, []
         for error in errors:
             self._send_event(error, number)
@@ -356,10 +383,18 @@ class TurnDrive:
     async def _write_held(self, messages: Iterable[Held]) -> None:
         for message in messages:
             if self._engine_turns.is_refused_task(self._task_above(message)):
-                self._engine_turns.drop(message)
+                await self._drop(message)
             else:
                 await self._write(message)
         self._announce_number()
+
+    async def _drop(self, message: Held) -> None:
+        self._engine_turns.drop(message)
+        await self._refuse_start(message)
+
+    async def _refuse_start(self, message: Held) -> None:
+        if isinstance(message, TaskStartedMessage):
+            await self._work.refuse_start(message)
 
     def _announce_number(self) -> None:
         # What the refused turn asks before it ends is not the open turn's.
@@ -418,6 +453,7 @@ class TurnDrive:
     # --- What Claude Code writes ------------------------------------------------------------
 
     async def _read(self, message: Message) -> None:
+        self._on_message(message)
         owner = owner_of(message)
         if owner is Owner.ENGINE:
             self._read_of_engine(message)
@@ -429,10 +465,8 @@ class TurnDrive:
     def _read_of_engine(self, message: Message) -> None:
         if isinstance(message, ConversationResetMessage):
             self._cost.reset()
-            self._conversation.reset()
         elif isinstance(message, SystemMessage):
             if message.subtype == "init":
-                self._conversation.begin(message.data["session_id"])
                 self._connect_report.read(message.data)
             elif message.subtype == "session_state_changed":
                 self._state = message.data["state"]
@@ -442,7 +476,7 @@ class TurnDrive:
     async def _read_of_turn(self, message: Message) -> None:
         item = ReadResult(message, self._cost.figures_of(message)) if isinstance(message, ResultMessage) else message
         if self._engine_turns.refused_runs:
-            self._engine_turns.drop(item)
+            await self._drop(item)
             self._announce_number()
             # The refused turn may have taken in the open one's message: its result is then that one's too.
             if not self._ends_turn(item):
@@ -461,7 +495,7 @@ class TurnDrive:
         if self._work.open_work_of(task_id) is not None:
             await self._write(message)
         elif self._engine_turns.is_refused_task(task_id):
-            self._engine_turns.drop(message)
+            await self._drop(message)
         elif is_start and task_id is None:
             await self._read_of_turn(message)
         elif self._engine_turns.holds_any:

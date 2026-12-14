@@ -31,8 +31,12 @@ _LISTENING: Final = "listening"
 type Daemon = Callable[[StartFrame, Callable[[], None]], None]
 
 
+class StartRefused(Exception):  # noqa: N818 - the engine refuses the home as it stands
+    """A step before the listen refuses the start; the message is all the start says of it, its type left out."""
+
+
 def _describe(error: BaseException) -> str:
-    return f"{type(error).__name__}: {error}"
+    return str(error) if isinstance(error, StartRefused) else f"{type(error).__name__}: {error}"
 
 
 # --- The start ------------------------------------------------------------------------------

@@ -344,6 +344,7 @@ def test_a_dropped_engine_turn_is_neither_presented_nor_waited_for(delivery: Del
     delivery.drop_engine_turn()
 
     assert presented(delivery, tmp_path) == [kept]
+    assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
     delivery.acknowledge(AckFrame(seq=kept.seq))
     asyncio.run(asyncio.wait_for(delivery.wait_until_acknowledged(), timeout=5))
     assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
@@ -605,23 +606,3 @@ def test_a_reply_given_with_no_connection_waits_for_its_frame_to_be_sent_again(
     assert connection.frames() == [HELLO]
     assert delivery.take(interrupt) is False
     assert connection.frames() == [TakenFrame(id="d-1")]
-
-
-def test_a_new_turn_answers_the_engine_turn_it_crossed(delivery: Delivery, tmp_path: Path) -> None:
-    delivery.send(engine_turn)
-    kept = delivery.send(event())
-
-    assert delivery.take(turn_frame("d-1")) is True
-
-    assert presented(delivery, tmp_path) == [kept]
-    assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
-
-
-def test_no_other_frame_and_no_turn_sent_again_answers_an_engine_turn(delivery: Delivery, tmp_path: Path) -> None:
-    delivery.take(turn_frame("d-1"))
-    sent = delivery.send(engine_turn)
-
-    delivery.take(InterruptFrame(id="d-2", turn=1))
-    delivery.take(turn_frame("d-1"))
-
-    assert presented(delivery, tmp_path) == [sent]

@@ -9,7 +9,7 @@ import pytest
 from claude_agent_sdk import ProcessError
 
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
-from tai42_agents.claude_code.engine.protocol import ABSENT, Attachment, InterruptFrame
+from tai42_agents.claude_code.engine.protocol import ABSENT, Attachment
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous
@@ -93,13 +93,12 @@ async def test_an_error_result_writes_its_error_before_its_figures(tmp_path: Pat
 
 
 @asynchronous
-async def test_a_turn_frame_sent_again_runs_nothing(tmp_path: Path) -> None:
+async def test_a_turn_is_open_from_its_frame_before_any_of_it_runs(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
-        frame = turn_frame(1)
-        engine.start(engine.drive.run_turn(frame))
-        await engine.claude.next(Queried)
-        await engine.drive.run_turn(frame)
-        assert [type(act).__name__ for act in engine.claude.acts] == ["Connected", "Queried"]
+        run = engine.drive.run_turn(turn_frame(3))
+        assert engine.drive.open_turn == 3
+        assert not engine.drive.runs_turn
+        run.close()
 
 
 @asynchronous
@@ -215,7 +214,26 @@ async def test_the_costs_count_from_the_resumed_transcript_and_from_zero_after_a
             frames.result(uuid, total_cost_usd=0.25),
         )
         assert [line for line in engine.log() if "figures" in line] == ["1 figures 5 2 0.5", "1 figures 5 2 0.25"]
-        assert engine.conversation.told == ["reset", "begin new"]
+
+
+@asynchronous
+async def test_every_message_is_handed_on_once_as_it_is_read(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.conversation_reset("new"), frames.init(), frames.text_delta("a"), frames.result())
+        names = [type(message).__name__ for message in engine.messages]
+        assert names == ["ConversationResetMessage", "SystemMessage", "StreamEvent", "ResultMessage", "SystemMessage"]
+
+
+@asynchronous
+async def test_what_a_message_is_handed_to_raises_before_anything_comes_of_the_message(tmp_path: Path) -> None:
+    def fail(message: object) -> None:
+        raise OSError("no space left")
+
+    engine = TurnEngine(tmp_path, on_message=fail)
+    with pytest.raises(OSError, match=r"^no space left$"):
+        async with engine.running():
+            await engine.read(frames.text_delta("a"))
+    assert engine.log() == []
 
 
 @asynchronous
@@ -413,9 +431,7 @@ async def test_an_interrupt_of_no_running_turn_or_of_one_interrupted_changes_not
         await engine.interrupt(1)
         assert engine.claude.requests == []
         engine.claude.answer("interrupt", {"cancelled": []})
-        frame = InterruptFrame(id="stop", turn=2)
-        await engine.drive.interrupt(frame)
-        await engine.drive.interrupt(frame)
+        await engine.interrupt(2)
         await engine.interrupt(2)
         assert engine.claude.requests == [STOP]
         assert engine.drive.runs_turn
@@ -440,7 +456,7 @@ async def test_a_stop_the_engine_never_answers_is_raised(tmp_path: Path) -> None
         engine.claude.never_answer("interrupt")
         await engine.sent_turn(1)
         with pytest.raises(Exception, match=r"^Control request timeout: interrupt$"):
-            await engine.drive.interrupt(InterruptFrame(id="stop", turn=1))
+            await engine.drive.interrupt(1)
 
 
 # --- The turn's time ------------------------------------------------------------------------
@@ -497,7 +513,20 @@ async def test_a_subprocess_that_was_released_is_asked_nothing(tmp_path: Path) -
         await engine.sent_turn(1)
         engine.drive.release_subprocess()
         with pytest.raises(RuntimeError, match=r"^no Claude Code subprocess is connected$"):
-            await engine.drive.interrupt(InterruptFrame(id="stop", turn=1))
+            await engine.drive.interrupt(1)
+
+
+@asynchronous
+async def test_a_turn_whose_run_was_cancelled_before_it_began_is_ended_with_what_it_takes_in(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.text_delta("held"))
+        engine.drive.run_turn(turn_frame(2)).close()
+        engine.drive.release_subprocess()
+        await engine.drive.end_cut_turn()
+        assert engine.log() == ["engine_turn None", "2 message.delta held", "2 done"]
+        await engine.drive.end_cut_turn()
+        assert engine.log()[-1] == "2 done"
+        assert engine.drive.open_turn == 2
 
 
 def test_a_platform_turns_end_names_no_origin(tmp_path: Path) -> None:
