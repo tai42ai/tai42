@@ -271,21 +271,3 @@ def test_a_torn_write_of_an_earlier_process_is_neither_read_nor_kept(ledger: Tur
 
     assert _held(tmp_path) == ["1 a", "2 b"]
     assert [path.name for path in tmp_path.iterdir()] == ["turns"]
-
-
-def test_the_lines_reach_the_disk_before_they_take_the_name(
-    ledger: TurnsLedger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _hold(tmp_path, "1 a")
-    synced: list[tuple[int, list[str]]] = []
-
-    def record(descriptor: int) -> None:
-        synced.append((os.fstat(descriptor).st_ino, _held(tmp_path)))
-
-    monkeypatch.setattr(os, "fsync", record)
-    ledger.record_sent_turn(2, "b")
-
-    assert synced == [
-        ((tmp_path / "turns").stat().st_ino, ["1 a"]),
-        (tmp_path.stat().st_ino, ["1 a", "2 b"]),
-    ]

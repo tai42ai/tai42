@@ -13,11 +13,12 @@ One process writes the file, whole at every change; any process may read it mean
 
 from __future__ import annotations
 
-import os
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+
+from .file_replacement import replace_file
 
 _FILE_NAME: Final = "turns"
 
@@ -188,15 +189,5 @@ class TurnsLedger:
         written = tuple(lines)
         if written == recorded.lines:
             return
-        sibling = self._path.with_name(f"{_FILE_NAME}.new")
-        with sibling.open("w", encoding="utf-8") as file:
-            file.writelines(f"{line}\n" for line in written)
-            file.flush()
-            # On the disk before the rename, or a lost machine could leave the name on an empty file.
-            os.fsync(file.fileno())
-        sibling.replace(self._path)
-        directory = os.open(self._path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        content = "".join(f"{line}\n" for line in written)
+        replace_file(self._path, content.encode(), sibling_suffix=".new", mode=0o644)
