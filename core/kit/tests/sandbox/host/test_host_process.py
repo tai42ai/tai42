@@ -348,7 +348,7 @@ async def test_a_kill_after_the_anchor_was_killed_from_outside_sends_nothing_to_
         kill_process(survivor_pid)
 
 
-async def test_a_kill_after_the_group_emptied_never_signals_a_process_that_reused_the_pgid() -> None:
+async def test_a_kill_after_the_group_emptied_signals_nothing_by_its_freed_id(monkeypatch: pytest.MonkeyPatch) -> None:
     process = await spawn("true")
     handle = exec_handle(process, timeout_seconds=WAIT_TIMEOUT_S)
     assert await drain(handle.output) == [SandboxStreamExit(exit_code=0)]
@@ -356,22 +356,9 @@ async def test_a_kill_after_the_group_emptied_never_signals_a_process_that_reuse
     for other in group_members(pid):
         kill_process(other)
     assert await group_becomes(pid, set())
-    # The group is empty, so its id is free: the next process started with that pid, as its
-    # own group leader, is no part of the exec.
-    try:
-        with open("/proc/sys/kernel/ns_last_pid", "w") as next_pid:
-            next_pid.write(str(pid - 1))
-    except (PermissionError, FileNotFoundError):
-        pytest.skip("writing /proc/sys/kernel/ns_last_pid needs CAP_CHECKPOINT_RESTORE over the pid namespace")
-    unrelated = subprocess.Popen(["sleep", "100"], start_new_session=True)
-    try:
-        assert unrelated.pid == pid, "another process took the freed pid first"
+    with recorded_killpg(monkeypatch) as calls:
         await handle.kill()
-        await asyncio.sleep(0.3)
-        assert unrelated.poll() is None, "the kill signalled a process that reused the exec's pgid"
-    finally:
-        unrelated.kill()
-        unrelated.wait(WAIT_TIMEOUT_S)
+    assert calls == []
 
 
 async def test_a_second_kill_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

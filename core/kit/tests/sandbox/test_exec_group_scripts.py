@@ -212,13 +212,10 @@ async def _run_kill_with_its_opens_held(
     With ``before``, each open is held 1 s before it is made instead. No shell command runs
     between the kill's look for a file, its open of it and what it decides from that open, so it
     is ``strace`` that holds the window. ``strace`` writes its trace to ``trace`` when given
-    (:func:`_open_entered` reads it). The test is skipped where ``strace`` is not.
+    (:func:`_open_entered` reads it).
     """
-    strace = shutil.which("strace")
-    if strace is None:
-        pytest.skip("strace is not on this host")
     proc = await asyncio.create_subprocess_exec(
-        strace,
+        "strace",
         *("-f", "-qq", "-o", str(trace or os.devnull), "-P", str(opened)),
         *("-e", "trace=openat", "-e", f"inject=openat:delay_{'enter' if before else 'exit'}=1000000"),
         *("sh", "-c", signal_own_group(str(directory)) + report_signalled(), exec_id),

@@ -228,11 +228,7 @@ async def test_the_anchor_holds_no_directory_of_the_exec(tmp_path: Path) -> None
     SPAWNED.append(process)
     pid = process._transport.get_pid()
     [anchor] = group_members(pid) - {pid}
-    try:
-        anchor_cwd = os.readlink(f"/proc/{anchor}/cwd")
-    except FileNotFoundError:
-        pytest.skip("reading a process's cwd needs /proc")
-    assert anchor_cwd == "/"
+    assert os.readlink(f"/proc/{anchor}/cwd") == "/"
 
 
 async def test_the_anchor_holds_its_hold_and_dev_null_and_no_other_fd() -> None:

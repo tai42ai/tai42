@@ -39,7 +39,7 @@ see only the test's own processes, so these tests skip on the host and run in a
 container of their own. The container needs `busybox` and `strace`, as in CI:
 the tests run every scan under busybox `ls` as well as coreutils `ls`, and
 hold the kill's opens with `strace`; without `busybox` its cases are not
-collected, and without `strace` those cases skip. After the
+collected, and without `strace` those cases fail. After the
 member's `uv sync`, this builds that image and runs the tests with the checkout
 and the uv-managed interpreter mounted read-only (for `plugins/sandbox-docker`,
 set `SANDBOX_DOCKER_PROCESS_NAMESPACE=1` and its directory instead):
