@@ -78,11 +78,7 @@ async def default_build_serving_app(epoch: Epoch) -> ASGIApp:
 async def default_run_post_swap_handlers() -> None:
     """Run the swapped-in generation's post-swap handlers on the serving loop.
 
-    They (re)start the loop-affine background loops, each registered with the now-current
-    epoch so it retires with the generation, and run the registered sandbox provider's
-    recovery. The per-epoch handlers run while the generation is still being built, before
-    the retire cancels the previous generation's loops, so these run here instead. Loud but
-    non-fatal on a single handler's failure — the fresh epoch already serves.
+    Loud but non-fatal on a single handler's failure — the fresh epoch already serves.
     """
     from tai42_skeleton.app import instance
 

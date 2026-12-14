@@ -710,10 +710,8 @@ async def build_and_swap_epoch(
       cancelled, in-flight work + supervisors drained, transports closed once the work
       that drives or waits on the reload gate has answered, retired pools closed, and its
       settings swept for stale-config leaks once its serving surface is collected),
-      and run the post-swap handlers on THIS serving loop: the registered sandbox provider's
-      recovery, which ends the computes no session holds and rewrites or removes the rows whose
-      compute is gone, and the start of the new generation's loop-affine background loops
-      (registered with the new epoch). The applied env STAYS live; the caller persists it;
+      and run the post-swap handlers on THIS serving loop. The applied env STAYS live; the
+      caller persists it;
     - FAILURE: the half-built epoch is DISCARDED (a lifespan it entered is closed),
       ``os.environ`` is restored from the snapshot (restore-on-failure only,
       :func:`~tai42_skeleton.app.applied_env.restore_env`),
@@ -745,9 +743,7 @@ async def build_and_swap_epoch(
     # serving was built under.
     bind_unbound_respawn_class_env()
     await retire_epoch(old_epoch, retired, drain_deadline)
-    # Post-swap, ON the serving loop: the sandbox provider's recovery and the start of this
-    # generation's loop-affine background loops, registered with the now-current epoch. Runs
-    # AFTER the retire cancelled the previous generation's loops, so there is no
-    # cross-generation overlap and no timer outlives its epoch.
+    # AFTER the retire cancelled the previous generation's loops, so a loop a handler starts
+    # never overlaps the previous generation's.
     await _outside_any_request(run_post_swap_handlers)
     return new_epoch

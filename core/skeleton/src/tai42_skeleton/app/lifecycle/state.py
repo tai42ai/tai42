@@ -95,15 +95,8 @@ class LifecycleState(ABC):
         # than accumulates.
         self._reload_handlers: dict[str, Callable] = {}
 
-        # Handlers that act for the generation that serves: the registered sandbox provider's
-        # recovery, and the establishers of the loop-affine background loops that must run on
-        # the REAL serving loop and retire with their generation (the advisories poll, the
-        # conversations delivery sweep). Run at boot inside app_context (on the serving
-        # loop) and AFTER every epoch swap by the build+swap primitive (also on the
-        # serving loop) — never by the per-epoch handler list, which runs while the
-        # generation is still being built, before the retire cancels the previous
-        # generation's loops. Keyed by
-        # qualified name so a module re-import replaces rather than accumulates.
+        # Handlers run on the serving loop once their generation serves (``_on_post_swap``).
+        # Keyed by qualified name so a module re-import replaces rather than accumulates.
         self._post_swap_handlers: dict[str, Callable] = {}
 
         # Per-kind tool reloaders, one per plugin-defined tool kind, registered

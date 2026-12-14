@@ -158,11 +158,8 @@ class LifespanMixin(LifecycleState):
             # The connectors' credential refreshes run as tasks owned by this loop, so a
             # caller that stops waiting (a budget, a cancelled request) never cuts one.
             refresh_owner.bind_to_running_loop()
-            # Run the boot generation's post-swap handlers ON this serving loop: the
-            # registered sandbox provider's recovery, then its reap loop, and the other
-            # loop-affine background loops, registered with the boot epoch so they retire
-            # with it. Boot raises loudly on a failed one (never a healthy-looking
-            # half-start). A reload runs them again through the build+swap primitive.
+            # Run the boot generation's post-swap handlers ON this serving loop. Boot raises
+            # loudly on a failed one (never a healthy-looking half-start).
             await self._run_post_swap_handlers(raise_on_error=True)
             # Join the worker bus: open the single long-lived subscription on the one bus
             # the boot manifest read built. The subscription registers presence and
