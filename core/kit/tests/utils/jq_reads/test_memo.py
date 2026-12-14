@@ -243,9 +243,7 @@ def test_a_def_made_after_another_is_freed_is_evaluated_anew() -> None:
     ) -> Value:
         gc.collect()
         if bodies:
-            alive_at_second_call.append(
-                any(isinstance(held, Closure) and held.body is bodies[0] for held in gc.get_objects())
-            )
+            alive_at_second_call.append(any(isinstance(held, Closure) for held in gc.get_referrers(bodies[0])))
         bodies.append(closure.body)
         return call(self, closure, v, arguments, body)
 
