@@ -27,6 +27,7 @@ from tai42_kit.sandbox import SandboxDiskGoneError
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
     overridden_settings,
+    permissive_policy,
     raising,
     with_permissive_policy,
     wrapped_primitive,
@@ -109,6 +110,15 @@ async def test_an_egress_session_needs_no_allow_list_offered_where_none_is_set()
     assert (await session.info()).state == "running"
 
 
+@pytest.mark.parametrize("network", ["none", "internal"])
+async def test_a_session_off_the_egress_tier_needs_no_allow_list_offered_where_one_is_set(network: str) -> None:
+    sandbox = with_permissive_policy(_OfferingSandbox())
+    sandbox.offered = _EVERY_FACET.model_copy(update={"egress_allow_list": False})
+    with overridden_settings(sandbox, egress_allow=["example.com"]):
+        session = await sandbox.create_session(persistent_spec(network=network))
+    assert (await session.info()).state == "running"
+
+
 # -- the take -----------------------------------------------------------------------------------
 
 
@@ -119,6 +129,25 @@ async def test_a_create_over_a_running_session_is_refused_at_once_and_makes_noth
     with pytest.raises(SandboxWorkspaceHeldError, match=f"^a session is up on workspace {KEY}$"):
         await sandbox.create_session(persistent_spec())
     assert sandbox.acts == []
+
+
+@pytest.mark.parametrize(
+    ("spec", "refusal"),
+    [
+        ({"network": "egress"}, "policy refused: network 'egress' is looser than the egress ceiling 'internal'"),
+        ({"network": "none", "cpu": 1.0}, "this provider does not enforce the resource caps cpu"),
+    ],
+    ids=["by-the-policy", "for-a-facet"],
+)
+async def test_a_spec_that_is_rejected_is_rejected_over_a_running_session_too(
+    spec: dict[str, object], refusal: str
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(persistent_spec(network="none"))
+    sandbox.bind_policy(permissive_policy().model_copy(update={"egress": "internal"}))
+    with pytest.raises(SandboxSpecRejectedError) as refused:
+        await sandbox.create_session(persistent_spec(**spec))
+    assert str(refused.value) == refusal
 
 
 async def test_of_two_creates_of_one_key_one_is_refused_while_the_other_comes_up() -> None:
@@ -196,6 +225,7 @@ async def test_a_wake_finds_the_home_s_marker_where_its_new_spec_mounts_the_home
 async def test_the_row_is_creating_while_the_compute_is_made_and_running_once_it_serves(way: CreateOutcome) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way)
+    sandbox.clock += timedelta(hours=1)
     session = await sandbox.create_session(persistent_spec(image="img:2", labels={"team": "x"}, ttl_seconds=60))
     [creating] = sandbox.created_rows
     [compute] = sandbox.objects_of(KEY)
@@ -210,6 +240,8 @@ async def test_the_row_is_creating_while_the_compute_is_made_and_running_once_it
     if way is CreateOutcome.WAKE:
         assert found is not None
         assert (row.id, row.created_at) == (found.id, found.created_at)
+    else:
+        assert row.created_at == sandbox.clock.isoformat()
 
 
 async def test_a_session_with_no_ttl_has_no_expiry() -> None:
@@ -223,6 +255,18 @@ async def test_a_session_s_env_is_in_no_field_of_its_row() -> None:
     await sandbox.create_session(persistent_spec(env={"TOKEN": SecretStr("a-secret-value")}))
     row = await row_of(sandbox)
     assert "a-secret-value" not in repr(row)
+
+
+async def test_a_row_s_spec_digest_holds_its_env_by_keys_alone() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    digests = []
+    for env in ({"TOKEN": "one"}, {"TOKEN": "two"}, {"OTHER": "one"}):
+        spec = persistent_spec(env={name: SecretStr(value) for name, value in env.items()})
+        session = await sandbox.create_session(spec)
+        digests.append((await sandbox.read_session(session.id)).spec_digest)
+        await session.destroy()
+    one, two, other = digests
+    assert one == two != other
 
 
 async def test_the_recorded_kept_disks_stand_from_the_disks_making_to_the_running_write() -> None:

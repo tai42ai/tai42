@@ -171,8 +171,8 @@ async def test_a_marker_that_cannot_be_written_fails_the_write(
 
 @pytest.mark.parametrize(
     "stdout",
-    ["", "the-key\n", "the-key\nthe-key", "the-key\nthe-key\nthe-key\n"],
-    ids=["nothing", "one-line", "a-cut-line", "three-lines"],
+    ["", "the-key\n", "the-key\nthe-key", "the-key\nthe-key\nthe-key\n", "the-key\nthe-key\nthe-key"],
+    ids=["nothing", "one-line", "a-cut-line", "three-lines", "a-cut-third-line"],
 )
 def test_an_output_that_is_not_one_line_per_disk_is_a_failure(stdout: str) -> None:
     with pytest.raises(

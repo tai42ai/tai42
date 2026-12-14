@@ -239,12 +239,14 @@ class Sandbox(ABC):
     async def create_session(self, spec: SandboxSessionSpec) -> SandboxSession:
         """Create a session from ``spec`` or REJECT it with :class:`SandboxSpecRejectedError`.
 
-        The key decides what the create is. Over a ``creating`` or ``running`` row it is refused at
-        once with :class:`SandboxWorkspaceHeldError`, whatever the spec. Over an ``asleep`` row it
-        is the wake: the compute comes up over the kept disks with the new spec applied. Over no
-        row it is a new session, over the key's kept disks where they stand. An ephemeral spec over
-        an ``asleep`` row or kept disks is refused with :class:`SandboxDurabilityChangeError`, and
-        kept disks that are not the session's own with :class:`SandboxDiskLostError`.
+        A spec the operator's policy refuses, or one that needs a facet the provider does not
+        offer, is rejected first, whatever holds its key. The key then decides what the create is.
+        Over a ``creating`` or ``running`` row it is refused at once with
+        :class:`SandboxWorkspaceHeldError`, whatever its spec asks. Over an ``asleep`` row it is
+        the wake: the compute comes up over the kept disks with the new spec applied. Over no row
+        it is a new session, over the key's kept disks where they stand. An ephemeral spec over an
+        ``asleep`` row or kept disks is refused with :class:`SandboxDurabilityChangeError`, and kept
+        disks that are not the session's own with :class:`SandboxDiskLostError`.
 
         A spec naming a prepared environment that is not ready is refused at once with
         :class:`SandboxEnvironmentNotReadyError`. A create another worker took over raises
