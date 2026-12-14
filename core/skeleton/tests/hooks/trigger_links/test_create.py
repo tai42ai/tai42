@@ -85,6 +85,22 @@ async def test_create_non_dict_tool_kwargs_400(store) -> None:
     assert ei.value.status == 400
 
 
+async def test_create_non_finite_tool_kwargs_400(store) -> None:
+    with pytest.raises(TriggerLinkError) as ei:
+        await create_trigger_link(
+            topic="t",
+            name="x",
+            ttl_seconds=None,
+            tool_kwargs={"level": float("nan")},
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+            require_api_key=False,
+            ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
+        )
+    assert ei.value.status == 400
+    assert ei.value.message == "tool_kwargs holds a number JSON cannot carry (nan)"
+
+
 async def test_create_empty_topic_400(store) -> None:
     # The stored record model refuses an empty topic, so the mint door must too — a
     # link minted on "" would be unrestorable from its own backup.

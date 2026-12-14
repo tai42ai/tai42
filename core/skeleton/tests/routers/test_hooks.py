@@ -27,6 +27,7 @@ from tai42_skeleton.hooks.trigger_links import ListedTriggerLink, TriggerLinkRec
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import trigger_links as trigger_link_ops
 from tai42_skeleton.routers import hooks
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.recording_storage import MappedStorage
@@ -121,6 +122,13 @@ class _FakeManager(_FireCheckedManager):
 
     async def get_topic_verifier(self, topic: str) -> TopicVerifierBinding | None:
         return None if self._binding is None else TopicVerifierBinding.model_validate(self._binding)
+
+
+class _NonFinitePayloadManager(_FakeManager):
+    """A manager whose job write refuses the payload's non-finite number."""
+
+    async def on_event(self, topic, payload, **kwargs):
+        raise NonFiniteNumberError("the payload of hook job 'j-1' holds a number JSON cannot carry (nan)")
 
 
 class _StoreDownManager(_FakeManager):
@@ -883,6 +891,37 @@ async def test_trigger_get_dispatches_payload_and_override(monkeypatch: pytest.M
     assert manager.events == [("events", {"x": "1"}, {"a": 1})]
     # The link's fire enters through the trigger-link door.
     assert manager.doors == [hooks.TRIGGER_LINK_DOOR.name]
+
+
+async def test_webhook_refuses_a_non_finite_payload_with_400(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_parse(monkeypatch, {"level": float("nan")})
+    monkeypatch.setattr(hooks, "get_hooks_manager", lambda: _NonFinitePayloadManager())
+
+    response = await hooks.universal_webhook(cast(Request, _FakeRequest("events")))
+
+    assert response.status_code == 400
+    assert response_json(response) == {
+        "status": "rejected",
+        "topic": "events",
+        "error": "the payload of hook job 'j-1' holds a number JSON cannot carry (nan)",
+    }
+
+
+async def test_trigger_refuses_a_non_finite_payload_with_400(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _ResolverManager()
+    _wire_resolver(monkeypatch, manager, topic="events")
+
+    async def on_event(*args, **kwargs):
+        raise NonFiniteNumberError("the payload of hook job 'j-1' holds a number JSON cannot carry (nan)")
+
+    manager.on_event = on_event
+    _stub_parse(monkeypatch, {"level": float("nan")})
+    resp = await hooks.trigger_link(cast(Request, _trig_req("tok", method="GET")))
+    assert resp.status_code == 400
+    assert response_json(resp) == {
+        "status": "rejected",
+        "error": "the payload of hook job 'j-1' holds a number JSON cannot carry (nan)",
+    }
 
 
 async def test_trigger_none_override_for_paramless_link(monkeypatch: pytest.MonkeyPatch) -> None:

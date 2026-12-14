@@ -14,6 +14,7 @@ from tai42_skeleton.access_control.user import acting_key, acting_principal
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.response_models.tool_runs import RunSubmitted, ToolRunListResponse, ToolRunView
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from . import reconcile, supervisor, views
 from .models import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_MESSAGE, _RUNNING, ToolRunsListQuery, ToolRunSubmission
@@ -124,6 +125,9 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
                 crash_resume_eligible=True,
             )
         supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context)
+    except NonFiniteNumberError as exc:
+        supervisor.release_active_slot()
+        raise BadRequestError(str(exc)) from exc
     except Exception:
         # The record never became a live run (no supervisor owns the slot), so
         # return the reserved slot here and re-raise loudly.

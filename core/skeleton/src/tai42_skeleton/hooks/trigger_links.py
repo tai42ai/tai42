@@ -55,6 +55,7 @@ from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksM
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.hooks.trigger_auth import TriggerAuth, link_trigger_auth
 from tai42_skeleton.ownership import check_act
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError, refuse_non_finite_floats
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -287,6 +288,10 @@ async def create_trigger_link(
 
     if tool_kwargs is not None and not isinstance(tool_kwargs, dict):
         raise TriggerLinkError(400, "tool_kwargs must be a JSON object or null")
+    try:
+        refuse_non_finite_floats(tool_kwargs, "tool_kwargs")
+    except NonFiniteNumberError as exc:
+        raise TriggerLinkError(400, str(exc)) from exc
 
     explicit_name = name is not None
     if explicit_name:

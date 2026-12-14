@@ -167,6 +167,18 @@ async def test_submit_returns_run_id_and_runs_through_the_offload_seam(wired):
     assert record["status"] == "succeeded"
 
 
+async def test_a_crash_resume_submit_with_a_non_finite_argument_is_a_bad_request(wired):
+    tools = wired.install()
+
+    async def _get_crash_resume_tool(key):
+        return SimpleNamespace(name=key, meta={"tai42/crash_resume": True})
+
+    tools.get_tool = _get_crash_resume_tool
+    with pytest.raises(BadRequestError, match=r"^the arguments of tool 'alpha' holds a number JSON cannot carry"):
+        await ops.submit_run("alpha", {"x": float("nan")})
+    assert await ops.list_tool_runs("alpha") == []
+
+
 async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_context(wired):
     # The background-submit supervisor is a fresh root: a ContextVar the submitting caller set
     # does NOT leak into the detached run, while the facts the run acts under — the bound

@@ -121,6 +121,7 @@ from tai42_skeleton.operations.trigger_links import delete_trigger_link as _dele
 from tai42_skeleton.operations.trigger_links import list_trigger_links as _list_trigger_links_op
 from tai42_skeleton.operations.trigger_links import share_trigger_link as _share_trigger_link_op
 from tai42_skeleton.operations.trigger_links import unshare_trigger_link as _unshare_trigger_link_op
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 from tai42_skeleton.webhooks.settings import webhook_ingress_settings
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
 
@@ -264,6 +265,8 @@ async def universal_webhook(request: Request) -> Response:
     except TopicFiresNoHookError as exc:
         logger.warning("hooks: webhook door refused topic %s: %s", _sanitize_topic_for_log(topic), exc)
         return _ingress_json({"status": "rejected", "topic": topic, "error": str(exc)}, status_code=503)
+    except NonFiniteNumberError as exc:
+        return _ingress_json({"status": "rejected", "topic": topic, "error": str(exc)}, status_code=400)
     except Exception:
         # Nothing was kept and no delivery id was claimed, so the sender's redelivery is
         # processed fresh. Loud 500, logged.
@@ -379,6 +382,8 @@ async def trigger_link(request: Request) -> Response:
     except (IdentityBindError, RecordDisabledError, TopicFiresNoHookError) as exc:
         logger.warning("hooks: trigger door refused link=%r: %s", link.name, exc)
         return _ingress_json({"status": "rejected", "error": str(exc)}, status_code=503)
+    except NonFiniteNumberError as exc:
+        return _ingress_json({"status": "rejected", "error": str(exc)}, status_code=400)
     except Exception:
         # Nothing was kept. Loud 500, logged; the topic stays out of the body.
         logger.error("trigger accept failed for topic %r", link.topic, exc_info=True)
