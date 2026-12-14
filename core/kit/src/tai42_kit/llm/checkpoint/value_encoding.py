@@ -35,6 +35,10 @@ class MsgpackValueEncoding:
         """The ``(type, bytes)`` the library serializer writes for ``value``."""
         return self._serde.dumps_plain_typed(value)
 
+    def with_serializer(self, serde: Any) -> MsgpackValueEncoding:
+        """This encoding, with its compress threshold, through ``serde``."""
+        return MsgpackValueEncoding(serde, self._compress_threshold)
+
     def reference(self, ref: CheckpointValueRef) -> Any:
         """The ``ref`` envelope, a plain dictionary in the msgpack blob."""
         return reference_envelope(ref)

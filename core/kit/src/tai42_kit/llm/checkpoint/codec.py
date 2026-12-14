@@ -57,7 +57,7 @@ from redisvl.query import CountQuery
 from redisvl.query.filter import Tag
 
 from tai42_kit.llm.checkpoint.checkpoint import CheckpointDeleteError, CheckpointSerializationError
-from tai42_kit.llm.checkpoint.chunking import ValueChunker
+from tai42_kit.llm.checkpoint.chunking import SharedValue, ValueChunker
 from tai42_kit.llm.checkpoint.envelope import envelope, is_kit_envelope, reference_from_payload
 from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
 
@@ -194,6 +194,11 @@ def _class_ref(cls: type, path: str) -> list[str]:
     return [cls.__module__, cls.__qualname__]
 
 
+def _dataclass_envelope(value: Any, fields: dict[str, Any], path: str) -> dict[str, Any]:
+    """The ``dataclass`` envelope of ``value`` carrying its already written ``fields``."""
+    return envelope("dataclass", [*_class_ref(type(value), path), fields])
+
+
 def _refuse(value: Any, path: str, reason: str | None = None) -> CheckpointSerializationError:
     message = (
         f"checkpoint value at {path} of type {type(value).__qualname__} cannot be stored faithfully on the redis "
@@ -305,6 +310,8 @@ def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered d
         return Send(value.node, _walk(value.arg, f"{path}.arg"))
     if isinstance(value, _DeltaSnapshot):
         return _DeltaSnapshot(_walk(value.value, f"{path}.value"))
+    if isinstance(value, SharedValue):
+        return SharedValue(_walk(value.value, f"{path}.value"))
     if isinstance(value, Serializable) and value.is_lc_serializable():
         return _walk_langchain(value, path)
     if isinstance(value, pydantic.BaseModel):
@@ -314,7 +321,7 @@ def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered d
         fields = {
             field.name: _walk(getattr(value, field.name), f"{path}.{field.name}") for field in dataclasses.fields(value)
         }
-        return envelope("dataclass", [*_class_ref(kind, path), fields])
+        return _dataclass_envelope(value, fields, path)
     scalar = _walk_scalar(value, path)
     if scalar is not None:
         return scalar
@@ -471,7 +478,8 @@ _SIMPLE_DECODERS: Final[dict[str, Callable[[Any], Any]]] = {
 class FaithfulRedisSerializer(JsonPlusRedisSerializer):
     """The Redis saver's serializer with the kit reviver: every kit envelope is decoded by the kit.
 
-    The write side is the library serializer unchanged. On read, a kit envelope is decoded by the kit
+    The write side is the library serializer, except that a :class:`SharedValue` the walk kept as a marker
+    is written as its ``dataclass`` envelope. On read, a kit envelope is decoded by the kit
     table; an envelope that cannot be decoded, and any other lc:2 constructor envelope that is not a
     type the library itself marks safe (the kit writes none), raises
     :class:`CheckpointSerializationError` and is recorded for the read in progress.
@@ -526,6 +534,11 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
             error = CheckpointSerializationError(f"checkpoint envelope {ident!r} cannot be decoded: {exc}")
             record_failure(error)
             raise error from exc
+
+    def _default_handler(self, obj: Any) -> Any:
+        if isinstance(obj, SharedValue):
+            return _dataclass_envelope(obj, {"value": obj.value}, "$")
+        return super()._default_handler(obj)
 
     def _reconstruct_dataclass_constructor(self, obj: dict[str, Any], cls: type[Any]) -> Any:
         # The library rebuilds an lc:2 dataclass envelope before the reviver sees it. The kit writes
