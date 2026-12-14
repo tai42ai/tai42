@@ -139,6 +139,24 @@ async def test_a_marker_that_is_there_and_cannot_be_read_fails_the_read(
     assert type(failed.value) is SandboxError
 
 
+@pytest.mark.parametrize("closed", [0, 1], ids=["workspace", "home"])
+async def test_a_marker_in_a_directory_that_cannot_be_searched_fails_the_read(
+    shell: list[str], markers: tuple[Path, Path], closed: int
+) -> None:
+    await _write(shell, markers)
+    disk = markers[closed].parent
+    disk.chmod(0)
+    try:
+        with pytest.raises(SandboxError) as failed:
+            await _read(shell, markers)
+    finally:
+        disk.chmod(0o700)
+    assert type(failed.value) is SandboxError
+    assert str(failed.value) == (
+        f"the disk marker read of sandbox session sbx-1 failed with exit code 1: {disk}: cannot be searched"
+    )
+
+
 @pytest.mark.parametrize("unwritable", [0, 1], ids=["workspace", "home"])
 async def test_a_marker_that_cannot_be_written_fails_the_write(
     shell: list[str], markers: tuple[Path, Path], unwritable: int

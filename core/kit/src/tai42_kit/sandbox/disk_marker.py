@@ -20,8 +20,13 @@ _DISKS: tuple[Literal["workspace", "home"], ...] = ("workspace", "home")
 
 _WRITE_SCRIPT = 'v="$1"; shift; for p; do printf "%s\\n" "$v" > "$p" || exit 1; done'
 
-# One output line per path: the file's first line, empty where there is no file.
-_READ_SCRIPT = 'for p; do if [ -e "$p" ]; then l=$(head -n 1 "$p") || exit 1; printf "%s\\n" "$l"; else echo; fi; done'
+# One output line per path: the file's first line, empty where there is no file. In a directory that
+# cannot be searched no file can be seen, so there the read fails.
+_READ_SCRIPT = (
+    'for p; do d="${p%/*}"; if [ -e "$p" ]; then l=$(head -n 1 "$p") || exit 1; printf "%s\\n" "$l"; '
+    'elif [ -d "$d" ] && [ ! -x "$d" ]; then printf "%s: cannot be searched\\n" "$d" >&2; exit 1; '
+    "else echo; fi; done"
+)
 
 # The scripts' ``$0``, the name their shell's own error lines carry.
 _SCRIPT_NAME = "tai-marker"
