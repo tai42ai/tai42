@@ -39,7 +39,7 @@ from tai42_kit.sandbox import (
     remove_compute_directory,
     write_compute_record,
 )
-from tai42_kit.sandbox.claims import run_held
+from tai42_kit.sandbox.claims import Claim, run_under_claim
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
@@ -533,12 +533,12 @@ async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_end
     loop = asyncio.get_running_loop()
     started = loop.time()
     held = asyncio.create_task(
-        run_held(
+        run_under_claim(
             lambda: remove_compute_directory(directory, end_holder=ends),
+            claim=Claim.new(0.3),
             renew=renew,
             release=release,
             abort=abort,
-            timeout_seconds=0.3,
             what="the destroy",
         )
     )

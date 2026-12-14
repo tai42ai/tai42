@@ -90,16 +90,15 @@ async def run_under_claim[T](
     abort: Callable[[], Awaitable[object]],
     discard: Callable[[T], Awaitable[None]] | None = None,
     what: str,
-    taken_over: str | None = None,
 ) -> T:
     """Run ``work`` under ``claim``, renewed every third of its timeout, then one exit, and return its result.
 
     The exit is ``release`` of the work's result or, where the work failed, was cancelled or its
     claim was lost, ``abort``. A release that changed nothing ``discard``s the result and is a
-    :class:`ClaimLostError`, of the text ``taken_over`` where one is given. A cancellation of the
-    caller cancels the work once; from that cancellation, or with none from the work's end, to the
-    exit's end every cancellation is held back for at most the claim's timeout, the dying work and
-    the exit sharing that time, past which what still runs is cancelled and the exit's outcome is unknown
+    :class:`ClaimLostError`. A cancellation of the caller cancels the work once; from that
+    cancellation, or with none from the work's end, to the exit's end every cancellation is held
+    back for at most the claim's timeout, the dying work and the exit sharing that time, past which
+    what still runs is cancelled and the exit's outcome is unknown
     (:class:`ClaimExitUnansweredError`). The first cancellation is then raised, the work's error and
     the exit's noted on it; with none, the exit's error is raised, the work's as its context, or
     else the work's error.
@@ -131,7 +130,7 @@ async def run_under_claim[T](
             work_task.result(),
             release,
             discard,
-            lost=taken_over or f"the claim of {what} was lost before its release",
+            lost=f"the claim of {what} was lost before its release",
         )
         if succeeded
         else abort()

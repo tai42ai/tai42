@@ -24,7 +24,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
+from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     delayed,
@@ -71,11 +71,7 @@ async def check_prepared_environment(sandbox: ManagedSandbox, config: SandboxCon
         raise AssertionError("two callers preparing one key at once did not share one ref")
 
     lapsing = _environment(config, "lapsing")
-    stale = Hold(kind=HoldKind.PREPARE, token=new_token())
-    taken = await sandbox.prepared_environments._take(
-        lapsing.cache_key, stale, timeout=0.1, expect="absent", last_used_at="", act="prepare"
-    )
-    if taken != "taken":
+    if not await sandbox.environment_ledger.take_free(lapsing.cache_key, Claim.new(0.1)):
         raise AssertionError("the suite could not plant a stopped preparer's claim")
     ref = await asyncio.wait_for(sandbox.prepare_environment(lapsing), timeout=30)
     if ref.cache_key != lapsing.cache_key:
@@ -114,7 +110,7 @@ async def _check_a_prepare_that_raises_after_its_claim(
                     ) from raised
             else:
                 raise AssertionError("a prepare whose primitive raised reported done")
-        if await sandbox.prepared_environments.read_hold(environment.cache_key) is not None:
+        if environment.cache_key in {row.cache_key for row in await sandbox.environment_ledger.list_rows()}:
             raise AssertionError("a prepare that raised after its claim left its claim")
     ref = await asyncio.wait_for(sandbox.prepare_environment(environment), timeout=30)
     if ref.cache_key != environment.cache_key:

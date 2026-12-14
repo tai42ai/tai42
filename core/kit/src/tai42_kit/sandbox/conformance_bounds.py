@@ -32,9 +32,9 @@ from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
     expect_file_as_put,
-    held_runtime,
     make_symbolic_link,
     overridden_settings,
+    runtime_of,
     tar_of,
 )
 
@@ -262,7 +262,7 @@ async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: Sa
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-marker"))
     try:
-        await held_runtime(session).put_file(
+        await (await runtime_of(session)).put_file(
             posixpath.join(session.workspace_path, SESSION_MARKER_NAME),
             b"conf-marker\n",
             existing_directory=session.workspace_path,
@@ -319,23 +319,23 @@ async def _expect_no_marker_in_the_directory_transfer(session: SandboxSession, r
     if SESSION_MARKER_NAME in names or "seen.txt" not in names:
         raise AssertionError(f"a directory get of the root as {root!r} carried the marker or lost a file: {names}")
     marker = posixpath.join(session.workspace_path, SESSION_MARKER_NAME)
-    kept = await held_runtime(session).get_file(marker)
+    kept = await (await runtime_of(session)).get_file(marker)
     for shape, entries in _FORGED_TARS.items():
         try:
             await _expect_platform_s(session.put_file(root, tar_of(*entries), directory=True), root)
         except AssertionError as failed:
             raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape}: {failed}") from failed
-        if await held_runtime(session).get_file(marker) != kept:
+        if await (await runtime_of(session)).get_file(marker) != kept:
             raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape} wrote the marker")
     await session.put_file(root, tar_of(("file", "rootlink/other.txt", root.encode())), directory=True)
     if await session.get_file("other.txt") != root.encode():
         raise AssertionError(f"a tar put at the root as {root!r} landing beside the marker did not land")
     await session.put_file(root, got, directory=True)
-    if await held_runtime(session).get_file(marker) != kept or await session.get_file("seen.txt") != b"seen":
+    if await (await runtime_of(session)).get_file(marker) != kept or await session.get_file("seen.txt") != b"seen":
         raise AssertionError(f"a directory get of the root as {root!r} put back wrote the marker or lost a file")
     await _expect_platform_s(session.get_file("mark"), "mark")
     await session.put_file(root, tar_of(("sym", "mark", "seen.txt")), directory=True)
-    if await session.get_file("mark") != b"seen" or await held_runtime(session).get_file(marker) != kept:
+    if await session.get_file("mark") != b"seen" or await (await runtime_of(session)).get_file(marker) != kept:
         raise AssertionError(f"a link replacing the link to the marker, put at the root as {root!r}, did not land")
     await session.put_file(root, tar_of(("sym", "mark", SESSION_MARKER_NAME)), directory=True)
     await _expect_platform_s(session.get_file("mark"), "mark")

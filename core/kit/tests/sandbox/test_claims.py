@@ -139,7 +139,6 @@ def _held(
     abort: Callable[[], Awaitable[object]] | None = None,
     discard: Callable[[str], Awaitable[None]] | None = None,
     timeout_seconds: float = 30,
-    taken_over: str | None = None,
 ) -> asyncio.Task[str]:
     return asyncio.create_task(
         run_under_claim(
@@ -150,7 +149,6 @@ def _held(
             abort=abort or frame.abort,
             discard=discard,
             what="the act",
-            taken_over=taken_over,
         )
     )
 
@@ -254,23 +252,6 @@ async def test_a_release_that_changed_nothing_whose_discard_raises_is_a_lost_cla
     assert isinstance(raised.value.__context__, RuntimeError)
     assert raised.value.__cause__ is None
     assert frame.log == ["release-false", "discard-raises"]
-
-
-async def test_a_release_that_changed_nothing_is_raised_by_the_text_its_caller_gave() -> None:
-    frame = _Frame()
-
-    with pytest.raises(ClaimLostError, match=r"^another worker took it$"):
-        await asyncio.wait_for(
-            _held(
-                frame,
-                frame.done,
-                release=frame.release_changed_nothing,
-                discard=frame.discard,
-                taken_over="another worker took it",
-            ),
-            WAIT_TIMEOUT_S,
-        )
-    assert frame.log == ["release-false", "discard done"]
 
 
 async def test_a_release_that_raises_is_the_exit_s_error_with_its_own_context_kept_and_no_abort() -> None:

@@ -56,14 +56,17 @@ class SandboxSettings(RedisConnectionSettingsBase):
         json_schema_extra={"reload": "recycle"},
     )
     key_prefix: str = Field(
-        default="sandbox:",
+        default="tai42:sandbox:",
         description="The namespace of every ledger key.",
         json_schema_extra={"reload": "excluded"},
     )
     create_timeout_seconds: float = Field(
         default=300,
         gt=0,
-        description="How long a create's claim and an act's take hold with no renewal.",
+        description=(
+            "How long a create may stay silent before it counts as abandoned; one that renews its claim may run "
+            "longer. The end of a create that failed is cut at it."
+        ),
     )
     prepare_timeout_seconds: float = Field(
         default=1800,

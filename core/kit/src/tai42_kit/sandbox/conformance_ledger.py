@@ -23,7 +23,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
+from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
@@ -51,13 +51,13 @@ _IN_FLIGHT_ARGV = (
 
 
 async def forget_row(sandbox: ManagedSandbox, row_id: str, workspace_key: str) -> None:
-    """Drop a row, its key's entry and its hold from the ledger, as a lost ledger would leave its object."""
+    """Drop a row and its key's entries from the ledger, as a lost ledger would leave its object."""
     sessions = sandbox.session_ledger
     async with sandbox._store.client() as redis:
         await cast(
             "Any",
             redis.delete(
-                sessions._row_key(row_id), sessions._entry_key(workspace_key), sessions._hold_key(workspace_key)
+                sessions._row_key(row_id), sessions._index_key(workspace_key), sessions._kept_key(workspace_key)
             ),
         )
         await cast("Any", redis.srem(sessions._rows_key(), row_id))
@@ -121,13 +121,12 @@ async def check_creating_claim_renewed_through_a_slow_create(
 async def end_listed_objects(sandbox: ManagedSandbox, session_id: str) -> None:
     """End the compute of ``session_id`` behind the ledger's back: its row stays ``running``, its listed objects ended.
 
-    The suite's seam for a compute lost outside the platform: this worker's hold of the session is
-    dropped and every object the listing names for the row's workspace key is destroyed.
+    The suite's seam for a compute lost outside the platform: every object the
+    listing names for the row's workspace key is destroyed.
     """
     row = await sandbox.session_ledger.read_row(session_id)
     if row is None:
         raise SandboxSessionNotFoundError(session_id)
-    await sandbox.held_sessions.end(session_id)
     await sandbox._destroy_listed_objects(row.workspace_key)
 
 
@@ -246,9 +245,8 @@ async def check_recovery_keeps_the_disks_of_a_compute_with_no_row(
 
 
 async def _walk_over_a_compute_with_no_row(sandbox: ManagedSandbox, session: KitSandboxSession) -> None:
-    """Drop ``session``'s row and this worker's hold, walk, and require its compute destroyed and the act logged."""
+    """Drop ``session``'s row, walk, and require its compute destroyed and the act logged."""
     key = session.workspace_key
-    await sandbox.held_sessions.end(session.id)
     await forget_row(sandbox, session.id, key)
     acts = await sandbox.recover_orphans()
     if any(obj.workspace_key == key for obj in await sandbox._list_labelled_objects()):
@@ -262,7 +260,7 @@ async def check_recovery_removes_a_lapsed_creating_row(
 ) -> None:
     """A ``creating`` row whose claim lapsed is removed."""
     lapsed = SessionRow(
-        id=f"sbx-{new_token()}",
+        id="sbx-conf-lapsed",
         workspace_key="conf-lapsed",
         state="creating",
         durability="ephemeral",
@@ -271,17 +269,19 @@ async def check_recovery_removes_a_lapsed_creating_row(
         image=config.image,
         cache_key=None,
         spec_digest="",
+        network="egress",
+        isolation=None,
+        cpu=None,
+        memory_mb=None,
+        home_path="/home/conformance",
         ttl_seconds=300,
         expires_at=None,
         created_at=sandbox._now().isoformat(),
         workspace_path=None,
-        home_path=None,
-        holder=new_token(),
-        create_id="",
-        object_descriptor="",
+        provider_ref=None,
     )
     ledger = sandbox.session_ledger
-    await ledger.take_for_create(lapsed, Hold(HoldKind.CREATE, lapsed.holder), timeout_ms=50, may_wake=False)
+    await ledger.take_for_create(lapsed, Claim.new(0.05))
     await asyncio.sleep(0.2)
     acts = await sandbox.recover_orphans()
     if await ledger.read_row(lapsed.id) is not None:

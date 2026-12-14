@@ -1,12 +1,12 @@
 """An in-memory fake sandbox provider the kit's own tests drive.
 
-It builds on :class:`ManagedSandbox` / :class:`ManagedSandboxSession` exactly as a
-real provider does — implementing only the three runtime primitives and a session
-subclass — so the ledger, TTL, reap, orphan recovery, policy chokepoint, and the
-conformance suite all exercise the SHIPPED base, not a reimplementation. Its
-clock is settable so TTL and reap are driven without wall-clock waits, and a few
-knobs (``reject_caps``, ``supports_persistent``, ``orphans``) let a test steer the
-provider-specific rejection and recovery paths. :func:`session_spec` is the spec a test creates a session of.
+It builds on :class:`ManagedSandbox` / :class:`ManagedSandboxSession` exactly as a real provider
+does — the seam's primitives and a session subclass — so the ledger, the verbs, the policy
+chokepoint and the conformance suite all exercise the SHIPPED base, not a reimplementation. Its
+clock is settable so a TTL is driven without wall-clock waits, its ``acts`` name every primitive and
+exec run on it in order, and a few knobs (``reject_caps``, ``supports_persistent``, ``orphans``) let
+a test steer the provider's refusals and its listing. :func:`session_spec` is the spec a test
+creates a session of.
 """
 
 from __future__ import annotations
@@ -25,7 +25,9 @@ from tai42_contract.sandbox import (
     ExecResult,
     PreparedEnvironment,
     PreparedEnvironmentRef,
+    ProviderCapabilities,
     SandboxDirEntry,
+    SandboxEnvironmentCapability,
     SandboxError,
     SandboxExecHandle,
     SandboxExecTimeoutError,
@@ -41,10 +43,14 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import (
-    LabelledObject,
+    ListedCompute,
+    ListedEnvironment,
     ManagedSandbox,
     ManagedSandboxSession,
+    ProviderObject,
+    ProviderRef,
     SandboxConformanceConfig,
+    SandboxDiskGoneError,
     SandboxDispatchSettings,
     SandboxSettings,
     conformance_bounds,
@@ -54,6 +60,7 @@ from tai42_kit.sandbox import (
     conformance_ledger,
 )
 from tai42_kit.sandbox.conformance_harness import tar_of, with_permissive_policy
+from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.path_walk import walk_workspace_path
@@ -170,8 +177,11 @@ class FakeExecHandle(SandboxExecHandle):
 
 
 class FakeSandboxSession(ManagedSandboxSession):
-    """A session whose workspace is an in-memory file map and whose ``exec``
-    interprets the handful of argv the conformance suite drives."""
+    """A session whose workspace and home are in-memory file maps and whose ``exec``
+    interprets the handful of argv the kit and the conformance suite drive.
+
+    ``files`` maps the workspace's absolute paths; ``home`` the home's, relative to its mount, so a
+    kept home is the same disk at whichever path a later spec mounts it."""
 
     # Seam so a non-conformant variant can inject a misbehaving handle without
     # duplicating construction.
@@ -180,18 +190,25 @@ class FakeSandboxSession(ManagedSandboxSession):
     def __init__(
         self,
         *,
-        sandbox: ManagedSandbox,
+        sandbox: FakeSandbox,
         session_id: str,
         workspace_key: str,
         durability: str,
+        home_path: str,
         env: dict[str, str],
         files: dict[str, bytes],
+        home: dict[str, bytes],
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
         self.workspace_key = workspace_key
         self.durability = durability
         self._env = env
         self._files = files
+        self._home = home
+        self._home_path = home_path
+        self._acts = sandbox.acts
+        self._ended = False
+        self._handles: list[FakeExecHandle] = []
         # The command line of every exec this session was asked to run, as its process list shows it.
         self.command_lines: list[str] = []
         # The symbolic links ``ln -s`` made: a link's path to the path it resolves to.
@@ -200,6 +217,29 @@ class FakeSandboxSession(ManagedSandboxSession):
     @property
     def workspace_path(self) -> str:
         return f"/ws/{self.workspace_key}"
+
+    @property
+    def home_path(self) -> str:
+        return self._home_path
+
+    async def end(self) -> None:
+        """End the compute's execs: each interactive one killed, a one-shot one at its next step."""
+        self._ended = True
+        for handle in self._handles:
+            await handle.kill()
+
+    def _run_marker_command(self, cmd: list[str]) -> ExecResult | None:
+        """The result of a disk marker command over this session's two disks; ``None`` for any other."""
+        paths = disk_marker_paths(workspace_path=self.workspace_path, home_path=self.home_path)
+        disks = ((self._files, paths[0]), (self._home, posixpath.relpath(paths[1], self.home_path)))
+        if cmd == marker_write_command(self.workspace_key, paths):
+            for disk, path in disks:
+                disk[path] = f"{self.workspace_key}\n".encode()
+            return ExecResult(exit_code=0, stdout="", stderr="")
+        if cmd == marker_read_command(paths):
+            lines = [disk.get(path, b"").decode().split("\n", 1)[0] for disk, path in disks]
+            return ExecResult(exit_code=0, stdout="".join(f"{line}\n" for line in lines), stderr="")
+        return None
 
     def _resolve(self, path: str) -> str:
         return path if path.startswith("/") else f"{self.workspace_path}/{path}"
@@ -227,12 +267,21 @@ class FakeSandboxSession(ManagedSandboxSession):
         timeout_seconds: float,
         output_max_bytes: int,
     ) -> ExecResult:
-        self.command_lines.append(" ".join(argv))
+        self._start_exec(argv)
+        marked = self._run_marker_command(list(argv))
+        if marked is not None:
+            return marked
         if list(argv) == conformance_bounds.past_bound_argv("one-shot") and output_max_bytes >= _PAST_BOUND_LEN:
             self._files[self._resolve(_late_marker("one-shot"))] = b""
         return _bounded(
             await self._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds), output_max_bytes
         )
+
+    def _start_exec(self, argv: Sequence[str]) -> None:
+        if self._ended:
+            raise SandboxError("no compute of this session stands")
+        self.command_lines.append(" ".join(argv))
+        self._acts.append(("exec", list(argv)))
 
     async def _run(
         self,
@@ -299,6 +348,8 @@ class FakeSandboxSession(ManagedSandboxSession):
             self._files[self._resolve(conformance_ledger._STARTED_FILE)] = b""
             deadline = asyncio.get_running_loop().time() + timeout_seconds
             while self._resolve(conformance_ledger._GO_FILE) not in self._files:
+                if self._ended:
+                    raise SandboxError("the compute ended while the exec ran")
                 if asyncio.get_running_loop().time() > deadline:
                     raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
                 await asyncio.sleep(0.01)
@@ -325,7 +376,12 @@ class FakeSandboxSession(ManagedSandboxSession):
         env: dict[str, SecretStr] | None = None,
         timeout_seconds: float,
     ) -> SandboxExecHandle:
-        self.command_lines.append(" ".join(argv))
+        self._start_exec(argv)
+        handle = self._interactive(argv, timeout_seconds=timeout_seconds)
+        self._handles.append(handle)
+        return handle
+
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
         if list(argv) == conformance_bounds.past_bound_argv("interactive"):
             # Its output passes the bound at once; it leaves its late marker unless it is killed first.
             late_marker = self._resolve(_late_marker("interactive"))
@@ -443,16 +499,15 @@ class FakeSandboxSession(ManagedSandboxSession):
 
 
 class FakeSandbox(ManagedSandbox):
-    """The in-memory provider. Records the effective spec each create received so a
-    test can assert the chokepoint's isolation/label resolution.
+    """The in-memory provider. Records the spec each create received so a test can assert the
+    chokepoint's isolation and label resolution.
 
-    It meets every verb: a session's object is its entry in ``objects``, by descriptor, so a key
-    may hold several, and a runtime's destroy ends its own alone; a persistent key's disks are its
-    workspace file map and, where the spec names a ``home_path``, its home map, both kept across
-    sleep and reap until ``remove_workspace``; an ephemeral session's one disk dies with its object.
-    ``orphans`` are objects it lists that no session of its own made. A peer (:meth:`peer`) is a
-    second worker over the same hosting layer: it shares the objects, the disks and the prepared
-    environments.
+    It offers every facet. A session's compute is its entry in ``objects``, by the id its ref names,
+    and its runtime session its entry in ``sessions``; a persistent key's disks are its workspace
+    file map and its home map, both kept across a sleep and a reap until ``_remove_disks``; an
+    ephemeral session's one disk dies with its compute. ``orphans`` are computes it lists that no
+    session of its own made. A peer (:meth:`peer`) is a second worker over the same hosting layer:
+    it shares the computes, the disks and the prepared environments.
     """
 
     # Seam so a non-conformant variant can inject a misbehaving session.
@@ -464,7 +519,7 @@ class FakeSandbox(ManagedSandbox):
         reject_caps: bool = True,
         supports_persistent: bool = True,
         ephemeral_persists: bool = False,
-        orphans: Sequence[LabelledObject] = (),
+        orphans: Sequence[ListedCompute] = (),
         hosting: FakeSandbox | None = None,
         settings: SandboxSettings | None = None,
     ) -> None:
@@ -473,13 +528,15 @@ class FakeSandbox(ManagedSandbox):
         self.supports_persistent = supports_persistent
         self.ephemeral_persists = ephemeral_persists
         self.clock = datetime(2020, 1, 1, tzinfo=UTC)
+        # Every primitive that changes something and every exec, each by its name and what it was run on.
+        self.acts: list[tuple[str, object]] = []
         self.created_specs: list[SandboxSessionSpec] = []
-        self.destroyed: list[tuple[str, bool]] = []
+        self.created_rows: list[SessionRow] = []
         self.prepare_calls = 0
         self._counter = 0
         if hosting is None:
             self.orphans = list(orphans)
-            self.objects: dict[str, LabelledObject] = {}
+            self.objects: dict[str, ListedCompute] = {}
             self.homes: dict[str, dict[str, bytes]] = {}
             self.prepared: dict[str, str] = {}
             self._persistent: dict[str, dict[str, bytes]] = {}
@@ -502,9 +559,13 @@ class FakeSandbox(ManagedSandbox):
             settings=self._sandbox_settings_override,
         )
 
-    def objects_of(self, workspace_key: str) -> list[LabelledObject]:
-        """The objects the hosting layer holds for ``workspace_key``, in the order they were made."""
+    def objects_of(self, workspace_key: str) -> list[ListedCompute]:
+        """The computes the hosting layer holds for ``workspace_key``, in the order they were made."""
         return [obj for obj in self.objects.values() if obj.workspace_key == workspace_key]
+
+    def disks_of(self, workspace_key: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
+        """The workspace's and the home's file maps of a persistent ``workspace_key``."""
+        return self._persistent[workspace_key], self.homes[workspace_key]
 
     async def describe_session_objects(self, session: SandboxSession) -> str:
         """The hosting layer's account of the objects of ``session``'s key: each listed object and its command lines."""
@@ -514,7 +575,7 @@ class FakeSandbox(ManagedSandbox):
             raise AssertionError(f"the fake's hosting layer shows no object for workspace {key}")
         accounts = []
         for obj in objects:
-            runtime = self.sessions.get(obj.descriptor)
+            runtime = self.sessions.get(str(obj.provider_ref["id"]))
             execs = "" if runtime is None else "\n".join(runtime.command_lines)
             accounts.append(f"{obj!r}\n{execs}")
         return "\n".join(accounts)
@@ -526,74 +587,95 @@ class FakeSandbox(ManagedSandbox):
         """The kit-declared dispatch defaults."""
         return SandboxDispatchSettings()
 
-    @property
-    def mounts_home_disk(self) -> bool:
-        """A spec naming a ``home_path`` gets its home map."""
-        return True
+    async def capabilities(self) -> ProviderCapabilities:
+        return ProviderCapabilities(
+            tiers=frozenset({"none", "internal", "egress"}),
+            isolation=frozenset({"none", "container", "vm"}),
+            caps=not self.reject_caps,
+            create_env=True,
+            environment=SandboxEnvironmentCapability(form="directory"),
+        )
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        if self.reject_caps and (spec.cpu is not None or spec.memory_mb is not None):
-            raise SandboxSpecRejectedError("provider cannot enforce resource caps")
-        if not self.supports_persistent and spec.durability == "persistent":
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        if not self.supports_persistent:
             raise SandboxSpecRejectedError("provider has no durable storage")
-        key = str(spec.workspace_key)
+        self.acts.append(("ensure disks", workspace_key))
+        self._persistent.setdefault(workspace_key, {})
+        self.homes.setdefault(workspace_key, {})
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        key = row.workspace_key
         self.created_specs.append(spec)
-        session_id = f"sess-{id(self)}-{self._counter}"
+        self.created_rows.append(row)
+        home: dict[str, bytes] = {}
+        if spec.durability == "persistent":
+            if key not in self._persistent:
+                raise SandboxDiskGoneError("workspace")
+            if key not in self.homes:
+                raise SandboxDiskGoneError("home")
+            files, home = self.disks_of(key)
+        else:
+            # A broken variant may share the map for an ephemeral session too, so the suite catches it.
+            files = self._persistent.setdefault(key, {}) if self.ephemeral_persists else {}
+        compute_id = f"sess-{id(self)}-{self._counter}"
         self._counter += 1
-        env = {name: value.get_secret_value() for name, value in spec.env.items()}
-        # A persistent workspace shares one file map per key (it survives reap); an
-        # ephemeral one gets a fresh map that dies with the session. A broken
-        # variant may share the map for ephemeral too, so the suite catches it.
-        durable_map = spec.durability == "persistent" or self.ephemeral_persists
-        files = self._persistent.setdefault(key, {}) if durable_map else {}
-        if spec.home_path is not None:
-            self.homes.setdefault(key, {})
-        self.objects[session_id] = LabelledObject(workspace_key=key, durability=spec.durability, descriptor=session_id)
-        session = self.session_cls(
+        self.acts.append(("create compute", compute_id))
+        ref: ProviderRef = {"id": compute_id}
+        self.objects[compute_id] = ListedCompute(
+            workspace_key=key, durability=spec.durability, row_id=row.id, provider_ref=ref
+        )
+        self.sessions[compute_id] = self.session_cls(
             sandbox=self,
-            session_id=session_id,
+            session_id=compute_id,
             workspace_key=key,
             durability=spec.durability,
-            env=env,
+            home_path=spec.home_path,
+            env={name: value.get_secret_value() for name, value in spec.env.items()},
             files=files,
+            home=home,
         )
-        self.sessions[session_id] = session
-        return session
+        return ref
 
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        assert isinstance(session, FakeSandboxSession)
-        self.destroyed.append((session.id, remove_workspace))
-        self.objects.pop(session.id, None)
-        if remove_workspace and session.durability == "persistent":
-            self._persistent.pop(session.workspace_key, None)
-            self.homes.pop(session.workspace_key, None)
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
+        return self.sessions[str(provider_ref["id"])]
 
-    async def _list_labelled_objects(self) -> list[LabelledObject]:
-        return [*self.objects.values(), *self.orphans]
+    async def _materialise_environment(self, provider_ref: ProviderRef, spec: SandboxSessionSpec) -> None:
+        self.acts.append(("materialise", provider_ref["id"]))
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
-        self.destroyed.append((obj.descriptor, False))
-        removed = self.objects.pop(obj.descriptor, None) is not None
-        if obj in self.orphans:
-            self.orphans.remove(obj)
-            removed = True
-        return removed
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        compute_id = str(provider_ref["id"])
+        self.acts.append(("destroy compute", compute_id))
+        orphan = next((obj for obj in self.orphans if obj.provider_ref == provider_ref), None)
+        if orphan is not None:
+            self.orphans.remove(orphan)
+            return True
+        if self.objects.pop(compute_id, None) is None:
+            return False
+        await self.sessions[compute_id].end()
+        return True
 
-    async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
-        await self._end_compute(row, runtime, remove_workspace=False)
+    async def _list_objects(self) -> list[ProviderObject]:
+        return [
+            *self.objects.values(),
+            *self.orphans,
+            *(ListedEnvironment(cache_key=cache_key) for cache_key in self.prepared),
+        ]
 
-    async def _remove_workspace_disks(self, workspace_key: str) -> None:
+    async def _remove_disks(self, workspace_key: str) -> None:
+        self.acts.append(("remove disks", workspace_key))
         self._persistent.pop(workspace_key, None)
         self.homes.pop(workspace_key, None)
 
-    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
         self.prepare_calls += 1
         ref = f"fake-env-{len(self.prepared)}"
-        self.prepared[environment.cache_key] = ref
-        return PreparedEnvironmentRef(cache_key=environment.cache_key, ref=ref)
+        self.prepared[cache_key] = ref
+        return PreparedEnvironmentRef(cache_key=cache_key, ref=ref)
 
-    async def _remove_prepared_environment(self, ref: PreparedEnvironmentRef) -> None:
-        self.prepared.pop(ref.cache_key, None)
+    async def _remove_environment(self, cache_key: str) -> None:
+        self.prepared.pop(cache_key, None)
 
 
 class VerbLackingSession(FakeSandboxSession):
@@ -605,14 +687,16 @@ class VerbLackingSession(FakeSandboxSession):
 
 
 class VerbLackingSandbox(FakeSandbox):
-    """A provider that lacks every refusable verb: sleep, the removal of disks, prepared environments and the
+    """A provider that lacks every refusable verb: the removal of disks, prepared environments and the
     directory verbs keep the base's refusals."""
 
     session_cls: ClassVar[type[FakeSandboxSession]] = VerbLackingSession
-    _sleep_session_resources = ManagedSandbox._sleep_session_resources
-    _remove_workspace_disks = ManagedSandbox._remove_workspace_disks
+    _remove_disks = ManagedSandbox._remove_disks
     _prepare_environment = ManagedSandbox._prepare_environment
-    _remove_prepared_environment = ManagedSandbox._remove_prepared_environment
+    _remove_environment = ManagedSandbox._remove_environment
+
+    async def capabilities(self) -> ProviderCapabilities:
+        return (await super().capabilities()).model_copy(update={"environment": None})
 
 
 class AlteringFileSession(FakeSandboxSession):
@@ -721,8 +805,8 @@ class CauseDroppingSandbox(FakeSandbox):
 class ExpiryDroppingSandbox(FakeSandbox):
     """A provider whose session info drops the ``expires_at`` of every session."""
 
-    async def session_info(self, session_id: str, *, runtime: ManagedSandboxSession | None) -> SandboxSessionInfo:
-        info = await super().session_info(session_id, runtime=runtime)
+    async def session_info(self, session_id: str) -> SandboxSessionInfo:
+        info = await super().session_info(session_id)
         return info.model_copy(update={"expires_at": None})
 
 
@@ -770,6 +854,7 @@ def session_spec(**fields: Any) -> SandboxSessionSpec:
         "durability": "ephemeral",
         "network": "egress",
         "ttl_seconds": 300,
+        "home_path": "/home/user",
     }
     spec.update(fields)
     return SandboxSessionSpec(**spec)

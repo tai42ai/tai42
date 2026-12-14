@@ -1,12 +1,12 @@
 """``ManagedSandboxSession`` — a provider's runtime session, its I/O carrier and nothing else.
 
-A provider subclasses this and implements its runtime I/O (``workspace_path``, ``stat_path``, ``exec``,
-``exec_start``, ``put_file``, ``get_file``); ``list_dir`` and the directory transfers answer the
-loud refusal of a verb the provider lacks until it implements them, and ``check_verb`` gives that
+A provider subclasses this and implements its runtime I/O (``workspace_path``, ``home_path``,
+``stat_path``, ``exec``, ``exec_start``, ``put_file``, ``get_file``); ``list_dir`` and the directory transfers
+answer the loud refusal of a verb the provider lacks until it implements them, and ``check_verb`` gives that
 refusal before any path of the verb is read. The session's identity and
 lifecycle — the ledger id, ``info``, ``touch``, ``destroy`` — and the bounds, the path resolution and
 the containment of every verb are the kit session's (:mod:`~tai42_kit.sandbox.kit_session`), which
-holds the runtime session and delegates each runtime act to it; no consumer receives a runtime
+builds the runtime session and delegates each runtime act to it; no consumer receives a runtime
 session. Every path and ``cwd`` a runtime verb receives is absolute and resolved by the kit, every
 symbolic link on it followed.
 """
@@ -79,6 +79,11 @@ class ManagedSandboxSession(ABC):
     @abstractmethod
     def workspace_path(self) -> str:
         """The ABSOLUTE root path of this session's workspace, with no symbolic link on it."""
+
+    @property
+    @abstractmethod
+    def home_path(self) -> str:
+        """The ABSOLUTE path of this session's home, as an exec in it sees it."""
 
     @abstractmethod
     async def stat_path(self, path: str) -> PathEntry | None:

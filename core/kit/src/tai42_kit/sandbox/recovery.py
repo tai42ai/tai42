@@ -129,7 +129,6 @@ async def _reconcile_running_row(
     persistent = row.durability == "persistent"
 
     async def _end_with_leftovers() -> str:
-        await sandbox.held_sessions.end(row.id)
         removed = await _destroy_objects(sandbox, leftovers)
         destroyed = f", destroyed the leftover object(s) {_descriptors(removed)}" if removed else ""
         if persistent:

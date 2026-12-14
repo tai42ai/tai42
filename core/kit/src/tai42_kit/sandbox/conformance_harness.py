@@ -163,14 +163,14 @@ async def make_symbolic_link(session: SandboxSession, target: str, link: str) ->
         raise AssertionError(f"the symbolic link {link!r} could not be made (exit {result.exit_code}): {result.stderr}")
 
 
-def held_runtime(session: SandboxSession) -> ManagedSandboxSession:
-    """The provider's runtime session behind ``session``, the handle of the worker that created it.
+async def runtime_of(session: SandboxSession) -> ManagedSandboxSession:
+    """The provider's runtime session of ``session``'s compute, as the kit session builds it at each act.
 
     For a case that acts on the runtime past the kit session's bounds and containment.
     """
-    if not isinstance(session, KitSandboxSession) or session._runtime is None:
-        raise AssertionError("the creating worker does not hold the session it created")
-    return session._runtime
+    if not isinstance(session, KitSandboxSession):
+        raise TypeError(f"{session!r} is no kit session")
+    return await session._read_runtime()
 
 
 @contextlib.contextmanager

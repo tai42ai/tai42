@@ -60,7 +60,7 @@ class SandboxDiskGoneError(SandboxError):
     def __init__(self, disk: Literal["workspace", "home"]) -> None:
         """Build the failure for ``disk``."""
         super().__init__(f"the {disk} disk does not stand")
-        self.disk = disk
+        self.disk: Literal["workspace", "home"] = disk
 
 
 class ProviderPrimitives(ABC):
@@ -117,8 +117,11 @@ class ProviderPrimitives(ABC):
         raise SandboxVerbNotSupportedError("remove_workspace", type(self).__name__)
 
     @abstractmethod
-    async def _session(self, provider_ref: ProviderRef) -> ManagedSandboxSession:
-        """The runtime session of the compute, built from ``provider_ref`` alone."""
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
+        """The runtime session of the compute ``provider_ref`` names, ``row`` holding its session's spec less its env.
+
+        It is built on any worker, at every act, from these alone.
+        """
 
     @abstractmethod
     async def _list_objects(self) -> list[ProviderObject]:
