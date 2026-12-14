@@ -333,7 +333,7 @@ async def test_a_refused_turns_tasks_are_dropped_with_it_until_resumed(tmp_path:
             frames.task_started("k", run_id="r2", tool_use_id="t2"),
         )
         assert engine.work.read_in == [("task_started", "k", 2)]
-        assert engine.work.refused == ["k", "m", "n"]
+        assert engine.work.refused == ["k", "n", "m"]
         assert engine.log() == ["engine_turn None", "engine_turn peer", "2 background.started r2"]
 
 
@@ -349,6 +349,55 @@ async def test_an_agent_of_a_refused_turn_resumed_in_the_foreground_writes_on_th
             frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
         )
         assert engine.log() == ["engine_turn None", "2 tool.call c"]
+
+
+async def _hold_a_turn_that_resumes_the_first_ones_agent(engine: TurnEngine, *late: frames.Frame) -> None:
+    """Have two turns held: the second reads ``late``, then resumes the first one's agent, which uses a tool."""
+    await engine.read(
+        frames.task_started("k", run_id="r", tool_use_id="t", is_backgrounded=False),
+        frames.result(),
+        frames.echo("b", "go", origin=PEER),
+        *late,
+        frames.task_started("k", run_id="r2", tool_use_id="t2", is_backgrounded=False),
+        frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
+    )
+
+
+def _tool_calls(engine: TurnEngine) -> list[str]:
+    return [line for line in engine.log() if "tool.call" in line]
+
+
+@asynchronous
+async def test_an_agent_resumed_before_its_first_turn_is_refused_writes_on_the_turn_that_resumed_it(
+    tmp_path: Path,
+) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await _hold_a_turn_that_resumes_the_first_ones_agent(engine)
+        await engine.refuse_engine_turn()
+        engine.open_engine_turn(2)
+        await engine.drive.turn_in_flight()
+        await engine.read(frames.assistant(frames.tool_use("d", "Bash", {}), parent_tool_use_id="t"))
+        assert _tool_calls(engine) == ["2 tool.call c", "2 tool.call d"]
+
+
+@asynchronous
+async def test_an_agent_resumed_in_a_held_turn_writes_on_the_platform_turn_that_takes_it(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await _hold_a_turn_that_resumes_the_first_ones_agent(engine)
+        await engine.refuse_engine_turn()
+        await engine.sent_turn(2)
+        assert _tool_calls(engine) == ["2 tool.call c"]
+
+
+@asynchronous
+async def test_what_a_refused_turns_agent_wrote_before_it_was_resumed_is_dropped(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        late = frames.assistant(frames.tool_use("late", "Bash", {}), parent_tool_use_id="t")
+        await _hold_a_turn_that_resumes_the_first_ones_agent(engine, late)
+        await engine.refuse_engine_turn()
+        engine.open_engine_turn(2)
+        await engine.drive.turn_in_flight()
+        assert _tool_calls(engine) == ["2 tool.call c"]
 
 
 @asynchronous

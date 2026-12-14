@@ -18,10 +18,9 @@ class TaskLineage:
         self._refused: set[str] = set()
 
     def read_start(self, message: TaskStartedMessage) -> None:
-        """Take a start as it is read; a task refused before may be resumed by it in another turn."""
+        """Learn the task of a tool use, as its start is read."""
         if message.tool_use_id is not None:
             self._tasks_by_tool_use[message.tool_use_id] = message.task_id
-        self._refused.discard(message.task_id)
 
     def task_of(self, message: Held) -> str | None:
         """The task ``message`` is of; a start is of the task whose agent made it, where there is one."""
@@ -33,9 +32,13 @@ class TaskLineage:
         return None if tool_use_id is None else self._tasks_by_tool_use.get(tool_use_id)
 
     def refuse(self, task_id: str) -> None:
-        """Take the task as started in a turn the session refused, until it starts again."""
+        """Take the task as started in a turn the session refused, until it is admitted."""
         self._refused.add(task_id)
 
+    def admit(self, task_id: str) -> None:
+        """Take the task as started in no refused turn; one refused before was resumed in another."""
+        self._refused.discard(task_id)
+
     def is_refused(self, task_id: str | None) -> bool:
-        """Whether the task was started in a refused turn."""
+        """Whether the task's newest start was a refused turn's."""
         return task_id in self._refused

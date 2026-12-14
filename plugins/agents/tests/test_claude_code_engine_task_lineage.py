@@ -50,7 +50,7 @@ async def test_a_message_of_the_turns_own_or_of_a_tool_use_not_read_is_of_no_tas
 
 
 @asynchronous
-async def test_a_task_is_refused_until_it_starts_again() -> None:
+async def test_a_refused_task_is_refused_until_it_is_admitted_though_its_next_start_is_read() -> None:
     lineage = TaskLineage()
     start = frames.task_started("k", run_id="r", tool_use_id="t")
     await _read_start(lineage, start)
@@ -60,4 +60,6 @@ async def test_a_task_is_refused_until_it_starts_again() -> None:
     assert not lineage.is_refused("another")
     assert not lineage.is_refused(None)
     await _read_start(lineage, start)
+    assert lineage.is_refused("k")
+    lineage.admit("k")
     assert not lineage.is_refused("k")

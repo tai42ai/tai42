@@ -191,7 +191,7 @@ class TurnDrive:
 
     @property
     def is_idle(self) -> bool:
-        """Whether Claude Code's newest word of its state is that no turn of its own runs; so until its first."""
+        """Whether the subprocess's newest word of its state is that no turn of its own runs; so until its first."""
         return self._is_idle
 
     @property
@@ -237,6 +237,7 @@ class TurnDrive:
     def use_subprocess(self, client: ClaudeSDKClient, transcript: Iterable[Mapping[str, Any]]) -> None:
         """Take the client just connected, on the conversation ``transcript`` holds."""
         self._client = client
+        self._is_idle = True
         self._cost.resume(transcript)
         self._connect_report.expect()
 
@@ -515,13 +516,13 @@ class TurnDrive:
         task_id = self._lineage.task_of(message)
         if self._work.open_work_of(task_id) is not None:
             await self._write(message)
-        elif self._lineage.is_refused(task_id):
-            await self._drop(message)
         elif is_start and task_id is None:
             await self._read_of_turn(message)
         elif self._engine_turns.holds_any:
-            # What it belongs to may be held, its task's start among it.
+            # What it belongs to may be held, its task's start among it, or the start that resumes a refused task.
             self._engine_turns.hold_beside(message)
+        elif self._lineage.is_refused(task_id):
+            await self._drop(message)
         elif is_start:
             await self._read_of_turn(message)
         else:
@@ -542,10 +543,7 @@ class TurnDrive:
         ):
             self._turn.in_flight = True
         if isinstance(item, TaskMessage):
-            for bound in await self._work.read(item, self._turn.number if self._turn is not None else None):
-                self._send_event(bound.event, bound.binding.turn, bound.binding.work_id)
-                if bound.event.name == _WORK_FINISHED:
-                    self._on_quieter()
+            await self._write_task(item)
         elif isinstance(item, TurnMessage):
             for event in self._messages.events(item):
                 if work is not None:
@@ -554,6 +552,14 @@ class TurnDrive:
                     self._send_event(event, self._turn.number)
                 else:
                     _logger.warning("an agent of no open work wrote between turns: %s", event)
+
+    async def _write_task(self, message: TaskMessage) -> None:
+        if isinstance(message, TaskStartedMessage):
+            self._lineage.admit(message.task_id)
+        for bound in await self._work.read(message, self._turn.number if self._turn is not None else None):
+            self._send_event(bound.event, bound.binding.turn, bound.binding.work_id)
+            if bound.event.name == _WORK_FINISHED:
+                self._on_quieter()
 
     async def _write_result(self, read: ReadResult) -> None:
         turn = self._running()
