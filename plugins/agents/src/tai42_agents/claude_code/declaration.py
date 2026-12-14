@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
-from urllib.parse import urlsplit
 
 from tai42_contract.agent_kinds import KindCapabilities
 from tai42_contract.sandbox.models import PreparedEnvironment, PreparedEnvironmentPackages
@@ -13,7 +11,6 @@ from tai42_contract.sessions import AgentTemplate, SessionRecord
 from tai42_agents.claude_code.connector import CONNECTOR, KIND_NAME
 from tai42_agents.claude_code.settings import (
     CONNECTIONS_SETTING,
-    ENV_PREFIX,
     SIGNIN_FALLBACK_SETTING,
     deployment_settings,
 )
@@ -37,20 +34,6 @@ FIXED_ENGINE_HOSTS = (
 )
 
 
-def _model_service_host(settings: dict[str, Any]) -> str | None:
-    """The host the deployment's Claude Code ``settings`` send the model calls to; ``None`` where they name none."""
-    address = settings.get("env", {}).get("ANTHROPIC_BASE_URL")
-    if not address:
-        return None
-    try:
-        host = urlsplit(address).hostname if isinstance(address, str) else None
-    except ValueError:
-        host = None
-    if not host:
-        raise ValueError(f"{ENV_PREFIX}SETTINGS: env.ANTHROPIC_BASE_URL is not a URL that names a host")
-    return host
-
-
 class ClaudeCodeDeclaration:
     """The members of the kind the platform reads without a session."""
 
@@ -71,7 +54,7 @@ class ClaudeCodeDeclaration:
 
     def engine_hosts(self) -> list[str]:
         """The fixed hosts and the one the deployment's Claude Code settings name, as they now read."""
-        host = _model_service_host(deployment_settings().settings or {})
+        host = deployment_settings().model_service_host
         return list(dict.fromkeys([*FIXED_ENGINE_HOSTS, *([] if host is None else [host])]))
 
     def environment(self, template: AgentTemplate) -> PreparedEnvironment:

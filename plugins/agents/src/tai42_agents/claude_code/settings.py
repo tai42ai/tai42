@@ -6,8 +6,19 @@ import re
 from collections import Counter
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
+from pydantic_core import ErrorDetails
 from pydantic_settings import SettingsConfigDict, SettingsError
+from tai42_contract.errors import UnavailableError
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 from tai42_agents.claude_code.connector import KIND_NAME, engine_settings_refusals, variable_refusal
@@ -17,6 +28,21 @@ CONNECTIONS_SETTING = f"{ENV_PREFIX}CONNECTIONS"
 SIGNIN_FALLBACK_SETTING = f"{ENV_PREFIX}DEPLOYMENT_CREDENTIAL"
 
 _DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+_URL: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
+
+
+def _model_service_host(settings: dict[str, Any]) -> str | None:
+    """The host a Claude Code ``settings`` object sends the model calls to; ``None`` where it names none."""
+    address = settings.get("env", {}).get("ANTHROPIC_BASE_URL")
+    if address is None or address == "":
+        return None
+    try:
+        host = _URL.validate_python(address).host
+    except ValidationError:
+        host = None
+    if host is None:
+        raise ValueError("env.ANTHROPIC_BASE_URL is not an http or https URL that names a host")
+    return host.strip("[]")
 
 
 class SharedConnection(BaseModel):
@@ -29,7 +55,11 @@ class SharedConnection(BaseModel):
 
 
 class ClaudeCodeSettings(TaiBaseSettings):
-    """What a deployment says for the ``claude_code`` kind."""
+    """What a deployment says for the ``claude_code`` kind.
+
+    A validator here raises its reasons one a line and names no setting: ``deployment_settings`` puts the name before
+    each.
+    """
 
     model_config = SettingsConfigDict(env_prefix=ENV_PREFIX)
 
@@ -129,16 +159,22 @@ class ClaudeCodeSettings(TaiBaseSettings):
             if variable_refusal(name) is not None:
                 refusals.append(f"env {name} is a variable of the engine's sign-in way; a turn runs under one way")
         if refusals:
-            raise ValueError("\n".join(f"{CONNECTIONS_SETTING}: {refusal}" for refusal in refusals))
+            raise ValueError("\n".join(refusals))
         return value
 
     @field_validator("settings")
     @classmethod
-    def _refuse_second_credential(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+    def _refuse_unusable_settings(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         refusals = engine_settings_refusals(value or {})
         if refusals:
-            raise ValueError("\n".join(f"{ENV_PREFIX}SETTINGS: {refusal}" for refusal in refusals))
+            raise ValueError("\n".join(refusals))
+        _model_service_host(value or {})
         return value
+
+    @property
+    def model_service_host(self) -> str | None:
+        """The host ``settings`` send the model calls to; ``None`` where they name none."""
+        return _model_service_host(self.settings or {})
 
 
 @settings_cache
@@ -147,21 +183,31 @@ def claude_code_settings() -> ClaudeCodeSettings:
     return ClaudeCodeSettings()  # type: ignore[call-arg]  # base_image comes from the env
 
 
-def deployment_settings() -> ClaudeCodeSettings:
-    """:func:`claude_code_settings` for a reader whose error a person may see.
+def _reasons(error: ErrorDetails) -> list[str]:
+    """Why a setting is refused, each reason behind the setting's name; of the values, only the image is quoted."""
+    field, *path = error["loc"]
+    setting = ".".join([f"{ENV_PREFIX}{str(field).upper()}", *map(str, path)])
+    if error["type"] == "value_error":
+        return [f"{setting}: {reason}" for reason in str(error.get("ctx", {})["error"]).splitlines()]
+    return [f"{setting}: {error['msg']}"]
 
-    Settings that do not hold raise ``RuntimeError`` naming each variable at fault and none of the values: they
-    are the deployment's fault, never a refusal of the template or the session being read.
+
+def deployment_settings() -> ClaudeCodeSettings:
+    """:func:`claude_code_settings` for every reader of the kind.
+
+    Settings that do not hold are the deployment's fault, never a refusal of the template or the session being
+    read: they raise ``UnavailableError``, whose text names each setting at fault and why. Nothing is chained to it,
+    since pydantic's own error prints the values, the deployment's credential among them.
     """
     try:
         return claude_code_settings()
     except ValidationError as exc:
-        names = dict.fromkeys(f"{ENV_PREFIX}{str(error['loc'][0]).upper()}" for error in exc.errors())
-        raise RuntimeError(
-            f"agent kind {KIND_NAME}: these deployment settings do not hold: {', '.join(names)}"
-        ) from exc
+        reasons = [reason for error in exc.errors() for reason in _reasons(error)]
+        raise UnavailableError(
+            f"agent kind {KIND_NAME}: these deployment settings do not hold: {'; '.join(reasons)}"
+        ) from None
     except SettingsError as exc:
-        raise RuntimeError(f"agent kind {KIND_NAME}: the deployment settings do not read: {exc}") from exc
+        raise UnavailableError(f"agent kind {KIND_NAME}: the deployment settings do not read: {exc}") from exc
 
 
 __all__ = [

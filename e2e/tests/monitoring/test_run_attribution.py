@@ -8,8 +8,9 @@ enters and exits the scope before the span opens would leave the span un-attribu
 these tests.
 
 The span opener is ``e2e_span_probe``, whose run opens one generation span through the active
-monitoring writer: the attribution probe deposits a ``RunAttribution`` and dispatches it, and the
-recorder shows whether the span was stamped. Backend-invariant, so ``backendless``.
+monitoring writer and reports a cost on it: the attribution probe deposits a ``RunAttribution``
+and dispatches it, and the recorder shows whether the span and its cost were stamped.
+Backend-invariant, so ``backendless``.
 
 The probe records DB is append-only and never flushed between runs, so every leg reads only
 the spans it appended (a length diff) and correlates by a unique attribution tag.
@@ -17,6 +18,7 @@ the spans it appended (a length diff) and correlates by a unique attribution tag
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable
 
 import pytest
@@ -51,9 +53,9 @@ def _recording_stack(res: StackResources, variants: Variants) -> StackConfig:
     return config
 
 
-async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict) -> list[dict]:
-    """Deposit ``RunAttribution`` then drive one ``e2e_span_probe`` run through the run
-    chokepoint; return the span records this call appended."""
+async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict, *, cost_usd: float = 0.0) -> list[dict]:
+    """Deposit ``RunAttribution`` then drive one ``e2e_span_probe`` run that costs ``cost_usd``
+    through the run chokepoint; return the span records this call appended."""
     before = len(stack.records("monitor_spans"))
     async with stack.mcp() as mcp:
         await mcp.call_tool(
@@ -62,7 +64,7 @@ async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict) ->
                 "tags": tags,
                 "metadata": metadata,
                 "inner_tool": "e2e_span_probe",
-                "inner_arguments": {},
+                "inner_arguments": {"cost_usd": cost_usd},
             },
         )
     return decoded_records(stack, "monitor_spans")[before:]
@@ -101,18 +103,19 @@ async def test_attribution_stamps_the_runs_own_span(fresh_stack, uniq: Callable[
 async def test_cost_is_groupable_by_attribution(fresh_stack, uniq: Callable[[str], str]) -> None:
     stack: TaiStack = fresh_stack(_recording_stack)
 
-    # Two runs under two DISTINCT attribution tag-sets land two distinguishable
-    # attribution-stamped spans — the "cost groupable by attribution" property, read at the
-    # recorder without any billing module.
+    # Runs under two DISTINCT attribution tag-sets: each run's cost is recorded under the
+    # attribution of the run that spent it, so the costs of one tag-set sum apart from the
+    # other's, read at the recorder without any billing module.
     tag_a = uniq("group-a")
     tag_b = uniq("group-b")
-    spans_a = [s for s in await _drive_attributed(stack, [tag_a], {}) if s["name"] == _GENERATION_SPAN]
-    spans_b = [s for s in await _drive_attributed(stack, [tag_b], {}) if s["name"] == _GENERATION_SPAN]
+    before = len(stack.records("span_cost"))
+    for tag, cost_usd in ((tag_a, 0.5), (tag_b, 0.125), (tag_a, 0.25)):
+        await _drive_attributed(stack, [tag], {}, cost_usd=cost_usd)
+    costs = decoded_records(stack, "span_cost")[before:]
 
-    assert len(spans_a) == 1, spans_a
-    assert len(spans_b) == 1, spans_b
-    assert spans_a[0]["attribution"] is not None, spans_a[0]
-    assert spans_b[0]["attribution"] is not None, spans_b[0]
-    assert spans_a[0]["attribution"]["tags"] == [tag_a], spans_a[0]
-    assert spans_b[0]["attribution"]["tags"] == [tag_b], spans_b[0]
-    assert spans_a[0]["attribution"]["tags"] != spans_b[0]["attribution"]["tags"]
+    assert [cost["name"] for cost in costs] == [_GENERATION_SPAN] * 3, costs
+    cost_by_tags: dict[tuple[str, ...], float] = defaultdict(float)
+    for cost in costs:
+        assert cost["attribution"] is not None, cost
+        cost_by_tags[tuple(cost["attribution"]["tags"])] += cost["usage"]["cost_usd"]
+    assert cost_by_tags == {(tag_a,): 0.75, (tag_b,): 0.125}, costs

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import traceback
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from pydantic import ValidationError
+from tai42_contract.errors import UnavailableError
 from tai42_contract.plugins import PluginItemKind, PluginSpec
 from tai42_kit.settings import registered_settings
 
@@ -21,26 +22,21 @@ from tai42_agents.claude_code.settings import (
     deployment_settings,
 )
 
-_IMAGE = "registry.example/claude@sha256:" + "a" * 64
+from .conftest import CLAUDE_BASE_IMAGE
+
+pytestmark = pytest.mark.usefixtures("claude_deployment")
+
 _SPEC_FILE = Path(__file__).resolve().parent.parent / "tai-plugin.yml"
 
 
-@pytest.fixture(autouse=True)
-def _base_image(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_BASE_IMAGE", _IMAGE)
-    claude_code_settings.cache_clear()
-    yield
-    claude_code_settings.cache_clear()
-
-
 def _refusal(monkeypatch: pytest.MonkeyPatch, setting: str, value: str) -> str:
-    """The text ``ValueError`` carries for ``setting`` set to ``value``."""
+    """What a reader of the settings is told where ``setting`` is ``value``, behind the kind's own words."""
     monkeypatch.setenv(f"TAI_AGENTS_CLAUDE_{setting}", value)
-    with pytest.raises(ValidationError) as caught:
-        claude_code_settings()
-    (error,) = caught.value.errors()
-    assert error["loc"] == (setting.lower(),)
-    return error["msg"].removeprefix("Value error, ")
+    with pytest.raises(UnavailableError) as caught:
+        deployment_settings()
+    kind, held, refusal = str(caught.value).partition(" these deployment settings do not hold: ")
+    assert (kind, bool(held)) == ("agent kind claude_code:", True)
+    return refusal
 
 
 def _connections(*names: str) -> str:
@@ -50,7 +46,7 @@ def _connections(*names: str) -> str:
 
 def test_the_defaults():
     assert claude_code_settings().model_dump() == {
-        "base_image": _IMAGE,
+        "base_image": CLAUDE_BASE_IMAGE,
         "deployment_credential": None,
         "connections": [],
         "model": None,
@@ -93,9 +89,11 @@ def test_the_values_the_environment_sets(monkeypatch: pytest.MonkeyPatch):
 
 def test_the_base_image_is_required(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("TAI_AGENTS_CLAUDE_BASE_IMAGE")
-    with pytest.raises(ValidationError) as caught:
-        claude_code_settings()
-    assert [(error["loc"], error["type"]) for error in caught.value.errors()] == [(("base_image",), "missing")]
+    with pytest.raises(UnavailableError) as caught:
+        deployment_settings()
+    assert str(caught.value) == (
+        "agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE: Field required"
+    )
 
 
 @pytest.mark.parametrize(
@@ -109,6 +107,7 @@ def test_the_base_image_is_required(monkeypatch: pytest.MonkeyPatch):
 )
 def test_a_base_image_not_named_by_digest_is_refused(monkeypatch: pytest.MonkeyPatch, image: str):
     assert _refusal(monkeypatch, "BASE_IMAGE", image) == (
+        "TAI_AGENTS_CLAUDE_BASE_IMAGE: "
         f"claude_code base image must be a digest reference '<name>@sha256:<64 hex>', not a bare tag: {image}"
     )
 
@@ -129,33 +128,31 @@ def test_a_connection_under_a_variable_of_a_sign_in_way_is_refused(monkeypatch: 
     )
 
 
-def test_every_refused_connection_variable_has_its_line(monkeypatch: pytest.MonkeyPatch):
+def test_every_refused_connection_variable_is_told(monkeypatch: pytest.MonkeyPatch):
     value = _connections("ACME_TOKEN", "AWS_REGION", "ACME_TOKEN")
-    assert _refusal(monkeypatch, "CONNECTIONS", value).splitlines() == [
-        "TAI_AGENTS_CLAUDE_CONNECTIONS: env ACME_TOKEN is named twice",
+    assert _refusal(monkeypatch, "CONNECTIONS", value) == (
+        "TAI_AGENTS_CLAUDE_CONNECTIONS: env ACME_TOKEN is named twice; "
         "TAI_AGENTS_CLAUDE_CONNECTIONS: env AWS_REGION is a variable of the engine's sign-in way; "
-        "a turn runs under one way",
-    ]
+        "a turn runs under one way"
+    )
 
 
 @pytest.mark.parametrize(
-    ("entry", "location", "kind"),
+    ("entry", "refusal"),
     [
-        ("c-1", (), "model_type"),
-        ({"connection_id": "c-1"}, ("env",), "missing"),
-        ({"env": "ACME_TOKEN"}, ("connection_id",), "missing"),
-        ({"connection_id": "", "env": "ACME_TOKEN"}, ("connection_id",), "string_too_short"),
-        ({"connection_id": "c-1", "env": "acme/token"}, ("env",), "string_pattern_mismatch"),
-        ({"connection_id": "c-1", "env": "ACME_TOKEN", "other": 1}, ("other",), "extra_forbidden"),
+        ("c-1", ": Input should be a valid dictionary or instance of SharedConnection"),
+        ({"connection_id": "c-1"}, ".env: Field required"),
+        ({"env": "ACME_TOKEN"}, ".connection_id: Field required"),
+        ({"connection_id": "", "env": "ACME_TOKEN"}, ".connection_id: String should have at least 1 character"),
+        (
+            {"connection_id": "c-1", "env": "acme/token"},
+            ".env: String should match pattern '^[A-Za-z_][A-Za-z0-9_]*$'",
+        ),
+        ({"connection_id": "c-1", "env": "ACME_TOKEN", "other": 1}, ".other: Extra inputs are not permitted"),
     ],
 )
-def test_a_connection_entry_of_another_shape_is_refused(
-    monkeypatch: pytest.MonkeyPatch, entry: Any, location: tuple[str, ...], kind: str
-):
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_CONNECTIONS", json.dumps([entry]))
-    with pytest.raises(ValidationError) as caught:
-        claude_code_settings()
-    assert [(error["loc"], error["type"]) for error in caught.value.errors()] == [(("connections", 0, *location), kind)]
+def test_a_connection_entry_of_another_shape_is_refused(monkeypatch: pytest.MonkeyPatch, entry: Any, refusal: str):
+    assert _refusal(monkeypatch, "CONNECTIONS", json.dumps([entry])) == f"TAI_AGENTS_CLAUDE_CONNECTIONS.0{refusal}"
 
 
 @pytest.mark.parametrize(
@@ -191,14 +188,65 @@ def test_a_settings_object_with_a_second_credential_or_provider_is_refused(
     assert _refusal(monkeypatch, "SETTINGS", json.dumps(settings)) == f"TAI_AGENTS_CLAUDE_SETTINGS: {refusal}"
 
 
-def test_every_refused_entry_of_a_settings_object_has_its_line(monkeypatch: pytest.MonkeyPatch):
+def test_every_refused_entry_of_a_settings_object_is_told(monkeypatch: pytest.MonkeyPatch):
     value = json.dumps({"env": {"AWS_REGION": "us-east-1"}, "gcpAuthRefresh": "/bin/refresh"})
-    assert _refusal(monkeypatch, "SETTINGS", value).splitlines() == [
+    assert _refusal(monkeypatch, "SETTINGS", value) == (
         "TAI_AGENTS_CLAUDE_SETTINGS: env.AWS_REGION: a field of the credential's way; the way carries it, "
-        "never a setting",
+        "never a setting; "
         "TAI_AGENTS_CLAUDE_SETTINGS: gcpAuthRefresh: gcpAuthRefresh is a second model credential; "
-        "a turn runs under one",
-    ]
+        "a turn runs under one"
+    )
+
+
+@pytest.mark.parametrize("value", ["no object", "[1]"])
+def test_a_settings_value_that_is_no_object_is_refused(monkeypatch: pytest.MonkeyPatch, value: str):
+    assert _refusal(monkeypatch, "SETTINGS", value) == (
+        "TAI_AGENTS_CLAUDE_SETTINGS: Input should be a valid dictionary"
+    )
+
+
+@pytest.mark.parametrize(
+    ("address", "host"),
+    [
+        ("https://gateway.example:8443/v1", "gateway.example"),
+        ("http://Other.example", "other.example"),
+        ("https://[::1]:8443", "::1"),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_host_the_model_calls_go_to(monkeypatch: pytest.MonkeyPatch, address: str | None, host: str | None):
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_SETTINGS", json.dumps({"env": {"ANTHROPIC_BASE_URL": address}}))
+    assert deployment_settings().model_service_host == host
+
+
+@pytest.mark.parametrize("settings", [None, "{}", '{"env": {}}'])
+def test_settings_that_say_no_model_address_name_no_host(monkeypatch: pytest.MonkeyPatch, settings: str | None):
+    if settings is not None:
+        monkeypatch.setenv("TAI_AGENTS_CLAUDE_SETTINGS", settings)
+    assert deployment_settings().model_service_host is None
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "gateway.example",
+        "gateway.example:8443",
+        "//gateway.example",
+        "ftp://gateway.example",
+        "https://",
+        "https://gate way.example",
+        "https://gateway.example:port",
+        "https://[::1",
+        8443,
+        0,
+        False,
+    ],
+)
+def test_a_model_address_that_names_no_host_is_refused(monkeypatch: pytest.MonkeyPatch, address: object):
+    assert _refusal(monkeypatch, "SETTINGS", json.dumps({"env": {"ANTHROPIC_BASE_URL": address}})) == (
+        "TAI_AGENTS_CLAUDE_SETTINGS: env.ANTHROPIC_BASE_URL is not an http or https URL that names a host"
+    )
 
 
 @pytest.mark.parametrize(
@@ -216,12 +264,12 @@ def test_every_refused_entry_of_a_settings_object_has_its_line(monkeypatch: pyte
     ],
 )
 def test_a_bound_of_zero_is_refused(monkeypatch: pytest.MonkeyPatch, setting: str):
-    assert _refusal(monkeypatch, setting, "0") == "Input should be greater than 0"
+    assert _refusal(monkeypatch, setting, "0") == f"TAI_AGENTS_CLAUDE_{setting}: Input should be greater than 0"
 
 
 @pytest.mark.parametrize("setting", ["MAX_BUDGET_USD", "LOCK_WAIT_INTERVAL_SECONDS"])
 def test_a_bound_that_is_not_finite_is_refused(monkeypatch: pytest.MonkeyPatch, setting: str):
-    assert _refusal(monkeypatch, setting, "inf") == "Input should be a finite number"
+    assert _refusal(monkeypatch, setting, "inf") == (f"TAI_AGENTS_CLAUDE_{setting}: Input should be a finite number")
 
 
 def test_the_descriptor_lists_the_settings_the_group_reads():
@@ -240,22 +288,28 @@ def test_the_deployments_settings_as_they_read():
     assert deployment_settings() is claude_code_settings()
 
 
-def test_settings_that_do_not_hold_are_named_without_their_values(monkeypatch: pytest.MonkeyPatch):
+def test_every_setting_at_fault_is_told_and_no_value_is_printed(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("TAI_AGENTS_CLAUDE_BASE_IMAGE")
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_SETTINGS", '{"env": {"ANTHROPIC_API_KEY": "a-secret-value"}}')
-    with pytest.raises(RuntimeError) as caught:
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL", '{"way": "api_key", "fields": {"x": "a-secret"}}')
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_MAX_TURNS", "a-word")
+    with pytest.raises(UnavailableError) as caught:
         deployment_settings()
     assert str(caught.value) == (
-        "agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE, "
-        "TAI_AGENTS_CLAUDE_SETTINGS"
+        "agent kind claude_code: these deployment settings do not hold: "
+        "TAI_AGENTS_CLAUDE_BASE_IMAGE: Field required; "
+        "TAI_AGENTS_CLAUDE_MAX_TURNS: Input should be a valid integer, unable to parse string as an integer"
     )
+    printed = "".join(traceback.format_exception(caught.value))
+    assert "a-secret" not in printed
+    assert "a-word" not in printed
 
 
 def test_a_setting_that_is_no_json_is_named_without_its_value(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("TAI_AGENTS_CLAUDE_CONNECTIONS", "a-secret-value")
-    with pytest.raises(RuntimeError) as caught:
+    with pytest.raises(UnavailableError) as caught:
         deployment_settings()
     assert str(caught.value) == (
         'agent kind claude_code: the deployment settings do not read: error parsing value for field "connections" '
         'from source "EnvSettingsSource"'
     )
+    assert "a-secret-value" not in "".join(traceback.format_exception(caught.value))

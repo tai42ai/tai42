@@ -387,6 +387,9 @@ class RecordingApp:
 # a real env override in place.
 os.environ.setdefault("TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE", "registry.example/lean@sha256:" + "a" * 64)
 
+#: The base image the ``claude_deployment`` fixture sets.
+CLAUDE_BASE_IMAGE = "registry.example/claude@sha256:" + "a" * 64
+
 APP = RecordingApp()
 tai42_app.bind(APP)
 
@@ -501,6 +504,19 @@ def _fresh_graph_cache() -> Iterator[None]:
     reset_tools_agent_graphs()
     yield
     reset_tools_agent_graphs()
+
+
+@pytest.fixture
+def claude_deployment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A deployment that sets the ``claude_code`` kind's base image and no other setting of it."""
+    from tai42_agents.claude_code.settings import ENV_PREFIX, claude_code_settings
+
+    for name in [name for name in os.environ if name.upper().startswith(ENV_PREFIX)]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv(f"{ENV_PREFIX}BASE_IMAGE", CLAUDE_BASE_IMAGE)
+    claude_code_settings.cache_clear()
+    yield
+    claude_code_settings.cache_clear()
 
 
 @pytest.fixture

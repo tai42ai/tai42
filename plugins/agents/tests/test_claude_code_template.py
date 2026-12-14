@@ -6,11 +6,12 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.errors import UnavailableError
 
-from tai42_agents.claude_code.settings import claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
-_IMAGE = "registry.example/claude@sha256:" + "a" * 64
+pytestmark = pytest.mark.usefixtures("claude_deployment")
+
 _NO_PERSON = "is refused: under it the engine's questions and plan approvals never reach a person"
 _CLASSIFIER = (
     "auto is refused: under it Claude Code's classifier decides tool calls in the person's place, and the engine's "
@@ -19,14 +20,6 @@ _CLASSIFIER = (
 _AGENT = {"description": "Reviews a change.", "prompt": "Review it."}
 _TOOLS_RULE = "kind_settings.engine_tools must be a list of tool names or {type: preset, preset: claude_code}"
 _NOT_A_SCHEMA = "kind_settings.output_format.schema is not a JSON schema object"
-
-
-@pytest.fixture(autouse=True)
-def _deployment(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_BASE_IMAGE", _IMAGE)
-    claude_code_settings.cache_clear()
-    yield
-    claude_code_settings.cache_clear()
 
 
 def _refusals(values: dict[str, Any]) -> list[str]:
@@ -326,10 +319,10 @@ def test_a_bound_the_deployments_settings_cannot_give_is_no_refusal_of_the_templ
     monkeypatch: pytest.MonkeyPatch, bounded: dict[str, Any]
 ):
     monkeypatch.delenv("TAI_AGENTS_CLAUDE_BASE_IMAGE")
-    with pytest.raises(RuntimeError) as caught:
+    with pytest.raises(UnavailableError) as caught:
         ClaudeCodeKindSettings.model_validate(bounded)
     assert str(caught.value) == (
-        "agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE"
+        "agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE: Field required"
     )
 
 

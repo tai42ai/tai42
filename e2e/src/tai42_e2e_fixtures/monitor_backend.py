@@ -15,7 +15,8 @@ harness probe channel a spec reads back through ``stack.records``:
   is entered, so a spec proves the span fell INSIDE the attribution scope (not merely that
   the scope was entered).
 * ``e2e:rec:trace_attrs`` — one record per entered ``trace_attributes`` block.
-* ``e2e:rec:span_cost`` — one record per ``Span.update(usage=...)`` cost emission.
+* ``e2e:rec:span_cost`` — one record per ``Span.update(usage=...)`` cost emission, stamped with
+  the run attribution its span opened under, so a spec proves whose cost it is.
 
 The writer declares itself recording, so the kit's monitoring callbacks are bound on
 fixture-backed stacks exactly as on real ones. ``current_trace_id`` reports an active trace
@@ -88,9 +89,10 @@ def _span_active() -> bool:
 class _RecordingSpan(NoOpSpan):
     """A span handle that records its cost emission — the one seam a generation span drives."""
 
-    def __init__(self, *, name: str, kind: SpanKind) -> None:
+    def __init__(self, *, name: str, kind: SpanKind, attribution: dict[str, Any] | None) -> None:
         self._name = name
         self._kind = kind
+        self._attribution = attribution
         self.ended = False
         self._token: Token[tuple[_RecordingSpan | TraceContext, ...]] | None = None
 
@@ -112,7 +114,13 @@ class _RecordingSpan(NoOpSpan):
         status_message: str | None = None,
     ) -> None:
         if usage is not None:
-            _push(_SPAN_COST_KEY, {"name": self._name, "kind": self._kind.value, "usage": usage.model_dump()})
+            record = {
+                "name": self._name,
+                "kind": self._kind.value,
+                "usage": usage.model_dump(),
+                "attribution": self._attribution,
+            }
+            _push(_SPAN_COST_KEY, record)
 
     def end(self, *, end_time: datetime | None = None) -> None:
         self.ended = True
@@ -139,16 +147,17 @@ class _RecordingWriter(NoOpWriter):
         start_time: datetime | None = None,
         activate: bool = False,
     ) -> Span:
+        attribution = _active_attribution.get()
         record = {
             "name": name,
             "kind": kind.value,
             "input": encode_payload(input_),
             # The active run attribution when this span opened, or ``None`` — so a spec proves
             # the span fell INSIDE the attribution scope, not merely that the scope was entered.
-            "attribution": _active_attribution.get(),
+            "attribution": attribution,
         }
         _push(_SPAN_RECORD_KEY, record)
-        span = _RecordingSpan(name=name, kind=kind)
+        span = _RecordingSpan(name=name, kind=kind, attribution=attribution)
         if activate:
             span.activate()
         return span

@@ -8,24 +8,19 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.errors import UnavailableError
 from tai42_contract.sessions import AgentTemplate, StoredFolder
 
-from tai42_agents.claude_code import compose_options
+from tai42_agents.claude_code import compose_options, template
 from tai42_agents.claude_code.settings import claude_code_settings
+
+pytestmark = pytest.mark.usefixtures("claude_deployment")
 
 _CLIENT_APP = f"tai42-agents/{version('tai42-agents')}"
 
 
-@pytest.fixture(autouse=True)
-def _deployment(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_BASE_IMAGE", "registry.example/claude@sha256:" + "a" * 64)
-    claude_code_settings.cache_clear()
-    yield
-    claude_code_settings.cache_clear()
-
-
 def _options(kind_settings: dict[str, Any] | None = None, *folders: str) -> dict[str, Any]:
-    template = AgentTemplate(
+    stored = AgentTemplate(
         name="reviewer",
         version=1,
         kind="claude_code",
@@ -33,7 +28,7 @@ def _options(kind_settings: dict[str, Any] | None = None, *folders: str) -> dict
         kind_settings=kind_settings or {},
         kind_folders=[StoredFolder(name=name, source=f"plugins/{name}") for name in folders],
     )
-    return compose_options(template)
+    return compose_options(stored)
 
 
 def test_a_template_that_says_nothing_on_a_deployment_that_says_nothing():
@@ -153,14 +148,14 @@ def test_the_deployments_claude_code_settings_stand_over_the_templates(monkeypat
         "language": "en",
     }
     monkeypatch.setenv("TAI_AGENTS_CLAUDE_SETTINGS", json.dumps(deployment))
-    template = {
+    said = {
         "permissions": {"deny": ["Bash"], "allow": ["Read"]},
         "env": {"ANTHROPIC_BASE_URL": "https://other.example", "LEVEL": "1"},
         "hooks": "none",
         "language": {"name": "fr"},
         "theme": "dark",
     }
-    assert _options({"settings": template})["settings"] == {
+    assert _options({"settings": said})["settings"] == {
         "permissions": {"deny": ["WebFetch"], "allow": ["Read"]},
         "env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "LEVEL": "1"},
         "hooks": {"Stop": [{"hooks": []}]},
@@ -180,7 +175,17 @@ def test_a_template_over_a_bound_lowered_since_its_save(monkeypatch: pytest.Monk
     ]
 
 
+def test_the_output_schema_checked_at_the_save_is_not_checked_again(monkeypatch: pytest.MonkeyPatch):
+    checked: list[dict[str, Any]] = []
+    monkeypatch.setattr(template, "check_json_schema", checked.append)
+    output_format = {"type": "json_schema", "schema": {"type": "object"}}
+    template.ClaudeCodeKindSettings.model_validate({"output_format": output_format})
+    assert checked == [{"type": "object"}]
+    assert _options({"output_format": output_format})["output_format"] == output_format
+    assert checked == [{"type": "object"}]
+
+
 def test_deployment_settings_that_do_not_hold(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("TAI_AGENTS_CLAUDE_BASE_IMAGE")
-    with pytest.raises(RuntimeError, match=r"do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE$"):
+    with pytest.raises(UnavailableError, match=r"do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE: Field required$"):
         _options()

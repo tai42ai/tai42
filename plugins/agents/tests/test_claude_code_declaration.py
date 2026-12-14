@@ -8,6 +8,7 @@ from typing import cast
 import pytest
 from tai42_contract.agent_kinds import AgentKind, KindCapabilities
 from tai42_contract.agent_kinds.registration import kind_registration_refusals
+from tai42_contract.errors import UnavailableError
 from tai42_contract.sandbox.models import PreparedEnvironment, PreparedEnvironmentPackages
 from tai42_contract.sessions import AgentTemplate
 from tai42_contract.sessions.template import TemplateEnvironment
@@ -17,7 +18,10 @@ from tai42_agents.claude_code.connector import CONNECTOR
 from tai42_agents.claude_code.settings import claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
-_IMAGE = "registry.example/claude@sha256:" + "a" * 64
+from .conftest import CLAUDE_BASE_IMAGE
+
+pytestmark = pytest.mark.usefixtures("claude_deployment")
+
 _OWN_IMAGE = "registry.example/own@sha256:" + "b" * 64
 _FIXED_HOSTS = [
     "api.anthropic.com",
@@ -27,14 +31,6 @@ _FIXED_HOSTS = [
     "claude.googleapis.com",
     "login.microsoftonline.com",
 ]
-
-
-@pytest.fixture(autouse=True)
-def _deployment(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_BASE_IMAGE", _IMAGE)
-    claude_code_settings.cache_clear()
-    yield
-    claude_code_settings.cache_clear()
 
 
 def _template(environment: TemplateEnvironment) -> AgentTemplate:
@@ -85,24 +81,16 @@ def test_a_model_address_that_adds_no_host(monkeypatch: pytest.MonkeyPatch, addr
     assert ClaudeCodeDeclaration().engine_hosts() == _FIXED_HOSTS
 
 
-@pytest.mark.parametrize("address", ["gateway.example", "https://", "https://[::1", 8443])
-def test_a_model_address_that_names_no_host(monkeypatch: pytest.MonkeyPatch, address: object):
-    _set_model_address(monkeypatch, address)
-    refusal = r"^TAI_AGENTS_CLAUDE_SETTINGS: env\.ANTHROPIC_BASE_URL is not a URL that names a host$"
-    with pytest.raises(ValueError, match=refusal):
-        ClaudeCodeDeclaration().engine_hosts()
-
-
 def test_the_environment_of_a_template_that_asks_for_nothing():
     assert ClaudeCodeDeclaration().environment(_template(TemplateEnvironment())) == PreparedEnvironment(
-        base_image=_IMAGE, home_path="/home/sandbox"
+        base_image=CLAUDE_BASE_IMAGE, home_path="/home/sandbox"
     )
 
 
 def test_the_environment_of_a_template_with_packages():
     packages = PreparedEnvironmentPackages(apt=["jq"], pip=["httpx"], npm=["prettier"])
     assert ClaudeCodeDeclaration().environment(_template(TemplateEnvironment(packages=packages))) == (
-        PreparedEnvironment(base_image=_IMAGE, packages=packages, home_path="/home/sandbox")
+        PreparedEnvironment(base_image=CLAUDE_BASE_IMAGE, packages=packages, home_path="/home/sandbox")
     )
 
 
@@ -117,8 +105,10 @@ def test_the_environment_of_a_template_with_its_own_image(monkeypatch: pytest.Mo
 
 def test_what_needs_the_deployments_settings_raises_where_they_do_not_hold(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("TAI_AGENTS_CLAUDE_BASE_IMAGE")
-    refusal = "^agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE$"
-    with pytest.raises(RuntimeError, match=refusal):
+    refusal = (
+        "^agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE: Field required$"
+    )
+    with pytest.raises(UnavailableError, match=refusal):
         ClaudeCodeDeclaration().engine_hosts()
-    with pytest.raises(RuntimeError, match=refusal):
+    with pytest.raises(UnavailableError, match=refusal):
         ClaudeCodeDeclaration().environment(_template(TemplateEnvironment()))

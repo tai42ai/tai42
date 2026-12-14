@@ -30,12 +30,13 @@ def _is_said(value: Any) -> bool:
 
 
 def compose_options(template: AgentTemplate) -> dict[str, Any]:
-    """The options a template and the deployment decide, as JSON, each under its ``ClaudeAgentOptions`` name.
+    """The options a stored template and the deployment decide, as JSON, each under its ``ClaudeAgentOptions`` name.
 
     ``agents`` and ``settings`` are objects the engine's side turns into the SDK's own forms. An option neither
-    the template nor the deployment says is left out. The options the platform fixes are the engine's side's to add.
+    the template nor the deployment says is left out. Of the options the platform fixes, ``client_app`` is here, since
+    it holds this package's version; the others are the engine's side's to add.
     """
-    said = ClaudeCodeKindSettings.model_validate(template.kind_settings)
+    said = ClaudeCodeKindSettings.of_stored(template.kind_settings)
     written = said.model_dump(by_alias=True, exclude_none=True)
     deployment = deployment_settings()
     output_format = said.output_format

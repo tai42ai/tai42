@@ -1,14 +1,14 @@
 """What a template's ``kind_settings`` say to the ``claude_code`` kind: each field, its form text and its refusals.
 
-Values are read strictly: the platform stores them as they were sent. Every refusal is one line led by
-the field's path from ``kind_settings``, raised on the object as a whole, so the platform's own path
+Values are read strictly: the platform stores them as they were sent. Every refusal leads with the
+field's path from ``kind_settings`` and is raised on the object as a whole, so the platform's own path
 never stands in front of a second one.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Any, Literal, LiteralString, NoReturn
 
 from pydantic import (
@@ -19,6 +19,7 @@ from pydantic import (
     Field,
     ModelWrapValidatorHandler,
     ValidationError,
+    ValidationInfo,
     ValidatorFunctionWrapHandler,
     WrapValidator,
     model_validator,
@@ -34,10 +35,13 @@ from tai42_kit.utils.data.json_schema_util import (
 from tai42_agents.claude_code.connector import engine_settings_refusals
 from tai42_agents.claude_code.settings import ENV_PREFIX, deployment_settings
 
-#: The name of the platform's own MCP server in a session; a template's servers share its name space.
-BRIDGE_SERVER_NAME = "tai42"
+# The name of the platform's own MCP server in a session; a template's servers share its name space.
+_BRIDGE_SERVER_NAME = "tai42"
 
 _COMMAND_NAME = "[A-Za-z0-9_-]{1,64}"
+
+# The validation context of a stored template's values.
+_STORED: dict[str, bool] = {"stored": True}
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
@@ -195,8 +199,8 @@ McpServer = Annotated[
 
 
 def _refuse_bridge_name(value: dict[str, McpServer]) -> dict[str, McpServer]:
-    if BRIDGE_SERVER_NAME in value:
-        raise _refused(_OF_ENTRY, f"{BRIDGE_SERVER_NAME} is the bridge server's name")
+    if _BRIDGE_SERVER_NAME in value:
+        raise _refused(_OF_ENTRY, f"{_BRIDGE_SERVER_NAME} is the bridge server's name")
     return value
 
 
@@ -211,7 +215,9 @@ def _refuse_command_names(value: dict[str, str]) -> dict[str, str]:
     return value
 
 
-def _refuse_unusable_schema(value: dict[str, Any]) -> dict[str, Any]:
+def _refuse_unusable_schema(value: dict[str, Any], info: ValidationInfo) -> dict[str, Any]:
+    if info.context is _STORED:
+        return value
     try:
         check_json_schema(value)
     except InvalidJsonSchemaError:
@@ -359,6 +365,14 @@ class ClaudeCodeKindSettings(_Settings):
         ),
     )
 
+    @classmethod
+    def of_stored(cls, values: Mapping[str, Any]) -> ClaudeCodeKindSettings:
+        """The settings of a template the platform stored, read against the deployment's bounds as they now stand.
+
+        The output schema is taken as its save checked it: that check is the costly one, and its answer cannot change.
+        """
+        return cls.model_validate(values, context=_STORED)
+
     @model_validator(mode="wrap")
     @classmethod
     def _tell_refusals_by_path(cls, value: Any, handler: ModelWrapValidatorHandler[ClaudeCodeKindSettings]) -> Any:
@@ -414,4 +428,4 @@ def _joined_rule(error: ErrorDetails) -> str:
             return f"{_JOINS.get(kind, ' ')}{error['msg'].removeprefix('Input ')}"
 
 
-__all__ = ["BRIDGE_SERVER_NAME", "ClaudeCodeKindSettings"]
+__all__ = ["ClaudeCodeKindSettings"]
