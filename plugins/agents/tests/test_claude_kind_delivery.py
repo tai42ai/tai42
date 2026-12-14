@@ -77,6 +77,7 @@ class Kind:
         self.starts_the_next_relay = True
         self.act_error: Exception | None = None
         self.report_error: Exception | None = None
+        self.kill_error: Exception | None = None
         self.hold = asyncio.Event()
         self.hold.set()
 
@@ -102,6 +103,8 @@ class Kind:
 
     async def relay_killed(self, runtime: SessionRuntime, message: str) -> bool:
         self.kills.append(message)
+        if self.kill_error is not None:
+            raise self.kill_error
         return self.starts_the_next_relay
 
     def acts(self) -> DeliveryActs:
@@ -746,16 +749,56 @@ def test_a_platform_that_refuses_the_failure_ends_the_relays(monkeypatch: pytest
     run(scenario)
 
 
-def test_a_report_the_platform_refuses_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+async def _end_by_refused_join(hold: Hold, handle: FakeExecHandle) -> None:
+    handle.exit(0)
+    await hold.refuse()
+
+
+async def _end_by_second_hello(hold: Hold, handle: FakeExecHandle) -> None:
+    send(handle, HELLO)
+
+
+async def _end_by_failed_act(hold: Hold, handle: FakeExecHandle) -> None:
+    hold.kind.act_error = RuntimeError("the log refused it")
+    send(handle, event(1))
+
+
+async def _end_by_kill_whose_report_raises(hold: Hold, handle: FakeExecHandle) -> None:
+    hold.kind.kill_error = RuntimeError("the kill was not written")
+    handle.exit(137, output_truncated=True)
+
+
+@pytest.mark.parametrize(
+    ("end", "report"),
+    [
+        (_end_by_refused_join, ("engine_gone", ENGINE_ENDED)),
+        (_end_by_second_hello, ("protocol_fault", "a frame out of its place: hello")),
+        (_end_by_failed_act, ("act_failed", "the log refused it")),
+        (_end_by_kill_whose_report_raises, ("act_failed", "the kill was not written")),
+    ],
+    ids=["engine_gone", "protocol_fault", "act_failed", "relay_killed"],
+)
+def test_a_report_the_platform_refuses_is_logged_and_the_waiting_member_released(
+    caplog: pytest.LogCaptureFixture,
+    end: Callable[[Hold, FakeExecHandle], Coroutine[Any, Any, None]],
+    report: tuple[str, str],
+) -> None:
     async def scenario(hold: Hold) -> None:
         hold.kind.report_error = RuntimeError("the hold ended")
-        (await hold.opened()).exit(0)
-        await hold.refuse()
+        handle = await hold.opened()
+        waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
+        await read(handle)
+        await end(hold, handle)
+        assert str(await cause_of(waiting)) == report[1]
         await hold.wait_closed()
-        assert "session session-1: the end of the engine's relay was not reported" in caplog.text
-        assert "the hold ended" in caplog.text
+        assert hold.kind.ends == [report]
+        assert hold.sandbox.started.empty()
 
     run(scenario)
+    [record] = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert record.getMessage() == "session session-1: the end of the engine's relay was not reported"
+    assert record.exc_info is not None
+    assert str(record.exc_info[1]) == "the hold ended"
 
 
 def test_after_the_shutdowns_result_the_relays_end_with_the_engine_and_nothing_is_reported() -> None:
