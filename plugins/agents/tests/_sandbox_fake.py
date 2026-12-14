@@ -196,10 +196,8 @@ class FakeSandbox(ManagedSandbox):
     async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
         assert isinstance(session, FakeSandboxSession)
         await session.terminate_handles()
-        self._standing.pop(session.id, None)
-        record = self._ledger.get(session.id)
-        durability = record.durability if record is not None else "ephemeral"
-        if durability == "ephemeral" or remove_workspace:
+        standing = self._standing.pop(session.id)
+        if standing.durability == "ephemeral" or remove_workspace:
             with contextlib.suppress(FileNotFoundError):
                 shutil.rmtree(session.workspace_path)
 
