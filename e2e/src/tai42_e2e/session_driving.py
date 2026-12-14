@@ -29,12 +29,6 @@ from tai42_e2e_kinds.names import FAKE_KIND
 #: How long a session's act is waited for on its log.
 SESSION_DEADLINE = 30.0
 
-#: The one worker of a sessions stack, whose loss loses the holder of every session.
-WORKER = "serve"
-
-#: The replica of a replicas stack serving its first port, ``TaiStack.port_a``.
-FIRST_REPLICA = "serve-a"
-
 #: How long a take-over is waited for: the respawn, the lease's lapse and a walk.
 TAKE_OVER_DEADLINE = 90.0
 
@@ -438,33 +432,43 @@ async def reap_until(mcp: McpClient, session_id: str) -> None:
     await wait_for_async(reaped, deadline=10.0, message=f"the short-TTL session {session_id} was never reaped")
 
 
+def holding_process(stack: TaiStack) -> str:
+    """The process serving ``stack.port_a``, the port ``person`` sends through: a sender takes the hold of a session
+    none holds, so it holds every session the sets open there."""
+    serving = [name for name in stack.specs if stack.port_a in stack.ports_for(name)]
+    if len(serving) != 1:
+        raise RuntimeError(f"the {stack.config.name!r} stack has no one process serving port {stack.port_a}: {serving}")
+    return serving[0]
+
+
 def lose_the_holder(stack: TaiStack) -> None:
-    """Kill the worker holding every session outright, then respawn it."""
-    stack.kill(WORKER)
-    stack.restart(WORKER)
+    """Kill the worker holding the session outright, then respawn it."""
+    holder = holding_process(stack)
+    stack.kill(holder)
+    stack.restart(holder)
 
 
 def worker_log_size(stack: TaiStack) -> int:
-    """The size of the worker's log now: where what it writes from here begins."""
-    path = stack.process(WORKER).log_path
+    """The size of the holding worker's log now: where what it writes from here begins."""
+    path = stack.process(holding_process(stack)).log_path
     return path.stat().st_size if path.exists() else 0
 
 
 def worker_log_since(stack: TaiStack, offset: int) -> str:
-    """What the worker wrote to its log from ``offset`` on."""
-    with stack.process(WORKER).log_path.open("rb") as log:
+    """What the holding worker wrote to its log from ``offset`` on."""
+    with stack.process(holding_process(stack)).log_path.open("rb") as log:
         log.seek(offset)
         return log.read().decode("utf-8", errors="replace")
 
 
 def begin_the_worker_s_stop(stack: TaiStack) -> asyncio.Future[None]:
-    """Stop the worker holding every session as its process manager does, a SIGTERM; the stop, done once it exited."""
-    handle = stack.process(WORKER)
+    """Stop the worker holding the session as its process manager does, a SIGTERM; the stop, done once it exited."""
+    handle = stack.process(holding_process(stack))
     return asyncio.ensure_future(asyncio.to_thread(handle.terminate, sigterm_grace=STOP_GRACE))
 
 
 async def wait_for_the_app_s_stop(stack: TaiStack, offset: int) -> None:
-    """Return once the worker's app began its stop: ``APP_STOP_LINE`` in its log from ``offset`` on."""
+    """Return once the holding worker's app began its stop: ``APP_STOP_LINE`` in its log from ``offset`` on."""
 
     async def stopping() -> bool:
         return APP_STOP_LINE in worker_log_since(stack, offset)
@@ -473,27 +477,26 @@ async def wait_for_the_app_s_stop(stack: TaiStack, offset: int) -> None:
 
 
 def respawn_the_worker(stack: TaiStack) -> None:
-    """Start the worker again once it ended."""
-    stack.restart(WORKER)
+    """Start the holding worker again once it ended."""
+    stack.restart(holding_process(stack))
 
 
 def respawn_after_the_engine_ended_it(stack: TaiStack) -> None:
-    """Wait for the worker the fake kind ended, then respawn it."""
-    handle = stack.procs[WORKER]
+    """Wait for the holding worker the fake kind ended, then respawn it."""
+    holder = holding_process(stack)
+    handle = stack.procs[holder]
     wait_for(lambda: not handle.is_running() or None, deadline=60.0, message="the fake kind never ended its worker")
-    stack.restart(WORKER)
+    stack.restart(holder)
 
 
 __all__ = [
     "ACCOUNT_PASSWORD",
     "APP_STOP_LINE",
-    "FIRST_REPLICA",
     "INPUT_CALLS",
     "REPORT_CREDENTIALS",
     "SESSION_DEADLINE",
     "STOP_GRACE",
     "TAKE_OVER_DEADLINE",
-    "WORKER",
     "account",
     "api_route",
     "api_route_body",
@@ -512,6 +515,7 @@ __all__ = [
     "file_put",
     "final_text",
     "frames",
+    "holding_process",
     "input_reply",
     "listed_row",
     "lose_the_holder",

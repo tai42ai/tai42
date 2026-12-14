@@ -18,7 +18,6 @@ import pytest
 
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.session_driving import (
-    FIRST_REPLICA,
     TAKE_OVER_DEADLINE,
     close,
     engine_turns,
@@ -26,6 +25,7 @@ from tai42_e2e.session_driving import (
     event_names,
     events,
     events_named,
+    holding_process,
     input_reply,
     lose_the_holder,
     opened,
@@ -176,12 +176,13 @@ async def test_a_holder_that_lost_its_lease_writes_nothing_when_it_goes_on(
     assert (await holding.post(f"/api/sessions/{session_id}/input", json={"text": "held"}))["turn"] == 1
     await event(holding, session_id, "turn.started")
     # The holding replica stalls past its lease; the other replica's walk takes the session over.
-    stack.freeze(FIRST_REPLICA)
+    holder = holding_process(stack)
+    stack.freeze(holder)
     try:
         ended = await event(other, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
         assert ended["data"] == {"stopped": True, "cause": "worker lost", "duration_ms": 0}
     finally:
-        stack.thaw(FIRST_REPLICA)
+        stack.thaw(holder)
 
     # The stalled holder's renewal meets the fence and it stops; the session goes on under the new holder alone.
     assert (await other.post(f"/api/sessions/{session_id}/input", json={"text": "after"}))["input_id"]
