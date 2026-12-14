@@ -1,7 +1,8 @@
 """The kind's report that the engine up under its holder has ended, and the one rule's decision after it.
 
 The report makes the holder's fact that the engine is up false. Inside a turn it is kept on the turn, nothing written at
-the call; between turns the loss and the session's one ``error`` are written at the report, in one fenced write. A
+the call; between turns the loss and the session's one ``error`` are written at the report, in one fenced write.
+During ``attach`` the report is kept for the take-over, which reads it as ``attach``'s answer ``gone``. A
 report during the kind's ``start`` is refused; one during or after the holder's ``shutdown``, a second report of one
 end and one on a session that failed change nothing. Once no turn runs, the engine is brought up again with
 ``keep_running``, or ``kind.shutdown`` is called where no work is open and no turn is about to run.
@@ -42,12 +43,17 @@ async def write_engine_loss(held: HeldSession, write: SessionWrite, message: str
 async def report_engine_gone(held: HeldSession, message: str) -> None:
     """Take the kind's report that its engine ended, ``message`` the cause a person reads.
 
-    Refused, raising and writing nothing, once the hold has ended, and while the kind's ``start`` runs. A report of an
-    engine the holder does not hold up, or made during its ``shutdown``, changes nothing.
+    Refused, raising and writing nothing, once the hold has ended, and while the kind's ``start`` runs. During
+    ``attach`` the first report's ``message`` is kept, nothing written. A report of an engine the holder does not hold
+    up, or made during its ``shutdown``, changes nothing.
     """
     held.require_hold()
     if held.engine_call == "start":
         raise RuntimeError(REPORTED_DURING_START)
+    if held.engine_call == "attach":
+        if held.engine_gone_at_attach is None:
+            held.engine_gone_at_attach = message
+        return
     if held.engine_call == "shutdown" or not held.engine_up:
         return
     held.engine_up = False

@@ -5,7 +5,8 @@ a ledger row says the create happened, ``built_version`` that the build did, ``s
 not yet written that the engine's start is run again before it. The take-over ends what a lost
 holder held alone — its bridge calls in flight, the kind's asks it logged and never persisted, its
 engine turns written and not taken — then reattaches where the compute is up. A turn it ends ``worker lost`` leaves
-its command taken: the drain finishes it, with what it owes an address.
+its command taken: the drain finishes it, with what it owes an address. The kind's report of its engine's end during
+``attach`` is read as ``attach``'s answer ``gone``, whatever the member returned.
 """
 
 from __future__ import annotations
@@ -21,8 +22,9 @@ from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, arguments_diges
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
+from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.engine_turns import resume_engine_turn
-from tai42_skeleton.sessions.actor.failure import close_open_work, command_done, fail_session, nothing_more
+from tai42_skeleton.sessions.actor.failure import command_done, fail_session, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import session_identity
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, reported_usage, write_turn_end
@@ -43,6 +45,9 @@ from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
+
+#: The session's ``error`` message of a take-over whose ``attach`` answered ``gone`` of itself with work open.
+GONE_AT_TAKE_OVER = "the engine was gone when the session was taken over; its open work is lost"
 
 
 async def execute_open(holder: Holder, command: Command) -> None:
@@ -158,19 +163,12 @@ async def take_over(holder: Holder) -> None:
         await _refuse_lost_engine_turns(holder, write)
     acknowledged = await logged_acknowledgement(held.session_id)
     open_turn = acknowledged.turn if record.state in {"running", "waiting"} else None
-    engine_state = await _reattach(holder, acknowledged, open_turn)
-    record = await held.reread()
+    engine_state, reported = await _reattach(holder, acknowledged, open_turn)
+    await held.reread()
     if open_turn is not None:
         await _finish_open_turn(holder, open_turn, engine_state)
-    if engine_state == "gone" and record.open_work:
-        async with held.fenced() as write:
-            await close_open_work(held, write, "engine gone")
-            await write.append(
-                held.session_id,
-                0,
-                "error",
-                {"code": "engine_gone", "message": "the engine ended before its open work did"},
-            )
+    if engine_state == "gone":
+        await _write_engine_found_gone(held, reported)
     await held.reread()
     if (
         engine_state == "gone"
@@ -181,19 +179,43 @@ async def take_over(holder: Holder) -> None:
         await start_engine(held, holder.runtime, nothing_more)
 
 
-async def _reattach(holder: Holder, acknowledged: Acknowledged, open_turn: AcknowledgedTurn | None) -> EngineState:
-    """``kind.attach`` where the compute is up; an engine turn the log holds open is held before it is called.
+async def _reattach(
+    holder: Holder, acknowledged: Acknowledged, open_turn: AcknowledgedTurn | None
+) -> tuple[EngineState, str | None]:
+    """``kind.attach`` where the compute is up: the engine's state and the message of the kind's report of its end.
 
-    The kind may take that turn up by its frame from inside ``attach``.
+    An engine turn the log holds open is held before ``attach`` is called: the kind may take that turn up by its frame
+    from inside it. A report during the call is read as ``gone``, whatever the member returned.
     """
     held = holder.held
     if not await running_handle(held):
-        return "gone"
+        return "gone", None
     if open_turn is not None and open_turn.frame_id is not None:
         await resume_engine_turn(holder, open_turn.turn, open_turn.frame_id)
-    engine_state = await held.kind.attach(holder.runtime, acknowledged)
+    held.engine_gone_at_attach = None
+    held.engine_call = "attach"
+    try:
+        engine_state = await held.kind.attach(holder.runtime, acknowledged)
+    finally:
+        held.engine_call = None
+    reported, held.engine_gone_at_attach = held.engine_gone_at_attach, None
+    if reported is not None:
+        engine_state = "gone"
     held.engine_up = engine_state != "gone"
-    return engine_state
+    return engine_state, reported
+
+
+async def _write_engine_found_gone(held: HeldSession, reported: str | None) -> None:
+    """The loss of an engine the take-over found gone, in one fenced write, with the session's one ``error``.
+
+    Its message is the kind's ``reported`` one; with none, the platform's own text where work is open, and nothing
+    written where none is.
+    """
+    async with held.fenced() as write:
+        record = await held.reread(write)
+        if reported is None and not record.open_work:
+            return
+        await write_engine_loss(held, write, GONE_AT_TAKE_OVER if reported is None else reported)
 
 
 async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_state: EngineState) -> None:
