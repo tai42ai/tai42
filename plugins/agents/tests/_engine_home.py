@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -129,6 +130,11 @@ def start_frame(**options: Any) -> StartFrame:
         exec_timeout_seconds=5,
         remote_control=None,
     )
+
+
+def start_of(**members: Any) -> StartFrame:
+    """A start with these members, whose commands have all the time a loaded host needs."""
+    return replace(start_frame(), **{"exec_timeout_seconds": DEADLINE_SECONDS, **members})
 
 
 class EngineHome:

@@ -26,9 +26,8 @@ from tai42_agents.claude_code.engine.login import (
 )
 from tai42_agents.claude_code.engine.protocol import AnswerFrame
 
-from ._claude_login_process import FOREVER, read_record, write_claude
+from ._claude_login_process import ADDRESS, FOREVER, read_record, write_claude
 
-ADDRESS = "https://claude.ai/oauth/authorize?code=true&state=abc"
 QUESTION = (
     "Sign in to Claude for this session. Open https://claude.ai/oauth/authorize?code=true&state=abc in your browser, "
     "sign in with your Claude subscription, and paste here the code the page shows. The code is used once; the "

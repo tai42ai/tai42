@@ -21,6 +21,7 @@ from tai42_agents.claude_code.engine.life import live
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
     AttachFrame,
+    ConnectionSignin,
     CredentialsFrame,
     DownFrame,
     EventFrame,
@@ -45,6 +46,12 @@ MakeClient = Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient]
 
 def credentials(id_: str, **options: Any) -> CredentialsFrame:
     return CredentialsFrame(id=id_, signin=SettingSignin(setting="A_KEY"), secret=[], options=options)
+
+
+def on_login(id_: str, **options: Any) -> CredentialsFrame:
+    """The credentials of a connection whose login Claude Code keeps itself."""
+    signin = ConnectionSignin(way="login", label="Claude sign-in")
+    return CredentialsFrame(id=id_, signin=signin, secret=[], options=options)
 
 
 class Holder:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +13,6 @@ from tai42_agents.claude_code.engine.protocol import (
     AnswerFrame,
     AskFrame,
     AskRaisedFrame,
-    ConnectionSignin,
-    CredentialsFrame,
     EventFrame,
     FatalFrame,
     InterruptFrame,
@@ -23,18 +20,25 @@ from tai42_agents.claude_code.engine.protocol import (
     RewindResultFrame,
     ShutdownFrame,
     ShutdownResultFrame,
-    StartFrame,
     TurnDoneFrame,
 )
 
 from . import _claude_sdk_frames as frames
-from ._asynchronous import asynchronous
-from ._claude_login_process import FOREVER, read_record, write_claude_commands
+from ._asynchronous import asynchronous, let_pass
+from ._claude_login_process import (
+    ADDRESS,
+    FOREVER,
+    PRINTS_ADDRESS,
+    SIGNED_IN,
+    SIGNED_OUT,
+    read_record,
+    write_claude_commands,
+)
 from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import Session, enter_home
-from ._engine_home import DEADLINE_SECONDS, runs, start_frame
-from ._engine_life import Holder, Life, a_first_turn, a_life, until
+from ._engine_home import DEADLINE_SECONDS, runs, start_of
+from ._engine_life import Holder, Life, a_first_turn, a_life, on_login, until
 
 
 @pytest.fixture(autouse=True)
@@ -44,10 +48,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 # --- The Claude sign-in ---------------------------------------------------------------------
 
-ADDRESS = "https://claude.ai/oauth/authorize?code=true"
-SIGNED_IN = [["out", '{"loggedIn": true, "loginExpiresAt": null}']]
-SIGNED_OUT = [["out", '{"loggedIn": false, "loginExpiresAt": null}'], ["exit", 1]]
-ASKS_FOR_CODE = [["out", f"If the browser didn't open, visit:\n{ADDRESS}\n"], ["read"]]
+ASKS_FOR_CODE = [PRINTS_ADDRESS, ["read"]]
 CODE = AnswerFrame(id="code", ask_id="ask-1", outcome="answered", answer="the#code")
 
 
@@ -66,16 +67,6 @@ def claude_auth(home: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., No
 
 def last_auth() -> dict[str, Any]:
     return read_record(Path("bin"))
-
-
-def on_login(id_: str, **options: Any) -> CredentialsFrame:
-    signin = ConnectionSignin(way="login", label="Claude sign-in")
-    return CredentialsFrame(id=id_, signin=signin, secret=[], options=options)
-
-
-def start_of(**members: Any) -> StartFrame:
-    """A start whose commands have all the time a loaded host needs."""
-    return replace(start_frame(), **{"exec_timeout_seconds": DEADLINE_SECONDS, **members})
 
 
 async def a_signed_in_turn(life: Life, holder: Holder, number: int = 1) -> None:
@@ -116,6 +107,31 @@ async def test_a_turn_without_a_login_asks_for_the_code_and_then_runs(claude_aut
         await holder.next(TurnDoneFrame)
         assert last_auth()["read"] == ["the#code\n"]
         assert holder.events() == [(1, "message.final", "done")]
+
+
+@pytest.mark.parametrize(("status", "command"), [(SIGNED_IN, "status"), (SIGNED_OUT, "login")])
+def test_no_command_of_the_sign_in_has_a_placed_credential_in_its_environment(
+    claude_auth: Callable[..., None], monkeypatch: pytest.MonkeyPatch, status: list[list[Any]], command: str
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    Path("creds").mkdir()
+    Path("creds/ANTHROPIC_API_KEY").write_text("a-key")
+    claude_auth(status=status, login=[*ASKS_FOR_CODE, ["exit", 0]])
+
+    @asynchronous
+    async def run() -> None:
+        async with a_life(frame=start_of()) as (life, holder):
+            holder.send(on_login("login"), turn_frame(1))
+            if command == "login":
+                await answer_with_the_code(holder, 1)
+            await life.next_message()
+            # What is placed is the environment of Claude Code's own start alone.
+            assert life.clients[0].options.env["ANTHROPIC_API_KEY"] == "a-key"
+
+    run()
+    assert last_auth()["arguments"][:2] == ["auth", command]
+    assert "HOME" in last_auth()["variables"]
+    assert "ANTHROPIC_API_KEY" not in last_auth()["variables"]
 
 
 @asynchronous
@@ -180,6 +196,28 @@ async def test_the_turns_timeout_ends_a_sign_in_that_prints_no_address(claude_au
         holder.send(on_login("login"), turn_frame(1))
         await holder.next(TurnDoneFrame)
         text = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (2); it was stopped"
+        assert holder.events() == [(1, "error", text)]
+        await until(lambda: not runs(last_auth()["pid"]))
+
+
+@asynchronous
+async def test_the_turns_clock_stands_while_the_question_is_open_and_runs_on_after_it(
+    claude_auth: Callable[..., None],
+) -> None:
+    claude_auth(status=SIGNED_OUT, login=[*ASKS_FOR_CODE, FOREVER])
+    async with a_life(frame=start_of(turn_timeout_seconds=3600, exec_timeout_seconds=7200)) as (_, holder):
+        holder.send(on_login("login"), turn_frame(1))
+        asked = await holder.next(AskFrame)
+        let_pass(2 * 3600)
+        # A frame's round trip, in which a timer that was due would have ended the turn.
+        holder.send(AskRaisedFrame(seq=asked.seq, ask_id="ask-1"), on_login("again"))
+        await holder.taken("again")
+        assert not any(isinstance(frame, TurnDoneFrame) for frame in holder.read)
+        holder.send(CODE)
+        await until(lambda: last_auth()["read"])
+        let_pass(3600)
+        await holder.next(TurnDoneFrame)
+        text = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (3600); it was stopped"
         assert holder.events() == [(1, "error", text)]
         await until(lambda: not runs(last_auth()["pid"]))
 
@@ -306,6 +344,26 @@ async def test_a_login_claude_code_is_refused_under_is_asked_for_again_though_it
         holder.send(AskRaisedFrame(seq=asked.seq, ask_id="ask-1"), CODE)
         life.claude.play(frames.result(await life.next_message()))
         await holder.next(TurnDoneFrame, 2)
+        assert not Path("login-failed").exists()
+
+
+@asynchronous
+async def test_a_login_refused_in_an_ended_engine_life_is_asked_for_again_in_the_next(
+    claude_auth: Callable[..., None],
+) -> None:
+    claude_auth(status=SIGNED_IN, login=[*ASKS_FOR_CODE, ["exit", 0]])
+    async with a_life(frame=start_of()) as (life, holder):
+        holder.send(on_login("login"), turn_frame(1))
+        life.claude.play(refused_login(), frames.result(await life.next_message()))
+        await holder.next(TurnDoneFrame)
+        holder.send(ShutdownFrame(id="end"))
+        assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+        await life.running
+    async with a_life(frame=start_of()) as (life, holder):
+        holder.send(on_login("login"), turn_frame(2))
+        await answer_with_the_code(holder, 2)
+        life.claude.play(frames.result(await life.next_message()))
+        await holder.next(TurnDoneFrame)
         assert not Path("login-failed").exists()
 
 

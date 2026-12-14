@@ -4,21 +4,20 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tai42_agents.claude_code.engine.codec import write_down_frame
-from tai42_agents.claude_code.engine.protocol import AskFrame, ConnectionSignin, CredentialsFrame
+from tai42_agents.claude_code.engine.protocol import AskFrame
 
 from ._asynchronous import asynchronous
-from ._claude_login_process import FOREVER, read_record, write_claude_commands
+from ._claude_login_process import FOREVER, PRINTS_ADDRESS, SIGNED_IN, SIGNED_OUT, read_record, write_claude_commands
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import enter_home
-from ._engine_home import DEADLINE_SECONDS, EngineHome, kill, runs, start_daemon, start_frame, wait_until
-from ._engine_life import ATTACH, Holder, until
+from ._engine_home import EngineHome, kill, runs, start_daemon, start_of, wait_until
+from ._engine_life import ATTACH, Holder, on_login, until
 
 #: The engine's own commands, the Claude Code they run a test's.
 _ENTRY = """
@@ -30,12 +29,6 @@ composition.bundled_claude_path = lambda: str(Path("claude").resolve())
 tai_engine._WORKSPACE = Path.home()
 raise SystemExit(tai_engine.main(sys.argv[1:]))
 """
-
-SIGNED_IN = [["out", '{"loggedIn": true, "loginExpiresAt": null}']]
-SIGNED_OUT = [["out", '{"loggedIn": false, "loginExpiresAt": null}'], ["exit", 1]]
-LOGIN = CredentialsFrame(
-    id="login", signin=ConnectionSignin(way="login", label="Claude sign-in"), secret=[], options={}
-)
 
 
 @pytest.fixture
@@ -49,8 +42,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[EngineHome
 
 def start(home: EngineHome, **members: Any) -> int:
     """Start a daemon on ``home``, and return its process id."""
-    frame = replace(start_frame(), **{"exec_timeout_seconds": DEADLINE_SECONDS, **members})
-    start_daemon(home, write_down_frame(frame))
+    start_daemon(home, write_down_frame(start_of(**members)))
     (daemon,) = home.pids()
     return daemon
 
@@ -68,13 +60,12 @@ def assert_ends_with(daemon: int, home: EngineHome) -> None:
 
 
 def test_a_sign_in_that_waits_for_its_code_ends_with_a_killed_daemon(home: EngineHome) -> None:
-    asks = ["out", "If the browser didn't open, visit:\nhttps://claude.ai/oauth/authorize\n"]
-    write_claude_commands(home.path, status=SIGNED_OUT, login=[asks, FOREVER])
+    write_claude_commands(home.path, status=SIGNED_OUT, login=[PRINTS_ADDRESS, FOREVER])
     daemon = start(home)
 
     @asynchronous
     async def run() -> None:
-        holder = await Holder.join(ATTACH, LOGIN, turn_frame(1))
+        holder = await Holder.join(ATTACH, on_login("login"), turn_frame(1))
         await holder.next(AskFrame)
         holder.close()
 
@@ -89,7 +80,7 @@ def test_the_claude_code_an_owner_terminal_runs_on_ends_with_a_killed_daemon(hom
 
     @asynchronous
     async def run() -> None:
-        holder = await Holder.join(ATTACH, LOGIN, turn_frame(1))
+        holder = await Holder.join(ATTACH, on_login("login"), turn_frame(1))
         await until(lambda: (home.path / "record.json").exists() and read_record(home.path)["read"])
         holder.close()
 

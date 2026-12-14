@@ -28,6 +28,14 @@ from typing import Any
 #: Longer than any deadline a test sets.
 FOREVER = ["sleep", 120]
 
+#: What ``auth status`` does with a login that stands, and with none.
+SIGNED_IN = [["out", '{"loggedIn": true, "loginExpiresAt": null}']]
+SIGNED_OUT = [["out", '{"loggedIn": false, "loginExpiresAt": null}'], ["exit", 1]]
+
+#: The step in which ``auth login`` prints the address its person opens.
+ADDRESS = "https://claude.ai/oauth/authorize?code=true&state=abc"
+PRINTS_ADDRESS = ["out", f"If the browser didn't open, visit:\n{ADDRESS}\n"]
+
 
 def write_claude(directory: Path, *steps: list[Any]) -> str:
     """Write the executable that plays ``steps``, and return its path."""
@@ -47,12 +55,18 @@ def write_claude_commands(
 
 
 def read_record(directory: Path) -> dict[str, Any]:
-    """What the last process recorded: its pid, arguments, working directory, and the lines it read."""
+    """What the last process recorded: its pid, arguments, directory, variables' names, and the lines it read."""
     return json.loads((directory / "record.json").read_text())
 
 
 def _play(directory: Path, arguments: list[str]) -> None:
-    record: dict[str, Any] = {"pid": os.getpid(), "arguments": arguments, "cwd": str(Path.cwd()), "read": []}
+    record: dict[str, Any] = {
+        "pid": os.getpid(),
+        "arguments": arguments,
+        "cwd": str(Path.cwd()),
+        "variables": sorted(os.environ),
+        "read": [],
+    }
 
     def save() -> None:
         # Whole at every moment, for a test that reads it as this runs.
