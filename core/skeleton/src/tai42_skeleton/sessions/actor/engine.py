@@ -10,6 +10,7 @@ marked in flight on the held session while they run.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -109,7 +110,7 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
         else:
             credentials[kind.signin_connector] = signin
             record.append(connection_used_record(signin))
-    entries: list[ConnectionEntry] = []
+    entries: Sequence[ConnectionEntry] = ()
     if kind.connections_setting is not None:
         if identity is None:
             raise CredentialUnresolvedError(
@@ -131,11 +132,11 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
     held.credentials_due = min(expiries) - margin if expiries else None
 
 
-def _listed_entries(declaration: ConnectionsSetting) -> list[ConnectionEntry]:
+def _listed_entries(declaration: ConnectionsSetting) -> Sequence[ConnectionEntry]:
     """The entries the setting's value lists; unset lists none, and a value its schema refuses is refused."""
     value = present_env_value(os.environ, declaration.name)
     if value is None:
-        return []
+        return ()
     try:
         return connection_entries_of(declaration, value)
     except ValueError as exc:

@@ -12,8 +12,8 @@ class _NamedEntry(ConnectionEntry):
     label: str
 
 
-class _NamedEntries(ConnectionEntries):
-    root: list[_NamedEntry]  # pyright: ignore[reportIncompatibleVariableOverride]
+class _NamedEntries(ConnectionEntries, frozen=True):
+    root: list[_NamedEntry]
 
 
 def _refused_locs(schema: type[ConnectionEntries], raw: str) -> list[tuple[int | str, ...]]:

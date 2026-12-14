@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from pydantic import ValidationError
 from tai42_contract.agent_kinds import ConnectionEntry, ConnectionsSetting
@@ -12,7 +12,7 @@ from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.sessions.kind_registry import installed_kinds
 
 
-def connection_entries_of(declaration: ConnectionsSetting, raw: str) -> list[ConnectionEntry]:
+def connection_entries_of(declaration: ConnectionsSetting, raw: str) -> Sequence[ConnectionEntry]:
     """``raw``, the value of the setting ``declaration`` names, read as its ``entries`` schema.
 
     A value the schema refuses raises ``ValueError`` as ``<setting>: <the schema's refusals>``.

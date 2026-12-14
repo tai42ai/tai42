@@ -40,7 +40,7 @@ class LabelledEntry(ConnectionEntry):
     label: str
 
 
-class LabelledEntries(ConnectionEntries):
+class LabelledEntries(ConnectionEntries, frozen=True):
     """A kind's entries, each label named once."""
 
     root: list[LabelledEntry]

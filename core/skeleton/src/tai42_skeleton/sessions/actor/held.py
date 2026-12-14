@@ -8,7 +8,7 @@ by the kind's report of its engine's end.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -199,7 +199,7 @@ class HeldSession:
     partner_ids: tuple[str, ...] = ()
     held_under: str | None = None
     credentials: dict[str, Any] = field(default_factory=dict)
-    connection_entries: list[ConnectionEntry] = field(default_factory=list)
+    connection_entries: Sequence[ConnectionEntry] = ()
     credential_record: list[dict[str, Any]] = field(default_factory=list)
     credentials_due: datetime | None = None
     turn_binds: dict[int, TurnBind] = field(default_factory=dict)
