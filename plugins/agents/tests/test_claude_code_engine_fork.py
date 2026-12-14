@@ -1,0 +1,405 @@
+"""The fork: how far each copy reaches, the store it is born in, and its redaction."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tai42_agents.claude_code.engine import fork as fork_module
+from tai42_agents.claude_code.engine.fork import copy_conversation
+from tai42_agents.claude_code.engine.redaction import RedactionFailed, record_placed_values
+from tai42_agents.claude_code.engine.turn_point import NoTurnPointError
+from tai42_agents.claude_code.engine.turns_ledger import TurnsLedger
+
+from ._claude_transcript_fake import ScriptedTranscript
+
+SECRET = "s3cr3t-value"
+TURN_2 = "22222222-2222-4222-8222-222222222222"
+TURN_3 = "33333333-3333-4333-8333-333333333333"
+OWN_TURN = "44444444-4444-4444-8444-444444444444"
+LATER_OWN_TURN = "55555555-5555-4555-8555-555555555555"
+NO_CONVERSATION = "66666666-6666-4666-8666-666666666666"
+
+
+@dataclass
+class Session:
+    """A session whose engine has a home, a workspace and a conversation."""
+
+    home: Path
+    workspace: Path
+    script: ScriptedTranscript
+    turns: TurnsLedger
+
+    @property
+    def engine_home(self) -> Path:
+        return self.home / ".tai42"
+
+    @property
+    def store(self) -> Path:
+        return self.engine_home / "fork"
+
+    def fork(self, turn: int | None = None) -> str:
+        return self.fork_of(self.script.conversation_id, turn)
+
+    def fork_of(self, conversation_id: str | None, turn: int | None = None) -> str:
+        return copy_conversation(
+            home=self.home,
+            engine_home=self.engine_home,
+            workspace=self.workspace,
+            conversation_id=conversation_id,
+            turn=turn,
+        )
+
+    def copy_of(self, line: str) -> Path:
+        copy_id, _, directory = line.split(" ")
+        return self.store / "projects" / directory / f"{copy_id}.jsonl"
+
+    def copied(self, turn: int | None = None) -> list[str]:
+        """The source's uuid of each entry a fork copies."""
+        entries = read_entries(self.copy_of(self.fork(turn)))
+        return [entry["forkedFrom"]["messageUuid"] for entry in entries if "forkedFrom" in entry]
+
+    def opening_turn(self) -> list[str]:
+        """Turn 1, its two entries."""
+        message = self.script.user("one")
+        self.turns.record_sent_turn(1, message)
+        return [message, self.script.assistant("reply")]
+
+    def turn(self, number: int, message: str) -> list[str]:
+        self.turns.record_sent_turn(number, message)
+        return [self.script.user("a prompt", uuid=message), self.script.assistant("reply")]
+
+    def own_turn(self, message: str) -> None:
+        self.turns.record_unopened(message)
+        self.script.user("the engine's own", uuid=message)
+        self.script.assistant("reply")
+
+
+def read_entries(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
+
+
+@pytest.fixture
+def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    (home / ".tai42").mkdir(parents=True)
+    workspace.mkdir()
+    return Session(home, workspace, ScriptedTranscript(workspace), TurnsLedger(home / ".tai42"))
+
+
+# --- Before a turn --------------------------------------------------------------------------
+
+
+def test_a_fork_before_a_turn_ends_at_the_entry_before_it(session: Session) -> None:
+    kept = [*session.opening_turn(), session.script.attachment("prompt_snapshot")]
+    session.turn(2, TURN_2)
+    assert session.copied(2) == kept
+
+
+def test_a_fork_before_a_message_taken_in_during_a_turn_ends_before_its_attachment(session: Session) -> None:
+    kept = session.opening_turn()
+    session.turns.record_sent_turn(2, TURN_2)
+    session.script.queued_command("two", source_uuid=TURN_2)
+    session.script.assistant("both")
+    assert session.copied(2) == kept
+
+
+def test_a_fork_before_the_first_message_copies_nothing(session: Session) -> None:
+    session.opening_turn()
+    assert session.fork(1) == ""
+    assert not session.store.exists()
+
+
+def test_a_fork_before_the_first_message_keeps_a_hooks_attachment(session: Session) -> None:
+    hook = session.script.attachment("hook_additional_context")
+    session.opening_turn()
+    assert session.copied(1) == [hook]
+
+
+def test_a_fork_before_a_turn_with_no_line_is_refused(session: Session) -> None:
+    session.opening_turn()
+    with pytest.raises(NoTurnPointError) as refusal:
+        session.fork(2)
+    assert str(refusal.value) == (
+        "turn 2 has no point in the engine's conversation: the conversation was cleared since, or Claude Code "
+        "showed the kind no message of it; name another turn"
+    )
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["no file", "no id"])
+def test_a_fork_before_a_turn_the_transcript_does_not_hold_is_refused(session: Session, stored: bool) -> None:
+    session.turns.record_sent_turn(1, TURN_2)
+    with pytest.raises(NoTurnPointError) as refusal:
+        session.fork_of(session.script.conversation_id if stored else None, 1)
+    assert str(refusal.value) == "the transcript holds no message of turn 1"
+
+
+def test_a_fork_before_a_turn_behind_a_compaction_is_refused(session: Session) -> None:
+    session.opening_turn()
+    session.turn(2, TURN_2)
+    session.script.compaction("what was said")
+    session.turn(3, TURN_3)
+    with pytest.raises(NoTurnPointError) as refusal:
+        session.fork(2)
+    assert str(refusal.value) == (
+        "turn 2 has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only "
+        "its summary, or its message was never answered; name another turn"
+    )
+
+
+# --- As the conversation stands -------------------------------------------------------------
+
+
+def test_a_fork_as_it_stands_copies_every_entry_but_what_is_no_message(session: Session) -> None:
+    kept = [*session.opening_turn(), *session.turn(2, TURN_2)]
+    session.script.unlinked({"type": "cost-state", "totalCostUSD": 1.5})
+    copy = session.copy_of(session.fork())
+    entries = read_entries(copy)
+    assert [entry["forkedFrom"]["messageUuid"] for entry in entries[:-1]] == kept
+    assert [entry["type"] for entry in entries] == ["user", "assistant", "user", "assistant", "custom-title"]
+
+
+def test_a_fork_as_it_stands_ends_before_the_earliest_turn_of_the_engines_own(session: Session) -> None:
+    kept = session.opening_turn()
+    session.own_turn(OWN_TURN)
+    session.own_turn(LATER_OWN_TURN)
+    assert session.copied() == kept
+
+
+def test_a_turn_of_the_engines_own_with_no_entry_is_passed_over(session: Session) -> None:
+    kept = session.opening_turn()
+    session.turns.record_unopened(OWN_TURN)
+    assert session.copied() == kept
+    session.own_turn(LATER_OWN_TURN)
+    assert session.copied() == kept
+
+
+def test_a_conversation_the_engine_began_by_itself_has_nothing_to_copy(session: Session) -> None:
+    session.own_turn(OWN_TURN)
+    assert session.fork() == ""
+    assert not session.store.exists()
+
+
+def test_a_fork_after_an_unspent_cut_ends_at_the_cut(session: Session) -> None:
+    kept = session.opening_turn()
+    session.turn(2, TURN_2)
+    session.turns.cut_before(2, to_empty=False)
+    assert session.copied() == kept
+
+
+def test_a_turn_of_the_engines_own_after_a_cut_is_left_out(session: Session) -> None:
+    kept = session.opening_turn()
+    session.turn(2, TURN_2)
+    session.turns.cut_before(2, to_empty=False)
+    session.script.last = kept[-1]
+    session.own_turn(OWN_TURN)
+    assert session.copied() == kept
+
+
+def test_a_fork_after_a_spent_cut_copies_whole(session: Session) -> None:
+    kept = session.opening_turn()
+    dropped = session.turn(2, TURN_2)
+    session.turns.cut_before(2, to_empty=False)
+    session.script.last = kept[-1]
+    instead = session.turn(2, TURN_3)
+    assert session.copied() == [*kept, *dropped, *instead]
+
+
+def test_a_cut_whose_message_the_transcript_does_not_hold_cuts_nothing(session: Session) -> None:
+    kept = session.opening_turn()
+    session.turns.record_sent_turn(2, TURN_2)
+    session.turns.cut_before(2, to_empty=False)
+    assert session.copied() == kept
+
+
+def test_a_cut_message_nothing_precedes_leaves_nothing_to_copy(session: Session) -> None:
+    session.turn(1, TURN_2)
+    session.turns.cut_before(1, to_empty=False)
+    assert session.fork() == ""
+
+
+def test_a_cut_to_nothing_leaves_nothing_to_copy(session: Session) -> None:
+    session.opening_turn()
+    session.turns.cut_before(1, to_empty=True)
+    assert session.fork() == ""
+    assert not session.store.exists()
+
+
+def test_no_conversation_has_nothing_to_copy(session: Session) -> None:
+    assert session.fork_of(None) == ""
+    assert not session.store.exists()
+
+
+@pytest.mark.parametrize("content", [None, b""], ids=["absent", "empty"])
+def test_a_transcript_without_entries_has_nothing_to_copy(session: Session, content: bytes | None) -> None:
+    if content is not None:
+        session.script.path.parent.mkdir(parents=True)
+        session.script.path.write_bytes(content)
+    assert session.fork() == ""
+    assert not session.store.exists()
+
+
+def test_a_transcript_the_sdk_finds_no_message_in_has_nothing_to_copy(session: Session) -> None:
+    session.script.unlinked({"type": "cost-state", "totalCostUSD": 1.5})
+    assert session.fork() == ""
+    assert not session.store.exists()
+
+
+# --- The copy -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("turn", [None, 2])
+def test_the_line_is_the_copys_id_its_size_and_its_projects_directory(session: Session, turn: int | None) -> None:
+    session.opening_turn()
+    session.turn(2, TURN_2)
+    line = session.fork(turn)
+    copy_id, size, directory = line.split(" ")
+    copy = session.copy_of(line)
+    assert copy_id != session.script.conversation_id
+    assert int(size) == len(copy.read_bytes())
+    assert directory == session.script.path.parent.name
+    assert {entry["sessionId"] for entry in read_entries(copy)} == {copy_id}
+
+
+def test_the_copy_leaves_claude_codes_store_and_the_workspace_as_they_were(session: Session) -> None:
+    session.opening_turn()
+    before = session.script.path.read_bytes()
+    session.fork()
+    assert session.script.path.read_bytes() == before
+    assert [path for path in (session.home / ".claude").rglob("*") if path.is_file()] == [session.script.path]
+    assert list(session.workspace.iterdir()) == []
+
+
+@pytest.mark.parametrize("earlier", [None, "/somewhere/else"])
+def test_the_process_finds_its_own_store_again(
+    session: Session, monkeypatch: pytest.MonkeyPatch, earlier: str | None
+) -> None:
+    session.opening_turn()
+    seen = []
+
+    def refuse(*_: object, **__: object) -> None:
+        seen.append(os.environ["CLAUDE_CONFIG_DIR"])
+        raise OSError("no space left")
+
+    monkeypatch.setattr(fork_module, "fork_session", refuse)
+    if earlier is not None:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", earlier)
+    with pytest.raises(OSError, match=r"^no space left$"):
+        session.fork()
+    assert seen == [str(session.store)]
+    assert os.environ.get("CLAUDE_CONFIG_DIR") == earlier
+
+
+def test_a_message_with_a_line_separator_is_copied_whole(session: Session) -> None:
+    text = "a\x85b\N{LINE SEPARATOR}c\N{PARAGRAPH SEPARATOR}d"
+    kept = [session.script.user("one"), session.script.user(text), session.script.assistant("reply")]
+    entries = read_entries(session.copy_of(session.fork()))[:-1]
+    assert [entry["forkedFrom"]["messageUuid"] for entry in entries] == kept
+    assert entries[1]["message"]["content"] == text
+    assert [entry["parentUuid"] for entry in entries] == [None, entries[0]["uuid"], entries[1]["uuid"]]
+
+
+@pytest.mark.parametrize("turn", [None, 2])
+def test_a_fork_removes_what_an_earlier_one_left(session: Session, turn: int | None) -> None:
+    session.opening_turn()
+    earlier = session.copy_of(session.fork())
+    if turn is None:
+        line = session.fork()
+        assert {path.name for path in earlier.parent.iterdir()} == {
+            session.script.path.name,
+            session.copy_of(line).name,
+        }
+    else:
+        with pytest.raises(NoTurnPointError):
+            session.fork(turn)
+        assert not session.store.exists()
+    assert not earlier.exists()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FileNotFoundError("Session x not found in project directory for /workspace"),
+        ValueError("Message x not found in session x"),
+    ],
+)
+def test_any_other_refusal_of_the_sdks_is_the_forks_failure(
+    session: Session, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    def refuse(*_: object, **__: object) -> None:
+        raise failure
+
+    session.opening_turn()
+    monkeypatch.setattr(fork_module, "fork_session", refuse)
+    with pytest.raises(type(failure)) as raised:
+        session.fork()
+    assert raised.value is failure
+
+
+def test_a_ledger_that_does_not_read_fails_the_fork(session: Session) -> None:
+    session.opening_turn()
+    (session.engine_home / "turns").write_text("no line\n")
+    with pytest.raises(ValueError, match=r"^not a line of the turns ledger: 'no line'$"):
+        session.fork()
+
+
+def test_a_transcript_that_cannot_be_read_fails_the_fork(session: Session) -> None:
+    session.script.path.mkdir(parents=True)
+    with pytest.raises(IsADirectoryError):
+        session.fork()
+
+
+# --- The redaction --------------------------------------------------------------------------
+
+
+def test_the_placed_values_are_redacted_in_the_copy_alone(session: Session) -> None:
+    quoted = 'a "quoted"\nkey é'
+    record_placed_values(session.home, {"A_TOKEN": SECRET, "A_KEY": quoted})
+    session.script.user(f"it is {SECRET}, then {quoted}.")
+    before = session.script.path.read_bytes()
+    line = session.fork()
+    copy = session.copy_of(line)
+    entry, title = read_entries(copy)
+    assert entry["message"]["content"] == "it is [REDACTED], then [REDACTED]."
+    assert title["customTitle"] == "it is [REDACTED], then [REDACTED]. (fork)"
+    assert int(line.split(" ")[1]) == copy.stat().st_size
+    assert session.script.path.read_bytes() == before
+
+
+def test_a_value_the_copys_title_would_cut_short_is_redacted_there(session: Session) -> None:
+    record_placed_values(session.home, {"A_TOKEN": SECRET})
+    session.script.user(f"{'x' * 190} {SECRET}")
+    copy = session.copy_of(session.fork()).read_text()
+    assert SECRET[:6] not in copy
+
+
+def test_a_value_with_a_line_separator_is_redacted(session: Session) -> None:
+    value = "first é\N{LINE SEPARATOR}second"
+    record_placed_values(session.home, {"A_KEY": value})
+    session.script.user(f"it is {value}.")
+    entry, _ = read_entries(session.copy_of(session.fork()))
+    assert entry["message"]["content"] == "it is [REDACTED]."
+
+
+def test_no_record_of_placed_values_redacts_nothing(session: Session) -> None:
+    session.script.user(f"it is {SECRET}")
+    entry, _ = read_entries(session.copy_of(session.fork()))
+    assert entry["message"]["content"] == f"it is {SECRET}"
+
+
+def test_placed_values_that_do_not_read_fail_the_fork(session: Session) -> None:
+    session.opening_turn()
+    record = session.engine_home / "placed-values"
+    record.write_text("1\n")
+    with pytest.raises(RedactionFailed) as failure:
+        session.fork()
+    assert str(failure.value) == f"ValueError: a line is no JSON string at {record}"
+    assert not session.store.exists()

@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping, Sequence
+from functools import partial
 from importlib import resources
 from pathlib import Path
 from typing import Any, Final
@@ -18,6 +19,7 @@ from .asks import Asks
 from .background_work import EngineTasks
 from .bridge_names import BRIDGE_TOOL_PREFIX
 from .bridge_server import BridgeServer
+from .conversation import ClientFactory, ConnectPoint, Conversation, ResumeRefused
 from .credentials import read_placement
 from .delivery import Acknowledged, Delivery
 from .engine_log import with_last_lines
@@ -34,8 +36,12 @@ from .protocol import (
     CredentialsFrame,
     DescribeResultFrame,
     FailFrame,
+    FrameError,
     InterruptFrame,
     KeptDownFrame,
+    ReachTool,
+    RewindFrame,
+    RewindResultFrame,
     ShutdownFrame,
     StartFrame,
     TakenFrame,
@@ -43,7 +49,10 @@ from .protocol import (
     TurnFrame,
     TurnOpenedFrame,
 )
+from .redaction import record_placed_values
 from .restart import ClaudeCodeSubprocess, EngineActivity, SubprocessStart
+from .rewind import Rewinder, RewindRefused
+from .rewind_record import RewindRecord
 from .shutdown import RedactOwed, Shutdown
 from .task_lineage import TaskLineage
 from .turn_drive import TurnDrive
@@ -73,6 +82,15 @@ class Engine:
         self._engine_home = engine_home
         self._workspace = workspace
         self._make_client = make_client
+        self._start_options = start_frame.options
+        self._is_redacting = start_frame.scrub_transcript
+        turns = TurnsLedger(engine_home)
+        rewind_record = RewindRecord(engine_home)
+        self._conversation = Conversation(
+            engine_home=engine_home, workspace=workspace, turns=turns, rewind_record=rewind_record
+        )
+        self._rewinder = Rewinder(conversation=self._conversation, turns=turns, record=rewind_record)
+        self._one_rewind_at_a_time = asyncio.Lock()
         self.delivery = Delivery(engine_id=engine_id, max_body_bytes=start_frame.frame_max_bytes, workspace=workspace)
         lineage = TaskLineage()
         self._tasks = EngineTasks(
@@ -84,10 +102,10 @@ class Engine:
         )
         self._drive = TurnDrive(
             delivery=self.delivery,
-            ledger=TurnsLedger(engine_home),
+            ledger=turns,
             work=self._tasks,
             lineage=lineage,
-            on_message=lambda message: None,
+            on_message=self._conversation.read_message,
             connect_for_turn=lambda reach: self._subprocess.connect_for_turn(reach),
             on_interrupted=lambda: self._bridge.stop_turn(),
             on_quieter=self._restart_where_due,
@@ -170,10 +188,13 @@ class Engine:
                 self._bridge.take_call_result(result)
 
     def take(self, frame: KeptDownFrame) -> None:
-        """Act on a new frame; a ``shutdown`` is answered at its end, every other one here."""
+        """Act on a new frame; a ``shutdown`` and a ``rewind`` are answered at their end, every other one here."""
         match frame:
             case ShutdownFrame():
                 self._shutdown.take(frame)
+                return
+            case RewindFrame():
+                self._begin(self._rewind(frame))
                 return
             case TurnFrame():
                 self._begin(self._drive.run_turn(frame))
@@ -183,10 +204,9 @@ class Engine:
                 if not self._asks.take_answer(frame):
                     self._report(ErrorCode.UNKNOWN_ASK, f"the engine holds no question {frame.ask_id}")
             case CredentialsFrame():
-                self._subprocess.place(read_placement(self._engine_home, frame, record_secrets=None))
+                record_secrets = partial(record_placed_values, Path.home()) if self._is_redacting else None
+                self._subprocess.place(read_placement(self._engine_home, frame, record_secrets=record_secrets))
                 self._restart_where_due()
-            case _:
-                raise RuntimeError(f"the engine does not act on a {type(frame).__name__}")
         self.delivery.reply(TakenFrame(id=frame.id))
 
     def _report(self, code: ErrorCode, message: str) -> None:
@@ -206,30 +226,55 @@ class Engine:
     def _restart_where_due(self) -> None:
         self._begin(self._subprocess.restart_between_turns())
 
+    def _client_factory(
+        self, composed: Mapping[str, Any], environment: Mapping[str, str], *, reach: Sequence[ReachTool] | None
+    ) -> ClientFactory:
+        """What makes each client, the platform's parts in it; ``reach`` is its turn's, ``None`` outside a turn."""
+
+        def make_client(point: ConnectPoint) -> ClaudeSDKClient:
+            # Here, where no other Claude Code runs any more: the bridge forgets what the last one announced.
+            if reach is None:
+                self._bridge.restart_between_turns()
+            else:
+                self._bridge.start_in_turn(reach)
+            options = build_options(
+                composed,
+                workspace=self._workspace,
+                home=Path.home(),
+                credentials=environment,
+                cli_path=str(resources.files("claude_agent_sdk") / "_bundled" / "claude"),
+                write_log_line=_write_log_line,
+                resume=point.resume,
+                resume_session_at=point.resume_session_at,
+                platform_servers=self._bridge.mcp_servers(),
+                platform_permissions=_PLATFORM_PERMISSIONS,
+                can_use_tool=self._permissions.decide_tool_call,
+                hooks=self._bridge.hook_matchers(),
+            )
+            return self._make_client(options)
+
+        return make_client
+
     async def _connect(self, start: SubprocessStart, *, in_turn: bool) -> bool:
-        if in_turn:
-            self._bridge.start_in_turn(start.reach)
-        else:
-            self._bridge.restart_between_turns()
-        options = build_options(
-            start.placement.options,
-            workspace=self._workspace,
-            home=Path.home(),
-            credentials=start.placement.environment,
-            cli_path=str(resources.files("claude_agent_sdk") / "_bundled" / "claude"),
-            write_log_line=_write_log_line,
-            platform_servers=self._bridge.mcp_servers(),
-            platform_permissions=_PLATFORM_PERMISSIONS,
-            can_use_tool=self._permissions.decide_tool_call,
-            hooks=self._bridge.hook_matchers(),
+        make_client = self._client_factory(
+            start.placement.options, start.placement.environment, reach=start.reach if in_turn else None
         )
-        client = self._make_client(options)
-        await client.connect()
-        self._drive.use_subprocess(client, ())
-        self._client = client
+        if in_turn:
+            connected = await self._conversation.connect_in_turn(make_client, self._report_refused_resume)
+        else:
+            try:
+                connected = await self._conversation.connect(make_client)
+            except ResumeRefused as refused:
+                self._report_refused_resume(refused.error)
+                return False
+        self._drive.use_subprocess(connected.client, connected.point.transcript.entries)
+        self._client = connected.client
         self._reading = asyncio.create_task(self._read_messages())
         self._reading.add_done_callback(self._note_failure)
         return True
+
+    def _report_refused_resume(self, error: FrameError) -> None:
+        self._report(ErrorCode.RESUME_FAILED, error.message)
 
     async def _read_messages(self) -> None:
         await self._drive.read_messages()
@@ -242,6 +287,27 @@ class Engine:
         await asyncio.wait({self._reading})
         self._drive.release_subprocess()
         await self._client.disconnect()
+
+    async def _rewind(self, frame: RewindFrame) -> None:
+        """Rewind to before the frame's turn, and answer it; one a lost holder left running is waited for."""
+        async with self._one_rewind_at_a_time:
+            placement = self._subprocess.placement
+            # A session can be rewound before any credentials frame of this engine's: the restore calls no model.
+            composed = self._start_options if placement is None else placement.options
+            environment = {} if placement is None else placement.environment
+            try:
+                files_restored = await self._rewinder.rewind(
+                    frame.turn,
+                    files_checkpointed=composed.get("enable_file_checkpointing", False),
+                    engine_in_turn=self._drive.holds_engine_turn or not self._drive.is_idle,
+                    disconnect=self._subprocess.disconnect,
+                    make_client=self._client_factory(composed, environment, reach=None),
+                )
+            except RewindRefused as refused:
+                result = RewindResultFrame(id=frame.id, error=refused.error)
+            else:
+                result = RewindResultFrame(id=frame.id, files_restored=files_restored)
+        self.delivery.reply(result)
 
     # --- What the engine runs ---------------------------------------------------------------
 

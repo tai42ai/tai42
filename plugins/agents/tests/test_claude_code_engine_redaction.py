@@ -1,0 +1,322 @@
+"""The redaction: the record of the placed values, the forms a value is found in, the store's rewrite."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+from typing import NoReturn
+
+import pytest
+
+from tai42_agents.claude_code.engine.redaction import (
+    RedactionFailed,
+    read_placed_values,
+    record_placed_values,
+    redact_file,
+    redact_owed,
+    redact_store,
+    redaction_forms,
+)
+
+from ._claude_transcript_fake import ScriptedTranscript
+
+SECRET = "s3cr3t-value"
+KEY = '{\n  "private_key": "-----BEGIN-----\\nab\\\\cd\\n-----END-----",\n  "owner": "é"\n}'
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    (home / ".tai42").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return home
+
+
+@pytest.fixture
+def record(home: Path) -> Path:
+    return home / ".tai42" / "placed-values"
+
+
+def stored(home: Path, name: str, content: str | bytes) -> Path:
+    path = home / ".claude" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content.encode() if isinstance(content, str) else content)
+    return path
+
+
+# --- The record -----------------------------------------------------------------------------
+
+
+def test_the_record_holds_each_value_once_and_no_name(home: Path, record: Path) -> None:
+    record_placed_values(home, {"A_TOKEN": SECRET})
+    record_placed_values(home, {"A_TOKEN": SECRET, "ANOTHER": SECRET})
+    assert record.read_text() == f'"{SECRET}"\n'
+    assert read_placed_values(home) == {SECRET}
+
+
+def test_the_record_keeps_a_value_a_later_one_replaced(home: Path) -> None:
+    record_placed_values(home, {"A_TOKEN": "first"})
+    record_placed_values(home, {"A_TOKEN": "second"})
+    assert read_placed_values(home) == {"first", "second"}
+
+
+def test_a_value_of_several_lines_is_one_line_of_the_record(home: Path, record: Path) -> None:
+    record_placed_values(home, {"A_KEY": KEY})
+    assert record.read_text() == f"{json.dumps(KEY)}\n"
+    assert read_placed_values(home) == {KEY}
+
+
+def test_the_record_is_its_owners_alone(home: Path, record: Path) -> None:
+    record_placed_values(home, {"A_TOKEN": SECRET})
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600
+    assert [path.name for path in record.parent.iterdir()] == ["placed-values"]
+
+
+@pytest.mark.parametrize("values", [{}, {"A_TOKEN": ""}])
+def test_no_value_writes_no_record(home: Path, record: Path, values: dict[str, str]) -> None:
+    record_placed_values(home, values)
+    assert not record.exists()
+    assert read_placed_values(home) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("line", "cause"),
+    [
+        ("not json", "JSONDecodeError: Expecting value: line 1 column 1 (char 0)"),
+        ("1", "ValueError: a line is no JSON string"),
+    ],
+)
+def test_a_record_that_does_not_parse_fails_naming_it(home: Path, record: Path, line: str, cause: str) -> None:
+    record.write_text(f'"{SECRET}"\n{line}\n')
+    for act in (read_placed_values, redact_owed, lambda home: record_placed_values(home, {"A_TOKEN": "new"})):
+        with pytest.raises(RedactionFailed) as failure:
+            act(home)
+        assert failure.value.code == "transcript_redaction_failed"
+        assert failure.value.message == str(failure.value) == f"{cause} at {record}"
+    assert record.read_text() == f'"{SECRET}"\n{line}\n'
+
+
+def test_a_record_that_cannot_be_read_fails_naming_it(home: Path, record: Path) -> None:
+    record.mkdir()
+    with pytest.raises(RedactionFailed) as failure:
+        read_placed_values(home)
+    assert str(failure.value) == f"IsADirectoryError: [Errno 21] Is a directory: '{record}' at {record}"
+
+
+def test_a_record_that_cannot_be_written_fails_naming_it(tmp_path: Path) -> None:
+    record = tmp_path / ".tai42" / "placed-values"
+    with pytest.raises(RedactionFailed) as failure:
+        record_placed_values(tmp_path, {"A_TOKEN": SECRET})
+    assert str(failure.value) == (f"FileNotFoundError: [Errno 2] No such file or directory: '{record}.new' at {record}")
+
+
+# --- One file -------------------------------------------------------------------------------
+
+
+def test_the_forms_of_a_plain_value_are_one() -> None:
+    assert redaction_forms(SECRET) == {SECRET}
+
+
+def test_the_forms_of_a_value_are_itself_and_its_two_json_bodies() -> None:
+    assert redaction_forms('é"\n') == {'é"\n', 'é\\"\\n', '\\u00e9\\"\\n'}
+
+
+@pytest.mark.parametrize("ensure_ascii", [False, True])
+def test_a_json_line_is_redacted_and_still_parses(tmp_path: Path, ensure_ascii: bool) -> None:
+    path = tmp_path / "copy.jsonl"
+    lines = [{"type": "user", "content": f"before {KEY} after"}, {"type": "assistant", "content": "kept é"}]
+    path.write_text("".join(f"{json.dumps(line, ensure_ascii=ensure_ascii)}\n" for line in lines))
+
+    redact_file(path, {KEY})
+
+    redacted = [json.loads(line) for line in path.read_text().splitlines()]
+    assert redacted == [{"type": "user", "content": "before [REDACTED] after"}, lines[1]]
+
+
+@pytest.mark.parametrize("ensure_ascii", [False, True])
+def test_a_value_holding_the_line_ends_json_leaves_raw_is_found(home: Path, ensure_ascii: bool) -> None:
+    value = "é\x85b\N{LINE SEPARATOR}c\N{PARAGRAPH SEPARATOR}d"
+    path = stored(home, "projects/1.jsonl", f"{json.dumps({'content': value}, ensure_ascii=ensure_ascii)}\n")
+    record_placed_values(home, {"A_KEY": value})
+
+    redact_owed(home)
+
+    assert path.read_text(encoding="utf-8") == '{"content": "[REDACTED]"}\n'
+
+
+def test_a_file_that_is_no_json_is_redacted_of_the_value_as_it_is(tmp_path: Path) -> None:
+    path = tmp_path / "snapshot.sh"
+    path.write_bytes(f"export A_KEY='{KEY}'\r\n".encode())
+    redact_file(path, {KEY})
+    assert path.read_bytes() == b"export A_KEY='[REDACTED]'\r\n"
+
+
+def test_a_value_that_holds_another_is_replaced_whole(tmp_path: Path) -> None:
+    path = tmp_path / "file"
+    path.write_text("token-long token")
+    redact_file(path, ["token", "token-long"])
+    assert path.read_text() == "[REDACTED] [REDACTED]"
+
+
+def test_a_rewrite_keeps_the_files_mode(tmp_path: Path) -> None:
+    path = tmp_path / "file"
+    path.write_text(SECRET)
+    path.chmod(0o440)
+    redact_file(path, {SECRET})
+    assert stat.S_IMODE(path.stat().st_mode) == 0o440
+
+
+@pytest.mark.parametrize("content", [b"nothing of it", b"\xff " + SECRET.encode()])
+def test_a_file_without_a_value_and_one_that_is_not_text_are_not_written(tmp_path: Path, content: bytes) -> None:
+    path = tmp_path / "file"
+    path.write_bytes(content)
+    before = path.stat()
+    redact_file(path, {SECRET})
+    assert path.read_bytes() == content
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_a_file_that_cannot_be_read_fails_naming_it(tmp_path: Path) -> None:
+    path = tmp_path / "gone"
+    with pytest.raises(RedactionFailed) as failure:
+        redact_file(path, {SECRET})
+    assert str(failure.value) == f"FileNotFoundError: [Errno 2] No such file or directory: '{path}' at {path}"
+
+
+# --- The store ------------------------------------------------------------------------------
+
+
+def test_the_walk_redacts_every_text_file_of_the_store_and_no_other(home: Path) -> None:
+    files = [
+        stored(home, name, SECRET)
+        for name in ("settings.json", "projects/-a/1.jsonl", "file-history/1/a@v1", "shell-snapshots/1.sh")
+    ]
+    binary = stored(home, "projects/-a/image", b"\xff\x00" + SECRET.encode())
+    outside = home / "notes"
+    outside.write_text(SECRET)
+
+    redact_store(home, {SECRET})
+
+    assert [path.read_text() for path in files] == ["[REDACTED]"] * 4
+    assert binary.read_bytes() == b"\xff\x00" + SECRET.encode()
+    assert outside.read_text() == SECRET
+
+
+def test_a_transcript_keeps_its_links_and_what_is_no_secret(home: Path, tmp_path: Path) -> None:
+    script = ScriptedTranscript(tmp_path)
+    script.user(f"1 us us-east-1 {KEY}")
+    before = [json.loads(line) for line in script.path.read_text().splitlines()]
+
+    redact_store(home, {KEY})
+
+    before[0]["message"]["content"] = "1 us us-east-1 [REDACTED]"
+    assert [json.loads(line) for line in script.path.read_text().splitlines()] == before
+
+
+def test_the_walk_passes_what_is_no_regular_file(home: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "file").write_text(SECRET)
+    store = stored(home, "projects/1.jsonl", SECRET).parent
+    (store / "link").symlink_to(outside / "file")
+    (store / "directory").symlink_to(outside)
+    (store / "dangling").symlink_to(outside / "gone")
+    os.mkfifo(store / "pipe")
+
+    redact_store(home, {SECRET})
+
+    assert (store / "1.jsonl").read_text() == "[REDACTED]"
+    assert (store / "link").is_symlink()
+    assert (outside / "file").read_text() == SECRET
+
+
+def test_the_walk_takes_up_a_rewrite_killed_before_its_rename(home: Path) -> None:
+    path = stored(home, "projects/1.jsonl", SECRET)
+    leftover = stored(home, "projects/1.jsonl.redacting", "[REDA")
+    leftover.chmod(0o400)
+    redact_store(home, {SECRET})
+    assert path.read_text() == "[REDACTED]"
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_no_store_is_nothing_to_redact(home: Path) -> None:
+    redact_store(home, {SECRET})
+    assert not (home / ".claude").exists()
+
+
+def test_a_directory_that_cannot_be_listed_fails_naming_it(home: Path) -> None:
+    store = home / ".claude"
+    store.write_text("a file in the directory's place")
+    with pytest.raises(RedactionFailed) as failure:
+        redact_store(home, {SECRET})
+    assert str(failure.value) == f"NotADirectoryError: [Errno 20] Not a directory: '{store}' at {store}"
+
+
+def test_a_file_whose_sibling_cannot_be_written_fails_naming_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = stored(home, "projects/1.jsonl", SECRET)
+    open_file = os.open
+
+    def refuse_to_create(target: Path, flags: int, mode: int = 0o777) -> int:
+        if flags & os.O_CREAT:
+            raise PermissionError(13, "Permission denied", str(target))
+        return open_file(target, flags, mode)
+
+    monkeypatch.setattr(os, "open", refuse_to_create)
+    with pytest.raises(RedactionFailed) as failure:
+        redact_store(home, {SECRET})
+    assert failure.value.code == "transcript_redaction_failed"
+    assert failure.value.message == (f"PermissionError: [Errno 13] Permission denied: '{path}.redacting' at {path}")
+    assert path.read_text() == SECRET
+
+
+# --- The rewrite owed -----------------------------------------------------------------------
+
+
+def test_an_owed_rewrite_is_paid_once(home: Path, record: Path) -> None:
+    path = stored(home, "projects/1.jsonl", SECRET)
+    record_placed_values(home, {"A_TOKEN": SECRET})
+
+    redact_owed(home)
+
+    assert path.read_text() == "[REDACTED]"
+    assert not record.exists()
+
+
+def test_nothing_is_rewritten_where_nothing_is_owed(home: Path) -> None:
+    path = stored(home, "projects/1.jsonl", SECRET)
+    redact_owed(home)
+    assert path.read_text() == SECRET
+
+
+def test_a_rewrite_that_failed_stays_owed(home: Path, record: Path) -> None:
+    blocked = stored(home, "projects/1.jsonl", SECRET)
+    sibling = blocked.with_name("1.jsonl.redacting")
+    sibling.mkdir()
+    record_placed_values(home, {"A_TOKEN": SECRET})
+
+    with pytest.raises(RedactionFailed, match=rf" at {blocked}$"):
+        redact_owed(home)
+    assert read_placed_values(home) == {SECRET}
+
+    sibling.rmdir()
+    redact_owed(home)
+    assert blocked.read_text() == "[REDACTED]"
+    assert not record.exists()
+
+
+def test_a_record_that_cannot_be_removed_fails_naming_it(
+    home: Path, record: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_placed_values(home, {"A_TOKEN": SECRET})
+
+    def refuse(self: Path, missing_ok: bool = False) -> NoReturn:
+        raise OSError("the removal was refused")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    with pytest.raises(RedactionFailed) as failure:
+        redact_owed(home)
+    assert str(failure.value) == f"OSError: the removal was refused at {record}"
+    assert record.exists()

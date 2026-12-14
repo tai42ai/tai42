@@ -1,8 +1,11 @@
 """The engine inside the sandbox session: ``python3 -m engine.tai_engine <command>``, run from the engine's home.
 
 ``start`` brings a daemon up on the home, ``attach`` is a relay to it, and ``settle`` pays what an ended one
-left owed. The directory of this module has no ``__init__.py``: it is run inside the session, and is no module
-of the server's, which holds no Agent SDK.
+left owed. ``fork`` copies the conversation, ``fork-read`` prints a piece of that copy, and ``rewind-state`` says
+how far a rewind got; each of these runs beside a daemon or without one.
+
+The directory of this module has no ``__init__.py``: it is run inside the session, and is no module of the
+server's, which holds no Agent SDK.
 
 Each command is a process of its own, and loading the Agent SDK takes it longer than all it does besides: a
 command that needs the SDK imports what uses it as it runs.
@@ -16,27 +19,48 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
+from .commands import EXIT_FAILED, WHOLE_CONVERSATION, Command
+from .copy_store import read_copy
 from .delivery import SpillRemovalError, remove_left_spills
 from .life import StartRefused, start
 from .protocol import FrameError, StartFrame
+from .redaction import RedactionFailed, redact_owed
 from .relay import relay
+from .rewind_state import rewind_state
 from .shutdown import settle
 
 #: The working directory of every command; relative, since the kernel bounds the length of a socket's path.
 _ENGINE_HOME: Final = Path()
 _WORKSPACE: Final = Path("/workspace")
 
-_USAGE: Final = "usage: python3 -m engine.tai_engine start|attach|settle"
+_USAGE: Final = (
+    "usage: python3 -m engine.tai_engine start | attach | settle | fork <turn>|all | "
+    "fork-read <copy's id> <offset> <length> | rewind-state <turn>"
+)
+
+
+class _ForkRefused(Exception):  # noqa: N818 - the word of what the command did
+    """The conversation has no point to copy up to; the text is the one a person reads."""
 
 
 def _redact_owed() -> FrameError | None:
-    """Redact the kept store where that is owed; with no placed value recorded, it never is."""
+    """Redact the kept store where that is owed, and say why where it stays owed."""
+    try:
+        redact_owed(Path.home())
+    except RedactionFailed as failure:
+        return FrameError(code=failure.code, message=failure.message)
     return None
 
 
 def _run_daemon(start_frame: StartFrame, listening: Callable[[], None]) -> None:
     from .composition import run_engine
 
+    # What a life that ended without its shutdown owes, whatever this one is told: no Claude Code runs yet.
+    if (failure := _redact_owed()) is not None:
+        raise StartRefused(
+            f"the engine cannot start until the kept transcript is redacted: {failure.message}; "
+            "closing the session removes its disks"
+        )
     # Here alone: an engine that failed may leave a holder still reading its last frames.
     try:
         remove_left_spills(_WORKSPACE)
@@ -50,15 +74,70 @@ def _run_daemon(start_frame: StartFrame, listening: Callable[[], None]) -> None:
     )
 
 
+def _copy_conversation(turn: int | None) -> str:
+    from .conversation import Conversation
+    from .fork import copy_conversation
+    from .rewind_record import RewindRecord
+    from .turn_point import NoTurnPointError
+    from .turns_ledger import TurnsLedger
+
+    conversation = Conversation(
+        engine_home=_ENGINE_HOME,
+        workspace=_WORKSPACE,
+        turns=TurnsLedger(_ENGINE_HOME),
+        rewind_record=RewindRecord(_ENGINE_HOME),
+    )
+    try:
+        return copy_conversation(
+            home=Path.home(),
+            engine_home=_ENGINE_HOME,
+            workspace=_WORKSPACE,
+            conversation_id=conversation.stored_id(),
+            turn=turn,
+        )
+    except NoTurnPointError as refusal:
+        raise _ForkRefused(str(refusal)) from refusal
+
+
+def _print_result(act: Callable[[], str]) -> int:
+    """Print the line ``act`` returns, nothing where it is empty; a failure is ``EXIT_FAILED``, its text on stderr."""
+    try:
+        line = act()
+    except (_ForkRefused, RedactionFailed) as failure:
+        # Their text is whole, the cause's type in it where it has one.
+        sys.stderr.write(f"{failure}\n")
+        return EXIT_FAILED
+    except Exception as error:
+        sys.stderr.write(f"{type(error).__name__}: {error}\n")
+        return EXIT_FAILED
+    if line:
+        sys.stdout.write(f"{line}\n")
+    return 0
+
+
+def _are_numbers(*arguments: str) -> bool:
+    return all(argument.isascii() and argument.isdigit() for argument in arguments)
+
+
 def main(arguments: Sequence[str]) -> int:
     """Run the command of ``arguments``, and return the process's exit status."""
     match arguments:
-        case ["start"]:
+        case [Command.START]:
             return start(_ENGINE_HOME, sys.stdin.buffer.read(), _run_daemon)
-        case ["attach"]:
+        case [Command.ATTACH]:
             return relay(_ENGINE_HOME)
-        case ["settle"]:
+        case [Command.SETTLE]:
             return settle(_ENGINE_HOME, _redact_owed)
+        case [Command.FORK, point] if point == WHOLE_CONVERSATION:
+            return _print_result(lambda: _copy_conversation(None))
+        case [Command.FORK, turn] if _are_numbers(turn):
+            return _print_result(lambda: _copy_conversation(int(turn)))
+        case [Command.FORK_READ, copy_id, offset, length] if _are_numbers(offset, length):
+            return _print_result(
+                lambda: read_copy(engine_home=_ENGINE_HOME, copy_id=copy_id, offset=int(offset), length=int(length))
+            )
+        case [Command.REWIND_STATE, turn] if _are_numbers(turn):
+            return _print_result(lambda: rewind_state(_ENGINE_HOME, int(turn)))
         case _:
             sys.stderr.write(f"{_USAGE}\n")
             return 2

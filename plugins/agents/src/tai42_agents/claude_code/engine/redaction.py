@@ -1,0 +1,145 @@
+"""The redaction of the kept store: each secret value the engine placed, replaced in Claude Code's own files.
+
+The values wait in the record ``placed-values`` of the engine's home, one JSON string per line. The record
+stands exactly while a rewrite of the store is owed, so a life that ends without one leaves the next what it
+needs. Claude Code must not be running while its store is rewritten.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Final
+
+from .error_codes import ErrorCode
+from .file_replacement import replace_file
+from .placed_values import PLACED_VALUES_FILE
+
+_RECORD: Final = Path(".tai42", PLACED_VALUES_FILE)
+_STORE: Final = Path(".claude")
+_MARKER: Final = "[REDACTED]"
+_REDACTING_SUFFIX: Final = ".redacting"
+
+
+class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
+    """A file could not be redacted, or the record not be read or written; the text names the cause and the file."""
+
+    def __init__(self, cause: Exception, path: Path) -> None:
+        """Build the text from what failed and the file it failed at."""
+        self.code = ErrorCode.TRANSCRIPT_REDACTION_FAILED
+        self.message = f"{type(cause).__name__}: {cause} at {path}"
+        super().__init__(self.message)
+
+
+def record_placed_values(home: Path, names_to_values: Mapping[str, str]) -> None:
+    """Add the secret values the engine places to the record under ``home``; an empty one is none.
+
+    Raises:
+        RedactionFailed: the record could not be read or written.
+    """
+    recorded = read_placed_values(home)
+    values = recorded | {value for value in names_to_values.values() if value}
+    if values == recorded:
+        return
+    record = home / _RECORD
+    lines = "".join(f"{json.dumps(value)}\n" for value in sorted(values))
+    with _failing_at(record):
+        replace_file(record, lines.encode(), sibling_suffix=".new", mode=0o600)
+
+
+def read_placed_values(home: Path) -> frozenset[str]:
+    """The values the record under ``home`` holds; none where no rewrite is owed.
+
+    Raises:
+        RedactionFailed: the record could not be read, or holds what is no JSON string.
+    """
+    record = home / _RECORD
+    with _failing_at(record):
+        try:
+            lines = record.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return frozenset()
+        return frozenset(_read_value(line) for line in lines)
+
+
+def redact_owed(home: Path) -> None:
+    """Rewrite the store where the record says a rewrite is owed, then remove the record.
+
+    Raises:
+        RedactionFailed: the store was not redacted whole, or the record not removed; the record stands.
+    """
+    values = read_placed_values(home)
+    if not values:
+        return
+    redact_store(home, values)
+    record = home / _RECORD
+    with _failing_at(record):
+        record.unlink()
+
+
+def redact_store(home: Path, values: Collection[str]) -> None:
+    """Redact every regular file of Claude Code's directory under ``home``, up to the first failure.
+
+    Raises:
+        RedactionFailed: a directory could not be listed, or a file not be redacted.
+    """
+    store = home / _STORE
+
+    def fail(error: OSError) -> None:
+        # No directory yet: Claude Code has kept nothing.
+        if not (isinstance(error, FileNotFoundError) and Path(error.filename) == store):
+            raise RedactionFailed(error, Path(error.filename)) from error
+
+    for directory, _, names in os.walk(store, onerror=fail):
+        # A rewrite killed before its rename left its sibling, which the file's own rewrite renames away:
+        # the sibling is read before the file.
+        for name in sorted(names, key=lambda name: not name.endswith(_REDACTING_SUFFIX)):
+            path = Path(directory, name)
+            with _failing_at(path):
+                regular = stat.S_ISREG(path.lstat().st_mode)
+            if regular:
+                redact_file(path, values)
+
+
+def redact_file(path: Path, values: Collection[str]) -> None:
+    """Replace every value in a file, which is whole at every moment; one that is not UTF-8 is no text and stays.
+
+    Raises:
+        RedactionFailed: the file could not be read or replaced; it is whole, as it was or redacted.
+    """
+    with _failing_at(path):
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            return
+        redacted = text
+        # The longest first: a value that holds another is replaced whole.
+        for form in sorted({form for value in values for form in redaction_forms(value)}, key=len, reverse=True):
+            redacted = redacted.replace(form, _MARKER)
+        if redacted != text:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            replace_file(path, redacted.encode("utf-8"), sibling_suffix=_REDACTING_SUFFIX, mode=mode)
+
+
+def redaction_forms(value: str) -> frozenset[str]:
+    """Every form a text file holds the value in: as it is, and inside a JSON string, its non-ASCII raw or escaped."""
+    return frozenset({value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]})
+
+
+def _read_value(line: str) -> str:
+    value = json.loads(line)
+    if not isinstance(value, str):
+        raise ValueError("a line is no JSON string")  # noqa: TRY004 - a malformed line, as one that does not parse
+    return value
+
+
+@contextmanager
+def _failing_at(path: Path) -> Iterator[None]:
+    try:
+        yield
+    except (OSError, ValueError) as error:
+        raise RedactionFailed(error, path) from error

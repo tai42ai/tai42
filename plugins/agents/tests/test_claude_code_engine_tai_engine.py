@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import socket
-import struct
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -30,7 +28,6 @@ from tai42_agents.claude_code.engine.protocol import (
     HelloFrame,
     InterruptFrame,
     OpenTurn,
-    RewindFrame,
     SettingSignin,
     ShutdownFrame,
     ShutdownResultFrame,
@@ -44,7 +41,16 @@ from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
-from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, start_frame, wait_until
+from ._engine_home import (
+    DEADLINE_SECONDS,
+    ENGINE_ID,
+    SDK_VERSION,
+    EngineHome,
+    ended,
+    start_daemon,
+    start_frame,
+    wait_until,
+)
 from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
 from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
@@ -397,13 +403,6 @@ async def test_a_claude_code_that_ends_with_no_error_is_the_engines_end_too() ->
 
 
 @asynchronous
-async def test_a_frame_the_engine_has_no_act_for_is_its_end() -> None:
-    async with a_life() as (_, holder):
-        holder.send(RewindFrame(id="r-1", turn=1))
-        assert await _fatal_of(holder) == "RuntimeError: the engine does not act on a RewindFrame"
-
-
-@asynchronous
 async def test_credentials_that_name_an_absent_file_are_its_end_and_are_not_taken() -> None:
     async with a_life() as (_, holder):
         holder.send(CredentialsFrame(id="c-2", signin=SettingSignin(setting="A"), secret=["A"], options={}))
@@ -631,15 +630,6 @@ def home() -> Iterator[EngineHome]:
     home.end()
 
 
-def start(home: EngineHome) -> None:
-    assert home.start() == (0, "")
-    # The socket's peer is the process that listens: the daemon, which the home ends with the test.
-    with socket.socket(socket.AF_UNIX) as peer:
-        peer.connect("engine.sock")
-        pid, _, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-    (home.path / "pids").write_text(f"{pid}\n")
-
-
 def shut_down(home: EngineHome) -> str:
     """Shut the daemon down over a relay, and return what the relay wrote."""
     stdin = b"".join(write_down_frame(frame) for frame in (ATTACH, credentials("c-1"), ShutdownFrame(id="end")))
@@ -656,7 +646,7 @@ def shut_down(home: EngineHome) -> str:
 
 
 def test_a_daemon_started_attached_to_and_shut_down(home: EngineHome) -> None:
-    start(home)
+    start_daemon(home)
 
     output = shut_down(home)
 
@@ -667,7 +657,7 @@ def test_a_daemon_started_attached_to_and_shut_down(home: EngineHome) -> None:
 
 
 def test_a_daemon_that_fails_says_so_and_ends(home: EngineHome) -> None:
-    start(home)
+    start_daemon(home)
 
     @asynchronous
     async def run() -> None:
@@ -679,23 +669,28 @@ def test_a_daemon_that_fails_says_so_and_ends(home: EngineHome) -> None:
     assert "RuntimeError: a turn came before any credentials frame" in home.log()
 
 
-def test_a_daemon_begins_on_a_workspace_with_none_of_an_ended_ones_spills(
+def test_a_daemon_begins_with_none_of_an_ended_ones_spills_and_the_redaction_it_owed_made(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     left = tmp_path / ".outbox/1/frames/7"
     left.parent.mkdir(parents=True)
     left.write_text("{}")
+    kept = tmp_path / ".claude/kept.jsonl"
+    kept.parent.mkdir()
+    kept.write_text("it is s3cr3t-value")
+    (tmp_path / ".tai42").mkdir()
+    (tmp_path / ".tai42/placed-values").write_text('"s3cr3t-value"\n')
     # A work's whole result is the person's, beside the spills.
     (tmp_path / ".outbox/1/a-work").write_text("its result")
-    left_at_the_start: list[bool] = []
+    at_the_start: list[tuple[bool, str]] = []
 
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
-        left_at_the_start.append(left.exists())
+        at_the_start.append((left.exists(), kept.read_text()))
 
     monkeypatch.setattr(tai_engine, "_WORKSPACE", tmp_path)
     monkeypatch.setattr(composition, "run_engine", run_engine)
     tai_engine._run_daemon(start_frame(), lambda: None)
-    assert left_at_the_start == [False]
+    assert at_the_start == [(False, "it is [REDACTED]")]
     assert (tmp_path / ".outbox/1/a-work").read_text() == "its result"
 
 
@@ -721,14 +716,9 @@ def test_a_spill_an_ended_engine_left_that_cannot_be_removed_refuses_the_start_w
     )
 
 
-def _withhold_the_sdk(home: EngineHome) -> None:
-    """Have every import of the Agent SDK fail in the commands run from here on: the home comes first on their path."""
-    (home.path / "claude_agent_sdk.py").write_text("raise ImportError('the Agent SDK is withheld')\n")
-
-
 def test_a_relay_a_settle_and_a_start_that_joins_do_not_load_the_sdk(home: EngineHome) -> None:
-    start(home)
-    _withhold_the_sdk(home)
+    start_daemon(home)
+    home.withhold_the_sdk()
 
     assert home.start() == (0, "")
     assert '"shutdown_result"' in shut_down(home)
@@ -736,7 +726,7 @@ def test_a_relay_a_settle_and_a_start_that_joins_do_not_load_the_sdk(home: Engin
 
 
 def test_an_sdk_that_does_not_load_is_the_starts_failure(home: EngineHome) -> None:
-    _withhold_the_sdk(home)
+    home.withhold_the_sdk()
     assert home.start() == (1, "ImportError: the Agent SDK is withheld\n")
 
 
@@ -757,7 +747,23 @@ def test_settle_says_what_it_could_not_remove(home: EngineHome) -> None:
     )
 
 
-@pytest.mark.parametrize("arguments", [[], ["stop"], ["start", "now"]])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["stop"],
+        ["start", "now"],
+        ["fork"],
+        ["fork", "-1"],
+        ["fork", "some"],
+        ["fork-read", "an-id", "0"],
+        ["fork-read", "an-id", "0", "-1"],
+        ["rewind-state", "all"],
+    ],
+)
 def test_another_command_is_refused_with_the_usage(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     assert tai_engine.main(arguments) == 2
-    assert capsys.readouterr().err == "usage: python3 -m engine.tai_engine start|attach|settle\n"
+    assert capsys.readouterr().err == (
+        "usage: python3 -m engine.tai_engine start | attach | settle | fork <turn>|all | "
+        "fork-read <copy's id> <offset> <length> | rewind-state <turn>\n"
+    )

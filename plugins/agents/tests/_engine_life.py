@@ -14,7 +14,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
-from tai42_agents.claude_code.engine import composition
+from tai42_agents.claude_code.engine import composition, tai_engine
 from tai42_agents.claude_code.engine.codec import read_up_frame, write_down_frame
 from tai42_agents.claude_code.engine.engine_socket import EngineSocket
 from tai42_agents.claude_code.engine.life import live
@@ -25,6 +25,7 @@ from tai42_agents.claude_code.engine.protocol import (
     DownFrame,
     EventFrame,
     SettingSignin,
+    StartFrame,
     TakenFrame,
     TurnDoneFrame,
     UpFrame,
@@ -38,6 +39,8 @@ from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, start_frame
 ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
 #: Claude Code's answer to an interrupt that found no message waiting.
 CANCELLED = {"still_queued": [], "cancelled": []}
+
+MakeClient = Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient]
 
 
 def credentials(id_: str, **options: Any) -> CredentialsFrame:
@@ -111,18 +114,18 @@ class Holder:
 class Life:
     """One engine life on the working directory, its Claude Code scripted."""
 
-    def __init__(self, make_client: Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient] | None) -> None:
+    def __init__(self, make_client: MakeClient | None = None, frame: StartFrame | None = None) -> None:
         self.claude = ScriptedClaude()
         self.clients: list[ClaudeSDKClient] = []
         self._make_client = make_client or ScriptedClaude.client
-        frame = start_frame()
+        frame = frame or start_frame()
         self.engine = composition.Engine(
             frame,
             engine_id=ENGINE_ID,
             engine_home=Path(),
             workspace=Path.cwd(),
             make_client=self._client,
-            redact_owed=lambda: None,
+            redact_owed=tai_engine._redact_owed,
         )
         engine_socket = EngineSocket(
             Path(),
@@ -161,15 +164,14 @@ class Life:
 
 
 @asynccontextmanager
-async def a_life(
-    make_client: Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient] | None = None,
+async def an_attached_life(
+    make_client: MakeClient | None = None, frame: StartFrame | None = None
 ) -> AsyncIterator[tuple[Life, Holder]]:
-    """An engine life with its holder attached and credentials placed, ended with the test."""
-    life = Life(make_client)
+    """An engine life with its holder attached and nothing placed, ended with the test."""
+    life = Life(make_client, frame)
     await life.listening.wait()
-    holder = await Holder.join(ATTACH, credentials("c-1", model="one"))
+    holder = await Holder.join(ATTACH)
     try:
-        await holder.taken("c-1")
         yield life, holder
     finally:
         holder.close()
@@ -179,8 +181,34 @@ async def a_life(
             await life.running
 
 
+@asynccontextmanager
+async def a_life(
+    make_client: MakeClient | None = None, frame: StartFrame | None = None
+) -> AsyncIterator[tuple[Life, Holder]]:
+    """An attached life with the credentials ``c-1`` placed."""
+    async with an_attached_life(make_client, frame) as (life, holder):
+        holder.send(credentials("c-1", model="one"))
+        await holder.taken("c-1")
+        yield life, holder
+
+
 async def a_first_turn(life: Life, holder: Holder) -> None:
     """Have a Claude Code connected, by a turn that ended."""
     holder.send(turn_frame(1))
     life.claude.play(frames.result(await life.next_message()))
     await holder.next(TurnDoneFrame)
+
+
+def sent[F](holder: Holder, kind: type[F]) -> list[F]:
+    return [frame for frame in holder.read if isinstance(frame, kind)]
+
+
+async def until(is_so: Callable[[], object]) -> None:
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        while not is_so():
+            await asyncio.sleep(0.001)
+
+
+async def end_of[T](task: asyncio.Task[T]) -> T:
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        return await task

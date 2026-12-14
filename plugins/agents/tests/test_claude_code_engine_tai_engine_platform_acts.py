@@ -5,9 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,57 +20,30 @@ from tai42_agents.claude_code.engine.protocol import (
     AskFrame,
     AskRaisedFrame,
     CallFrame,
-    CallResultFrame,
     DescribeFrame,
     DescribeResultFrame,
     EngineTurnFrame,
     EventFrame,
     InterruptFrame,
-    ReachTool,
     ShutdownFrame,
     ShutdownResultFrame,
     TurnDoneFrame,
-    TurnFrame,
     TurnOpenedFrame,
 )
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected
-from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS, start_frame
-from ._engine_life import CANCELLED, Holder, Life, a_first_turn, a_life, credentials
+from ._engine_life import CANCELLED, Holder, Life, a_first_turn, a_life, credentials, end_of, sent, until
+from ._engine_tools import EVENTS, STATUS, a_turn_with_a_tool, call_result, described, listed, tool_text, turn
 from ._session_home import enter_session_home
-
-STATUS = ReachTool(name="status", description="Read a status")
-EVENTS = ReachTool(name="events", description="List the events")
 
 
 @pytest.fixture(autouse=True)
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A socket's path is bounded by the kernel: it is named from the home, as the engine names it.
     enter_session_home(tmp_path, monkeypatch)
-
-
-def turn(number: int, *reach: ReachTool) -> TurnFrame:
-    return replace(turn_frame(number), reach=list(reach))
-
-
-def described(name: str) -> DescribeResultFrame:
-    return DescribeResultFrame(name=name, definition={"name": name, "description": f"The {name}", "schema": {}})
-
-
-def call_result(call: CallFrame, result: str) -> CallResultFrame:
-    return CallResultFrame(call_id=call.call_id, ok=True, result=result)
-
-
-def tool_text(answer: dict[str, Any]) -> tuple[str, bool]:
-    (content,) = answer["content"]
-    return content["text"], answer["isError"]
-
-
-def sent[F](holder: Holder, kind: type[F]) -> list[F]:
-    return [frame for frame in holder.read if isinstance(frame, kind)]
 
 
 def work_events(holder: Holder) -> list[tuple[int, str | Absent, str, dict[str, Any]]]:
@@ -84,33 +56,6 @@ def work_events(holder: Holder) -> list[tuple[int, str | Absent, str, dict[str, 
 
 def errors(holder: Holder) -> list[str]:
     return [frame.event.data["code"] for frame in sent(holder, EventFrame) if frame.event.name == "error"]
-
-
-async def until(is_so: Callable[[], object]) -> None:
-    async with asyncio.timeout(DEADLINE_SECONDS):
-        while not is_so():
-            await asyncio.sleep(0.001)
-
-
-async def end_of[T](task: asyncio.Task[T]) -> T:
-    async with asyncio.timeout(DEADLINE_SECONDS):
-        return await task
-
-
-async def listed(life: Life) -> list[str]:
-    async with asyncio.timeout(DEADLINE_SECONDS):
-        return [tool["name"] for tool in await life.claude.list_tools("tai42")]
-
-
-async def a_turn_with_a_tool(life: Life, holder: Holder) -> str:
-    """Run turn 1 to where Claude Code has listed its one tool, and return its message's uuid."""
-    holder.send(turn(1, STATUS))
-    uuid = await life.next_message()
-    listing = asyncio.create_task(listed(life))
-    await holder.next(DescribeFrame)
-    holder.send(described("status"))
-    assert await end_of(listing) == ["status"]
-    return uuid
 
 
 # --- The platform's tools -------------------------------------------------------------------

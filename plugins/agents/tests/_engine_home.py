@@ -10,6 +10,8 @@ from __future__ import annotations
 import fcntl
 import os
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -144,10 +146,10 @@ class EngineHome:
                 (code / module.name).symlink_to(str(module))
         (path / "engine_probe.py").write_text(_ENTRY)
 
-    def run(self, command: str, *, output_bytes: int | str = OUTPUT_BYTES) -> subprocess.Popen[bytes]:
+    def run(self, *command: str, output_bytes: int | str = OUTPUT_BYTES) -> subprocess.Popen[bytes]:
         """Run the entry as the holder does, from the home, its stdio on pipes."""
         process = subprocess.Popen(
-            [sys.executable, "-m", self._entry, command],
+            [sys.executable, "-m", self._entry, *command],
             cwd=self.path,
             env={**os.environ, "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": str(output_bytes)},
             stdin=subprocess.PIPE,
@@ -190,6 +192,10 @@ class EngineHome:
     def log(self) -> str:
         return (self.path / "engine.log").read_text()
 
+    def withhold_the_sdk(self) -> None:
+        """Have every import of the Agent SDK fail in the commands run from here on: the home is first on their path."""
+        (self.path / "claude_agent_sdk.py").write_text("raise ImportError('the Agent SDK is withheld')\n")
+
     def end(self) -> None:
         """End every process started on the home."""
         for process in self._execs:
@@ -199,6 +205,16 @@ class EngineHome:
             kill(pid)
         if (self.path / LOCK_NAME).exists():
             wait_until(self.lock_is_free)
+
+
+def start_daemon(home: EngineHome) -> None:
+    """Start the engine's own daemon on ``home``, the working directory."""
+    assert home.start() == (0, "")
+    # The socket's peer is the process that listens: the daemon, which the home ends with the test.
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.connect("engine.sock")
+        pid, _, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    (home.path / "pids").write_text(f"{pid}\n")
 
 
 def ended(process: subprocess.Popen[bytes]) -> tuple[int, str]:
