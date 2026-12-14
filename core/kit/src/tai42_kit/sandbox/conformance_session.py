@@ -1,10 +1,10 @@
 """The session-lifecycle checks of the sandbox conformance suite.
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox` through one part of a
-session's life every consumer relies on: file transfer, ``list_dir`` and the directory form of a
+session's life every consumer relies on: the facets offered, file transfer, ``list_dir`` and the directory form of a
 transfer (or their refusal where the config names them), workspace-path resolution, the
-consumer-label round-trip, ``touch``'s keep-alive, a persistent workspace surviving its session's
-reap and an ephemeral one dying with it, the TTL reap and an idempotent ``destroy_session``, the
+consumer-label round-trip, ``touch``'s keep-alive, a persistent session's disks surviving its
+reap and an ephemeral one's one disk dying with it, the TTL reap and an idempotent ``destroy_session``, the
 loud rejection of a spec the provider cannot honor, and two sessions executing at once, each in
 its own workspace.
 """
@@ -33,7 +33,11 @@ from tai42_kit.sandbox.conformance_harness import (
     expect_refused,
     make_symbolic_link,
     moved_clock,
+    peer_of,
+    persistent_spec,
+    runtime_of,
 )
+from tai42_kit.sandbox.conformance_key import drop_key, expect_home_file, write_home_file
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 
 
@@ -171,36 +175,46 @@ async def check_touch_extends(sandbox: ManagedSandbox, config: SandboxConformanc
         await session.destroy()
 
 
+async def check_capabilities(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """The provider offers, on every worker, the facets its config says it supports."""
+    for worker in (sandbox, peer_of(config)):
+        offered = await worker.capabilities()
+        if offered != config.supports:
+            raise AssertionError(f"the provider offers {offered!r}, not what its config supports: {config.supports!r}")
+
+
 async def check_persistent_survives_reap(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A persistent workspace survives its session's reap; an ephemeral one dies with it."""
-    persistent_key = "conf-persist"
-    first = await sandbox.create_session(
-        conformance_spec(config, workspace_key=persistent_key, durability="persistent")
-    )
-    await first.put_file("kept.txt", b"survives")
-    await _expire_and_reap(sandbox, first.id)
-
-    second = await sandbox.create_session(
-        conformance_spec(config, workspace_key=persistent_key, durability="persistent")
-    )
+    """A persistent session's reap is its sleep: the next create wakes it over its workspace and its home."""
+    key = "conf-persist"
+    spec = persistent_spec(config, key)
     try:
-        await expect_file_as_put(second, "kept.txt", b"survives", "a persistent workspace did not survive reap")
+        first = await sandbox.create_session(spec)
+        await first.put_file("kept.txt", b"survives")
+        await write_home_file(await runtime_of(first), "survives")
+        await _expire_and_reap(sandbox, first.id)
+        reaped = await sandbox.session_ledger.read_row(first.id)
+        if reaped is None or reaped.state != "asleep":
+            raise AssertionError(f"a persistent session's reap did not leave it asleep: {reaped}")
+        woken = await sandbox.create_session(spec)
+        if woken.id != first.id:
+            raise AssertionError("the create after a persistent session's reap did not wake it")
+        await expect_file_as_put(woken, "kept.txt", b"survives", "a persistent workspace did not survive reap")
+        await expect_home_file(await runtime_of(woken), "survives", "a persistent home did not survive reap")
     finally:
-        await second.destroy()
+        await drop_key(sandbox, key)
 
-    ephemeral_key = "conf-ephemeral"
-    scratch = await sandbox.create_session(
-        conformance_spec(config, workspace_key=ephemeral_key, durability="ephemeral")
-    )
+
+async def check_ephemeral_dies_with_its_session(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """An ephemeral session's one disk, its workspace, dies at its reap."""
+    spec = conformance_spec(config, workspace_key="conf-ephemeral")
+    scratch = await sandbox.create_session(spec)
     await scratch.put_file("gone.txt", b"scratch")
     await _expire_and_reap(sandbox, scratch.id)
 
-    replacement = await sandbox.create_session(
-        conformance_spec(config, workspace_key=ephemeral_key, durability="ephemeral")
-    )
+    replacement = await sandbox.create_session(spec)
     try:
         await replacement.get_file("gone.txt")
-    except SandboxError:
+    except SandboxFileNotFoundError:
         pass
     else:
         raise AssertionError("an ephemeral workspace outlived its session")

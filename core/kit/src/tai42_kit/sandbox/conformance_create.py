@@ -1,0 +1,299 @@
+"""The checks of the sandbox conformance suite on a create that does not reach its running session.
+
+A create that fails or is refused leaves its key as it found it: a new key free, an ``asleep`` row
+as it was, kept disks recorded, and no compute. Where the end of its compute fails too, the error
+raised carries both and the next recovery ends the compute. A creator that stops in the middle
+leaves its claim to lapse; the recovery then removes its row and the next create adopts the disks.
+A create whose claim another worker took ends what it made, and a compute an earlier creator left
+on the key is removed, never adopted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
+
+from tai42_contract.sandbox import (
+    PreparedEnvironmentRef,
+    SandboxCreateTakenOverError,
+    SandboxEnvironmentNotReadyError,
+    SandboxError,
+    SandboxRefusedError,
+    SandboxSessionSpec,
+    SandboxSpecRejectedError,
+)
+
+from tai42_kit.sandbox.base import ManagedSandbox
+from tai42_kit.sandbox.conformance_harness import (
+    SandboxConformanceConfig,
+    conformance_environment,
+    conformance_spec,
+    expect_failure,
+    expect_file_as_put,
+    expect_refusal,
+    overridden_settings,
+    peer_of,
+    permissive_policy,
+    persistent_spec,
+    raising,
+    wrapped_primitive,
+)
+from tai42_kit.sandbox.conformance_key import (
+    KeyState,
+    computes_on,
+    drop_key,
+    expect_key_state,
+    expect_no_compute,
+    forget_row,
+    key_state,
+)
+from tai42_kit.sandbox.create_checks import resolve_spec
+from tai42_kit.sandbox.kit_session import KitSandboxSession
+from tai42_kit.sandbox.session_create import creating_row
+
+# The claim timeout of the creator that stops, and how long after its last renewal the claim has lapsed.
+_SHORT_TIMEOUT_SECONDS = 0.6
+_PAST_THE_TIMEOUT_SECONDS = 1.0
+
+_FREE_KEY = KeyState(row=None, disks_kept=False)
+
+
+class _CreatorStoppedError(BaseException):
+    """The end of a creating worker inside its primitive: no handler of an error or a cancellation runs on it."""
+
+
+async def check_a_create_whose_primitive_raises(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A create whose compute fails leaves no row and no compute, and its key is free at once."""
+    key = "conf-raise"
+    spec = conformance_spec(config, workspace_key=key)
+    failure = SandboxError("the conformance suite failed this compute")
+    what = "a create whose primitive raised"
+    with wrapped_primitive(sandbox, "_create_compute", raising(failure)):
+        await expect_failure(sandbox.create_session(spec), what, failure)
+    await expect_key_state(sandbox, key, _FREE_KEY, what)
+    await expect_no_compute(sandbox, key, what)
+    await (await sandbox.create_session(spec)).destroy()
+
+
+async def check_a_wake_whose_primitive_raises(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A wake whose compute fails leaves its row asleep as it was and records no kept disks; the next one wakes it."""
+    key = "conf-raise-wake"
+    spec = persistent_spec(config, key)
+    failure = SandboxError("the conformance suite failed this compute")
+    what = "a wake whose primitive raised"
+    try:
+        slept = await _slept_session(sandbox, spec)
+        left = await key_state(sandbox, key)
+        with wrapped_primitive(sandbox, "_create_compute", raising(failure)):
+            await expect_failure(
+                sandbox.create_session(spec.model_copy(update={"labels": {"turn": "failed"}})), what, failure
+            )
+        await expect_key_state(sandbox, key, left, what)
+        await expect_no_compute(sandbox, key, what)
+        woken = await sandbox.create_session(spec)
+        if woken.id != slept.id:
+            raise AssertionError(f"the create after {what} did not wake its row")
+        await expect_file_as_put(woken, "kept.txt", b"kept", f"{what} did not keep the session's disks")
+    finally:
+        await drop_key(sandbox, key)
+
+
+async def _slept_session(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> KitSandboxSession:
+    """An asleep session of ``spec`` whose workspace holds ``kept.txt``."""
+    session = await sandbox.create_session(spec)
+    await session.put_file("kept.txt", b"kept")
+    await sandbox.sleep_session(session.id)
+    return session
+
+
+async def check_a_create_whose_end_fails_too(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A create that fails with its compute up, whose end fails too, raises both and leaves its key as it found it.
+
+    The compute left is ended by the next recovery.
+    """
+    await _check_an_end_that_fails(sandbox, conformance_spec(config, workspace_key="conf-end-fails"), "a create")
+
+
+async def check_a_wake_whose_end_fails_too(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A wake that fails with its compute up, whose end fails too, raises both and leaves its row asleep as it was.
+
+    The compute left, whose row is asleep, is ended by the next recovery.
+    """
+    key = "conf-end-fails-wake"
+    spec = persistent_spec(config, key)
+    try:
+        await _slept_session(sandbox, spec)
+        await _check_an_end_that_fails(sandbox, spec, "a wake")
+        woken = await sandbox.create_session(spec)
+        await expect_file_as_put(woken, "kept.txt", b"kept", "a wake whose end failed did not keep the disks")
+    finally:
+        await drop_key(sandbox, key)
+
+
+async def _check_an_end_that_fails(sandbox: ManagedSandbox, spec: SandboxSessionSpec, create: str) -> None:
+    key = str(spec.workspace_key)
+    what = f"{create} whose end failed too"
+    left = await key_state(sandbox, key)
+    failure = SandboxError("the conformance suite failed this create")
+    end_failure = SandboxError("the conformance suite failed this end")
+    with (
+        wrapped_primitive(sandbox, "_materialise_environment", raising(failure)),
+        wrapped_primitive(sandbox, "_destroy_compute", raising(end_failure)),
+    ):
+        raised = await expect_failure(sandbox.create_session(spec), what, failure)
+    if not any(str(end_failure) in text for text in (str(raised), *getattr(raised, "__notes__", ()))):
+        raise AssertionError(f"{what} did not raise the failure of its end: {raised!r}")
+    await expect_key_state(sandbox, key, left, what)
+    if not await computes_on(sandbox, key):
+        raise AssertionError(f"{what} lists no compute left, so the recovery's end of it proves nothing")
+    await sandbox.recover_orphans()
+    await expect_no_compute(sandbox, key, f"the recovery after {what}")
+    await expect_key_state(sandbox, key, left, f"the recovery after {what}")
+
+
+async def check_a_wake_whose_creator_stops(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A wake whose worker stops with its compute coming up is ended by the recovery once its claim lapsed.
+
+    The recovery removes its row and ends its compute, the disks kept and recorded; the next create
+    on the key is a session of its own over them.
+    """
+    key = "conf-stopped"
+    spec = persistent_spec(config, key)
+    peer = peer_of(config)
+    try:
+        stopped = await _slept_session(sandbox, spec)
+        with (
+            overridden_settings(sandbox, create_timeout_seconds=_SHORT_TIMEOUT_SECONDS),
+            wrapped_primitive(sandbox, "_create_compute", _then_stopping),
+        ):
+            try:
+                await sandbox.create_session(spec)
+            except _CreatorStoppedError:
+                pass
+            else:
+                raise AssertionError("a create whose worker stopped reported done")
+        state = await key_state(sandbox, key)
+        if state.row is None or state.row.state != "creating" or not state.disks_kept:
+            raise AssertionError(f"a wake whose creator stopped did not leave a creating row and its disks: {state}")
+        await asyncio.sleep(_PAST_THE_TIMEOUT_SECONDS)
+        await peer.recover_orphans()
+        what = "the recovery of a wake whose creator stopped"
+        await expect_key_state(sandbox, key, KeyState(row=None, disks_kept=True), what)
+        await expect_no_compute(sandbox, key, what)
+        adopting = await sandbox.create_session(spec)
+        if adopting.id == stopped.id:
+            raise AssertionError("a create over a stopped wake's disks came up as the row the recovery removed")
+        await expect_file_as_put(adopting, "kept.txt", b"kept", f"{what} did not keep the disks")
+        await expect_key_state(
+            sandbox,
+            key,
+            KeyState(row=(await key_state(sandbox, key)).row, disks_kept=False),
+            "a create that adopted the kept disks",
+        )
+    finally:
+        await drop_key(sandbox, key)
+
+
+def _then_stopping(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """A wrap whose primitive does its work, and whose worker then stops."""
+
+    async def _stop(*args: Any, **kwargs: Any) -> Any:
+        await original(*args, **kwargs)
+        raise _CreatorStoppedError
+
+    return _stop
+
+
+async def check_a_create_on_an_environment_not_ready(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A create naming an environment no row names is refused and leaves no row and no compute.
+
+    A provider that prepares no environment refuses the spec.
+    """
+    key = "conf-env-missing"
+    await _expect_environment_refused(sandbox, config, conformance_spec(config, workspace_key=key), "a create")
+
+
+async def check_a_wake_on_an_environment_not_ready(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A wake naming an environment no row names is refused and leaves its row asleep as it was."""
+    key = "conf-env-missing-wake"
+    spec = persistent_spec(config, key)
+    try:
+        await _slept_session(sandbox, spec)
+        await _expect_environment_refused(sandbox, config, spec, "a wake")
+    finally:
+        await drop_key(sandbox, key)
+
+
+async def _expect_environment_refused(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig, spec: SandboxSessionSpec, create: str
+) -> None:
+    environment = conformance_environment(config, "never-prepared")
+    ref = PreparedEnvironmentRef(cache_key=environment.cache_key, ref="conf-never-prepared")
+    refusal: type[SandboxRefusedError] = SandboxEnvironmentNotReadyError
+    text = f"prepared environment {environment.cache_key} is not ready"
+    if config.supports.environment is None:
+        refusal = SandboxSpecRejectedError
+        text = "provider cannot honor prepared_environment: it prepares no environment"
+    key = str(spec.workspace_key)
+    what = f"{create} on an environment that is not ready"
+    left = await key_state(sandbox, key)
+    on_it = spec.model_copy(update={"image": None, "prepared_environment": ref})
+    await expect_refusal(sandbox.create_session(on_it), what, text, refusal=refusal)
+    await expect_key_state(sandbox, key, left, what)
+    await expect_no_compute(sandbox, key, what)
+
+
+async def check_a_create_taken_over(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A create whose claim another worker took fails with the contract's text, ends its compute, leaves the row."""
+    key = "conf-taken-over"
+    sessions = sandbox.session_ledger
+
+    def _losing_the_claim(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _lose(*args: Any, **kwargs: Any) -> Any:
+            done = await original(*args, **kwargs)
+            row = await sessions.read_workspace_row(key)
+            if row is None:
+                raise AssertionError("a create in flight holds no row")
+            async with sandbox._store.client() as redis:
+                await cast("Any", redis.hset(sessions._row_key(row.id), "claim", "conf-another-worker"))
+            return done
+
+        return _lose
+
+    what = "a create another worker took over"
+    with wrapped_primitive(sandbox, "_materialise_environment", _losing_the_claim):
+        try:
+            made = await sandbox.create_session(conformance_spec(config, workspace_key=key))
+        except SandboxCreateTakenOverError as failed:
+            if str(failed) != f"the create of workspace {key} was taken over by another worker":
+                raise AssertionError(f"the failure of {what} does not carry the contract's text: {failed}") from failed
+        else:
+            await made.destroy()
+            raise AssertionError(f"{what} reported done")
+    row = (await key_state(sandbox, key)).row
+    if row is None or (row.state, row.claim) != ("creating", "conf-another-worker"):
+        raise AssertionError(f"{what} wrote the other worker's row: {row}")
+    await forget_row(sandbox, row.id, key)
+    await expect_no_compute(sandbox, key, what)
+
+
+async def check_a_leftover_compute_is_removed(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A compute standing on the key with no row is removed by the create on it: the session's own alone stands."""
+    key = "conf-leftover"
+    spec = conformance_spec(config, workspace_key=key)
+    resolved = resolve_spec(spec, permissive_policy())
+    leftover = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, ())
+    try:
+        session = await sandbox.create_session(spec)
+        try:
+            standing = [listed.row_id for listed in await computes_on(sandbox, key)]
+            if standing != [session.id]:
+                raise AssertionError(f"a create over a leftover compute left other computes on its key: {standing}")
+            ran = await session.exec(["true"], timeout_seconds=30)
+            if ran.exit_code != 0:
+                raise AssertionError(f"an exec after a create over a leftover compute failed: {ran}")
+        finally:
+            await session.destroy()
+    finally:
+        await sandbox._destroy_compute(leftover)

@@ -5,23 +5,25 @@ cannot honor". That bar is only real if it is executable, so it lives here as a 
 rather than a review checklist: a provider's tests build a live
 :class:`~tai42_kit.sandbox.base.ManagedSandbox`, hand it to :func:`run_sandbox_conformance`,
 and get the same behaviour every consumer relies on, item by item as ``_ITEMS`` lists them. A
-verb the config names refused is asserted refused in its item's place.
+facet the provider does not offer and a verb the config names refused are asserted refused in their
+item's place; an item with no such refusal to assert is left out and named.
 
-The checks live by concern: the session-lifecycle checks — the files verbs and two sessions at
-once among them — in :mod:`~tai42_kit.sandbox.conformance_session`, the exec seam checks in
-:mod:`~tai42_kit.sandbox.conformance_exec`, the disk checks in
-:mod:`~tai42_kit.sandbox.conformance_disks`, the bound, containment and marker checks in
-:mod:`~tai42_kit.sandbox.conformance_bounds`, the refusal checks in
-:mod:`~tai42_kit.sandbox.conformance_refusals`, the prepared-environment checks in
-:mod:`~tai42_kit.sandbox.conformance_prepared`, the ledger and recovery checks in
-:mod:`~tai42_kit.sandbox.conformance_ledger`, the key's-hold checks in
-:mod:`~tai42_kit.sandbox.conformance_holds`, the tier checks in
-:mod:`~tai42_kit.sandbox.conformance_tiers`, the checks of what an exec's deadline does in
-:mod:`~tai42_kit.sandbox.conformance_deadline`, the checks that a stop kills what a command left
-in its process group in :mod:`~tai42_kit.sandbox.conformance_group_stop`, and the harness they all
-drive with — the provider's :class:`~tai42_kit.sandbox.conformance_harness.SandboxConformanceConfig`,
-the permissive policy the suite binds, the specs it creates and the stop of a descendant a case
-started — in :mod:`~tai42_kit.sandbox.conformance_harness`.
+The checks live by concern: the session-lifecycle checks, the files verbs and two sessions at
+once among them, in :mod:`~tai42_kit.sandbox.conformance_session`; a create that does not reach its
+running session in :mod:`~tai42_kit.sandbox.conformance_create`; a key another act holds in
+:mod:`~tai42_kit.sandbox.conformance_holds`; the two disks and the wake over them in
+:mod:`~tai42_kit.sandbox.conformance_disks`; whose disks a create comes up over in
+:mod:`~tai42_kit.sandbox.conformance_markers`; the ledger and the recovery in
+:mod:`~tai42_kit.sandbox.conformance_ledger`; the prepared environments in
+:mod:`~tai42_kit.sandbox.conformance_prepared`; the refusals and the failures in
+:mod:`~tai42_kit.sandbox.conformance_refusals`; the tiers in
+:mod:`~tai42_kit.sandbox.conformance_tiers`; the exec seam in
+:mod:`~tai42_kit.sandbox.conformance_exec`; what an exec's deadline does in
+:mod:`~tai42_kit.sandbox.conformance_deadline`; that a stop kills what a command left in its process
+group in :mod:`~tai42_kit.sandbox.conformance_group_stop`; and the bounds, the containment and the
+platform's marker at the files verbs in :mod:`~tai42_kit.sandbox.conformance_bounds`. They all drive
+with the harness, :mod:`~tai42_kit.sandbox.conformance_harness`, and read a workspace key past the
+verbs with :mod:`~tai42_kit.sandbox.conformance_key`.
 
 pytest-free and dependency-free, so it ships in the wheel and any test runner can
 call it.
@@ -29,12 +31,14 @@ call it.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
 from tai42_kit.sandbox import (
     conformance_bounds,
+    conformance_create,
     conformance_deadline,
     conformance_disks,
     conformance_exec,
@@ -42,6 +46,7 @@ from tai42_kit.sandbox import (
     conformance_harness,
     conformance_holds,
     conformance_ledger,
+    conformance_markers,
     conformance_prepared,
     conformance_refusals,
     conformance_session,
@@ -52,25 +57,35 @@ from tai42_kit.sandbox.base import ManagedSandbox
 _Check = Callable[[ManagedSandbox, conformance_harness.SandboxConformanceConfig], Awaitable[None]]
 
 
+logger = logging.getLogger(__name__)
+
+_Need = Literal["persistent", "environment", "tiers"]
+
+# Why an item is left out where the provider has not what it needs.
+_WITHOUT: dict[_Need, str] = {
+    "persistent": "the provider keeps no persistent session",
+    "environment": "the provider prepares no environment",
+    "tiers": "the config turns the network tier checks off",
+}
+
+
 @dataclass(frozen=True)
 class _Item:
-    """One item of the suite and what of the provider it needs to run.
-
-    ``persistent`` runs only where the config's ``check_persistent_survives`` is on: a single-tier
-    provider refuses its persistent spec among ``reject_specs`` instead. ``tiers`` runs only where
-    the config's ``check_network_tiers`` is on.
-    """
+    """One item of the suite and what of the provider it ``needs`` to run."""
 
     check: _Check
-    needs: Literal["persistent", "tiers"] | None = None
+    needs: _Need | None = None
 
-    def runs_on(self, config: conformance_harness.SandboxConformanceConfig) -> bool:
-        """Whether ``config`` turns this item on."""
-        if self.needs == "persistent":
-            return config.check_persistent_survives
-        if self.needs == "tiers":
-            return config.check_network_tiers
-        return True
+    def left_out(self, config: conformance_harness.SandboxConformanceConfig) -> str | None:
+        """The line naming this item and why ``config`` leaves it out; ``None`` where it runs."""
+        if self.needs is None:
+            return None
+        met = {
+            "persistent": config.check_persistent_survives,
+            "environment": config.supports.environment is not None,
+            "tiers": config.check_network_tiers,
+        }
+        return None if met[self.needs] else f"{self.check.__name__} left out: {_WITHOUT[self.needs]}"
 
 
 # Every item of the suite, in the order it runs.
@@ -84,11 +99,13 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_deadline.check_late_read_of_large_output),
     _Item(conformance_deadline.check_slow_read_of_large_output),
     _Item(conformance_deadline.check_kill_after_deadline),
+    _Item(conformance_session.check_capabilities),
     _Item(conformance_session.check_file_transfer),
     _Item(conformance_session.check_workspace_path),
     _Item(conformance_session.check_labels_round_trip),
     _Item(conformance_session.check_touch_extends),
     _Item(conformance_session.check_persistent_survives_reap, needs="persistent"),
+    _Item(conformance_session.check_ephemeral_dies_with_its_session),
     _Item(conformance_session.check_reap_and_destroy),
     _Item(conformance_session.check_spec_rejection),
     _Item(conformance_deadline.check_exec_timeout),
@@ -110,28 +127,54 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_bounds.check_file_path_containment),
     _Item(conformance_session.check_list_dir_and_directory_transfer),
     _Item(conformance_bounds.check_the_marker_is_the_platform_s),
-    _Item(conformance_disks.check_one_disk_without_home_path, needs="persistent"),
-    _Item(conformance_disks.check_two_disks_with_home_path, needs="persistent"),
+    _Item(conformance_disks.check_the_home_is_served_by_no_file_verb, needs="persistent"),
     _Item(conformance_disks.check_sleep_and_wake_with_the_new_spec, needs="persistent"),
+    _Item(conformance_disks.check_a_wake_applies_each_facet_of_the_new_spec, needs="persistent"),
     _Item(conformance_disks.check_remove_workspace, needs="persistent"),
+    _Item(conformance_markers.check_the_first_create_marks_both_disks, needs="persistent"),
+    _Item(conformance_markers.check_a_wake_over_lost_disks, needs="persistent"),
+    _Item(conformance_markers.check_an_adoption_of_lost_disks, needs="persistent"),
+    _Item(conformance_markers.check_creates_over_removed_disks, needs="persistent"),
+    _Item(conformance_markers.check_a_first_create_stopped_before_its_markers, needs="persistent"),
+    _Item(conformance_create.check_a_create_whose_primitive_raises),
+    _Item(conformance_create.check_a_wake_whose_primitive_raises, needs="persistent"),
+    _Item(conformance_create.check_a_create_whose_end_fails_too),
+    _Item(conformance_create.check_a_wake_whose_end_fails_too, needs="persistent"),
+    _Item(conformance_create.check_a_wake_whose_creator_stops, needs="persistent"),
+    _Item(conformance_create.check_a_create_on_an_environment_not_ready),
+    _Item(conformance_create.check_a_wake_on_an_environment_not_ready, needs="persistent"),
+    _Item(conformance_create.check_a_create_taken_over),
+    _Item(conformance_create.check_a_leftover_compute_is_removed),
     _Item(conformance_prepared.check_prepared_environment),
-    _Item(conformance_ledger.check_durable_ledger),
+    _Item(conformance_ledger.check_one_ledger_across_workers),
     _Item(conformance_ledger.check_creating_claim_renewed_through_a_slow_create),
-    _Item(conformance_ledger.check_recovery_leaves_a_live_compute_alone, needs="persistent"),
-    _Item(conformance_ledger.check_recovery_recovers_a_lost_compute, needs="persistent"),
+    _Item(conformance_ledger.check_recovery_leaves_a_live_compute_alone),
+    _Item(conformance_ledger.check_recovery_removes_a_lost_ephemeral_session),
+    _Item(conformance_ledger.check_recovery_sleeps_a_lost_persistent_session, needs="persistent"),
     _Item(conformance_ledger.check_recovery_destroys_a_compute_with_no_row),
     _Item(conformance_ledger.check_recovery_keeps_the_disks_of_a_compute_with_no_row, needs="persistent"),
     _Item(conformance_ledger.check_recovery_removes_a_lapsed_creating_row),
-    _Item(conformance_holds.check_create_over_a_held_key, needs="persistent"),
-    _Item(conformance_holds.check_ephemeral_cells, needs="persistent"),
-    _Item(conformance_holds.check_two_creates_on_one_new_key, needs="persistent"),
+    _Item(conformance_ledger.check_recovery_leaves_what_came_up_since_it_read_the_rows),
+    _Item(conformance_ledger.check_recovery_leaves_an_environment_prepared_since_it_read_the_rows, needs="environment"),
+    _Item(conformance_ledger.check_recovery_removes_an_environment_no_prepare_holds, needs="environment"),
+    _Item(conformance_holds.check_create_over_a_running_key),
+    _Item(conformance_holds.check_a_key_of_the_other_durability, needs="persistent"),
+    _Item(conformance_holds.check_acts_on_a_key_being_created, needs="persistent"),
+    _Item(conformance_holds.check_an_ephemeral_create_over_durable_disks, needs="persistent"),
+    _Item(conformance_holds.check_two_creates_on_one_new_key),
+    _Item(conformance_holds.check_two_wakes_of_one_asleep_row, needs="persistent"),
     _Item(conformance_holds.check_a_slept_row_woken_on_another_worker, needs="persistent"),
     _Item(conformance_holds.check_touch_against_a_reap),
-    _Item(conformance_holds.check_touch_against_an_act_that_ends_the_row, needs="persistent"),
-    _Item(conformance_holds.check_an_act_whose_primitive_raises, needs="persistent"),
+    _Item(conformance_holds.check_touch_against_a_destroy),
+    _Item(conformance_holds.check_touch_against_a_sleep, needs="persistent"),
+    _Item(conformance_holds.check_a_destroy_whose_primitive_raises),
+    _Item(conformance_holds.check_a_sleep_whose_primitive_raises, needs="persistent"),
+    _Item(conformance_holds.check_a_remove_workspace_whose_primitive_raises, needs="persistent"),
     _Item(conformance_holds.check_a_walk_and_a_create_on_one_key),
     _Item(conformance_session.check_two_sessions_at_once),
-    _Item(conformance_refusals.check_refusals_and_failures),
+    _Item(conformance_refusals.check_refusals),
+    _Item(conformance_refusals.check_an_act_on_an_asleep_session, needs="persistent"),
+    _Item(conformance_refusals.check_failures),
     _Item(conformance_tiers.check_declared_tiers, needs="tiers"),
     _Item(conformance_tiers.check_egress_allow_list, needs="tiers"),
 )
@@ -139,13 +182,19 @@ _ITEMS: tuple[_Item, ...] = (
 
 async def run_sandbox_conformance(
     sandbox: ManagedSandbox, config: conformance_harness.SandboxConformanceConfig
-) -> None:
-    """Drive the suite against a live ``sandbox``: every item ``config`` turns on, in order.
+) -> list[str]:
+    """Drive the suite against a live ``sandbox`` and return what was left out: one line per item, with its reason.
 
-    Binds a permissive policy first (an unbound policy is a loud programming error). An empty
-    return is the certification; a failed item raises.
+    Binds a permissive policy first (an unbound policy is a loud programming error). A return is the
+    certification of every item not named in it; a failed item raises.
     """
     sandbox.bind_policy(conformance_harness.permissive_policy())
+    left_out: list[str] = []
     for item in _ITEMS:
-        if item.runs_on(config):
+        line = item.left_out(config)
+        if line is None:
             await item.check(sandbox, config)
+        else:
+            logger.info("sandbox conformance of %s: %s", type(sandbox).__name__, line)
+            left_out.append(line)
+    return left_out

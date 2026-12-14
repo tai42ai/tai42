@@ -22,8 +22,12 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    PreparedEnvironment,
+    ProviderCapabilities,
+    SandboxError,
     SandboxFileNotFoundError,
     SandboxPolicy,
+    SandboxRefusedError,
     SandboxSession,
     SandboxSessionSpec,
     SandboxVerbNotSupportedError,
@@ -36,6 +40,7 @@ if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
 
     from tai42_kit.sandbox.base import ManagedSandbox
+    from tai42_kit.sandbox.ledger import SessionRow
     from tai42_kit.sandbox.session import ManagedSandboxSession
     from tai42_kit.sandbox.settings import SandboxSettings
 
@@ -50,10 +55,8 @@ _DESCENDANT_STOP_TIMEOUT_SECONDS = 10.0
 # A tar of no entry: its two end-of-archive blocks.
 EMPTY_TAR = bytes(1024)
 
-# The verbs a provider may answer with the refusal of a verb it lacks, as a config names them.
-REFUSABLE_VERBS: frozenset[str] = frozenset(
-    {"sleep_session", "remove_workspace", "list_dir", "directory_transfer", "prepare_environment"}
-)
+# The files verbs a provider may answer with the refusal of a verb it lacks, as a config names them.
+REFUSABLE_VERBS: frozenset[str] = frozenset({"list_dir", "directory_transfer"})
 
 
 @dataclass(frozen=True)
@@ -61,24 +64,32 @@ class SandboxConformanceConfig:
     """What a provider tells the suite about its own runtime.
 
     ``image`` is any reference the provider accepts. ``make_peer`` builds a second instance of
-    the provider on the same ledger — a second worker. ``describe_session_objects`` is the
-    hosting layer's own account, as text, of a session's compute object and of every exec in
-    flight in it: what an operator of the hosting layer reads of them without entering the
-    session — the object as the hosting API describes it, and each exec's record as the hosting
-    layer holds or received it; it raises where the hosting layer shows no object for the session.
+    the provider — a second worker —, whose ledger the suite puts on ``redis_url``, the Redis the
+    provider under test keeps its own on. ``supports`` is what the provider's
+    :meth:`~tai42_kit.sandbox.provider_seam.ProviderPrimitives.capabilities` answer: the suite
+    asserts it is, and runs each case that needs a facet as the act where the provider offers it
+    and as the refusal where it does not.
+
+    ``describe`` is the hosting layer's own account, as text, of the compute object of the session
+    a ledger row holds and of every exec in flight in it: what an operator of the hosting layer
+    reads of them without entering the session — the object as the hosting API describes it, and
+    each exec's record as the hosting layer holds or received it; it raises where the hosting layer
+    shows no object for the session.
+
     ``reject_specs`` are the specs THIS provider must reject loudly (an unenforceable cap, an
-    unsupported durability tier) — parameterized because it differs per provider. ``check_persistent_survives`` runs the
-    persistent-workspace survival case; a single-tier provider sets it False and lists a
-    persistent spec in ``reject_specs`` instead, and the items that need a persistent session do
-    not run on it. ``refused_verbs`` names the verbs of
-    :data:`REFUSABLE_VERBS` the provider answers with the refusal of a verb it lacks: the suite
-    asserts that refusal in each such item's place. ``check_network_tiers`` turns the tier and
-    allow-list items on; ``tier_probe`` is how they probe a tier's reach.
+    unsupported durability tier) — parameterized because it differs per provider.
+    ``check_persistent_survives`` runs the items of a persistent session; a single-tier provider
+    sets it False and lists a persistent spec in ``reject_specs`` instead. ``refused_verbs`` names
+    the verbs of :data:`REFUSABLE_VERBS` the provider answers with the refusal of a verb it lacks:
+    the suite asserts that refusal in each such item's place. ``check_network_tiers`` turns the tier
+    and allow-list items on; ``tier_probe`` is how they probe a tier's reach.
     """
 
     image: str
     make_peer: Callable[[], ManagedSandbox]
-    describe_session_objects: Callable[[SandboxSession], Awaitable[str]]
+    describe: Callable[[SessionRow], Awaitable[str]]
+    redis_url: str
+    supports: ProviderCapabilities
     reject_specs: Sequence[SandboxSessionSpec] = field(default_factory=tuple)
     check_persistent_survives: bool = True
     refused_verbs: frozenset[str] = frozenset()
@@ -127,7 +138,7 @@ def conformance_spec(
     ttl_seconds: int | None = 300,
     env: dict[str, SecretStr] | None = None,
     labels: dict[str, str] | None = None,
-    home_path: str | None = None,
+    home_path: str = "/home/conformance",
 ) -> SandboxSessionSpec:
     """A conformance spec with ``network`` pinned to ``egress``, the tier a direct-host provider accepts."""
     return SandboxSessionSpec(
@@ -140,6 +151,16 @@ def conformance_spec(
         labels=labels or {},
         home_path=home_path,
     )
+
+
+def persistent_spec(config: SandboxConformanceConfig, workspace_key: str, **fields: Any) -> SandboxSessionSpec:
+    """A :func:`conformance_spec` of a persistent session on ``workspace_key``."""
+    return conformance_spec(config, workspace_key=workspace_key, durability="persistent", **fields)
+
+
+def conformance_environment(config: SandboxConformanceConfig, tag: str) -> PreparedEnvironment:
+    """A prepared environment's definition of its own ``cache_key`` per ``tag``."""
+    return PreparedEnvironment(image=f"{config.image}#{tag}", home_path="/home/conformance")
 
 
 async def stop_descendant(session: SandboxSession, argv: Sequence[str], case: str) -> None:
@@ -272,6 +293,46 @@ async def expect_refused(sandbox: ManagedSandbox, verb: str, call: Awaitable[obj
     raise AssertionError(f"{verb} is named refused for the provider but was not refused")
 
 
+async def expect_refusal(
+    call: Awaitable[object], what: str, text: str | None = None, *, refusal: type[SandboxRefusedError]
+) -> None:
+    """Await ``call``, which is ``what``, and assert it is refused: a ``refusal``, carrying ``text`` where given.
+
+    A session a create made in place of its refusal is destroyed.
+    """
+    try:
+        made = await call
+    except refusal as refused:
+        if text is not None and str(refused) != text:
+            raise AssertionError(f"the refusal of {what} does not carry the contract's text: {refused}") from refused
+        return
+    except SandboxRefusedError as refused:
+        raise AssertionError(f"{what} was refused as a {type(refused).__name__}, not a {refusal.__name__}") from refused
+    except SandboxError as failed:
+        raise AssertionError(f"{what} raised a failure, not a refusal: {failed!r}") from failed
+    if isinstance(made, SandboxSession):
+        await made.destroy()
+    raise AssertionError(f"{what} was not refused")
+
+
+async def expect_failure(call: Awaitable[object], what: str, failure: BaseException) -> SandboxError:
+    """Await ``call``, which is ``what``, and return the failure it raises, of no refusal's kind.
+
+    It is ``failure`` itself, failures together holding it, or one with it as the cause; another
+    failure is raised as it is.
+    """
+    try:
+        await call
+    except SandboxRefusedError as refused:
+        raise AssertionError(f"{what} raised a refusal, not a failure: {refused!r}") from refused
+    except SandboxError as failed:
+        grouped = isinstance(failed, BaseExceptionGroup) and failed.subgroup(lambda error: error is failure) is not None
+        if failed is not failure and failed.__cause__ is not failure and not grouped:
+            raise
+        return failed
+    raise AssertionError(f"{what} reported done")
+
+
 async def expect_file_as_put(session: SandboxSession, path: str, expected: bytes, clause: str) -> None:
     """Read ``path`` and assert it holds ``expected``; a missing file breaks the clause as altered bytes do."""
     try:
@@ -289,8 +350,10 @@ def with_permissive_policy[S: ManagedSandbox](sandbox: S) -> S:
 
 
 def peer_of(config: SandboxConformanceConfig) -> ManagedSandbox:
-    """A second worker on the ledger — a new instance of the provider — with the suite's policy bound."""
-    return with_permissive_policy(config.make_peer())
+    """A second worker: a new instance of the provider, its ledger on ``redis_url``, the suite's policy bound."""
+    peer = with_permissive_policy(config.make_peer())
+    peer._sandbox_settings_override = peer.sandbox_settings().model_copy(update={"redis_url": config.redis_url})
+    return peer
 
 
 def tar_of(*entries: tuple[str, str, bytes | str | None]) -> bytes:

@@ -15,7 +15,7 @@ import asyncio
 import io
 import posixpath
 import tarfile
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
@@ -34,7 +34,6 @@ from tai42_contract.sandbox import (
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
     SandboxPlatformPathError,
-    SandboxSession,
     SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
@@ -53,6 +52,7 @@ from tai42_kit.sandbox import (
     SandboxDiskGoneError,
     SandboxDispatchSettings,
     SandboxSettings,
+    TierProbe,
     conformance_bounds,
     conformance_deadline,
     conformance_exec,
@@ -60,6 +60,7 @@ from tai42_kit.sandbox import (
     conformance_ledger,
 )
 from tai42_kit.sandbox.conformance_harness import tar_of, with_permissive_policy
+from tai42_kit.sandbox.conformance_key import EMPTY_DIRECTORY_SCRIPT
 from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
@@ -72,6 +73,28 @@ _GROUP_STOP_CASES = ("one-shot", "interactive", "kill")
 
 # What the bound case's command writes before it lingers.
 _PAST_BOUND_LEN = len(conformance_bounds._OUTPUT)
+
+
+# The addresses the tier probe dials, and which of them each tier reaches on a provider that holds
+# every tier as it is meant.
+LOOPBACK = "127.0.0.1:9"
+RESOLVER = "resolver.test:53"
+ENGINE_HOST = "engine.test:443"
+PRIVATE = "10.0.0.5:80"
+PUBLIC = "203.0.113.7:80"
+TIER_PROBE = TierProbe(
+    argv=lambda address: ["dial", address],
+    loopback=LOOPBACK,
+    resolver=RESOLVER,
+    engine_host=ENGINE_HOST,
+    private=PRIVATE,
+    public=PUBLIC,
+)
+HONOURED_REACH: Mapping[str, frozenset[str]] = {
+    "none": frozenset({LOOPBACK, RESOLVER, ENGINE_HOST}),
+    "internal": frozenset({LOOPBACK, RESOLVER, ENGINE_HOST, PRIVATE}),
+    "egress": frozenset({LOOPBACK, RESOLVER, ENGINE_HOST, PUBLIC}),
+}
 
 
 def _late_marker(door: str) -> str:
@@ -171,9 +194,13 @@ class FakeExecHandle(SandboxExecHandle):
             raise timeout
         yield SandboxStreamExit(exit_code=0)
 
-    async def kill(self) -> None:
+    def stop(self) -> None:
+        """End the exec, its deadline never met."""
         self._timed_out = False
         self._end()
+
+    async def kill(self) -> None:
+        self.stop()
 
 
 class FakeSandboxSession(ManagedSandboxSession):
@@ -198,6 +225,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         env: dict[str, str],
         files: dict[str, bytes],
         home: dict[str, bytes],
+        reach: frozenset[str],
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
         self.workspace_key = workspace_key
@@ -206,6 +234,8 @@ class FakeSandboxSession(ManagedSandboxSession):
         self._files = files
         self._home = home
         self._home_path = home_path
+        # The addresses the session's tier reaches.
+        self._reach = reach
         self._acts = sandbox.acts
         self._ended = False
         self._handles: list[FakeExecHandle] = []
@@ -226,7 +256,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         """End the compute's execs: each interactive one killed, a one-shot one at its next step."""
         self._ended = True
         for handle in self._handles:
-            await handle.kill()
+            handle.stop()
 
     def _run_marker_command(self, cmd: list[str]) -> ExecResult | None:
         """The result of a disk marker command over this session's two disks; ``None`` for any other."""
@@ -240,6 +270,31 @@ class FakeSandboxSession(ManagedSandboxSession):
             lines = [disk.get(path, b"").decode().split("\n", 1)[0] for disk, path in disks]
             return ExecResult(exit_code=0, stdout="".join(f"{line}\n" for line in lines), stderr="")
         return None
+
+    def _on_disk(self, path: str) -> tuple[dict[str, bytes], str]:
+        """The file map of the disk the absolute ``path`` is on, and its name there."""
+        if path.startswith(f"{self.home_path}/"):
+            return self._home, posixpath.relpath(path, self.home_path)
+        return self._files, path
+
+    def _run_disk_command(self, cmd: list[str], stdin: bytes | None) -> ExecResult | None:
+        """The result of a command on a file or a whole disk by its absolute path; ``None`` for any other."""
+        done = ExecResult(exit_code=0, stdout="", stderr="")
+        if cmd[:3] == ["sh", "-c", EMPTY_DIRECTORY_SCRIPT]:
+            (self._home if cmd[4] == self.home_path else self._files).clear()
+            return done
+        if cmd[0] not in ("cat", "tee", "rm") or not cmd[-1].startswith("/"):
+            return None
+        disk, name = self._on_disk(cmd[-1])
+        if cmd[0] == "tee":
+            disk[name] = stdin or b""
+        elif cmd[0] == "rm":
+            disk.pop(name, None)
+        elif name in disk:
+            return done.model_copy(update={"stdout": disk[name].decode()})
+        else:
+            return ExecResult(exit_code=1, stdout="", stderr=f"cat: {cmd[-1]}: No such file or directory")
+        return done
 
     def _resolve(self, path: str) -> str:
         return path if path.startswith("/") else f"{self.workspace_path}/{path}"
@@ -296,6 +351,11 @@ class FakeSandboxSession(ManagedSandboxSession):
         if env:
             merged.update({key: value.get_secret_value() for key, value in env.items()})
         cmd = list(argv)
+        on_disk = self._run_disk_command(cmd, stdin)
+        if on_disk is not None:
+            return on_disk
+        if cmd[0] == "dial":
+            return ExecResult(exit_code=0 if cmd[1] in self._reach else 1, stdout="", stderr="")
         if tuple(cmd) == conformance_exec._PROCESS_LIST_ARGV:
             return ExecResult(exit_code=0, stdout="\n".join(self.command_lines), stderr="")
         for door in ("one-shot", "interactive"):
@@ -502,7 +562,8 @@ class FakeSandbox(ManagedSandbox):
     """The in-memory provider. Records the spec each create received so a test can assert the
     chokepoint's isolation and label resolution.
 
-    It offers every facet. A session's compute is its entry in ``objects``, by the id its ref names,
+    It offers every facet but the egress allow-list, the resource caps where ``reject_caps`` is off;
+    each tier reaches what ``reach`` says. A session's compute is its entry in ``objects``, by the id its ref names,
     and its runtime session its entry in ``sessions``; a persistent key's disks are its workspace
     file map and its home map, both kept across a sleep and a reap until ``_remove_disks``; an
     ephemeral session's one disk dies with its compute. ``orphans`` are computes it lists that no
@@ -512,6 +573,8 @@ class FakeSandbox(ManagedSandbox):
 
     # Seam so a non-conformant variant can inject a misbehaving session.
     session_cls: ClassVar[type[FakeSandboxSession]] = FakeSandboxSession
+    # The addresses a session of each tier reaches.
+    reach: Mapping[str, frozenset[str]] = HONOURED_REACH
 
     def __init__(
         self,
@@ -567,18 +630,14 @@ class FakeSandbox(ManagedSandbox):
         """The workspace's and the home's file maps of a persistent ``workspace_key``."""
         return self._persistent[workspace_key], self.homes[workspace_key]
 
-    async def describe_session_objects(self, session: SandboxSession) -> str:
-        """The hosting layer's account of the objects of ``session``'s key: each listed object and its command lines."""
-        key = (await session.info()).workspace_key
-        objects = self.objects_of(key)
+    async def describe(self, row: SessionRow) -> str:
+        """The hosting layer's account of the objects of ``row``'s key: each listed object and its command lines."""
+        objects = self.objects_of(row.workspace_key)
         if not objects:
-            raise AssertionError(f"the fake's hosting layer shows no object for workspace {key}")
-        accounts = []
-        for obj in objects:
-            runtime = self.sessions.get(str(obj.provider_ref["id"]))
-            execs = "" if runtime is None else "\n".join(runtime.command_lines)
-            accounts.append(f"{obj!r}\n{execs}")
-        return "\n".join(accounts)
+            raise AssertionError(f"the fake's hosting layer shows no object for workspace {row.workspace_key}")
+        return "\n".join(
+            f"{obj!r}\n" + "\n".join(self.sessions[str(obj.provider_ref["id"])].command_lines) for obj in objects
+        )
 
     def _now(self) -> datetime:
         return self.clock
@@ -587,7 +646,9 @@ class FakeSandbox(ManagedSandbox):
         """The kit-declared dispatch defaults."""
         return SandboxDispatchSettings()
 
-    async def capabilities(self) -> ProviderCapabilities:
+    @property
+    def facets(self) -> ProviderCapabilities:
+        """The facets this fake offers."""
         return ProviderCapabilities(
             tiers=frozenset({"none", "internal", "egress"}),
             isolation=frozenset({"none", "container", "vm"}),
@@ -595,6 +656,9 @@ class FakeSandbox(ManagedSandbox):
             create_env=True,
             environment=SandboxEnvironmentCapability(form="directory"),
         )
+
+    async def capabilities(self) -> ProviderCapabilities:
+        return self.facets
 
     async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
         if not self.supports_persistent:
@@ -619,6 +683,8 @@ class FakeSandbox(ManagedSandbox):
         else:
             # A broken variant may share the map for an ephemeral session too, so the suite catches it.
             files = self._persistent.setdefault(key, {}) if self.ephemeral_persists else {}
+        for leftover in self.objects_of(key):
+            await self._destroy_compute(leftover.provider_ref)
         compute_id = f"sess-{id(self)}-{self._counter}"
         self._counter += 1
         self.acts.append(("create compute", compute_id))
@@ -635,6 +701,7 @@ class FakeSandbox(ManagedSandbox):
             env={name: value.get_secret_value() for name, value in spec.env.items()},
             files=files,
             home=home,
+            reach=self.reach[spec.network],
         )
         return ref
 
@@ -695,8 +762,9 @@ class VerbLackingSandbox(FakeSandbox):
     _prepare_environment = ManagedSandbox._prepare_environment
     _remove_environment = ManagedSandbox._remove_environment
 
-    async def capabilities(self) -> ProviderCapabilities:
-        return (await super().capabilities()).model_copy(update={"environment": None})
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"environment": None})
 
 
 class AlteringFileSession(FakeSandboxSession):
@@ -827,23 +895,20 @@ class EveryRowReapingSandbox(FakeSandbox):
         return [row.id for row in rows]
 
 
-async def _describe_fake_objects(session: SandboxSession) -> str:
-    sandbox = session._sandbox  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]
-    assert isinstance(sandbox, FakeSandbox)
-    return await sandbox.describe_session_objects(session)
-
-
 def fake_config(sandbox: FakeSandbox, **fields: Any) -> SandboxConformanceConfig:
-    """The conformance config of ``sandbox``: its peers share its hosting layer, its reader is its own."""
+    """The conformance config of ``sandbox``: its peers share its hosting layer, its facets and reader are its own."""
     return SandboxConformanceConfig(
-        image="fake:image", make_peer=sandbox.peer, describe_session_objects=sandbox.describe_session_objects, **fields
+        image="fake:image",
+        make_peer=sandbox.peer,
+        describe=sandbox.describe,
+        redis_url="redis://ledger.test:6379/0",
+        supports=sandbox.facets,
+        **fields,
     )
 
 
-# The config the kit's tests run a single conformance check under against a fake.
-FAKE_CONFORMANCE_CONFIG = SandboxConformanceConfig(
-    image="fake:image", make_peer=FakeSandbox, describe_session_objects=_describe_fake_objects
-)
+# The config the kit's tests run a check under that needs neither a peer nor the hosting layer's account.
+FAKE_CONFORMANCE_CONFIG = fake_config(FakeSandbox())
 
 
 def session_spec(**fields: Any) -> SandboxSessionSpec:

@@ -5,9 +5,9 @@ the environment each move its ``last_used_at``, so the retention keeps it within
 that use; a slow prepare renews its ``preparing`` claim and a caller meanwhile waits for it; a
 claim whose preparer stopped lapses and the next caller prepares; a prepare refused or failed
 after its claim was taken removes its claim and raises with its class kept; the retention
-removes an environment past it that no row names and keeps one a row names. A provider the
-config names refusing ``prepare_environment`` is asserted refused, its claim removed so the next
-caller is refused at once too.
+removes an environment past it that no row names and keeps one a row names. A provider that
+prepares no environment refuses the prepare, its claim removed so the next caller is refused at
+once too.
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
+    conformance_environment,
+    conformance_spec,
     delayed,
     expect_refused,
     moved_clock,
@@ -39,29 +41,25 @@ _SHORT_TIMEOUT_SECONDS = 0.6
 _PREPARE_FAILURE = SandboxError("the conformance suite failed this prepare")
 
 
-def _environment(config: SandboxConformanceConfig, tag: str) -> PreparedEnvironment:
-    return PreparedEnvironment(image=f"{config.image}#{tag}", home_path="/home/conformance")
-
-
 async def check_prepared_environment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """The cache, ``last_used_at`` moved by a use, the ``preparing`` claim renewed and lapsed, the retention."""
-    if "prepare_environment" in config.refused_verbs:
-        refused = _environment(config, "x")
+    if config.supports.environment is None:
+        refused = conformance_environment(config, "x")
         await expect_refused(sandbox, "prepare_environment", sandbox.prepare_environment(refused))
         await expect_refused(
             sandbox, "prepare_environment", asyncio.wait_for(sandbox.prepare_environment(refused), timeout=5)
         )
         return
     await _check_a_prepare_that_raises_after_its_claim(sandbox, config)
-    cached = _environment(config, "cached")
+    cached = conformance_environment(config, "cached")
     first = await sandbox.prepare_environment(cached)
     if await sandbox.prepare_environment(cached) != first:
         raise AssertionError("a second prepare of one definition did not return the cached ref")
     if first not in await sandbox.list_prepared_environments():
         raise AssertionError("a prepared environment was not listed")
-    await _check_a_use_moves_last_used_at(sandbox, cached, first)
+    await _check_a_use_moves_last_used_at(sandbox, config, cached, first)
 
-    slow = _environment(config, "slow")
+    slow = conformance_environment(config, "slow")
     with (
         overridden_settings(sandbox, prepare_timeout_seconds=_SHORT_TIMEOUT_SECONDS),
         wrapped_primitive(sandbox, "_prepare_environment", delayed(_SHORT_TIMEOUT_SECONDS * 2)),
@@ -70,18 +68,14 @@ async def check_prepared_environment(sandbox: ManagedSandbox, config: SandboxCon
     if refs[0] != refs[1]:
         raise AssertionError("two callers preparing one key at once did not share one ref")
 
-    lapsing = _environment(config, "lapsing")
+    lapsing = conformance_environment(config, "lapsing")
     if not await sandbox.environment_ledger.take_free(lapsing.cache_key, Claim.new(0.1)):
         raise AssertionError("the suite could not plant a stopped preparer's claim")
     ref = await asyncio.wait_for(sandbox.prepare_environment(lapsing), timeout=30)
     if ref.cache_key != lapsing.cache_key:
         raise AssertionError("a prepare after a lapsed claim did not prepare the definition")
 
-    session = await sandbox.create_session(
-        SandboxSessionSpec(
-            prepared_environment=first, workspace_key="conf-env", durability="ephemeral", ttl_seconds=300
-        )
-    )
+    session = await sandbox.create_session(_spec_on(config, first, workspace_key="conf-env"))
     try:
         retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
         with moved_clock(sandbox, sandbox._now() + timedelta(seconds=retention * 2)):
@@ -98,7 +92,7 @@ async def _check_a_prepare_that_raises_after_its_claim(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
     """A prepare refused, then one failed, after its claim was taken: each raises its class, the claim removed."""
-    environment = _environment(config, "raising")
+    environment = conformance_environment(config, "raising")
     for error in (SandboxSpecRejectedError("the conformance suite refused this prepare"), _PREPARE_FAILURE):
         with wrapped_primitive(sandbox, "_prepare_environment", raising(error)):
             try:
@@ -117,8 +111,19 @@ async def _check_a_prepare_that_raises_after_its_claim(
         raise AssertionError("a prepare after a raised one did not prepare the definition")
 
 
+def _spec_on(
+    config: SandboxConformanceConfig, environment: PreparedEnvironmentRef, *, workspace_key: str
+) -> SandboxSessionSpec:
+    """An ephemeral spec on ``environment``."""
+    spec = conformance_spec(config, workspace_key=workspace_key)
+    return spec.model_copy(update={"image": None, "prepared_environment": environment})
+
+
 async def _check_a_use_moves_last_used_at(
-    sandbox: ManagedSandbox, cached: PreparedEnvironment, first: PreparedEnvironmentRef
+    sandbox: ManagedSandbox,
+    config: SandboxConformanceConfig,
+    cached: PreparedEnvironment,
+    first: PreparedEnvironmentRef,
 ) -> None:
     """A hit, then a create naming ``first``, each keep it through a retention run that would remove it unused.
 
@@ -133,11 +138,7 @@ async def _check_a_use_moves_last_used_at(
     with moved_clock(sandbox, start + step * 2):
         if first.cache_key in await sandbox.remove_expired_prepared_environments():
             raise AssertionError("a prepare's hit did not move last_used_at: the retention removed the environment")
-        session = await sandbox.create_session(
-            SandboxSessionSpec(
-                prepared_environment=first, workspace_key="conf-env-use", durability="ephemeral", ttl_seconds=300
-            )
-        )
+        session = await sandbox.create_session(_spec_on(config, first, workspace_key="conf-env-use"))
     await session.destroy()
     with moved_clock(sandbox, start + step * 3):
         if first.cache_key in await sandbox.remove_expired_prepared_environments():

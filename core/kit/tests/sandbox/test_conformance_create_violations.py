@@ -1,0 +1,148 @@
+"""The checks on a create that does not reach its running session have teeth: each FAILS loudly
+against a provider that breaks exactly the property it certifies.
+
+These drive the checks of :mod:`tai42_kit.sandbox.conformance_create` against deliberately
+non-conformant fakes: one that leaves or drops a failed create's row, drops the failure of its end,
+recovers nothing, runs a session with no prepared environment in place of the one it lacks, or
+leaves standing the compute of a create taken over or the one it found on its key.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+
+import pytest
+from tai42_contract.sandbox import SandboxEnvironmentNotReadyError, SandboxError, SandboxSessionSpec
+
+from tai42_kit.sandbox import KitSandboxSession, ListedCompute, ManagedSandbox, ProviderRef, SandboxConformanceConfig
+from tai42_kit.sandbox.claims import Claim
+from tai42_kit.sandbox.conformance_create import (
+    check_a_create_on_an_environment_not_ready,
+    check_a_create_taken_over,
+    check_a_create_whose_end_fails_too,
+    check_a_create_whose_primitive_raises,
+    check_a_leftover_compute_is_removed,
+    check_a_wake_on_an_environment_not_ready,
+    check_a_wake_whose_creator_stops,
+    check_a_wake_whose_end_fails_too,
+    check_a_wake_whose_primitive_raises,
+)
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.session_create import creating_row
+
+from .broken_fakes import IdleWalkSandbox, RowDroppingSandbox
+from .fakes import FakeSandbox, fake_config
+
+
+class _RowLeavingSandbox(FakeSandbox):
+    """A provider whose failed create leaves a ``creating`` row on its key."""
+
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        try:
+            return await super().create_session(spec)
+        except SandboxError:
+            await self.session_ledger.take_for_create(creating_row(self, spec), Claim.new(60))
+            raise
+
+
+class _EndFailureDroppingSandbox(FakeSandbox):
+    """A provider whose failed create says nothing of the failure of its end."""
+
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        try:
+            return await super().create_session(spec)
+        except SandboxError as failed:
+            failed.__notes__ = []
+            raise
+
+
+class _EnvironmentIgnoringSandbox(FakeSandbox):
+    """A provider that runs the session on an image where the environment its spec names is not ready."""
+
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        try:
+            return await super().create_session(spec)
+        except SandboxEnvironmentNotReadyError:
+            on_an_image = {"prepared_environment": None, "image": "fake:image"}
+            return await super().create_session(spec.model_copy(update=on_an_image))
+
+
+class _NeverEndingSandbox(FakeSandbox):
+    """A provider whose end of a compute leaves it standing."""
+
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        return True
+
+
+class _LeftoverKeepingSandbox(FakeSandbox):
+    """A provider whose create leaves what stands on its key beside the session's compute."""
+
+    def objects_of(self, workspace_key: str) -> list[ListedCompute]:
+        return []
+
+
+async def _drive(
+    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]], sandbox: FakeSandbox
+) -> None:
+    await check(with_permissive_policy(sandbox), fake_config(sandbox))
+
+
+async def test_a_failed_create_that_leaves_its_row_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a create whose primitive raised did not leave workspace conf-raise as"):
+        await _drive(check_a_create_whose_primitive_raises, _RowLeavingSandbox())
+
+
+async def test_a_failed_wake_that_drops_its_row_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a wake whose primitive raised did not leave workspace"):
+        await _drive(check_a_wake_whose_primitive_raises, RowDroppingSandbox())
+
+
+_END_FAILS = pytest.mark.parametrize(
+    ("check", "create"),
+    [(check_a_create_whose_end_fails_too, "a create"), (check_a_wake_whose_end_fails_too, "a wake")],
+)
+
+
+@_END_FAILS
+async def test_a_failed_create_that_drops_the_failure_of_its_end_is_caught(
+    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]], create: str
+) -> None:
+    with pytest.raises(AssertionError, match=f"{create} whose end failed too did not raise the failure of its end"):
+        await _drive(check, _EndFailureDroppingSandbox())
+
+
+@_END_FAILS
+async def test_a_recovery_that_leaves_the_compute_of_a_failed_create_is_caught(
+    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]], create: str
+) -> None:
+    with pytest.raises(AssertionError, match=f"the recovery after {create} whose end failed too left a compute"):
+        await _drive(check, IdleWalkSandbox())
+
+
+async def test_a_recovery_that_leaves_the_row_of_a_stopped_creator_is_caught() -> None:
+    with pytest.raises(AssertionError, match="the recovery of a wake whose creator stopped did not leave workspace"):
+        await _drive(check_a_wake_whose_creator_stops, IdleWalkSandbox())
+
+
+@pytest.mark.parametrize(
+    ("check", "create"),
+    [
+        (check_a_create_on_an_environment_not_ready, "a create"),
+        (check_a_wake_on_an_environment_not_ready, "a wake"),
+    ],
+)
+async def test_a_session_run_without_the_environment_it_names_is_caught(
+    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]], create: str
+) -> None:
+    with pytest.raises(AssertionError, match=f"{create} on an environment that is not ready was not refused"):
+        await _drive(check, _EnvironmentIgnoringSandbox())
+
+
+async def test_a_create_taken_over_that_leaves_its_compute_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a create another worker took over left a compute standing"):
+        await _drive(check_a_create_taken_over, _NeverEndingSandbox())
+
+
+async def test_a_create_that_leaves_the_compute_it_found_on_its_key_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a create over a leftover compute left other computes on its key"):
+        await _drive(check_a_leftover_compute_is_removed, _LeftoverKeepingSandbox())

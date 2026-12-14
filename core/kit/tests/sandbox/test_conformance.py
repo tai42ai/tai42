@@ -1,47 +1,68 @@
 """The conformance suite, run as a test against the in-memory fake.
 
-An empty return is the certification: the shipped :class:`ManagedSandbox` base
-gives the fake — which writes only its runtime primitives — the whole session
-lifecycle, the three credential channels, the interactive seam,
-workspace-path resolution, TTL reap, persistent-vs-ephemeral survival, and loud
-spec rejection. The single-tier variant proves the parameterized persistent-reject
-case.
+A run that returns is the certification of every item it does not name left out: the shipped
+:class:`ManagedSandbox` base gives the fake, which writes only its primitives, the whole session
+lifecycle. The fake runs it offering every facet; taking no cap and preparing no environment; and
+keeping no persistent session and lacking the verbs a config may name refused. Each run names the
+items it left out.
 """
 
 from __future__ import annotations
 
+from tai42_contract.sandbox import ProviderCapabilities
+
 from tai42_kit.sandbox import run_sandbox_conformance
+from tai42_kit.sandbox.conformance import _ITEMS
 from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS
 
-from .fakes import FakeSandbox, VerbLackingSandbox, fake_config, session_spec
+from .fakes import TIER_PROBE, FakeSandbox, VerbLackingSandbox, fake_config, session_spec
+
+_TIERS_OFF = [
+    "check_declared_tiers left out: the config turns the network tier checks off",
+    "check_egress_allow_list left out: the config turns the network tier checks off",
+]
 
 
-async def test_the_fake_is_certified() -> None:
-    sandbox = FakeSandbox()
-    await run_sandbox_conformance(
-        sandbox,
-        fake_config(sandbox, reject_specs=[session_spec(workspace_key="capped", cpu=1.0)], check_network_tiers=True),
+def _left_out(need: str, reason: str) -> list[str]:
+    return [f"{item.check.__name__} left out: {reason}" for item in _ITEMS if item.needs == need]
+
+
+async def test_the_fake_offering_every_facet_is_certified_on_every_item() -> None:
+    sandbox = FakeSandbox(reject_caps=False)
+    assert (
+        await run_sandbox_conformance(sandbox, fake_config(sandbox, check_network_tiers=True, tier_probe=TIER_PROBE))
+        == []
     )
 
 
-async def test_a_single_tier_provider_rejects_persistent() -> None:
-    # A provider with no durable storage sets check_persistent_survives=False and
-    # lists a persistent spec among its reject cases; the suite drives that path.
-    sandbox = FakeSandbox(supports_persistent=False)
+class _NoEnvironmentSandbox(FakeSandbox):
+    """A provider that keeps persistent sessions and prepares no environment."""
+
+    _prepare_environment = VerbLackingSandbox._prepare_environment
+    _remove_environment = VerbLackingSandbox._remove_environment
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"environment": None})
+
+
+async def test_a_provider_that_takes_no_cap_and_prepares_no_environment_is_certified_on_their_refusals() -> None:
+    sandbox = _NoEnvironmentSandbox()
+    config = fake_config(sandbox, reject_specs=[session_spec(workspace_key="capped", cpu=1.0)])
+    without = _left_out("environment", "the provider prepares no environment")
+    assert len(without) == 2
+    assert await run_sandbox_conformance(sandbox, config) == [*without, *_TIERS_OFF]
+
+
+async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_and_names_what_is_left_out() -> None:
+    sandbox = VerbLackingSandbox(supports_persistent=False)
     config = fake_config(
         sandbox,
-        reject_specs=[
-            session_spec(workspace_key="capped", cpu=1.0),
-            session_spec(workspace_key="persist", durability="persistent"),
-        ],
+        reject_specs=[session_spec(workspace_key="persist", durability="persistent")],
         check_persistent_survives=False,
+        refused_verbs=REFUSABLE_VERBS,
     )
-    await run_sandbox_conformance(sandbox, config)
-
-
-async def test_a_provider_that_lacks_every_refusable_verb_and_names_them_refused_is_certified() -> None:
-    sandbox = VerbLackingSandbox()
-    config = fake_config(
-        sandbox, reject_specs=[session_spec(workspace_key="capped", cpu=1.0)], refused_verbs=REFUSABLE_VERBS
-    )
-    await run_sandbox_conformance(sandbox, config)
+    persistent = _left_out("persistent", "the provider keeps no persistent session")
+    environment = _left_out("environment", "the provider prepares no environment")
+    left_out = await run_sandbox_conformance(sandbox, config)
+    assert sorted(left_out) == sorted([*persistent, *environment, *_TIERS_OFF])

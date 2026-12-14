@@ -242,7 +242,7 @@ async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, confi
         try:
             await holder.write_stdin(_CHANNEL_SECRETS["stdin"].encode())
             listing = await session.exec(list(_PROCESS_LIST_ARGV), timeout_seconds=30)
-            description = await config.describe_session_objects(session)
+            description = await config.describe(await sandbox.read_session(session.id))
         finally:
             await holder.kill()
         if listing.exit_code != 0:

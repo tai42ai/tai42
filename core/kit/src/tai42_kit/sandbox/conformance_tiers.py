@@ -30,18 +30,13 @@ _REACH: dict[str, tuple[tuple[str, bool], ...]] = {
 
 
 async def check_declared_tiers(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """The provider's declaration names contract tiers only, and a probe proves each declared tier's reach."""
-    tiers = sandbox.network_tiers
-    unknown = [tier for tier in tiers if tier not in get_args(SandboxNetwork)]
-    if unknown:
-        raise AssertionError(f"the provider declares tiers the contract does not know: {unknown}")
-    if not tiers:
-        return
+    """A probe proves the reach of each tier the provider offers."""
     probe = config.tier_probe
     if probe is None:
         raise AssertionError("a provider that declares tiers gives the suite no tier probe")
-    for tier in tiers:
-        await _probe_reach(sandbox, config, tier, probe)
+    for tier in get_args(SandboxNetwork):
+        if tier in config.supports.tiers:
+            await _probe_reach(sandbox, config, tier, probe)
 
 
 async def _probe_reach(sandbox: ManagedSandbox, config: SandboxConformanceConfig, tier: str, probe: TierProbe) -> None:
@@ -62,7 +57,7 @@ async def check_egress_allow_list(sandbox: ManagedSandbox, config: SandboxConfor
     """While the allow-list is set, an ``egress`` spec is enforced or refused with the contract's text."""
     with overridden_settings(sandbox, egress_allow=["allowed.example.com"]):
         spec = conformance_spec(config, workspace_key="conf-allow")
-        if sandbox.enforces_egress_allow_list:
+        if config.supports.egress_allow_list:
             session = await sandbox.create_session(spec)
             await session.destroy()
             return

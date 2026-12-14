@@ -23,7 +23,7 @@ from tai42_kit.sandbox import (
     HostExecHandle,
     HostProcess,
     ManagedSandbox,
-    ManagedSandboxSession,
+    ProviderRef,
     SandboxConformanceConfig,
 )
 from tai42_kit.sandbox.conformance_deadline import (
@@ -95,11 +95,12 @@ class _HostRunSession(FakeSandboxSession):
 class _HostRunSandbox(FakeSandbox):
     session_cls: ClassVar[type[FakeSandboxSession]] = _HostRunSession
 
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        session = self.sessions[str(provider_ref["id"])]
         assert isinstance(session, _HostRunSession)
         for process in session.processes:
             await process.kill()
-        await super()._destroy_session_resources(session, remove_workspace=remove_workspace)
+        return await super()._destroy_compute(provider_ref)
 
 
 def _live_pids_in(workdir: Path) -> list[int]:

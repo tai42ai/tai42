@@ -2,8 +2,9 @@
 session property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_session` against deliberately
-non-conformant fakes: one that lets an ephemeral workspace outlive its session or starts a
-persistent one fresh, keeps a reaped session resolvable, answers a file where nothing is, alters a
+non-conformant fakes: one that offers other facets than its config says, lets an
+ephemeral workspace outlive its session, destroys a persistent one at its reap or brings it up
+without what its disks held, keeps a reaped session resolvable, answers a file where nothing is, alters a
 stored one or fails its read, answers a file as a directory and fails the path under it, makes no
 symbolic link, answers a link as a file, reads or writes another file than the resolved path names,
 answers a directory as a file, accepts a spec it should reject, runs two sessions in one workspace,
@@ -20,15 +21,18 @@ from typing import ClassVar
 import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
     ExecResult,
     SandboxError,
     SandboxFileNotFoundError,
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import KitSandboxSession, ManagedSandboxSession
+from tai42_kit.sandbox import KitSandboxSession, ProviderRef
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_session import (
+    check_capabilities,
+    check_ephemeral_dies_with_its_session,
     check_file_transfer,
     check_list_dir_and_directory_transfer,
     check_persistent_survives_reap,
@@ -38,6 +42,7 @@ from tai42_kit.sandbox.conformance_session import (
     check_two_sessions_at_once,
     check_workspace_path,
 )
+from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.session import PathEntry
 
 from .fakes import (
@@ -46,12 +51,14 @@ from .fakes import (
     CommandFailingSandbox,
     EmptyDirectorySandbox,
     EmptyListingSandbox,
+    EveryRowReapingSandbox,
     ExpiryDroppingSandbox,
     FakeSandbox,
     FakeSandboxSession,
     NothingReapingSandbox,
     PhantomFileSandbox,
     ReadFailingSandbox,
+    fake_config,
     session_spec,
 )
 
@@ -229,11 +236,28 @@ async def test_a_file_read_or_written_not_as_its_path_resolves_is_caught(
         await check_file_transfer(with_permissive_policy(sandbox_cls()), FAKE_CONFORMANCE_CONFIG)
 
 
+async def test_a_provider_that_does_not_offer_what_its_config_supports_is_caught() -> None:
+    sandbox = FakeSandbox()
+    config = fake_config(FakeSandbox(reject_caps=False))
+    with pytest.raises(AssertionError, match="not what its config supports"):
+        await check_capabilities(with_permissive_policy(sandbox), config)
+
+
 async def test_an_ephemeral_workspace_that_outlives_its_session_is_caught() -> None:
     with pytest.raises(AssertionError, match="ephemeral workspace outlived"):
-        await check_persistent_survives_reap(
+        await check_ephemeral_dies_with_its_session(
             with_permissive_policy(FakeSandbox(ephemeral_persists=True)), FAKE_CONFORMANCE_CONFIG
         )
+
+
+async def test_a_reap_that_destroys_a_persistent_session_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a persistent session's reap did not leave it asleep"):
+        await check_persistent_survives_reap(with_permissive_policy(EveryRowReapingSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_persistent_home_that_does_not_survive_reap_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a persistent home did not survive reap"):
+        await check_persistent_survives_reap(with_permissive_policy(_FreshDiskSandbox(1)), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_a_reaped_session_still_resolvable_is_caught() -> None:
@@ -261,12 +285,21 @@ class _DirectoryAlteringSandbox(FakeSandbox):
     session_cls: ClassVar[type[FakeSandboxSession]] = _DirectoryAlteringSession
 
 
-class _FreshWorkspaceSandbox(FakeSandbox):
-    """A provider whose every create starts its key from a fresh workspace, a persistent one included."""
+class _FreshDiskSandbox(FakeSandbox):
+    """A provider whose every compute comes up with the key's ``freshened`` disk emptied but for its marker."""
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        self._persistent.pop(str(spec.workspace_key), None)
-        return await super()._create_session_resources(spec)
+    def __init__(self, freshened: int) -> None:
+        super().__init__()
+        self._freshened = freshened
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        if spec.durability == "persistent":
+            disk = self.disks_of(row.workspace_key)[self._freshened]
+            for name in [name for name in disk if not name.endswith(SESSION_MARKER_NAME)]:
+                del disk[name]
+        return await super()._create_compute(row, spec, way_host_addresses)
 
 
 class _SharedWorkspaceSession(FakeSandboxSession):
@@ -286,11 +319,12 @@ class _SharedWorkspaceSandbox(FakeSandbox):
         super().__init__()
         self._shared_files: dict[str, bytes] = {}
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        session = await super()._create_session_resources(spec)
-        assert isinstance(session, FakeSandboxSession)
-        session._files = self._shared_files
-        return session
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        ref = await super()._create_compute(row, spec, way_host_addresses)
+        self.sessions[str(ref["id"])]._files = self._shared_files
+        return ref
 
 
 class _PutFileUnseenSession(FakeSandboxSession):
@@ -316,7 +350,7 @@ async def test_a_file_that_does_not_come_back_as_put_is_caught() -> None:
 
 async def test_a_persistent_workspace_that_does_not_survive_reap_is_caught() -> None:
     with pytest.raises(AssertionError, match="a persistent workspace did not survive reap") as caught:
-        await check_persistent_survives_reap(with_permissive_policy(_FreshWorkspaceSandbox()), FAKE_CONFORMANCE_CONFIG)
+        await check_persistent_survives_reap(with_permissive_policy(_FreshDiskSandbox(0)), FAKE_CONFORMANCE_CONFIG)
     assert isinstance(caught.value.__cause__, SandboxFileNotFoundError)
 
 

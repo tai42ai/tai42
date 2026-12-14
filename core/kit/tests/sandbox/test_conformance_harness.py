@@ -1,23 +1,35 @@
 """The conformance harness: a config refuses a refused verb the suite does not know, a session's
-runtime is its compute's on every worker, a refusal is asserted to be one, naming the provider, a
+runtime is its compute's on every worker, a peer keeps its ledger on the config's Redis, a refusal is
+asserted to be one, naming the provider or of its class and text, a failure to be the one made, a
 kept file is asserted to come back as it was put, and the ledger is kept on a given client for a
 block and on the one before it after; a tar holds each entry as given and refuses a value its kind
 does not take."""
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import tarfile
 
 import fakeredis
 import pytest
-from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxVerbNotSupportedError
+from tai42_contract.sandbox import (
+    SandboxActsFailedError,
+    SandboxError,
+    SandboxFileNotFoundError,
+    SandboxRefusedError,
+    SandboxSessionNotFoundError,
+    SandboxVerbNotSupportedError,
+)
 
 from tai42_kit.sandbox.conformance_harness import (
     conformance_spec,
+    expect_failure,
     expect_file_as_put,
+    expect_refusal,
     expect_refused,
     ledger_on,
+    peer_of,
     runtime_of,
     tar_of,
     with_permissive_policy,
@@ -42,13 +54,13 @@ async def _done() -> None:
 
 
 async def _refused_by(provider: str) -> None:
-    raise SandboxVerbNotSupportedError("sleep_session", provider)
+    raise SandboxVerbNotSupportedError("list_dir", provider)
 
 
 def test_a_config_naming_a_refused_verb_the_suite_does_not_know_is_refused() -> None:
     sandbox = FakeSandbox()
     with pytest.raises(ValueError, match=r"refused_verbs names verbs the suite does not know: \['teleport'\]"):
-        fake_config(sandbox, refused_verbs=frozenset({"sleep_session", "teleport"}))
+        fake_config(sandbox, refused_verbs=frozenset({"list_dir", "teleport"}))
 
 
 async def test_a_session_s_runtime_is_the_one_of_its_compute_on_every_worker() -> None:
@@ -59,17 +71,71 @@ async def test_a_session_s_runtime_is_the_one_of_its_compute_on_every_worker() -
 
 
 async def test_a_refusal_naming_the_provider_passes() -> None:
-    await expect_refused(FakeSandbox(), "sleep_session", _refused_by("FakeSandbox"))
+    await expect_refused(FakeSandbox(), "list_dir", _refused_by("FakeSandbox"))
 
 
 async def test_a_refusal_naming_another_provider_is_caught() -> None:
-    with pytest.raises(AssertionError, match="the refusal of sleep_session does not name the provider"):
-        await expect_refused(FakeSandbox(), "sleep_session", _refused_by("OtherSandbox"))
+    with pytest.raises(AssertionError, match="the refusal of list_dir does not name the provider"):
+        await expect_refused(FakeSandbox(), "list_dir", _refused_by("OtherSandbox"))
 
 
 async def test_a_verb_named_refused_that_runs_is_caught() -> None:
-    with pytest.raises(AssertionError, match="sleep_session is named refused for the provider but was not refused"):
-        await expect_refused(FakeSandbox(), "sleep_session", _done())
+    with pytest.raises(AssertionError, match="list_dir is named refused for the provider but was not refused"):
+        await expect_refused(FakeSandbox(), "list_dir", _done())
+
+
+async def _raise(error: BaseException) -> None:
+    raise error
+
+
+def test_a_peer_keeps_its_ledger_on_the_config_s_redis() -> None:
+    config = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, redis_url="redis://peer.test:6379/3")
+    assert peer_of(config).sandbox_settings().redis_url == "redis://peer.test:6379/3"
+
+
+async def test_a_refusal_of_its_class_and_text_passes() -> None:
+    gone = SandboxSessionNotFoundError("sbx-1")
+    await expect_refusal(_raise(gone), "a read", str(gone), refusal=SandboxSessionNotFoundError)
+
+
+@pytest.mark.parametrize(
+    ("raised", "caught"),
+    [
+        (None, "a read was not refused"),
+        (SandboxSessionNotFoundError("sbx-2"), "the refusal of a read does not carry the contract's text"),
+        (SandboxRefusedError("no"), "a read was refused as a SandboxRefusedError, not a SandboxSessionNotFoundError"),
+        (SandboxError("down"), "a read raised a failure, not a refusal"),
+    ],
+)
+async def test_a_call_not_refused_as_it_should_be_is_caught(raised: SandboxError | None, caught: str) -> None:
+    call = _done() if raised is None else _raise(raised)
+    with pytest.raises(AssertionError, match=f"^{caught}"):
+        await expect_refusal(
+            call, "a read", str(SandboxSessionNotFoundError("sbx-1")), refusal=SandboxSessionNotFoundError
+        )
+
+
+async def test_the_failure_made_passes_as_itself_as_a_cause_and_among_several() -> None:
+    made = SandboxError("made")
+    caused = SandboxError("a verb failed")
+    caused.__cause__ = made
+    for raised in (made, caused, SandboxActsFailedError("acts failed", [made, ValueError("other")])):
+        assert await expect_failure(_raise(raised), "a sleep", made) is raised
+
+
+@pytest.mark.parametrize(
+    ("raised", "caught"),
+    [(None, "a sleep reported done"), (SandboxRefusedError("no"), "a sleep raised a refusal, not a failure")],
+)
+async def test_a_failed_act_reported_done_or_refused_is_caught(raised: SandboxError | None, caught: str) -> None:
+    call = _done() if raised is None else _raise(raised)
+    with pytest.raises(AssertionError, match=f"^{caught}"):
+        await expect_failure(call, "a sleep", SandboxError("made"))
+
+
+async def test_another_failure_than_the_one_made_propagates() -> None:
+    with pytest.raises(SandboxError, match=r"^another$"):
+        await expect_failure(_raise(SandboxError("another")), "a sleep", SandboxError("made"))
 
 
 async def _read_kept_file_on(sandbox: FakeSandbox, *, put: bool) -> None:

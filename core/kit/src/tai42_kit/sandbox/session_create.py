@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
 async def create_session(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> SessionRow:
     """Create or wake a session of the policy-resolved ``spec``; return its ``running`` row."""
-    row = _creating_row(sandbox, spec)
+    row = creating_row(sandbox, spec)
     claim = Claim.new(sandbox.sandbox_settings().create_timeout_seconds)
     taken, cancelled = await _take(sandbox, row, claim)
     if taken.row is None:
@@ -225,7 +225,8 @@ async def _leave_to_the_end() -> None:
     """The claim's exit of a failed bring-up: none, the create's one end follows every failure."""
 
 
-def _creating_row(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> SessionRow:
+def creating_row(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> SessionRow:
+    """The new ``creating`` row of a session of the policy-resolved ``spec``, as a create writes it."""
     environment = spec.prepared_environment
     return SessionRow(
         id=f"sbx-{uuid.uuid4().hex}",

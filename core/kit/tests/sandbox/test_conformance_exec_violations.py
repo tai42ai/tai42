@@ -23,11 +23,10 @@ from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
     SandboxExecHandle,
-    SandboxSession,
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import ManagedSandboxSession, conformance_exec
+from tai42_kit.sandbox import ProviderRef, conformance_exec
 from tai42_kit.sandbox.conformance_exec import (
     check_credential_channels_are_invisible,
     check_exec_and_env,
@@ -37,6 +36,7 @@ from tai42_kit.sandbox.conformance_exec import (
     check_one_shot_unread_stdin,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.ledger import SessionRow
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -221,8 +221,8 @@ async def test_a_held_exec_that_fails_to_start_is_reported_as_its_own_failure(mo
 class _DescribedEnvSandbox(FakeSandbox):
     """Writes the create-time env into its object, as a provider whose object description shows its env."""
 
-    async def describe_session_objects(self, session: SandboxSession) -> str:
-        described = await super().describe_session_objects(session)
+    async def describe(self, row: SessionRow) -> str:
+        described = await super().describe(row)
         spec = self.created_specs[-1]
         return described + "\n" + " ".join(f"{k}={v.get_secret_value()}" for k, v in spec.env.items())
 
@@ -246,7 +246,7 @@ class _EnvOnCommandLineSandbox(FakeSandbox):
     session_cls: ClassVar[type[FakeSandboxSession]] = _EnvOnCommandLineSession
 
 
-async def _describes_nothing(_session: SandboxSession) -> str:
+async def _describes_nothing(_row: SessionRow) -> str:
     return ""
 
 
@@ -264,7 +264,7 @@ async def test_a_secret_on_a_command_line_is_caught() -> None:
 
 async def test_a_reader_that_describes_nothing_is_caught() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    config = dataclasses.replace(fake_config(sandbox), describe_session_objects=_describes_nothing)
+    config = dataclasses.replace(fake_config(sandbox), describe=_describes_nothing)
     with pytest.raises(AssertionError, match="the object description read nothing, so it proves nothing"):
         await check_credential_channels_are_invisible(sandbox, config)
 
@@ -277,9 +277,11 @@ async def test_the_fake_passes_the_credential_channels_item() -> None:
 class _EnvEmptyingSandbox(FakeSandbox):
     """A provider that sets each name of the spec's env with an empty value."""
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
         emptied = {name: SecretStr("") for name in spec.env}
-        return await super()._create_session_resources(spec.model_copy(update={"env": emptied}))
+        return await super()._create_compute(row, spec.model_copy(update={"env": emptied}), way_host_addresses)
 
 
 async def test_an_exec_whose_command_fails_is_caught() -> None:

@@ -1,59 +1,61 @@
-"""The disk checks of the sandbox conformance suite: one disk or two, sleep and wake, and ``remove_workspace``.
+"""The disk checks of the sandbox conformance suite: the two disks, sleep and wake, and ``remove_workspace``.
 
-A spec that names no ``home_path`` has one disk; one that names it has the home as a second disk
-the file verbs never serve — or the provider refuses the spec at create naming the facet. A
-persistent session's disks survive its sleep, and the wake brings the compute up over them with
-the new spec. ``remove_workspace`` removes the kept disks of a key no row holds and is refused
-while a row holds it. A verb the config names refused is asserted refused in its item's place,
-the key as before the call.
+A persistent session has two disks, the workspace and the home, which no file verb serves. Both
+survive its sleep and its reap, and the wake brings the compute up over them with the new spec:
+each facet of it the provider offers applied, each it does not refused with the row left asleep.
+``remove_workspace`` removes the kept disks of a key no row holds and is refused while one does.
 """
 
 from __future__ import annotations
 
+import posixpath
+from collections.abc import Callable
+from typing import Any
+
 from tai42_contract.sandbox import (
     SandboxError,
     SandboxFileNotFoundError,
+    SandboxNetwork,
+    SandboxSessionSpec,
     SandboxSpecRejectedError,
-    SandboxVerbNotSupportedError,
-    SandboxWorkspaceHeldError,
+    SandboxWorkspaceHeldBySessionError,
 )
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
-    conformance_spec,
+    conformance_environment,
     expect_file_as_put,
-    expect_refused,
+    expect_refusal,
+    persistent_spec,
+    runtime_of,
 )
+from tai42_kit.sandbox.conformance_key import (
+    drop_key,
+    expect_home_file,
+    expect_key_state,
+    expect_no_home_file,
+    key_state,
+    write_home_file,
+    write_on_disk,
+)
+from tai42_kit.sandbox.ledger import SessionRow
 
-_HOME_PATH = "/home/conformance"
+# The tiers a wake moves a session of the suite's own tier to.
+_OTHER_TIERS: tuple[SandboxNetwork, ...] = ("none", "internal")
+_CPU = 0.5
+_MEMORY_MB = 128
 
 
-async def check_one_disk_without_home_path(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A persistent spec naming no ``home_path`` runs on its one disk: nothing is missing."""
-    session = await sandbox.create_session(
-        conformance_spec(config, workspace_key="conf-disk-one", durability="persistent")
-    )
+async def check_the_home_is_served_by_no_file_verb(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A persistent session's home is a disk of its own, at no path a file verb serves."""
+    session = await sandbox.create_session(persistent_spec(config, "conf-disk-two"))
     try:
-        await session.put_file("one.txt", b"one disk")
-        await expect_file_as_put(session, "one.txt", b"one disk", "a one-disk session did not round-trip a file")
-    finally:
-        await session.destroy()
-
-
-async def check_two_disks_with_home_path(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A spec naming a ``home_path`` gets the home as a second disk no file verb serves, or is refused naming it."""
-    spec = conformance_spec(config, workspace_key="conf-disk-two", durability="persistent", home_path=_HOME_PATH)
-    try:
-        session = await sandbox.create_session(spec)
-    except SandboxSpecRejectedError as refused:
-        if "home_path" not in str(refused):
-            raise AssertionError(f"a refused home_path spec does not name the facet: {refused}") from refused
-        return
-    try:
-        await session.put_file("work.txt", b"workspace")
+        runtime = await runtime_of(session)
+        profile = posixpath.join(runtime.home_path, ".profile")
+        await write_on_disk(runtime, profile, "home")
         try:
-            await session.get_file(f"{_HOME_PATH}/.profile")
+            await session.get_file(profile)
         except SandboxFileNotFoundError as served:
             raise AssertionError("a file verb reached the home disk") from served
         except SandboxError:
@@ -65,20 +67,10 @@ async def check_two_disks_with_home_path(sandbox: ManagedSandbox, config: Sandbo
 
 
 async def check_sleep_and_wake_with_the_new_spec(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A slept session keeps its disks and its row ``asleep``; the create over it is the wake, with the new spec."""
-    spec = conformance_spec(config, workspace_key="conf-sleep", durability="persistent", labels={"turn": "one"})
-    session = await sandbox.create_session(spec)
+    """A slept session keeps its two disks and its row ``asleep``; the create over it is the wake, with the new spec."""
+    session = await sandbox.create_session(persistent_spec(config, "conf-sleep", labels={"turn": "one"}))
     await session.put_file("kept.txt", b"kept")
-    if "sleep_session" in config.refused_verbs:
-        try:
-            await expect_refused(sandbox, "sleep_session", sandbox.sleep_session(session.id))
-            if (await session.info()).state != "running":
-                raise AssertionError("a refused sleep did not leave the session running")
-            await session.exec(["true"], timeout_seconds=30)
-            await session.touch()
-        finally:
-            await session.destroy()
-        return
+    await write_home_file(await runtime_of(session), "kept")
     await sandbox.sleep_session(session.id)
     await sandbox.sleep_session(session.id)  # idempotent on an asleep row
     slept = await (await sandbox.get_session(session.id)).info()
@@ -87,9 +79,7 @@ async def check_sleep_and_wake_with_the_new_spec(sandbox: ManagedSandbox, config
     listed = {info.id: info for info in await sandbox.list_sessions()}
     if listed[session.id].state_cause != "sleep":
         raise AssertionError("list_sessions does not carry the slept row's state_cause")
-    woken = await sandbox.create_session(
-        conformance_spec(config, workspace_key="conf-sleep", durability="persistent", labels={"turn": "two"})
-    )
+    woken = await sandbox.create_session(persistent_spec(config, "conf-sleep", labels={"turn": "two"}))
     try:
         if woken.id != session.id:
             raise AssertionError("the wake did not bring back the same ledger row")
@@ -98,37 +88,120 @@ async def check_sleep_and_wake_with_the_new_spec(sandbox: ManagedSandbox, config
             raise AssertionError("the wake did not apply the new spec")
         if (info.state_cause, info.state_detail) != (None, None):
             raise AssertionError("the wake did not clear the row's state_cause and state_detail")
-        await expect_file_as_put(woken, "kept.txt", b"kept", "a slept session's disk did not survive its sleep")
+        clause = "a slept session's disk did not survive its sleep"
+        await expect_file_as_put(woken, "kept.txt", b"kept", clause)
+        await expect_home_file(await runtime_of(woken), "kept", clause)
     finally:
         await woken.destroy()
+
+
+async def check_a_wake_applies_each_facet_of_the_new_spec(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """A wake on another tier, under a cap or on a prepared environment runs on it, or is refused where not offered.
+
+    A refused wake leaves the row ``asleep`` as it was.
+    """
+    key = "conf-wake-facets"
+    supports = config.supports
+    session = await sandbox.create_session(persistent_spec(config, key))
+    try:
+        for tier in _OTHER_TIERS:
+            await _check_wake(
+                sandbox,
+                config,
+                session.id,
+                {"network": tier},
+                reads=lambda row, tier=tier: row.network == tier,
+                refused=None if tier in supports.tiers else f"this provider does not enforce the network tier {tier}",
+            )
+        await _check_wake(
+            sandbox,
+            config,
+            session.id,
+            {"cpu": _CPU, "memory_mb": _MEMORY_MB},
+            reads=lambda row: (row.cpu, row.memory_mb) == (_CPU, _MEMORY_MB),
+            refused=None if supports.caps else "this provider does not enforce the resource caps cpu, memory_mb",
+        )
+        environment = conformance_environment(config, "wake")
+        if supports.environment is None:
+            ref = {"cache_key": environment.cache_key, "ref": "conf-not-prepared"}
+            refused = "provider cannot honor prepared_environment: it prepares no environment"
+        else:
+            ref = (await sandbox.prepare_environment(environment)).model_dump()
+            refused = None
+        await _check_wake(
+            sandbox,
+            config,
+            session.id,
+            {"image": None, "prepared_environment": ref},
+            reads=lambda row: (row.image, row.cache_key) == (None, environment.cache_key),
+            refused=refused,
+        )
+    finally:
+        await drop_key(sandbox, key)
+
+
+async def _check_wake(
+    sandbox: ManagedSandbox,
+    config: SandboxConformanceConfig,
+    session_id: str,
+    facet: dict[str, Any],
+    *,
+    reads: Callable[[SessionRow], bool],
+    refused: str | None,
+) -> None:
+    """Sleep ``session_id`` and wake it with ``facet``: its row ``reads`` it, or the wake is ``refused`` so."""
+    row = await sandbox.read_session(session_id)
+    await sandbox.sleep_session(session_id)
+    asleep = await key_state(sandbox, row.workspace_key)
+    asked = persistent_spec(config, row.workspace_key)
+    spec = SandboxSessionSpec.model_validate({**asked.model_dump(), **facet})
+    what = f"a wake with {sorted(facet)}"
+    if refused is not None:
+        await expect_refusal(sandbox.create_session(spec), what, refused, refusal=SandboxSpecRejectedError)
+        await expect_key_state(sandbox, row.workspace_key, asleep, f"{what} that was refused")
+        return
+    woken = await sandbox.create_session(spec)
+    if not reads(await sandbox.read_session(woken.id)):
+        raise AssertionError(f"{what} did not apply the new spec")
+    info = await woken.info()
+    for name, cap, reading in (("cpu", spec.cpu, info.cpu), ("memory_mb", spec.memory_mb, info.memory)):
+        if cap is not None and reading.value is not None and reading.value != cap:
+            raise AssertionError(f"{what} runs with {name} {reading.value}, not {cap}")
+    ran = await woken.exec(["true"], timeout_seconds=30)
+    if ran.exit_code != 0:
+        raise AssertionError(f"an exec after {what} failed: {ran}")
 
 
 async def check_remove_workspace(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """``remove_workspace`` removes a rowless key's kept disks, idempotently, and is refused while a row holds it."""
     key = "conf-remove"
-    session = await sandbox.create_session(conformance_spec(config, workspace_key=key, durability="persistent"))
-    try:
-        await sandbox.remove_workspace(key)
-    except SandboxWorkspaceHeldError as refused:
-        if str(refused) != f"a session is up on workspace {key}":
-            raise AssertionError(
-                f"a refused remove_workspace does not carry the contract's text: {refused}"
-            ) from refused
-    except SandboxVerbNotSupportedError:
-        if "remove_workspace" not in config.refused_verbs:
-            raise
-    else:
-        raise AssertionError("remove_workspace was not refused while a row holds the key")
+    session = await sandbox.create_session(persistent_spec(config, key))
+    held = f"workspace {key} is held by session {session.id}"
+    await expect_refusal(
+        sandbox.remove_workspace(key),
+        "remove_workspace while a row holds the key",
+        held,
+        refusal=SandboxWorkspaceHeldBySessionError,
+    )
     await session.put_file("gone.txt", b"gone")
+    await write_home_file(await runtime_of(session), "gone")
+    await sandbox.sleep_session(session.id)
+    await expect_refusal(
+        sandbox.remove_workspace(key),
+        "remove_workspace while an asleep row holds the key",
+        held,
+        refusal=SandboxWorkspaceHeldBySessionError,
+    )
     await session.destroy(remove_workspace=False)
-    if "remove_workspace" in config.refused_verbs:
-        await expect_refused(sandbox, "remove_workspace", sandbox.remove_workspace(key))
-        again = await sandbox.create_session(conformance_spec(config, workspace_key=key, durability="persistent"))
-        await again.destroy()
-        return
+    if not (await key_state(sandbox, key)).disks_kept:
+        raise AssertionError("a destroy that keeps the disks did not record them kept")
     await sandbox.remove_workspace(key)
     await sandbox.remove_workspace(key)  # idempotent on a key with no disks
-    fresh = await sandbox.create_session(conformance_spec(config, workspace_key=key, durability="persistent"))
+    if (await key_state(sandbox, key)).disks_kept:
+        raise AssertionError("remove_workspace left the record of the key's kept disks")
+    fresh = await sandbox.create_session(persistent_spec(config, key))
     try:
         try:
             await fresh.get_file("gone.txt")
@@ -136,5 +209,6 @@ async def check_remove_workspace(sandbox: ManagedSandbox, config: SandboxConform
             pass
         else:
             raise AssertionError("remove_workspace left the key's disk")
+        await expect_no_home_file(await runtime_of(fresh), "remove_workspace left the key's home")
     finally:
         await fresh.destroy()

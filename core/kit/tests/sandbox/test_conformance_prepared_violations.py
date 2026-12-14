@@ -9,6 +9,7 @@ retention, or reports a prepare whose primitive raised done or as another failur
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
@@ -16,22 +17,22 @@ import pytest
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.claims import new_token
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_prepared import check_prepared_environment
+from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentUse
 from tai42_kit.sandbox.prepared import PreparedEnvironments
 
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox
 
 
-async def _keeping_last_used_at[T](store: PreparedEnvironments, cache_key: str, act: Callable[[], Awaitable[T]]) -> T:
+async def _keeping_last_used_at[T](ledger: EnvironmentLedger, cache_key: str, act: Callable[[], Awaitable[T]]) -> T:
     """Run ``act``, then write back the ``last_used_at`` the row of ``cache_key`` held before it."""
-    row_key = store._row_key(cache_key)
-    async with store._store.client() as redis:
+    row_key = ledger._row_key(cache_key)
+    async with ledger._store.client() as redis:
         before = await cast("Any", redis.hget(row_key, "last_used_at"))
     done = await act()
     if before:
-        async with store._store.client() as redis:
+        async with ledger._store.client() as redis:
             await cast("Any", redis.hset(row_key, "last_used_at", before))
     return done
 
@@ -41,17 +42,17 @@ class _HitKeepingEnvironments(PreparedEnvironments):
 
     async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
         return await _keeping_last_used_at(
-            self, environment.cache_key, lambda: super(_HitKeepingEnvironments, self).prepare(sandbox, environment)
+            self._ledger,
+            environment.cache_key,
+            lambda: super(_HitKeepingEnvironments, self).prepare(sandbox, environment),
         )
 
 
-class _CreateKeepingEnvironments(PreparedEnvironments):
-    """A store whose create naming an environment leaves its ``last_used_at`` unmoved."""
+class _UseKeepingLedger(EnvironmentLedger):
+    """A ledger whose use of an environment by a create leaves its ``last_used_at`` unmoved."""
 
-    async def use_for_create(self, ref: PreparedEnvironmentRef) -> None:
-        await _keeping_last_used_at(
-            self, ref.cache_key, lambda: super(_CreateKeepingEnvironments, self).use_for_create(ref)
-        )
+    async def use(self, cache_key: str) -> EnvironmentUse:
+        return await _keeping_last_used_at(self, cache_key, lambda: super(_UseKeepingLedger, self).use(cache_key))
 
 
 def _with_environments(store: type[PreparedEnvironments]) -> FakeSandbox:
@@ -66,8 +67,10 @@ async def test_a_prepare_s_hit_that_does_not_move_last_used_at_is_caught() -> No
 
 
 async def test_a_create_that_does_not_move_the_last_used_at_of_its_environment_is_caught() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    sandbox.environment_ledger = _UseKeepingLedger(sandbox._store, now=lambda: sandbox._now())
     with pytest.raises(AssertionError, match="a create naming a prepared environment did not move"):
-        await check_prepared_environment(_with_environments(_CreateKeepingEnvironments), FAKE_CONFORMANCE_CONFIG)
+        await check_prepared_environment(sandbox, FAKE_CONFORMANCE_CONFIG)
 
 
 class _AnewEnvironments(PreparedEnvironments):
@@ -75,7 +78,7 @@ class _AnewEnvironments(PreparedEnvironments):
 
     async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
         ref = await super().prepare(sandbox, environment)
-        return ref.model_copy(update={"ref": f"{ref.ref}-{new_token()}"})
+        return ref.model_copy(update={"ref": f"{ref.ref}-{uuid.uuid4().hex}"})
 
 
 class _UnlistingEnvironments(PreparedEnvironments):
