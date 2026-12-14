@@ -31,8 +31,8 @@ from tai42_kit.utils.data.json_schema_util import (
     to_portable_schema,
 )
 
-from tai42_agents.claude_code.connector import KIND_NAME, engine_settings_refusals
-from tai42_agents.claude_code.settings import ENV_PREFIX, ClaudeCodeSettings, claude_code_settings
+from tai42_agents.claude_code.connector import engine_settings_refusals
+from tai42_agents.claude_code.settings import ENV_PREFIX, deployment_settings
 
 #: The name of the platform's own MCP server in a session; a template's servers share its name space.
 BRIDGE_SERVER_NAME = "tai42"
@@ -77,14 +77,6 @@ def _one_rule(rule: str) -> WrapValidator:
 PositiveInteger = Annotated[int, Field(gt=0), _one_rule("must be a positive integer")]
 
 
-def _deployment() -> ClaudeCodeSettings:
-    try:
-        return claude_code_settings()
-    except ValueError as exc:
-        # A ValueError here would read as a refusal of the template's own value.
-        raise RuntimeError(f"agent kind {KIND_NAME}: the deployment's {ENV_PREFIX}* settings do not hold") from exc
-
-
 def _refuse_above_bound(value: float, name: str, bound: float) -> None:
     if value > bound:
         raise _refused(
@@ -97,12 +89,12 @@ def _number(value: float) -> str:
 
 
 def _within_max_turns(value: int) -> int:
-    _refuse_above_bound(value, "MAX_TURNS", _deployment().max_turns)
+    _refuse_above_bound(value, "MAX_TURNS", deployment_settings().max_turns)
     return value
 
 
 def _within_max_budget(value: float) -> float:
-    bound = _deployment().max_budget_usd
+    bound = deployment_settings().max_budget_usd
     if bound is not None:
         _refuse_above_bound(value, "MAX_BUDGET_USD", bound)
     return value

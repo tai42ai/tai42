@@ -328,8 +328,9 @@ def test_a_bound_the_deployments_settings_cannot_give_is_no_refusal_of_the_templ
     monkeypatch.delenv("TAI_AGENTS_CLAUDE_BASE_IMAGE")
     with pytest.raises(RuntimeError) as caught:
         ClaudeCodeKindSettings.model_validate(bounded)
-    assert str(caught.value) == "agent kind claude_code: the deployment's TAI_AGENTS_CLAUDE_* settings do not hold"
-    assert isinstance(caught.value.__cause__, ValidationError)
+    assert str(caught.value) == (
+        "agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE"
+    )
 
 
 def test_each_fields_label_and_description():

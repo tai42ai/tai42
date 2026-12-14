@@ -18,6 +18,7 @@ from tai42_agents.claude_code.settings import (
     ClaudeCodeSettings,
     SharedConnection,
     claude_code_settings,
+    deployment_settings,
 )
 
 _IMAGE = "registry.example/claude@sha256:" + "a" * 64
@@ -233,3 +234,28 @@ def test_the_descriptor_lists_the_settings_the_group_reads():
     assert [setting.key for setting in item.settings if setting.secret] == [SIGNIN_FALLBACK_SETTING]
     assert [field.env_var for field in group.fields if field.secret] == [SIGNIN_FALLBACK_SETTING]
     assert CONNECTIONS_SETTING in {setting.key for setting in item.settings}
+
+
+def test_the_deployments_settings_as_they_read():
+    assert deployment_settings() is claude_code_settings()
+
+
+def test_settings_that_do_not_hold_are_named_without_their_values(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("TAI_AGENTS_CLAUDE_BASE_IMAGE")
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_SETTINGS", '{"env": {"ANTHROPIC_API_KEY": "a-secret-value"}}')
+    with pytest.raises(RuntimeError) as caught:
+        deployment_settings()
+    assert str(caught.value) == (
+        "agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_BASE_IMAGE, "
+        "TAI_AGENTS_CLAUDE_SETTINGS"
+    )
+
+
+def test_a_setting_that_is_no_json_is_named_without_its_value(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_CONNECTIONS", "a-secret-value")
+    with pytest.raises(RuntimeError) as caught:
+        deployment_settings()
+    assert str(caught.value) == (
+        'agent kind claude_code: the deployment settings do not read: error parsing value for field "connections" '
+        'from source "EnvSettingsSource"'
+    )

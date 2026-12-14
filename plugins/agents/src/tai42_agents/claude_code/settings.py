@@ -6,11 +6,11 @@ import re
 from collections import Counter
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
-from pydantic_settings import SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
+from pydantic_settings import SettingsConfigDict, SettingsError
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
-from tai42_agents.claude_code.connector import engine_settings_refusals, variable_refusal
+from tai42_agents.claude_code.connector import KIND_NAME, engine_settings_refusals, variable_refusal
 
 ENV_PREFIX = "TAI_AGENTS_CLAUDE_"
 CONNECTIONS_SETTING = f"{ENV_PREFIX}CONNECTIONS"
@@ -147,6 +147,23 @@ def claude_code_settings() -> ClaudeCodeSettings:
     return ClaudeCodeSettings()  # type: ignore[call-arg]  # base_image comes from the env
 
 
+def deployment_settings() -> ClaudeCodeSettings:
+    """:func:`claude_code_settings` for a reader whose error a person may see.
+
+    Settings that do not hold raise ``RuntimeError`` naming each variable at fault and none of the values: they
+    are the deployment's fault, never a refusal of the template or the session being read.
+    """
+    try:
+        return claude_code_settings()
+    except ValidationError as exc:
+        names = dict.fromkeys(f"{ENV_PREFIX}{str(error['loc'][0]).upper()}" for error in exc.errors())
+        raise RuntimeError(
+            f"agent kind {KIND_NAME}: these deployment settings do not hold: {', '.join(names)}"
+        ) from exc
+    except SettingsError as exc:
+        raise RuntimeError(f"agent kind {KIND_NAME}: the deployment settings do not read: {exc}") from exc
+
+
 __all__ = [
     "CONNECTIONS_SETTING",
     "ENV_PREFIX",
@@ -154,4 +171,5 @@ __all__ = [
     "ClaudeCodeSettings",
     "SharedConnection",
     "claude_code_settings",
+    "deployment_settings",
 ]
