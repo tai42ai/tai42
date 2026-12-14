@@ -1,0 +1,445 @@
+"""The turns Claude Code begins by itself: their number, their refusal, and a platform turn that crosses them."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tai42_agents.claude_code.engine.engine_turns import origin_kind
+from tai42_agents.claude_code.engine.error_codes import ErrorCode
+from tai42_agents.claude_code.engine.protocol import TurnOpenedFrame
+
+from . import _claude_sdk_frames as frames
+from ._asynchronous import asynchronous
+from ._claude_turn_engine import TurnEngine
+
+PEER = {"kind": "peer"}
+STOP = {"subtype": "interrupt", "cancel_queued": True}
+
+
+def _lines(engine: TurnEngine) -> list[str]:
+    return [str(line) for line in engine.ledger.read().lines]
+
+
+# --- What begins a turn ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("origin", "kind"),
+    [
+        ({"kind": "peer"}, "peer"),
+        ({"kind": "human", "subkind": None}, "human"),
+        ({"kind": "task-notification", "subkind": "scheduled-trigger"}, "task-notification/scheduled-trigger"),
+        ({"kind": "no list holds it"}, "no list holds it"),
+        (None, None),
+    ],
+)
+def test_the_kind_is_the_origins_own_word(origin: dict[str, Any] | None, kind: str | None) -> None:
+    assert origin_kind(origin) == kind
+
+
+@pytest.mark.parametrize(
+    ("first", "asked"),
+    [
+        (frames.echo("e", "go", origin={"kind": "task-notification", "subkind": "x"}), "task-notification/x"),
+        (frames.echo("e", "go"), "unattributed"),
+        (frames.stream_event({"type": "message_start", "message": {}}), "None"),
+        (frames.assistant(frames.text("a")), "None"),
+        (frames.task_started("k", run_id="r", tool_use_id="t"), "None"),
+        (frames.result(origin=PEER), "None"),
+    ],
+)
+@asynchronous
+async def test_a_turns_first_message_asks_its_number(tmp_path: Path, first: frames.Frame, asked: str) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(first)
+        assert engine.log() == [f"engine_turn {asked}"]
+        assert engine.drive.holds_engine_turn
+        assert not engine.drive.runs_turn
+        assert engine.drive.open_turn is None
+
+
+@asynchronous
+async def test_what_the_engine_says_of_itself_begins_no_turn(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(
+            frames.init(),
+            frames.state_changed("running"),
+            frames.command_lifecycle("u", "queued"),
+            frames.bridge_state("ready", detail=""),
+            frames.conversation_reset("new"),
+        )
+        assert engine.log() == []
+
+
+@asynchronous
+async def test_the_drives_own_message_shown_late_begins_no_turn(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        uuid = await engine.sent_turn(1)
+        await engine.read(frames.result(uuid))
+        sent = engine.log()
+        await engine.read(frames.echo(uuid, "hello"))
+        assert engine.log() == sent
+
+
+@asynchronous
+async def test_an_echo_without_a_uuid_has_no_line(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.echo("e", "go", origin=PEER) | {"uuid": None})
+        assert engine.log() == ["engine_turn peer"]
+        assert _lines(engine) == []
+
+
+# --- A turn that gets its number ------------------------------------------------------------
+
+
+@asynchronous
+async def test_what_was_held_is_written_under_the_number_and_the_rest_follows(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.echo("e", "go", origin=PEER), frames.text_delta("a"))
+        assert _lines(engine) == ["unopened e"]
+        waiting = asyncio.create_task(engine.drive.turn_in_flight())
+        engine.open_engine_turn(3)
+        assert await waiting == 3
+        assert _lines(engine) == ["3 e"]
+        await engine.read(frames.text_delta("b"), frames.result("whatever", origin={"kind": "human"}))
+        assert engine.log() == [
+            "engine_turn peer",
+            "3 message.delta a",
+            "3 message.delta b",
+            "3 message.final done",
+            "3 figures 5 2 0.00012",
+            "3 done human",
+        ]
+
+
+@asynchronous
+async def test_a_result_without_an_origin_ends_the_turn_with_none(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.result(text=""))
+        await engine.open_engine_turn(1)
+        assert engine.log()[-1] == "1 done None"
+        assert engine.drive.open_turn == 1
+
+
+@asynchronous
+async def test_the_turns_held_are_asked_one_at_a_time_in_order(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(
+            frames.echo("a", "go"),
+            frames.result(text="first", total_cost_usd=1),
+            frames.echo("b", "go", origin=PEER),
+            frames.result(text="second", total_cost_usd=3),
+        )
+        assert engine.log() == ["engine_turn unattributed"]
+        await engine.open_engine_turn(1)
+        assert _lines(engine) == ["1 a", "unopened b"]
+        assert engine.log()[-1] == "engine_turn peer"
+        await engine.open_engine_turn(2)
+        assert _lines(engine) == ["1 a", "2 b"]
+        assert engine.log() == [
+            "engine_turn unattributed",
+            "1 message.final first",
+            "1 figures 5 2 1.0",
+            "1 done None",
+            "engine_turn peer",
+            "2 message.final second",
+            "2 figures 5 2 2.0",
+            "2 done None",
+        ]
+
+
+@asynchronous
+async def test_a_held_results_cost_is_counted_where_it_was_read(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(
+            frames.result(text="", total_cost_usd=2), frames.conversation_reset("new"), frames.text_delta("x")
+        )
+        await engine.open_engine_turn(1)
+        assert engine.log()[1] == "1 figures 5 2 2.0"
+
+
+@asynchronous
+async def test_an_unechoed_turn_drops_the_lines_that_stood_when_it_began(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.ledger.record_unopened("earlier")
+        await engine.read(frames.text_delta("a"), frames.result(), frames.echo("later", "go"))
+        assert _lines(engine) == ["unopened earlier", "unopened later"]
+        await engine.open_engine_turn(1)
+        assert _lines(engine) == ["unopened later"]
+
+
+@asynchronous
+async def test_an_answer_to_no_held_turn_changes_nothing(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.drive.run_engine_turn(TurnOpenedFrame(seq=1, turn=4))
+        await engine.read(frames.text_delta("a"))
+        await engine.drive.run_engine_turn(TurnOpenedFrame(seq=99, turn=4))
+        await engine.drive.run_engine_turn(TurnOpenedFrame(seq=99, error=engine.refusal))
+        assert engine.claude.requests == []
+        assert engine.drive.holds_engine_turn
+        assert not engine.drive.runs_turn
+
+
+@asynchronous
+async def test_a_task_no_tool_use_started_is_its_turns(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.sent_turn(1)
+        await engine.read(frames.task_started("k", run_id="r", tool_use_id="t") | {"tool_use_id": None})
+        assert engine.log() == ["1 background.started r"]
+
+
+@asynchronous
+async def test_a_task_started_between_turns_is_its_turns_once_numbered(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(
+            frames.task_started("k", run_id="r", tool_use_id="t"),
+            frames.result(text=""),
+            frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
+            frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
+            frames.task_notification("k", run_id="r", tool_use_id="t"),
+        )
+        assert engine.log() == ["engine_turn None"]
+        await engine.open_engine_turn(5)
+        assert engine.log()[1:] == [
+            "5 background.started r",
+            "5 figures 5 2 0.00012",
+            "5 done None",
+            "5/r tool.call c",
+            "5/r background.started s",
+            "5/r background.finished r",
+        ]
+        assert not engine.drive.holds_engine_turn
+
+
+@asynchronous
+async def test_an_open_works_messages_wait_for_no_number(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        uuid = await engine.sent_turn(1)
+        await engine.read(frames.task_started("k", run_id="r", tool_use_id="t"), frames.result(uuid, text=""))
+        before = len(engine.log())
+        await engine.read(
+            frames.echo("e", "go", origin=PEER),
+            frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
+            frames.task_notification("k", run_id="r", tool_use_id="t"),
+        )
+        assert engine.log()[before:] == ["engine_turn peer", "1/r tool.call c", "1/r background.finished r"]
+
+
+# --- The stop and the time of an engine's turn ----------------------------------------------
+
+
+@asynchronous
+async def test_a_stopped_engines_turn_ends_at_the_next_result(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {"cancelled": []})
+        await engine.read(frames.text_delta("a"))
+        engine.open_engine_turn(1)
+        await engine.until(lambda: engine.drive.runs_turn)
+        await engine.interrupt(1)
+        assert engine.claude.requests == [STOP]
+        assert engine.drive.runs_turn
+        await engine.read(frames.interrupted_result())
+        assert engine.log()[-1] == "1 done None"
+
+
+@asynchronous
+async def test_an_engines_turn_has_the_same_time(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path, turn_timeout_seconds=0.02).running() as engine:
+        engine.claude.answer("interrupt", {"cancelled": []})
+        await engine.read(frames.text_delta("a"))
+        await engine.open_engine_turn(1)
+        assert engine.claude.requests == [STOP]
+        assert engine.log()[-1] == (
+            "1 error the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (0.02); it was stopped"
+        )
+
+
+@asynchronous
+async def test_an_engines_turn_that_is_cut_ends_with_no_origin(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.text_delta("a"))
+        turn = engine.open_engine_turn(1)
+        await engine.until(lambda: engine.drive.runs_turn)
+        await engine.drive.end_cut_turn()
+        await turn
+        assert engine.log()[-1] == "1 done None"
+
+
+# --- A refused open -------------------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_refused_turn_is_interrupted_and_dropped_to_its_result(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {})
+        await engine.read(frames.echo("e", "go", origin=PEER), frames.text_delta("a"))
+        await engine.refuse_engine_turn()
+        assert engine.claude.requests == [{"subtype": "interrupt"}]
+        assert engine.interrupts_answered == 1
+        assert "the session refused a turn the engine began: " in caplog.text
+        assert "turn 1 ran since the event" in caplog.text
+        await engine.read(
+            frames.text_delta("b"), frames.interrupted_result() | {"total_cost_usd": 1}, frames.text_delta("next")
+        )
+        assert engine.log() == ["engine_turn peer", "engine_turn None"]
+        assert _lines(engine) == ["unopened e"]
+        await engine.read(frames.result(text="", total_cost_usd=3))
+        await engine.open_engine_turn(2)
+        assert engine.log()[-2:] == ["2 figures 5 2 2.0", "2 done None"]
+        assert _lines(engine) == []
+
+
+@asynchronous
+async def test_a_refused_turn_that_had_ended_is_not_interrupted_and_the_next_is_asked(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.text_delta("a"), frames.result(), frames.echo("b", "go", origin=PEER))
+        await engine.refuse_engine_turn()
+        assert engine.claude.requests == []
+        assert engine.log() == ["engine_turn None", "engine_turn peer"]
+        await engine.drive.run_engine_turn(TurnOpenedFrame(seq=1, turn=4))
+        assert not engine.drive.runs_turn
+
+
+@asynchronous
+async def test_a_refused_turns_tasks_are_dropped_with_it_until_resumed(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(
+            frames.task_started("k", run_id="r", tool_use_id="t"),
+            frames.result(),
+            frames.echo("b", "go", origin=PEER),
+            frames.task_updated("k", run_id="r", patch={}),
+            frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
+        )
+        await engine.refuse_engine_turn()
+        await engine.read(
+            frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
+            frames.task_started("m", run_id="v", tool_use_id="w", parent_task_id="k"),
+            frames.task_notification("m", run_id="v", tool_use_id="w"),
+            frames.task_notification("k", run_id="r", tool_use_id="t"),
+        )
+        engine.open_engine_turn(2)
+        await engine.until(lambda: engine.drive.runs_turn)
+        await engine.read(
+            frames.task_notification("n", run_id="s", tool_use_id="u"),
+            frames.task_started("k", run_id="r2", tool_use_id="t2"),
+        )
+        assert engine.work.read_in == [("task_started", "k", 2)]
+        assert engine.log() == ["engine_turn None", "engine_turn peer", "2 background.started r2"]
+
+
+@asynchronous
+async def test_a_platform_turn_takes_nothing_of_a_refused_one(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {})
+        await engine.read(frames.text_delta("a"))
+        await engine.refuse_engine_turn()
+        waiting = asyncio.create_task(engine.drive.turn_in_flight())
+        uuid = await engine.sent_turn(2)
+        await engine.read(frames.text_delta("b"), frames.task_started("k", run_id="r", tool_use_id="t"))
+        assert not waiting.done()
+        await engine.read(frames.interrupted_result(), frames.text_delta("mine"), frames.result(uuid))
+        assert await waiting == 2
+        assert engine.log() == [
+            "engine_turn None",
+            "2 message.delta mine",
+            "2 message.final done",
+            "2 figures 5 2 0.00012",
+            "2 done",
+        ]
+
+
+@asynchronous
+async def test_a_refused_turn_that_took_the_platforms_message_in_ends_that_turn(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {})
+        await engine.read(frames.text_delta("a"))
+        await engine.refuse_engine_turn()
+        uuid = await engine.sent_turn(2)
+        await engine.read(frames.result(uuid))
+        assert engine.log()[-1] == "2 done"
+
+
+# --- A platform turn that crosses them ------------------------------------------------------
+
+
+@asynchronous
+async def test_a_platform_turn_takes_every_held_turn_and_the_one_in_flight(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.drive.report_error(ErrorCode.REMOTE_CONTROL_REFUSED, "no terminal")
+        engine.ledger.record_unopened("old")
+        await engine.read(
+            frames.echo("a", "go", origin=PEER),
+            frames.result(text="first", total_cost_usd=1),
+            frames.echo("b", "go"),
+            frames.text_delta("half"),
+        )
+        seq = engine.asked()[0].seq
+        uuid = await engine.sent_turn(6)
+        assert _lines(engine) == ["6 a"]
+        await engine.drive.run_engine_turn(TurnOpenedFrame(seq=seq, turn=9))
+        await engine.read(
+            frames.result(text="second", total_cost_usd=2), frames.result(uuid, text="mine", total_cost_usd=4)
+        )
+        assert engine.log() == [
+            "engine_turn peer",
+            "6 error no terminal",
+            "6 message.final first",
+            "6 figures 5 2 1.0",
+            "6 message.delta half",
+            "6 message.final second",
+            "6 figures 5 2 1.0",
+            "6 message.final mine",
+            "6 figures 5 2 2.0",
+            "6 done",
+        ]
+
+
+@asynchronous
+async def test_a_platform_turn_that_takes_an_unechoed_turn_has_its_own_messages_line(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.ledger.record_unopened("old")
+        await engine.read(frames.text_delta("a"), frames.result(), frames.echo("b", "go"))
+        uuid = await engine.sent_turn(6)
+        assert _lines(engine) == [f"6 {uuid}"]
+
+
+@pytest.mark.parametrize(
+    ("held", "lines"),
+    [
+        ([], ["unopened old"]),
+        ([frames.echo("a", "go"), frames.result()], ["6 a"]),
+        ([frames.text_delta("a"), frames.result()], []),
+    ],
+)
+@asynchronous
+async def test_the_take_stands_where_the_message_is_never_sent(
+    tmp_path: Path, held: list[frames.Frame], lines: list[str]
+) -> None:
+    async def refuse() -> bool:
+        return False
+
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.ledger.record_unopened("old")
+        await engine.read(*held)
+        engine.connect = refuse
+        await engine.turn(6)
+        assert _lines(engine) == lines
+        assert engine.log()[-1] == "6 done"
+
+
+@asynchronous
+async def test_a_cancelled_message_ends_the_turn_with_the_engines_one_it_took(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.echo("a", "go"), frames.text_delta("half"))
+        uuid = await engine.sent_turn(6)
+        engine.claude.answer("interrupt", {"cancelled": [uuid]})
+        await engine.interrupt(6)
+        assert engine.drive.runs_turn
+        await engine.read(frames.interrupted_result())
+        assert engine.log()[-1] == "6 done"

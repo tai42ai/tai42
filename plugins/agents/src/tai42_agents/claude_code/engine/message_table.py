@@ -1,0 +1,146 @@
+"""Claude Code's messages read into the session's events: the one table, and whose each message is.
+
+=============================================  ==================================================  =================
+message                                        events                                              whose
+=============================================  ==================================================  =================
+a stream event with a text delta               ``message.delta``                                   the turn in flight
+any other stream event                         none                                                the turn in flight
+an assistant message                           ``tool.call`` per tool use of the engine's own      the turn in flight
+a user message with tool results               ``tool.result`` per result of such a call           the turn in flight
+any other user message, an echo                none                                                the turn in flight
+a result                                       ``message.final``, ``error``                        the turn in flight
+any of those with a ``parent_tool_use_id``     the same                                            its agent's
+a task's start, update or notification         the background work's                               its task's
+every other message                            none                                                the engine's
+=============================================  ==================================================  =================
+
+The bridge server's tools write their own events, so a use of one makes none here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from enum import Enum, auto
+from typing import Any, Final, TypeIs
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ContentBlock,
+    Message,
+    ResultMessage,
+    StreamEvent,
+    TaskNotificationMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
+
+from .error_codes import ErrorCode
+from .protocol import EngineEvent
+
+TurnMessage = StreamEvent | AssistantMessage | UserMessage
+TaskMessage = TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage
+
+_BRIDGE_TOOL_PREFIX: Final = "mcp__tai42__"
+_BOUND_SUBTYPES: Final = frozenset({"error_max_turns", "error_max_budget_usd"})
+
+
+class Owner(Enum):
+    """Whose a message is."""
+
+    #: The turn in flight's, which it begins where none is.
+    TURN = auto()
+    #: A subagent's: the open work's it runs in, else the turn in flight's.
+    AGENT = auto()
+    #: A task's: the open work's it runs in, else the turn in flight's.
+    TASK = auto()
+    #: No turn's: it says something of the engine.
+    ENGINE = auto()
+
+
+def owner_of(message: Message) -> Owner:
+    """Whose ``message`` is."""
+    if isinstance(message, TaskMessage):
+        return Owner.TASK
+    if isinstance(message, ResultMessage):
+        return Owner.TURN
+    if isinstance(message, TurnMessage):
+        return Owner.TURN if message.parent_tool_use_id is None else Owner.AGENT
+    return Owner.ENGINE
+
+
+def is_echo(message: Message) -> bool:
+    """Whether ``message`` is a user row shown again, and no tool's result."""
+    return isinstance(message, UserMessage) and message.parent_tool_use_id is None and not any(_tool_results(message))
+
+
+def error_event(code: ErrorCode, message: str) -> EngineEvent:
+    """The ``error`` event of ``code``."""
+    return EngineEvent(name="error", data={"code": code.value, "message": message})
+
+
+class MessageTable:
+    """The table over the messages of one engine: a tool's result is named by the call it answers."""
+
+    def __init__(self) -> None:
+        """Know no call yet."""
+        self._tool_names: dict[str, str] = {}
+
+    def events(self, message: TurnMessage) -> list[EngineEvent]:
+        """The events of a message of a turn's or a subagent's."""
+        if isinstance(message, StreamEvent):
+            delta = message.event.get("delta") if message.event.get("type") == "content_block_delta" else None
+            if delta is None or delta.get("type") != "text_delta":
+                return []
+            return [EngineEvent(name="message.delta", data={"text": delta["text"]})]
+        if isinstance(message, AssistantMessage):
+            return [self._call(block) for block in message.content if _is_own_tool_use(block)]
+        return [self._result(block) for block in _tool_results(message) if block.tool_use_id in self._tool_names]
+
+    def _call(self, block: ToolUseBlock) -> EngineEvent:
+        self._tool_names[block.id] = block.name
+        return EngineEvent(name="tool.call", data={"call_id": block.id, "name": block.name, "arguments": block.input})
+
+    def _result(self, block: ToolResultBlock) -> EngineEvent:
+        name = self._tool_names.pop(block.tool_use_id)
+        data: dict[str, Any] = {"call_id": block.tool_use_id, "name": name, "ok": not block.is_error}
+        if block.is_error:
+            data["error"] = _text_of(block.content) or f"the tool {name} failed and said nothing"
+        else:
+            data["result"] = block.content
+        return EngineEvent(name="tool.result", data=data)
+
+
+def result_events(result: ResultMessage) -> list[EngineEvent]:
+    """The events of a result, in their order: its answer, then its error."""
+    events: list[EngineEvent] = []
+    if result.result or result.structured_output is not None:
+        data = {"text": result.result or "", "structured": result.structured_output}
+        events.append(EngineEvent(name="message.final", data=data))
+    if result.is_error:
+        events.append(_result_error(result))
+    return events
+
+
+def _result_error(result: ResultMessage) -> EngineEvent:
+    if result.subtype in _BOUND_SUBTYPES:
+        return error_event(ErrorCode.TURN_BOUND, f"the turn ended at its bound: {result.subtype}")
+    said = "; ".join(result.errors or []).strip() or (result.result or "").strip()
+    return error_event(ErrorCode.ENGINE_RESULT_ERROR, said or f"the engine ended the turn with {result.subtype}")
+
+
+def _is_own_tool_use(block: ContentBlock) -> TypeIs[ToolUseBlock]:
+    return isinstance(block, ToolUseBlock) and not block.name.startswith(_BRIDGE_TOOL_PREFIX)
+
+
+def _tool_results(message: UserMessage) -> Iterator[ToolResultBlock]:
+    if not isinstance(message.content, str):
+        yield from (block for block in message.content if isinstance(block, ToolResultBlock))
+
+
+def _text_of(content: str | list[dict[str, Any]] | None) -> str:
+    if isinstance(content, list):
+        content = "\n".join(block["text"] for block in content if block.get("type") == "text")
+    return (content or "").strip()
