@@ -27,6 +27,7 @@ from tai42_e2e.session_driving import (
     person_key,
     route_message,
     route_opened_session,
+    route_reply,
     state,
     template,
 )
@@ -43,16 +44,6 @@ async def _route(api: ApiClient, uniq: Callable[[str], str], runs_as: str, targe
     name = uniq("route-answers").replace("_", "-")
     await api_route(api, name, target_kind, target, runs_as)
     return name
-
-
-async def _reply(api: ApiClient, route: str, reply_id: str) -> dict[str, Any]:
-    """The session's reply ``reply_id`` on ``route``, once its record is written."""
-
-    async def written() -> dict[str, Any] | None:
-        response = await api.request_raw("GET", f"/api/conversations/{route}/messages/{reply_id}")
-        return response.json()["data"] if response.status_code == 200 else None
-
-    return await wait_for_async(written, deadline=SESSION_DEADLINE, message=f"no reply {reply_id} on route {route}")
 
 
 async def _input_ids(api: ApiClient, session_id: str, count: int) -> dict[str, str]:
@@ -99,8 +90,8 @@ async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_
 
     await close(api, session_id)
 
-    stopped = await _reply(api, route, f"session-{session_id}-input-{inputs['held']}")
-    dropped = await _reply(api, route, f"session-{session_id}-input-{inputs['queued']}")
+    stopped = await route_reply(api, route, f"session-{session_id}-input-{inputs['held']}")
+    dropped = await route_reply(api, route, f"session-{session_id}-input-{inputs['queued']}")
     assert (stopped["answer"], dropped["answer"]) == (ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT)
     origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
     assert stopped["client_address"] == dropped["client_address"] == origin["address"]
@@ -116,7 +107,7 @@ async def test_a_turn_that_fails_answers_error(ownership_stack: TaiStack, uniq: 
 
     session_id = await route_opened_session(api, route)
     inputs = await _input_ids(api, session_id, 1)
-    failed = await _reply(api, route, f"session-{session_id}-input-{inputs['fails']}")
+    failed = await route_reply(api, route, f"session-{session_id}-input-{inputs['fails']}")
     assert failed["answer"] == ERROR_ANSWER_TEXT
     (refused,) = await events_named(api, session_id, "error")
     assert refused["data"]["code"] == "event_refused"
@@ -163,6 +154,6 @@ async def test_an_engine_turn_of_a_route_opened_session_answers_to_its_origin(
 
     session_id = await route_opened_session(api, route)
     final = await _engine_turn_final(api, session_id)
-    reply = await _reply(api, route, f"session-{session_id}-{final['seq']}")
+    reply = await route_reply(api, route, f"session-{session_id}-{final['seq']}")
     origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
     assert (reply["answer"], reply["client_address"]) == ("engine: scheduled-wakeup", origin["address"])

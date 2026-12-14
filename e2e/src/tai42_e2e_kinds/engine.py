@@ -30,8 +30,11 @@ side by side, its reply then each call's result in order, or a turn can call the
 — can, once that turn ended, ask through the work and call a tool through the work's bridge, writing what each raised or
 returned to the workspace, and the next turn finishes every open work first or the oldest of them the script numbers,
 each work emitting a final message of its own before its end where the script says; the engine's own turn can ask its
-question before its message. Every event the script does not malform carries the engine's own frame id, unique per
-session across workers."""
+question before its message, and the engine names its event's kind at the turn's open, at its end, at both or at
+neither. The engine can end under its holder where the script says (:data:`EngineGonePoint`): the kind reports it
+through ``rt.engine_gone`` from inside a kind call, from a task of its own after one, or between turns, and a turn the
+end cut stops as the holder ends it, its ``usage`` reported with no frame and no figure. Every event the script does
+not malform carries the engine's own frame id, unique per session across workers."""
 
 from __future__ import annotations
 
@@ -146,15 +149,46 @@ WORK_TOKENS = 7
 #: open —, or after the turn's own ``usage``, the work finished there.
 WordedWork = Literal["before", "after"]
 
-#: What a malformed turn emits in place of its message: an event outside the vocabulary, or a message
-#: carrying no frame id.
-Malformed = Literal["unlisted", "frameless"]
+#: What a malformed turn emits in place of its message: an event outside the vocabulary, a message carrying no
+#: frame id, or a ``usage`` carrying no frame id with its figures.
+Malformed = Literal["unlisted", "frameless", "frameless_usage"]
 
 #: How long the kind waits for the holder to execute the ``fail`` it wrote before it ends its worker there.
 _FAILED_WRITE_SECONDS = 60.0
 
-#: The steps the script can make fail: raised, or failed through ``rt.fail`` with ``fail_code``.
-FailingStep = Literal["build", "start", "place", "fork", "rewind", "shutdown"]
+#: The steps the script can make fail: raised, or failed through ``rt.fail`` with ``fail_code``; ``between_turns`` is
+#: the kind's own act from a task of its own once a turn ended and the session reads ``idle``.
+FailingStep = Literal["build", "start", "place", "fork", "rewind", "shutdown", "between_turns"]
+
+#: Where the kind reports its engine's end through ``rt.engine_gone``: inside ``start``, ``place_credentials``,
+#: ``attach``, ``interrupt``, ``rewind`` (which then raises ``fail_text``) or ``shutdown``; from a task of its own
+#: right after ``place_credentials`` or ``shutdown`` returned (``after_place``, ``after_shutdown``); inside ``turn``'s
+#: iteration once its works started and its ask was raised (``turn``), or inside the engine's own turn the same way
+#: through the turn's runtime (``engine_turn``); from a task of its own once a turn ended and the session reads
+#: ``idle`` (``between_turns``), or once a step the script fails left the session ``failed`` (``once_failed``).
+EngineGonePoint = Literal[
+    "start",
+    "place",
+    "after_place",
+    "turn",
+    "engine_turn",
+    "interrupt",
+    "between_turns",
+    "attach",
+    "rewind",
+    "shutdown",
+    "after_shutdown",
+    "once_failed",
+]
+
+#: Where the engine names its event's kind: at the turn's ``open_turn``, at its ``end``, at both, or at neither.
+EngineEventNamed = Literal["open", "end", "both", "never"]
+
+#: The name the arrivals at the script's ``engine_gone_at`` are counted under in the workspace.
+_ENGINE_GONE_ARRIVALS = "engine_gone"
+
+#: What the kind reports as its engine's end, where the script names no text.
+ENGINE_GONE_TEXT = "the engine's process exited"
 
 #: The kind calls the script can hold until the test releases them.
 HeldCall = Literal["attach", "start", "fork"]
@@ -221,6 +255,7 @@ class ScriptSettings(BaseModel):
     interrupt_seconds: float = 0.0
     engine_event: str | None = None
     engine_event_at: Literal["start", "rewind", "shutdown", "fork"] = "start"
+    engine_event_named: EngineEventNamed = "open"
     engine_turn_then: Literal["fail"] | None = None
     signal_dir: str | None = None
     hold_before_open: bool = False
@@ -241,6 +276,11 @@ class ScriptSettings(BaseModel):
     work_call_arguments: dict[str, Any] = Field(default_factory=dict)
     worded_work: WordedWork | None = None
     drop_turn_at_loss: bool = False
+    engine_gone_at: EngineGonePoint | None = None
+    engine_gone_calls: list[int] | None = None
+    engine_gone_text: str = ENGINE_GONE_TEXT
+    engine_gone_reports: int = Field(default=1, ge=1)
+    engine_gone_end_seconds: float = 0.0
 
 
 class UnlistedEvent(BaseModel):
@@ -282,6 +322,7 @@ class ScriptedKind:
         self._runtimes: dict[str, SessionRuntime] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._ask_ends: dict[str, asyncio.Future[AskOutcome]] = {}
+        self._engine_ended: set[str] = set()
 
     def engine_hosts(self) -> list[str]:
         return []
@@ -312,6 +353,8 @@ class ScriptedKind:
         script = self._script(rt)
         if not await self._fails(rt, script, step):
             return True
+        if script.engine_gone_at == "once_failed":
+            self._spawn(self._engine_gone_once_failed(rt))
         if script.fail_code is None:
             raise RuntimeError(script.fail_text)
         failing = rt.fail(script.fail_code, script.fail_text)
@@ -324,16 +367,43 @@ class ScriptedKind:
     async def _lose_worker_once_failed(self, rt: SessionRuntime) -> None:
         """End the worker as soon as the holder executed the ``fail`` the kind wrote: its held record reads ``failed``.
 
-        Where the engine lost a worker already, nothing; a record not ``failed`` within the bound raises."""
+        Where the engine lost a worker already, nothing."""
         state = await read_engine_state(rt.sandbox)
         if state.worker_lost:
             return
-        deadline = asyncio.get_running_loop().time() + _FAILED_WRITE_SECONDS
-        while rt.session.state != "failed":
-            if asyncio.get_running_loop().time() > deadline:
-                raise RuntimeError(f"session {rt.session.id} did not read failed within {_FAILED_WRITE_SECONDS}s")
-            await asyncio.sleep(0)  # noqa: TID251 — one loop turn: the worker ends at the turn the holder's write lands
+        await _until_state(rt, "failed", _FAILED_WRITE_SECONDS)
         await lose_worker(rt.sandbox, state)
+
+    async def _reports_engine_gone(self, rt: SessionRuntime, point: EngineGonePoint) -> bool:
+        """Whether the kind reports its engine's end at this arrival at ``point``: the script names it, at every arrival
+        or at the arrival it numbers.
+
+        The arrivals are counted in the session's workspace from 1, so the count goes on across workers."""
+        script = self._script(rt)
+        if script.engine_gone_at != point:
+            return False
+        number = await count_step_call(rt.sandbox, _ENGINE_GONE_ARRIVALS)
+        return script.engine_gone_calls is None or number in script.engine_gone_calls
+
+    async def _engine_gone(self, rt: SessionRuntime) -> None:
+        """Report the engine's end through ``rt.engine_gone``, as many times as the script says."""
+        script = self._script(rt)
+        self._engine_ended.add(rt.session.id)
+        for _ in range(script.engine_gone_reports):
+            await rt.engine_gone(script.engine_gone_text)
+
+    async def _engine_gone_once_failed(self, rt: SessionRuntime) -> None:
+        """Report the engine's end at the loop turn the held record reads ``failed``."""
+        await _until_state(rt, "failed", _FAILED_WRITE_SECONDS)
+        await self._engine_gone(rt)
+
+    async def _between_turns(self, rt: SessionRuntime) -> None:
+        """Once the turn ended and the session reads ``idle``: the kind's own act there, then its engine's end, each
+        where the script names it."""
+        await _until_state(rt, "idle", _TURN_END_SECONDS)
+        await self._step(rt, "between_turns")
+        if await self._reports_engine_gone(rt, "between_turns"):
+            await self._engine_gone(rt)
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
         script = ScriptSettings.model_validate(template.kind_settings)
@@ -363,9 +433,12 @@ class ScriptedKind:
     async def start(self, rt: SessionRuntime) -> None:
         script = self._script(rt)
         self._runtimes[rt.session.id] = rt
+        self._engine_ended.discard(rt.session.id)
         started = await self._step(rt, "start") if script.fail_before_hold else None
         await self._hold(rt, "start")
         await self._record(rt, "start")
+        if await self._reports_engine_gone(rt, "start"):
+            await self._engine_gone(rt)
         if started is None:
             started = await self._step(rt, "start")
         if started and script.engine_event is not None and script.engine_event_at == "start":
@@ -383,10 +456,10 @@ class ScriptedKind:
             mark_holding(script.signal_dir)
             await wait_for_open(script.signal_dir)
         calls: list[asyncio.Future[TurnRuntime]] = [
-            asyncio.ensure_future(rt.open_turn(EngineOrigin(kind=event.kind), event.frame_id))
+            asyncio.ensure_future(rt.open_turn(_opened_origin(script, event), event.frame_id))
         ]
         if script.present_twice:
-            calls.append(asyncio.ensure_future(rt.open_turn(EngineOrigin(kind=event.kind), event.frame_id)))
+            calls.append(asyncio.ensure_future(rt.open_turn(_opened_origin(script, event), event.frame_id)))
         if script.lose_worker_at == "engine_turn" and not state.worker_lost:
             await asyncio.sleep(ORPHAN_WINDOW_SECONDS)  # noqa: TID251 — the window under test: the holder is held in the kind's call
             await lose_worker(rt.sandbox, state)
@@ -401,6 +474,12 @@ class ScriptedKind:
             turn = await calls[0]
         if script.lose_worker_at == "turn.started" and not state.worker_lost:
             await lose_worker(rt.sandbox, state)
+        if await self._reports_engine_gone(rt, "engine_turn"):
+            await self._engine_turn_cut_by_engine_end(rt, script, turn)
+            state.event = None
+            await write_engine_state(rt.sandbox, state)
+            await turn.end(_origin_kind_at_end(script, event))
+            return
         if script.engine_ask is not None:
             ask_id = await self._raise_ask(rt, script.engine_ask, turn)
             await self._ask_ends.setdefault(ask_id, asyncio.get_running_loop().create_future())
@@ -410,12 +489,26 @@ class ScriptedKind:
         )
         state.event = None
         await write_engine_state(rt.sandbox, state)
-        await turn.end()
+        await turn.end(_origin_kind_at_end(script, event))
         for call in later:
             await asyncio.wait([call])
             _answered(str(script.signal_dir), call)
         if script.act_after_end:
             await self._act_after_end(rt, turn, event)
+
+    async def _engine_turn_cut_by_engine_end(
+        self, rt: SessionRuntime, script: ScriptSettings, turn: TurnRuntime
+    ) -> None:
+        """Start the turn's works and raise its ask through the turn's runtime, report the engine's end, and once the
+        holder interrupted the turn, report its ``usage`` with no frame and no figure."""
+        interrupted = self._interrupted[rt.session.id] = asyncio.Event()
+        for frame in self._work_started_frames(rt, script):
+            await turn.emit(_kind_event(frame))
+        if script.engine_ask is not None:
+            await self._raise_ask(rt, script.engine_ask, turn)
+        await self._engine_gone(rt)
+        await interrupted.wait()
+        await turn.emit(_usage_of_an_ended_engine())
 
     async def _in_the_window(self, rt: SessionRuntime, script: ScriptSettings, signal_dir: str) -> None:
         """Act in the window between the event's ``open_turn`` and the holder's execution of its command, then tell
@@ -452,33 +545,43 @@ class ScriptedKind:
         acts: dict[str, Callable[[], Awaitable[object]]] = {
             "emit": lambda: turn.emit(MessageFinalEvent(frame_id=self._frame(rt), data=FinalMessage(text="late"))),
             "bridge.call": lambda: turn.bridge.call(self._frame(rt), ENGINE_TOOL, {}),
-            "open_turn": lambda: rt.open_turn(EngineOrigin(kind=event.kind), event.frame_id),
+            "open_turn": lambda: rt.open_turn(_opened_origin(self._script(rt), event), event.frame_id),
         }
         raised = await _raised_by(acts)
         await rt.sandbox.put_file(ENDED_TURN_ACTS_FILE, json.dumps(raised).encode())
 
     async def _act_after_hold(self, rt: SessionRuntime, script: ScriptSettings) -> None:
-        """Call ``fail`` and ``open_turn`` once the hold the turn ran under ended; what each raised to the host."""
+        """Call ``fail``, ``open_turn`` and ``engine_gone`` once the hold the turn ran under ended; what each raised to
+        the host."""
         if script.signal_dir is None:
             raise RuntimeError("the script acts after its hold with no signal_dir")
         acts: dict[str, Callable[[], Awaitable[object]]] = {
             "fail": lambda: rt.fail("engine_lost", "the engine acts after its hold"),
             "open_turn": lambda: rt.open_turn(EngineOrigin(kind="after-hold"), self._frame(rt)),
+            "engine_gone": lambda: rt.engine_gone("the engine ended after its hold"),
         }
         write_after_hold(script.signal_dir, await _raised_by(acts))
 
     async def place_credentials(self, rt: SessionRuntime) -> None:
+        reports_after = await self._reports_engine_gone(rt, "after_place")
         await self._record(rt, "place")
+        if await self._reports_engine_gone(rt, "place"):
+            await self._engine_gone(rt)
         await self._step(rt, "place")
+        if reports_after:
+            self._spawn(self._engine_gone(rt))
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         """Report the engine's state, matching what it holds to what the log acknowledged.
 
         Turn frames it holds take up the log's open turn, unless the script drops the turn at the loss; an unfinished
-        event is presented again — its turn taken up where the log holds it open, opened anew where it does not."""
+        event is presented again — its turn taken up where the log holds it open, opened anew where it does not. The
+        engine's end the script reports here is reported before the state."""
         self._runtimes[rt.session.id] = rt
         await self._hold(rt, "attach")
         await record_attach(rt.sandbox, acknowledged)
+        if await self._reports_engine_gone(rt, "attach"):
+            await self._engine_gone(rt)
         state = await read_engine_state(rt.sandbox)
         if state.frames and acknowledged.turn is not None and not self._script(rt).drop_turn_at_loss:
             self._acknowledged[rt.session.id] = acknowledged.frame_id
@@ -577,15 +680,20 @@ class ScriptedKind:
             self._open_work.setdefault(rt.session.id, []).append(work_id)
         return frames
 
-    async def _answer_frames(
-        self, rt: SessionRuntime, script: ScriptSettings, turn_input: ResolvedInput
-    ) -> list[EngineFrame]:
+    def _work_started_frames(self, rt: SessionRuntime, script: ScriptSettings) -> list[EngineFrame]:
+        """The ``background.started`` of each work the script's turn starts, each work open from there."""
         frames: list[EngineFrame] = []
         if script.background:
             for _ in range(script.background_works):
                 work_id = self._frame(rt)
                 self._open_work.setdefault(rt.session.id, []).append(work_id)
                 frames.append(EngineFrame(event="background.started", frame_id=self._frame(rt), work_id=work_id))
+        return frames
+
+    async def _answer_frames(
+        self, rt: SessionRuntime, script: ScriptSettings, turn_input: ResolvedInput
+    ) -> list[EngineFrame]:
+        frames = self._work_started_frames(rt, script)
         text = await self._answer_text(rt, script, turn_input.text or "")
         attached = "".join(f" [{item.path} {item.media_type}]" for item in turn_input.attachments)
         if script.engine_tool:
@@ -630,10 +738,32 @@ class ScriptedKind:
             await write_engine_state(rt.sandbox, state)
 
     async def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        """The turn's events; a turn its engine's end cut ends with its ``usage`` reported with no frame and no figure,
+        and a turn run to its end leaves the kind its act between turns where the script names one."""
+        async for event in self._turn_events(rt, turn_input):
+            yield event
+        script = self._script(rt)
+        if rt.session.id in self._engine_ended:
+            if script.engine_gone_end_seconds:
+                await asyncio.sleep(script.engine_gone_end_seconds)  # noqa: TID251 — the script's slow end: a door's stop is read in it
+            yield _usage_of_an_ended_engine()
+            return
+        if "between_turns" in (script.fail_at, script.engine_gone_at):
+            self._spawn(self._between_turns(rt))
+
+    async def _turn_events(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         script = self._script(rt)
         interrupted = self._interrupted[rt.session.id] = asyncio.Event()
         if script.malformed is not None:
             yield _malformed_event(script.malformed)
+            return
+        if await self._reports_engine_gone(rt, "turn"):
+            for frame in self._work_started_frames(rt, script):
+                yield _kind_event(frame)
+            if script.ask is not None:
+                await self._raise_ask(rt, script.ask)
+            await self._engine_gone(rt)
+            await interrupted.wait()
             return
         kept = script.lose_worker_at is not None or script.ask_beside is not None
         state = await read_engine_state(rt.sandbox) if kept else SessionEngineState()
@@ -653,6 +783,8 @@ class ScriptedKind:
                     if script.act_after_hold:
                         await self._act_after_hold(rt, script)
                     raise
+                if rt.session.id in self._engine_ended:
+                    return
             if script.ask is not None and script.ask_beside is not None:
                 beside = await self._asked_beside_call(rt, script.ask, script.ask_beside, state, interrupted)
                 if beside is None:
@@ -677,11 +809,7 @@ class ScriptedKind:
         """Once the turn that started ``work_id`` ended, ask through the work and call the script's tool through the
         work's bridge; what the ask raised and what the call returned to the workspace."""
         script = self._script(rt)
-        deadline = asyncio.get_running_loop().time() + _TURN_END_SECONDS
-        while rt.session.state != "idle":
-            if asyncio.get_running_loop().time() > deadline:
-                raise RuntimeError(f"session {rt.session.id} did not read idle within {_TURN_END_SECONDS}s")
-            await asyncio.sleep(0)  # noqa: TID251 — one loop turn: the work acts at the turn the holder ends its turn
+        await _until_state(rt, "idle", _TURN_END_SECONDS)
         work = rt.work(work_id)
         acts: dict[str, Any] = {}
         if script.work_ask is not None:
@@ -763,6 +891,8 @@ class ScriptedKind:
         delay = self._script(rt).interrupt_seconds
         if delay:
             await asyncio.sleep(delay)  # noqa: TID251 — the script's slow interrupt: the holder waits in it
+        if await self._reports_engine_gone(rt, "interrupt"):
+            await self._engine_gone(rt)
         if interrupted is not None:
             interrupted.set()
 
@@ -788,12 +918,26 @@ class ScriptedKind:
 
     async def rewind(self, rt: SessionRuntime, turn: int) -> RewindResult:
         await self._raise_event_in(rt, "rewind")
+        if await self._reports_engine_gone(rt, "rewind"):
+            await self._engine_gone(rt)
+            raise RuntimeError(self._script(rt).fail_text)
         await self._step(rt, "rewind")
         return RewindResult(files_restored=False)
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
+        """Shut the engine down as the script says; the engine's end reported inside it, or from a task of the kind's
+        own right after it returned, where the script names it."""
+        reports_after = await self._reports_engine_gone(rt, "after_shutdown")
+        result = await self._shut_down(rt)
+        if reports_after:
+            self._spawn(self._engine_gone(rt))
+        return result
+
+    async def _shut_down(self, rt: SessionRuntime) -> ShutdownResult:
         script = self._script(rt)
         await self._record(rt, "shutdown")
+        if await self._reports_engine_gone(rt, "shutdown"):
+            await self._engine_gone(rt)
         await self._raise_event_in(rt, "shutdown")
         await self._lose_worker_at(rt, "shutdown")
         if not await self._fails(rt, script, "shutdown"):
@@ -811,6 +955,30 @@ def work_acts_path(work_id: str) -> str:
 def _call_result(result: BridgeCallResult) -> dict[str, Any]:
     """A bridge call's result as the engine reports it."""
     return {"ok": result.ok, "result": result.result, "error": result.error}
+
+
+async def _until_state(rt: SessionRuntime, wanted: str, seconds: float) -> None:
+    """Return at the loop turn the held record reads ``wanted``; a record that does not within ``seconds`` raises."""
+    deadline = asyncio.get_running_loop().time() + seconds
+    while rt.session.state != wanted:
+        if asyncio.get_running_loop().time() > deadline:
+            raise RuntimeError(f"session {rt.session.id} did not read {wanted} within {seconds}s")
+        await asyncio.sleep(0)  # noqa: TID251 — one loop turn: the act comes at the turn the holder's write lands
+
+
+def _opened_origin(script: ScriptSettings, event: EngineEvent) -> EngineOrigin:
+    """The origin the engine's ``open_turn`` hands: its event's kind where the engine names it at the open."""
+    return EngineOrigin(kind=event.kind if script.engine_event_named in ("open", "both") else None)
+
+
+def _origin_kind_at_end(script: ScriptSettings, event: EngineEvent) -> str | None:
+    """The event's kind the engine hands at its turn's ``end``, where it names it there."""
+    return event.kind if script.engine_event_named in ("end", "both") else None
+
+
+def _usage_of_an_ended_engine() -> KindEvent:
+    """The ``usage`` of a turn whose engine ended under it: no frame, no figure."""
+    return UsageEvent(data=TurnUsage(input_tokens=None, output_tokens=None, cost_usd=None))
 
 
 async def _raised_by(acts: dict[str, Callable[[], Awaitable[object]]]) -> dict[str, str | None]:
@@ -862,6 +1030,8 @@ def _of_work(frame: EngineFrame) -> bool:
 def _malformed_event(malformed: Malformed) -> KindEvent:
     if malformed == "frameless":
         return MessageFinalEvent(data=FinalMessage(text="no frame"))
+    if malformed == "frameless_usage":
+        return UsageEvent(data=TurnUsage(input_tokens=1, output_tokens=1, cost_usd=0))
     return cast("KindEvent", UnlistedEvent())
 
 
@@ -896,6 +1066,7 @@ def _kind_event(frame: EngineFrame) -> KindEvent:
 __all__ = [
     "AGENT_FILE",
     "ENDED_TURN_ACTS_FILE",
+    "ENGINE_GONE_TEXT",
     "ENGINE_TOOL",
     "READ_FILE_PREFIX",
     "UNLISTED_EVENT",
@@ -903,6 +1074,8 @@ __all__ = [
     "WORK_RESULTS_DIR",
     "WORK_TOKENS",
     "WORK_WORDS",
+    "EngineEventNamed",
+    "EngineGonePoint",
     "EventCall",
     "FailingStep",
     "HeldCall",

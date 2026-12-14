@@ -256,6 +256,31 @@ async def test_the_engine_opens_a_turn_of_its_own_under_the_engine_door(
     await close(api, session_id)
 
 
+@pytest.mark.parametrize(
+    ("named", "opened_kind", "ended_origin"),
+    [
+        ("end", None, {"source": "engine", "kind": "scheduled-wakeup"}),
+        ("never", None, None),
+        ("both", "scheduled-wakeup", None),
+    ],
+)
+async def test_an_engine_turn_s_origin_kind_is_on_one_of_its_two_events_never_both(
+    sessions_stack: TaiStack,
+    uniq: Callable[[str], str],
+    named: str,
+    opened_kind: str | None,
+    ended_origin: dict[str, str] | None,
+) -> None:
+    api = person(sessions_stack, uniq)
+    script = {"engine_event": "scheduled-wakeup", "engine_event_named": named}
+    session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
+    started = await event(api, session_id, "turn.started")
+    ended = await event(api, session_id, "turn.ended")
+    assert started["data"] == {"origin": {"source": "engine", "kind": opened_kind}}
+    assert ended["data"].get("origin") == ended_origin
+    await close(api, session_id)
+
+
 async def test_a_start_that_raises_drops_the_input_and_fails_the_session(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:

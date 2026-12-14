@@ -316,6 +316,16 @@ async def route_opened_session(api: ApiClient, route: str) -> str:
     return str((await route_opened_row(api, route))["id"])
 
 
+async def route_reply(api: ApiClient, route: str, reply_id: str) -> dict[str, Any]:
+    """The session's reply ``reply_id`` on ``route``, once its record is written."""
+
+    async def written() -> dict[str, Any] | None:
+        response = await api.request_raw("GET", f"/api/conversations/{route}/messages/{reply_id}")
+        return response.json()["data"] if response.status_code == 200 else None
+
+    return await wait_for_async(written, deadline=SESSION_DEADLINE, message=f"no reply {reply_id} on route {route}")
+
+
 async def send_abandoned(sending: asyncio.Future[Any]) -> None:
     """Let go of a send its worker's end leaves unanswered."""
     sending.cancel()
@@ -373,6 +383,20 @@ def stored_events_named(stack: TaiStack, session_id: str, name: str) -> list[dic
     readable once its owner reads nothing."""
     query = "SELECT data FROM session_events WHERE session_id = %s AND event = %s ORDER BY seq"
     return [dict(data) for (data,) in _stored(stack, query, session_id, name)]
+
+
+def stored_writes(stack: TaiStack, session_id: str) -> list[list[str]]:
+    """The names of the session's events of record grouped by the write that logged them (one transaction time
+    each), in order, read from the stack's Postgres."""
+    rows = _stored(stack, "SELECT at, event FROM session_events WHERE session_id = %s ORDER BY seq", session_id)
+    writes: list[list[str]] = []
+    last_at: Any = None
+    for at, name in rows:
+        if not writes or at != last_at:
+            writes.append([])
+            last_at = at
+        writes[-1].append(str(name))
+    return writes
 
 
 async def stored_expiry(stack: TaiStack, session_id: str) -> dict[str, Any]:
@@ -501,6 +525,7 @@ __all__ = [
     "route_message",
     "route_opened_row",
     "route_opened_session",
+    "route_reply",
     "sandbox_probe",
     "send_abandoned",
     "session_compute",
@@ -510,6 +535,7 @@ __all__ = [
     "stored_events_named",
     "stored_expiry",
     "stored_state",
+    "stored_writes",
     "switch_image",
     "template",
     "turn_reply",
