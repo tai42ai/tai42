@@ -6,7 +6,9 @@ guard policy is injected per test.
 
 from __future__ import annotations
 
+import asyncio
 import socket
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -78,6 +80,54 @@ async def test_resolve_and_validate_raises_when_no_addresses(monkeypatch: pytest
     monkeypatch.setattr(socket, "getaddrinfo", empty_getaddrinfo)
     with pytest.raises(UrlGuardError, match="resolved to no addresses"):
         await url_guard.resolve_and_validate("empty.test")
+
+
+async def test_resolve_addresses_returns_every_answer_in_order_whatever_its_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", 0)),
+            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:4860::8", 0, 0, 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.0.0.1", 0)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    assert await url_guard.resolve_addresses("many.test") == ["8.8.8.8", "2001:4860::8", "10.0.0.1"]
+
+
+async def test_resolve_addresses_returns_no_address_for_an_empty_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [])
+    assert await url_guard.resolve_addresses("empty.test") == []
+
+
+async def test_resolve_addresses_raises_the_failed_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
+        raise socket.gaierror("name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", failing_getaddrinfo)
+    with pytest.raises(socket.gaierror, match="name or service not known"):
+        await url_guard.resolve_addresses("nope.invalid")
+
+
+async def test_resolve_addresses_ends_when_it_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def waiting_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
+        started.set()
+        release.wait(timeout=30)
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", waiting_getaddrinfo)
+    lookup = asyncio.create_task(url_guard.resolve_addresses("slow.test"))
+    try:
+        assert await asyncio.to_thread(started.wait, 30)
+        lookup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await lookup
+    finally:
+        release.set()
 
 
 async def test_allow_cidrs_opts_a_range_back_in(monkeypatch: pytest.MonkeyPatch) -> None:

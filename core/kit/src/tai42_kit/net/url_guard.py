@@ -107,6 +107,16 @@ def _is_blocked_address(ip_text: str, allow_nets: list[IPv4Network | IPv6Network
     return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified
 
 
+async def resolve_addresses(host: str) -> list[str]:
+    """Return every address one lookup of ``host`` answers, in its order, judged by no policy.
+
+    A failed lookup raises :class:`socket.gaierror`; a string the host-name encoding refuses
+    raises :class:`UnicodeError` before any lookup.
+    """
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    return [str(info[4][0]) for info in infos]
+
+
 async def resolve_and_validate(host: str) -> str:
     """Resolve ``host``, reject non-public addresses, and return the first validated address.
 
@@ -120,17 +130,15 @@ async def resolve_and_validate(host: str) -> str:
     settings = url_guard_settings()
     allow_nets = [ip_network(cidr, strict=False) for cidr in settings.allow_cidrs]
 
-    loop = asyncio.get_running_loop()
     try:
-        infos = await loop.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        addresses = await resolve_addresses(host)
     except socket.gaierror as exc:
         raise UrlGuardError(f"SSRF guard: cannot resolve host {host!r}: {exc}") from exc
 
-    if not infos:
+    if not addresses:
         raise UrlGuardError(f"SSRF guard: host {host!r} resolved to no addresses.")
 
-    for info in infos:
-        ip_text = str(info[4][0])
+    for ip_text in addresses:
         if _is_blocked_address(ip_text, allow_nets):
             raise UrlGuardError(
                 f"SSRF guard blocked host {host!r}: resolves to non-public address "
@@ -138,7 +146,7 @@ async def resolve_and_validate(host: str) -> str:
                 f"TAI_URL_GUARD_ENABLED=false to disable the guard."
             )
 
-    return str(infos[0][4][0])
+    return addresses[0]
 
 
 def enforce_size(nbytes: int) -> None:
