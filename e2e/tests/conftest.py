@@ -48,6 +48,8 @@ from tai42_e2e.manifests import (
     build_caller_sweep_stack,
     build_channel_stack,
     build_claude_agent_stack,
+    build_claude_docker_stack,
+    build_claude_gateway_stack,
     build_connections_stack,
     build_core_stack,
     build_dead_collector_monitoring_stack,
@@ -1052,8 +1054,8 @@ def sandbox_local_deep_stack(
 @pytest.fixture(scope="module")
 def sandbox_local_claude_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The sessions stack with the ``claude_code`` kind over the ``sandbox-local`` provider: a session runs the
-    real engine on the credential its case gives it. Its connections are made over random connector keys. Seeded
-    with a root key (``seed_auth=True``)."""
+    real engine, under ``TAI_E2E_REAL=claude_agent`` on the Anthropic key. Its connections are made over random
+    connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("sandbox-local-claude"),
@@ -1069,8 +1071,8 @@ def claude_agent_stack(
 ) -> Iterator[TaiStack]:
     """The sessions stack with the ``claude_code`` kind over the fake sandbox provider: the engine and Claude Code
     run as they ship, their model calls answered by ``llm_stub``, which a case scripts, and every other call refused
-    by ``refusing_proxy``. Its connections are made over random connector keys. Seeded with a root key
-    (``seed_auth=True``)."""
+    by ``refusing_proxy``. Under ``TAI_E2E_REAL=claude_agent`` the model calls reach Anthropic, on the Anthropic key.
+    Its connections are made over random connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("claude-agent"),
@@ -1080,6 +1082,32 @@ def claude_agent_stack(
             "anthropic_base_url": llm_stub.root_url,
             "refusing_proxy_url": refusing_proxy.url,
         },
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def claude_gateway_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the fake sandbox provider, the real engine reaching its
+    model through a gateway. Real legs only. Seeded with a root key (``seed_auth=True``)."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("claude-gateway"),
+        build_claude_gateway_stack,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def claude_docker_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the docker sandbox provider, the real engine run on the
+    published image, the limits doors mounted. Real legs only. Seeded with a root key (``seed_auth=True``)."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("claude-docker"),
+        build_claude_docker_stack,
+        resource_kwargs=connector_keys(),
         seed_auth=True,
     )
 

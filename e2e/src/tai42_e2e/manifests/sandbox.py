@@ -7,6 +7,7 @@ import os
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from tai42_e2e.connections import fallback_credential
 from tai42_e2e.manifests.agent_templates import agent_kind_row
 from tai42_e2e.manifests.connectors import plugin_installed_connector
 from tai42_e2e.manifests.feature_env import (
@@ -18,6 +19,7 @@ from tai42_e2e.manifests.feature_env import (
 )
 from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
+from tai42_e2e.sandbox_engine import engine_provider_env
 from tai42_e2e.settings import LLM_PROVIDERS
 from tai42_e2e.topology import StackConfig, StackResources, Topology
 from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
@@ -26,12 +28,16 @@ if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
 # The scalar ``sandbox_module`` slots: the process-based fake (every deterministic sandbox
-# suite) and the REAL local provider (the sandbox-local suites). A stack names EXACTLY
-# ONE — the sandbox slot is a scalar single-instance holder, never both.
+# suite), the REAL local provider (the sandbox-local suites) and the docker provider (the
+# ``claude_code`` leg on the published image). A stack names EXACTLY ONE — the sandbox slot is a
+# scalar single-instance holder.
 _SANDBOX_FAKE_MODULE = "tai42_e2e_fixtures.sandbox_provider"
 
 
 _SANDBOX_LOCAL_MODULE = "tai42_sandbox_local.provider"
+
+
+_SANDBOX_DOCKER_MODULE = "tai42_sandbox_docker.provider"
 
 
 # The ``sandbox_exec`` base tool (a preset target the sandbox doors drive), opted in as a
@@ -64,6 +70,18 @@ _CLAUDE_CODE_HOSTS_RESOLVING_MODULE = "tai42_e2e_fixtures.claude_code_hosts_reso
 
 # The hosts of the set's own servers (the scripted model server, a case's own server), exempt from the refusing proxy.
 _LOOPBACK_HOSTS = "127.0.0.1,localhost"
+
+
+# The model credential a ``claude_code`` deployment pays for.
+_CLAUDE_CODE_CREDENTIAL_SETTING = "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL"
+
+
+# The gateway's Anthropic-format address: Claude Code adds ``/v1/messages`` itself.
+_CLAUDE_GATEWAY_BASE_URL = "https://openrouter.ai/api"
+
+
+#: The model a template of the gateway's stack runs, in the gateway's naming.
+CLAUDE_GATEWAY_MODEL = "anthropic/claude-haiku-4.5"
 
 
 def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -186,15 +204,26 @@ def _build_claude_code_sessions_stack(res: StackResources, variants: Variants) -
     return replace(base, manifest=manifest, env={**base.env, "TAI_AGENTS_CLAUDE_BASE_IMAGE": _STUB_SESSION_IMAGE})
 
 
+def _anthropic_credential_env() -> dict[str, str]:
+    """The deployment's credential of a stack whose turns call Anthropic."""
+    fields = {"anthropic_api_key": os.environ["ANTHROPIC_API_KEY"]}
+    return {_CLAUDE_CODE_CREDENTIAL_SETTING: fallback_credential("api_key", fields)}
+
+
 def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The sessions stack with the ``claude_code`` kind over the ``sandbox-local`` provider: a session's engine is
-    the real one. Access control is on (``seed_auth=True``)."""
+    the real one, run by the ``python3`` of the harness's ``sandbox_local_base_path``. REAL leg: its turns run on the
+    Anthropic key. Access control is on (``seed_auth=True``)."""
     base = _build_claude_code_sessions_stack(res, variants)
+    switch = _switch()
+    env = {**base.env, **_sandbox_local_env(res), "SANDBOX_LOCAL_BASE_PATH": switch.sandbox_local_base_path}
+    if switch.is_real("claude_agent"):
+        env.update(_anthropic_credential_env())
     return replace(
         base,
         name="sandbox-local-claude",
         manifest={**base.manifest, "sandbox_module": _SANDBOX_LOCAL_MODULE},
-        env={**base.env, **_sandbox_local_env(res)},
+        env=env,
     )
 
 
@@ -205,26 +234,74 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
     proxy (``res.refusing_proxy_url``), the loopback hosts exempted, so no process reaches a host but the set's own,
     and the platform's lookups answer the kind's engine and way hosts.
     A case's credential is its owner's connection, of any value, and its input's files come through the media door, on
-    the redis conversations backend. Access control is on (``seed_auth=True``)."""
+    the redis conversations backend. REAL leg: the model calls reach Anthropic on the Anthropic key, with no model
+    server, no proxy and the host's own lookups. Access control is on (``seed_auth=True``)."""
+    base = _build_claude_code_sessions_stack(res, variants)
+    env = {
+        **base.env,
+        "CONVERSATIONS_REDIS_URL": res.redis_url,
+        "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
+    }
+    if _switch().is_real("claude_agent"):
+        return replace(base, name="claude-agent", env={**env, **_anthropic_credential_env()})
     if res.anthropic_base_url is None:
         raise RuntimeError("build_claude_agent_stack requires resources.anthropic_base_url, the scripted model server")
     if res.refusing_proxy_url is None:
         raise RuntimeError("build_claude_agent_stack requires resources.refusing_proxy_url, the refusing proxy")
-    base = _build_claude_code_sessions_stack(res, variants)
     settings = {"env": {"ANTHROPIC_BASE_URL": res.anthropic_base_url}}
-    env = {
-        **base.env,
-        "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps(settings),
-        "CONVERSATIONS_REDIS_URL": res.redis_url,
-        "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
-        PROXY_SETTING: res.refusing_proxy_url,
-        NO_PROXY_SETTING: _LOOPBACK_HOSTS,
-    }
+    env.update(
+        {
+            "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps(settings),
+            PROXY_SETTING: res.refusing_proxy_url,
+            NO_PROXY_SETTING: _LOOPBACK_HOSTS,
+        }
+    )
     manifest = {
         **base.manifest,
         "lifecycle_modules": [*base.manifest["lifecycle_modules"], _CLAUDE_CODE_HOSTS_RESOLVING_MODULE],
     }
     return replace(base, name="claude-agent", manifest=manifest, env=env)
+
+
+def build_claude_gateway_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack with the ``claude_code`` kind over the fake provider, the real engine reaching its model
+    through a gateway: the deployment's settings name the gateway's address and its credential is a bearer token. A
+    template names ``CLAUDE_GATEWAY_MODEL``. A real leg's stack alone, it reads the gateway key. Access control is on
+    (``seed_auth=True``)."""
+    base = _build_claude_code_sessions_stack(res, variants)
+    fields = {"anthropic_auth_token": os.environ["OPENROUTER_API_KEY"]}
+    env = {
+        **base.env,
+        _CLAUDE_CODE_CREDENTIAL_SETTING: fallback_credential("auth_token", fields),
+        "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps({"env": {"ANTHROPIC_BASE_URL": _CLAUDE_GATEWAY_BASE_URL}}),
+    }
+    return replace(base, name="claude-gateway", env=env)
+
+
+def build_claude_docker_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack with the ``claude_code`` kind over the docker provider: a session's engine is the one the
+    published image holds (``TAI_E2E_CLAUDE_BASE_IMAGE``), in a container of the compose file's sandbox engine. The
+    limits doors are mounted, so a case narrows an owner's network reach. A real leg's stack alone, it reads the
+    Anthropic key. Access control is on (``seed_auth=True``)."""
+    image = _switch().claude_base_image
+    if image is None:
+        raise RuntimeError(
+            "build_claude_docker_stack requires TAI_E2E_CLAUDE_BASE_IMAGE, the engine's published image as "
+            "<name>@sha256:<digest>"
+        )
+    base = _build_claude_code_sessions_stack(res, variants)
+    manifest = {
+        **base.manifest,
+        "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.limits"],
+        "sandbox_module": _SANDBOX_DOCKER_MODULE,
+    }
+    env = {
+        **base.env,
+        **_anthropic_credential_env(),
+        **engine_provider_env(),
+        "TAI_AGENTS_CLAUDE_BASE_IMAGE": image,
+    }
+    return replace(base, name="claude-docker", manifest=manifest, env=env)
 
 
 def build_deep_agent_durable_stack(res: StackResources, variants: Variants) -> StackConfig:

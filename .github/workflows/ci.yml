@@ -914,7 +914,7 @@ jobs:
         # dial listeners on host addresses: the documentation addresses 198.51.100.9-13
         # (public) and a private one the host's resolver names sandbox-local-listener, on a
         # dummy link. The sandbox_local set is backendless, so it runs on this leg alone.
-        # The docker sandbox step below relies on the relaxed knob too: without it
+        # The sandbox engine's step below relies on the relaxed knob too: without it
         # rootlesskit cannot clone() the user namespace its rootless dind daemon needs.
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq'
         env:
@@ -932,10 +932,12 @@ jobs:
           sudo ip link set sandbox-local up
           echo "10.112.0.9 sandbox-local-listener" | sudo tee -a /etc/hosts
       - name: Run the suite
+        # The real Claude Code legs run in a step of their own, which alone holds their
+        # credentials.
         working-directory: e2e
         run: >-
           uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true ${{ env.E2E_IGNORED_SETS }}
-          ${{ matrix.backend != 'arq' && '-m "not backendless"' || '' }}
+          -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
           --splits 10 --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm least_duration
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
@@ -976,8 +978,14 @@ jobs:
         env:
           TAI_E2E_STORAGE: github
         run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-github-storage.xml tests/storage
+      - name: Bring up the sandbox engine (default leg)
+        # The real rootless container engine the next two steps run the docker sandbox
+        # provider against.
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        working-directory: e2e
+        run: scripts/compose-up.sh sandbox sandbox-engine
       - name: Run the docker sandbox leg (default leg)
-        # The one docker-gated sandbox leg: the real
+        # The docker-gated sandbox set (tests/sandbox_docker): the real
         # sandbox-docker provider driven against a REAL rootless-dind engine, for
         # the kit conformance pass, its network probes on the three tiers, the
         # provider's own filter through reloads and engine restarts, and the
@@ -988,10 +996,25 @@ jobs:
         working-directory: e2e
         env:
           TAI_E2E_SANDBOX_DOCKER: "1"
-        run: |
-          scripts/compose-up.sh sandbox sandbox-engine
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
-          docker compose --profile sandbox down -v
+        run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
+      - name: Run the real Claude Code legs (default leg)
+        # The tests marked claude_code_real, which the suite's step deselects: turns on
+        # the real engine, on a vendor credential only this step holds. The script runs
+        # the legs whose credential is present and warns for each absent one, so a run
+        # that sees neither secret (a fork's pull request) is green without them.
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL }}
+          OPENROUTER_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL }}
+          TAI_E2E_SANDBOX_DOCKER: "1"
+          SANDBOX_DOCKER_TEST_HOST: tcp://127.0.0.1:2376
+          # The published engine image the docker-provider leg runs on.
+          TAI_E2E_CLAUDE_BASE_IMAGE_REF: docker.io/tai42/tai-sandbox-claude-code:latest
+        run: python3 scripts/claude_code_real_legs.py
+      - name: Stop the sandbox engine (default leg)
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        working-directory: e2e
+        run: docker compose --profile sandbox down -v
       - name: Upload the JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

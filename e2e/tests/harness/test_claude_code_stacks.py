@@ -1,5 +1,6 @@
 """The ``claude_code`` stacks as a boot reads them: the platform's manifest model accepts each manifest, the module
-its row names registers the kind, and the kind's own settings read each stack's environment."""
+its row names registers the kind, and the settings' own readers accept each stack's environment, a real leg's
+credential among it. No stack boots, and no credential here is real."""
 
 from __future__ import annotations
 
@@ -17,9 +18,17 @@ from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.sessions import kind_registry
 from tai42_skeleton.sessions.kind_registry import installed_kind
+from tai42_skeleton.sessions.signin_fallback import signin_fallback_value
 
 from tai42_e2e import StackConfig, StackResources
-from tai42_e2e.manifests import build_claude_agent_stack, build_sandbox_local_claude_stack, build_sessions_stack
+from tai42_e2e.manifests import (
+    CLAUDE_GATEWAY_MODEL,
+    build_claude_agent_stack,
+    build_claude_docker_stack,
+    build_claude_gateway_stack,
+    build_sandbox_local_claude_stack,
+    build_sessions_stack,
+)
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import Variants, resolve_variants
 from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
@@ -31,6 +40,47 @@ _VARIANTS = resolve_variants(HarnessSettings(backend="arq", identity="redis", st
 _BUILDERS = [build_claude_agent_stack, build_sandbox_local_claude_stack]
 
 _PREFIX = "TAI_AGENTS_CLAUDE_"
+_CREDENTIAL = f"{_PREFIX}DEPLOYMENT_CREDENTIAL"
+
+_IMAGE = f"registry.example/acme/engine@sha256:{'a' * 64}"
+_ENGINE_HOST = "tcp://127.0.0.1:2376"
+
+
+@pytest.fixture(autouse=True)
+def mocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every seam is a mock until a test selects one, and the host's own engine settings are out of the way."""
+    for variable in (
+        "TAI_E2E_REAL",
+        "TAI_E2E_CLAUDE_BASE_IMAGE",
+        "TAI_E2E_SANDBOX_CERT_DIR",
+        "TAI_E2E_SANDBOX_LOCAL_BASE_PATH",
+        "SANDBOX_DOCKER_TEST_HOST",
+        "SANDBOX_DOCKER_TLS_CERT_PATH",
+        "SANDBOX_DOCKER_TLS_KEY_PATH",
+        "SANDBOX_DOCKER_TLS_CA_PATH",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+
+@pytest.fixture
+def anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Anthropic legs are selected, on a made-up key."""
+    monkeypatch.setenv("TAI_E2E_REAL", "claude_agent")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "made-up-anthropic")
+
+
+def _credential(config: StackConfig) -> tuple[str, dict[str, str]]:
+    """The way and the fields of the stack's credential, as the platform reads the setting."""
+    (installed,) = [c for c in Manifest.model_validate(config.manifest).connectors if c.item == "claude_code"]
+    value = signin_fallback_value(_CREDENTIAL, installed.connector, config.env[_CREDENTIAL])
+    return value.way, value.fields
+
+
+def _placed(config: StackConfig, prefix: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Put the stack's settings under ``prefix`` in this process's environment."""
+    for key, value in config.env.items():
+        if key.startswith(prefix):
+            monkeypatch.setenv(key, value)
 
 #: The scripted model server's root a stack is allocated with.
 _MODEL_SERVER = "http://127.0.0.1:8123"
@@ -133,3 +183,66 @@ def test_the_local_provider_s_stack_runs_the_engine_itself_under_the_policy_the_
     assert config.env["SANDBOX_LOCAL_ROOT"] == str(tmp_path / "sandbox-local")
     assert config.env["TAI_MCP_SANDBOX_ISOLATION"] == "none"
     assert config.env["TAI_MCP_SANDBOX_EGRESS"] == "egress"
+    assert config.env["SANDBOX_LOCAL_BASE_PATH"] == HarnessSettings().sandbox_local_base_path
+
+
+@pytest.mark.usefixtures("anthropic")
+@pytest.mark.parametrize("builder", _BUILDERS)
+def test_a_real_leg_s_stack_runs_the_engine_itself_on_the_anthropic_key(
+    builder: Callable[[StackResources, Variants], StackConfig], tmp_path: Path
+) -> None:
+    config = builder(_res(tmp_path), _VARIANTS)
+    assert EXEC_ROUTES_SETTING not in config.env
+    assert _credential(config) == ("api_key", {"anthropic_api_key": "made-up-anthropic"})
+
+
+def test_the_gateway_s_stack_sends_the_model_calls_to_the_gateway_on_its_bearer_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAI_E2E_REAL", "claude_gateway")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "made-up-gateway")
+    res = _res(tmp_path)
+    config = build_claude_gateway_stack(res, _VARIANTS)
+    assert config.manifest["sandbox_module"] == build_sessions_stack(res, _VARIANTS).manifest["sandbox_module"]
+    assert EXEC_ROUTES_SETTING not in config.env
+    assert _credential(config) == ("auth_token", {"anthropic_auth_token": "made-up-gateway"})
+    _placed(config, _PREFIX, monkeypatch)
+    settings = importlib.import_module("tai42_agents.claude_code.settings").ClaudeCodeSettings()
+    assert settings.settings == {"env": {"ANTHROPIC_BASE_URL": "https://openrouter.ai/api"}}
+    assert settings.model_service_host == "openrouter.ai"
+    template = importlib.import_module("tai42_agents.claude_code.template")
+    assert template.ClaudeCodeKindSettings.model_validate({"model": CLAUDE_GATEWAY_MODEL}).model == CLAUDE_GATEWAY_MODEL
+
+
+@pytest.mark.usefixtures("anthropic")
+def test_the_docker_provider_s_stack_runs_the_published_image_on_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAI_E2E_CLAUDE_BASE_IMAGE", _IMAGE)
+    monkeypatch.setenv("SANDBOX_DOCKER_TEST_HOST", _ENGINE_HOST)
+    monkeypatch.setenv("TAI_E2E_SANDBOX_CERT_DIR", str(tmp_path))
+    config = build_claude_docker_stack(_res(tmp_path), _VARIANTS)
+    manifest = Manifest.model_validate(config.manifest)
+    assert manifest.sandbox_module == "tai42_sandbox_docker.provider"
+    assert "tai42_skeleton.routers.limits" in config.manifest["routers_modules"]
+    assert EXEC_ROUTES_SETTING not in config.env
+    assert _credential(config) == ("api_key", {"anthropic_api_key": "made-up-anthropic"})
+    assert config.env[f"{_PREFIX}BASE_IMAGE"] == _IMAGE
+    _placed(config, "SANDBOX_DOCKER_", monkeypatch)
+    with tai42_app.bound(TaiMCP(name="e2e-claude-code-docker-stack")):
+        settings = importlib.import_module("tai42_sandbox_docker.settings").DockerSandboxSettings()
+    assert settings.host == _ENGINE_HOST
+    assert (settings.tls_cert_path, settings.tls_key_path, settings.tls_ca_path) == (
+        str(tmp_path / "cert.pem"),
+        str(tmp_path / "key.pem"),
+        str(tmp_path / "ca.pem"),
+    )
+
+
+def test_the_docker_provider_s_stack_refuses_to_build_without_its_image(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError) as raised:
+        build_claude_docker_stack(_res(tmp_path), _VARIANTS)
+    assert str(raised.value) == (
+        "build_claude_docker_stack requires TAI_E2E_CLAUDE_BASE_IMAGE, the engine's published image as "
+        "<name>@sha256:<digest>"
+    )
