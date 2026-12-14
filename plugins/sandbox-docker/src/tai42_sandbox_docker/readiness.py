@@ -226,7 +226,6 @@ class EgressFirewallGate:
             session_id=container.id,
             container=container,
             home_path=_PROBE_WORKDIR,
-            base_env={},
         )
         try:
             await self._probe_egress(session, deny_ip, deny_port)
@@ -252,12 +251,12 @@ class EgressFirewallGate:
             )
 
     async def _probe_read_resolv_conf(self, session: DockerSandboxSession) -> str:
-        result = await session.exec(
+        result = await session._exec(
             ["cat", "/etc/resolv.conf"],
             cwd=_PROBE_WORKDIR,
             stdin=b"",
             timeout_seconds=PROBE_EXEC_TIMEOUT_SECONDS,
-            output_max_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
+            max_output_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
         )
         return result.stdout
 
@@ -266,12 +265,12 @@ class EgressFirewallGate:
 
         Exit 0 means the socket opened, mirroring the e2e ``tcp_dials``.
         """
-        result = await session.exec(
+        result = await session._exec(
             ["nc", "-w", str(PROBE_DIAL_WAIT_SECONDS), host, str(port)],
             cwd=_PROBE_WORKDIR,
             stdin=b"",
             timeout_seconds=PROBE_EXEC_TIMEOUT_SECONDS,
-            output_max_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
+            max_output_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
         )
         return result.exit_code == 0
 

@@ -347,9 +347,9 @@ async def test_secret_never_in_repr_or_error(sandbox: LocalSandbox) -> None:
     try:
         assert secret not in repr(session)
 
-        with pytest.raises(SandboxError) as spawn_err:
-            await session.exec(["/nonexistent/binary-xyz"], timeout_seconds=30)
-        assert secret not in str(spawn_err.value)
+        missing = await session.exec(["/nonexistent/binary-xyz"], timeout_seconds=30)
+        assert missing.exit_code == 127
+        assert secret not in missing.stderr
 
         with pytest.raises(SandboxExecTimeoutError) as timeout_err:
             await session.exec(["sleep", "5"], timeout_seconds=0.2)
@@ -434,9 +434,9 @@ async def test_a_link_into_an_alias_of_the_workspace_root_is_refused_as_outside(
         alias = tmp_path / "alias"
         os.symlink(session.workspace_path, alias)
         os.symlink(os.path.join(alias, "note.txt"), os.path.join(session.workspace_path, "via"))
-        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'via' escapes the workspace root"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path via leaves the workspace$"):
             await session.get_file("via")
-        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'via' escapes the workspace root"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path via leaves the workspace$"):
             await session.put_file("via", b"forged")
         assert await session.get_file("note.txt") == b"inside"
     finally:
@@ -664,9 +664,9 @@ async def test_absolute_path_outside_workspace_refused(sandbox: LocalSandbox, tm
     session = await sandbox.create_session(session_spec())
     try:
         outside = str(tmp_path / "outside.txt")
-        with pytest.raises(SandboxPathOutsideWorkspaceError, match="escapes the workspace root"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"leaves the workspace$"):
             await session.put_file(outside, b"nope")
-        with pytest.raises(SandboxPathOutsideWorkspaceError, match="escapes the workspace root"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"leaves the workspace$"):
             await session.get_file("/etc/passwd")
     finally:
         await session.destroy()

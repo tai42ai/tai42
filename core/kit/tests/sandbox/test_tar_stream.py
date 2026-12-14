@@ -6,10 +6,9 @@ import io
 import tarfile
 
 import pytest
-from tai42_contract.sandbox import SandboxError, SandboxNotATarStreamError
+from tai42_contract.sandbox import SandboxNotATarStreamError
 
-from tai42_kit.sandbox.session_marker import without_marker
-from tai42_kit.sandbox.tar_stream import check_tar_stream, tar_members
+from tai42_kit.sandbox.tar_stream import directory_put_members, tar_members
 
 _NAMES = ["a", "b", "c"]
 # Each member is its header block and one block of data.
@@ -50,13 +49,7 @@ def test_a_tar_with_a_part_that_cannot_be_read_is_no_tar(stream: bytes) -> None:
 @pytest.mark.parametrize("stream", _UNREADABLE)
 def test_a_directory_put_of_one_is_refused(stream: bytes) -> None:
     with pytest.raises(SandboxNotATarStreamError, match=r"^the directory transfer is not a tar stream: "):
-        check_tar_stream(stream)
-
-
-@pytest.mark.parametrize("stream", _UNREADABLE)
-def test_a_directory_get_of_one_fails(stream: bytes) -> None:
-    with pytest.raises(SandboxError, match=r"^get_file: the directory transfer is not a tar stream: "):
-        without_marker(stream, target="/ws", root="/ws")
+        directory_put_members(stream)
 
 
 @pytest.mark.parametrize(
@@ -69,6 +62,7 @@ def test_a_directory_get_of_one_fails(stream: bytes) -> None:
 )
 def test_a_whole_tar_gives_every_member(stream: bytes) -> None:
     assert [member.name for member in tar_members(stream)] == _NAMES
+    assert [member.name for member in directory_put_members(stream)] == _NAMES
 
 
 def test_a_tar_of_no_member_gives_none() -> None:

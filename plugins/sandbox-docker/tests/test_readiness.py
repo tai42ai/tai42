@@ -166,7 +166,7 @@ async def test_first_create_after_disconnect_reprobes(fake_docker: FakeDocker) -
     # The daemon goes away: an exec surfaces aiodocker's connection-failure status.
     session._container.exec_error = ENGINE_UNREACHABLE_STATUS
     with pytest.raises(SandboxError):
-        await session.exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=1 << 20)
+        await session._exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=1 << 20)
     assert sandbox._egress_gate._proven is False
 
     await sandbox.create_session(_spec(workspace_key="s2"))

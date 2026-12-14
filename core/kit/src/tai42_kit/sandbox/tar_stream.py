@@ -26,9 +26,9 @@ def tar_members(tar_stream: bytes) -> list[tarfile.TarInfo]:
     return members
 
 
-def check_tar_stream(tar_stream: bytes) -> None:
-    """Refuse a directory put's ``tar_stream`` that is no tar with the contract's class, before anything acts on it."""
+def directory_put_members(tar_stream: bytes) -> list[tarfile.TarInfo]:
+    """The entries of a directory put's ``tar_stream``; one that is no tar is refused with the contract's class."""
     try:
-        tar_members(tar_stream)
+        return tar_members(tar_stream)
     except tarfile.TarError as exc:
         raise SandboxNotATarStreamError(str(exc)) from exc

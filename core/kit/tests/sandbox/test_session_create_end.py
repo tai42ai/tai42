@@ -41,7 +41,7 @@ _EVERY_WAY = [CreateOutcome.FIRST, CreateOutcome.ADOPTION, CreateOutcome.WAKE]
 _STEPS: dict[str, tuple[Callable[[FakeSandbox], object], bool]] = {
     "_create_compute": (lambda sandbox: sandbox, False),
     "_session": (lambda sandbox: sandbox, True),
-    "exec": (lambda _sandbox: FakeSandboxSession, True),
+    "_exec": (lambda _sandbox: FakeSandboxSession, True),
     "_materialise_environment": (lambda sandbox: sandbox, True),
     "write_running": (lambda sandbox: sandbox.session_ledger, True),
 }

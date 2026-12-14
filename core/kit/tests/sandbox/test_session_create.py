@@ -37,12 +37,14 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
+from tai42_kit.sandbox.exec_channels import base_env_write_command
 from tai42_kit.sandbox.ledger import CreateOutcome
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
 
 _PATHS = disk_marker_paths(workspace_path=f"/ws/{KEY}", home_path="/home/user")
+_ENV_WRITE = ("exec", base_env_write_command("/scratch/tai-env"))
 _OVER_KEPT_DISKS = [CreateOutcome.ADOPTION, CreateOutcome.WAKE]
 _UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
 _EVERY_FACET = ProviderCapabilities(
@@ -187,6 +189,7 @@ async def test_a_first_persistent_create_makes_its_disks_then_its_compute_and_ma
         ("ensure disks", KEY),
         ("create compute", compute_id),
         ("exec", marker_write_command(KEY, _PATHS)),
+        _ENV_WRITE,
         ("materialise", compute_id),
     ]
     workspace, home = sandbox.disks_of(KEY)
@@ -203,6 +206,7 @@ async def test_a_create_over_kept_disks_makes_none_and_reads_their_markers_first
     assert sandbox.acts == [
         ("create compute", compute_id),
         ("exec", marker_read_command(_PATHS)),
+        _ENV_WRITE,
         ("materialise", compute_id),
     ]
     assert await session.get_file(KEPT_FILE) == b"kept"
@@ -211,7 +215,9 @@ async def test_a_create_over_kept_disks_makes_none_and_reads_their_markers_first
 async def test_an_ephemeral_create_makes_no_disk_and_runs_no_marker_command() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     await sandbox.create_session(session_spec(workspace_key=KEY))
-    assert [name for name, _ in sandbox.acts] == ["create compute", "materialise"]
+    [compute] = sandbox.objects_of(KEY)
+    compute_id = compute.provider_ref["id"]
+    assert sandbox.acts == [("create compute", compute_id), _ENV_WRITE, ("materialise", compute_id)]
 
 
 async def test_a_wake_finds_the_home_s_marker_where_its_new_spec_mounts_the_home() -> None:
@@ -360,7 +366,7 @@ async def test_a_marker_command_that_exits_non_zero_fails_the_create_and_is_no_l
     async def _failing(_session: object, _argv: object, **_kwargs: object) -> ExecResult:
         return ExecResult(exit_code=1, stdout="", stderr="no space left")
 
-    monkeypatch.setattr(FakeSandboxSession, "exec", _failing)
+    monkeypatch.setattr(FakeSandboxSession, "_exec", _failing)
     with pytest.raises(
         SandboxError, match=f"^the disk marker {verb} of sandbox session sbx-.* failed with exit code 1: no space left$"
     ) as failed:

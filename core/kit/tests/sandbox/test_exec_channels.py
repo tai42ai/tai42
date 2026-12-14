@@ -13,10 +13,10 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxRefusedError, SandboxSpecRejectedError
 
 from tai42_kit.sandbox.exec_channels import (
-    BASE_ENV_FILE_NAME,
-    ENV_BLOCK_END,
     base_env_file,
+    base_env_path,
     base_env_write_command,
+    block_stdin,
     check_spec_env,
     env_block,
     unwrap_exec,
@@ -47,7 +47,7 @@ class _Exec:
     """Wrapped execs over one base-env file, written as a compute's is."""
 
     def __init__(self, scratch: Path, image_path: str, env: dict[str, SecretStr]) -> None:
-        self.file = scratch / BASE_ENV_FILE_NAME
+        self.file = Path(base_env_path(str(scratch)))
         self._image_path = image_path
         written = _run(
             base_env_write_command(str(self.file)), path=image_path, stdin=base_env_file(env, home_path="/home/u")
@@ -58,9 +58,8 @@ class _Exec:
         self, argv: list[str], *, overlay: dict[str, SecretStr] | None = None, stdin: bytes = b""
     ) -> subprocess.CompletedProcess[bytes]:
         block = env_block(overlay or {})
-        prefix = block + ENV_BLOCK_END if block else b""
         command = wrap_exec(argv, env_file=str(self.file), block_length=len(block))
-        return _run(command, path=self._image_path, stdin=prefix + stdin)
+        return _run(command, path=self._image_path, stdin=block_stdin(block) + stdin)
 
     def report(
         self, *args: str, overlay: dict[str, SecretStr] | None = None, stdin: bytes = b""
@@ -156,7 +155,7 @@ def test_an_image_with_no_dd_fails_the_exec_and_runs_nothing(tmp_path: Path) -> 
     (bare / "sh").symlink_to("/bin/sh")
     block = env_block(_env(KEY="v"))
     command = wrap_exec(["echo", "ran"], env_file=str(execs.file), block_length=len(block))
-    done = _run(command, path=str(bare), stdin=block + ENV_BLOCK_END)
+    done = _run(command, path=str(bare), stdin=block_stdin(block))
     assert (done.returncode, done.stdout) == (126, b"")
     assert done.stderr == b"tai-exec: cannot read the environment block\n"
 

@@ -13,6 +13,7 @@ block, the command's own stdin alone. It needs ``sh`` and ``dd`` in the image.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxRefusedError, SandboxSpecRejectedError
 
 # The base-env file's name in the compute's scratch directory.
-BASE_ENV_FILE_NAME = "tai-env"
+_BASE_ENV_FILE_NAME = "tai-env"
 
 # What follows a non-empty block on the exec's stdin, by which the wrapper knows the block arrived whole.
 _END_MARK = "tai-exec-env-end"
@@ -79,6 +80,11 @@ def unwrap_exec(argv: Sequence[str]) -> UnwrappedExec | None:
     return UnwrappedExec(env_file=env_file, block_length=int(block_length), argv=command)
 
 
+def block_stdin(block: bytes) -> bytes:
+    """What stands before the command's own stdin on the stdin of an exec of ``block``."""
+    return block + ENV_BLOCK_END if block else b""
+
+
 def env_block(env: Mapping[str, SecretStr]) -> bytes:
     """An exec's overlay ``env`` as its block, empty where ``env`` is; what no block can carry is refused."""
     _check_env(env, refusal=SandboxRefusedError)
@@ -90,6 +96,11 @@ def check_spec_env(env: Mapping[str, SecretStr]) -> None:
     _check_env(env, refusal=SandboxSpecRejectedError)
 
 
+def base_env_path(scratch_path: str) -> str:
+    """The base-env file's path in the compute whose scratch directory is ``scratch_path``."""
+    return posixpath.join(scratch_path, _BASE_ENV_FILE_NAME)
+
+
 def base_env_file(env: Mapping[str, SecretStr], *, home_path: str) -> bytes:
     """The base-env file's content: ``HOME`` at ``home_path``, then the spec's ``env``, whose own ``HOME`` wins."""
     exported = {"HOME": SecretStr(home_path), **env}
@@ -99,7 +110,7 @@ def base_env_file(env: Mapping[str, SecretStr], *, home_path: str) -> bytes:
 
 def base_env_write_command(path: str) -> list[str]:
     """The command that writes its stdin to the base-env file at ``path``, readable by the exec's user alone."""
-    return ["sh", "-c", 'umask 077 && cat > "$1"', BASE_ENV_FILE_NAME, path]
+    return ["sh", "-c", 'umask 077 && cat > "$1"', _BASE_ENV_FILE_NAME, path]
 
 
 def _check_env(env: Mapping[str, SecretStr], *, refusal: type[SandboxRefusedError]) -> None:

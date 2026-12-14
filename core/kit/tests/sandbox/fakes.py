@@ -14,14 +14,13 @@ from __future__ import annotations
 import asyncio
 import io
 import posixpath
+import shlex
 import tarfile
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
-    SESSION_MARKER_NAME,
     ExecResult,
     PreparedEnvironment,
     PreparedEnvironmentRef,
@@ -34,6 +33,7 @@ from tai42_contract.sandbox import (
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
     SandboxPlatformPathError,
+    SandboxSession,
     SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
@@ -65,6 +65,7 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.conformance_harness import tar_of, with_permissive_policy
 from tai42_kit.sandbox.conformance_key import EMPTY_DIRECTORY_SCRIPT
 from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
+from tai42_kit.sandbox.exec_channels import ENV_BLOCK_END, base_env_path, base_env_write_command, unwrap_exec
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.path_walk import walk_workspace_path
@@ -112,6 +113,21 @@ def _late_marker(door: str) -> str:
     return conformance_bounds._LATE_MARKERS[door]
 
 
+def _environment(*exports: bytes) -> dict[str, str]:
+    """The environment ``exports``' ``export`` lines leave, a later one over an earlier."""
+    words = [word for export in exports for word in shlex.split(export.decode()) if word != "export"]
+    return dict(word.split("=", 1) for word in words)
+
+
+def _cut_block(stdin: bytes, length: int) -> tuple[bytes, bytes]:
+    """The environment block of ``length`` bytes at the front of an exec's ``stdin``, and the command's own stdin."""
+    if length == 0:
+        return b"", stdin
+    end = length + len(ENV_BLOCK_END)
+    assert stdin[length:end] == ENV_BLOCK_END, "the environment block did not arrive whole"
+    return stdin[:length], stdin[end:]
+
+
 def _bounded(result: ExecResult, max_bytes: int) -> ExecResult:
     """A fabricated result held to the exec output bound: the first bytes kept, the rest counted dropped."""
     stdout, stderr = result.stdout.encode(), result.stderr.encode()
@@ -144,6 +160,8 @@ class FakeExecHandle(SandboxExecHandle):
     exit item instead, past the deadline too. An exec given ``held`` is one whose output a
     process it started still holds: it runs on until its deadline, whose timeout notes
     :data:`~tai42_kit.sandbox.exec_kill.OUTPUT_HELD_NOTE`.
+
+    An exec under an environment block (:meth:`await_block`) takes it off its stdin before its command's own.
     """
 
     def __init__(
@@ -158,6 +176,8 @@ class FakeExecHandle(SandboxExecHandle):
         self.argv = list(argv)
         self._buffer = bytearray(output)
         self._held = held
+        self._block_length = 0
+        self._block: bytes | None = b""
         self._timeout_seconds = timeout_seconds
         self._ended = asyncio.Event()
         self._timed_out = False
@@ -168,6 +188,17 @@ class FakeExecHandle(SandboxExecHandle):
         if late is not None:
             delay, effect = late
             self._timers.append(loop.call_later(delay, self._run_late, effect))
+
+    def await_block(self, length: int) -> None:
+        """Read the first write as the environment block of ``length`` bytes, where ``length`` is above 0."""
+        if length:
+            self._block_length, self._block = length, None
+
+    @property
+    def block(self) -> bytes:
+        """The environment block this exec read."""
+        assert self._block is not None, "no environment block reached the exec"
+        return self._block
 
     def _run_late(self, effect: Callable[[], None]) -> None:
         effect()
@@ -185,6 +216,8 @@ class FakeExecHandle(SandboxExecHandle):
     async def write_stdin(self, data: bytes) -> None:
         if self._ended.is_set():
             raise SandboxError("interactive exec has already exited")
+        if self._block is None:
+            self._block, data = _cut_block(data, self._block_length)
         self._buffer.extend(data)
 
     async def close_stdin(self) -> None:
@@ -221,11 +254,12 @@ class FakeExecHandle(SandboxExecHandle):
 
 
 class FakeSandboxSession(ManagedSandboxSession):
-    """A session whose workspace and home are in-memory file maps and whose ``exec``
+    """A session whose workspace and home are in-memory file maps and whose ``_exec``
     interprets the handful of argv the kit and the conformance suite drive.
 
     ``files`` maps the workspace's absolute paths; ``home`` the home's, relative to its mount, so a
-    kept home is the same disk at whichever path a later spec mounts it."""
+    kept home is the same disk at whichever path a later spec mounts it. ``scratch`` holds what a create wrote
+    to the compute's scratch directory."""
 
     # Seam so a non-conformant variant can inject a misbehaving handle without
     # duplicating construction.
@@ -239,7 +273,6 @@ class FakeSandboxSession(ManagedSandboxSession):
         workspace_key: str,
         durability: str,
         home_path: str,
-        env: dict[str, str],
         files: dict[str, bytes],
         home: dict[str, bytes],
         reach: frozenset[str],
@@ -247,7 +280,6 @@ class FakeSandboxSession(ManagedSandboxSession):
         super().__init__(sandbox=sandbox, session_id=session_id)
         self.workspace_key = workspace_key
         self.durability = durability
-        self._env = env
         self._files = files
         self._home = home
         self._home_path = home_path
@@ -255,11 +287,15 @@ class FakeSandboxSession(ManagedSandboxSession):
         self._reach = reach
         self._acts = sandbox.acts
         self._ended = False
-        self._handles: list[FakeExecHandle] = []
+        self.handles: list[FakeExecHandle] = []
+        self.scratch: dict[str, bytes] = {}
         # The command line of every exec this session was asked to run, as its process list shows it.
         self.command_lines: list[str] = []
-        # The symbolic links ``ln -s`` made: a link's path to the path it resolves to.
+        # A symbolic link's path, to its own target text.
         self._links: dict[str, str] = {}
+        # The directories, fifos and hard links a tar made and the modes it gave, by path; a hard link's
+        # ``linkname`` is the path it shares its file with.
+        self._members: dict[str, tarfile.TarInfo] = {}
 
     @property
     def workspace_path(self) -> str:
@@ -269,11 +305,15 @@ class FakeSandboxSession(ManagedSandboxSession):
     def home_path(self) -> str:
         return self._home_path
 
+    @property
+    def scratch_path(self) -> str:
+        return "/scratch"
+
     async def end(self) -> None:
         """End the compute's execs: each interactive one killed, a one-shot one at its next step."""
         self._ended = True
-        for handle in self._handles:
-            handle.stop()
+        for handle in self.handles:
+            await handle.kill()
 
     def _run_marker_command(self, cmd: list[str]) -> ExecResult | None:
         """The result of a disk marker command over this session's two disks; ``None`` for any other."""
@@ -316,57 +356,65 @@ class FakeSandboxSession(ManagedSandboxSession):
     def _resolve(self, path: str) -> str:
         return path if path.startswith("/") else f"{self.workspace_path}/{path}"
 
-    async def stat_path(self, path: str) -> PathEntry | None:
+    async def _stat(self, path: str) -> PathEntry | None:
         if path in self._links:
             return PathEntry("symlink", self._links[path])
         if path in self._files:
             return PathEntry("file", None)
-        if any(name.startswith(f"{path}/") for name in (*self._files, *self._links)):
+        member = self._members.get(path)
+        if member is not None:
+            return PathEntry("directory" if member.isdir() else "other", None)
+        if any(name.startswith(f"{path}/") for name in (*self._files, *self._links, *self._members)):
             return PathEntry("directory", None)
         return None
 
-    async def _landing(self, path: str) -> str:
-        """The path a write at the absolute ``path`` lands at, every link on it followed."""
-        return (await walk_workspace_path(path, root=self.workspace_path, stat=self.stat_path)).path
-
-    async def exec(
+    async def _exec(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> ExecResult:
-        self._start_exec(argv)
-        marked = self._run_marker_command(list(argv))
+        command, length = self._start_exec(argv)
+        marked = self._run_marker_command(command)
         if marked is not None:
             return marked
-        if list(argv) == conformance_bounds.past_bound_argv("one-shot") and output_max_bytes >= _PAST_BOUND_LEN:
+        env_file = base_env_path(self.scratch_path)
+        if command == base_env_write_command(env_file):
+            self.scratch[env_file] = stdin or b""
+            return ExecResult(exit_code=0, stdout="", stderr="")
+        block, stdin = _cut_block(stdin or b"", length)
+        if command == conformance_bounds.past_bound_argv("one-shot") and max_output_bytes >= _PAST_BOUND_LEN:
             self._files[self._resolve(_late_marker("one-shot"))] = b""
-        return _bounded(
-            await self._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds), output_max_bytes
-        )
+        env = _environment(self.scratch.get(env_file, b""), block)
+        result = await self._run(command, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return _bounded(result, max_output_bytes)
 
-    def _start_exec(self, argv: Sequence[str]) -> None:
+    def _start_exec(self, argv: Sequence[str]) -> tuple[list[str], int]:
+        """Record the exec of ``argv``; return the command it runs and the length of its environment block."""
         if self._ended:
             raise SandboxError("no compute of this session stands")
         self.command_lines.append(" ".join(argv))
-        self._acts.append(("exec", list(argv)))
+        wrapped = unwrap_exec(argv)
+        if wrapped is None:
+            command, length = list(argv), 0
+        else:
+            assert wrapped.env_file in self.scratch, "the compute holds no base environment"
+            command, length = wrapped.argv, wrapped.block_length
+        self._acts.append(("exec", command))
+        return command, length
 
     async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None,
-        stdin: bytes | None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
     ) -> ExecResult:
-        merged = dict(self._env)
-        if env:
-            merged.update({key: value.get_secret_value() for key, value in env.items()})
         cmd = list(argv)
         on_disk = self._run_disk_command(cmd, stdin)
         if on_disk is not None:
@@ -385,19 +433,18 @@ class FakeSandboxSession(ManagedSandboxSession):
             return ExecResult(exit_code=0, stdout="\0" * _PAST_BOUND_LEN, stderr="")
         if cmd[0] == "printenv":
             name = cmd[1]
-            if name not in merged:
+            if name not in env:
                 return ExecResult(exit_code=1, stdout="", stderr="")
-            return ExecResult(exit_code=0, stdout=f"{merged[name]}\n", stderr="")
+            return ExecResult(exit_code=0, stdout=f"{env[name]}\n", stderr="")
         if cmd[0] == "pwd":
             return ExecResult(exit_code=0, stdout=f"{cwd}\n", stderr="")
         if cmd[0] == "cat":
-            return ExecResult(exit_code=0, stdout=(stdin or b"").decode(), stderr="")
+            return ExecResult(exit_code=0, stdout=stdin.decode(), stderr="")
         if cmd[:2] == ["ln", "-s"]:
-            link = self._resolve(cmd[3])
-            self._links[link] = posixpath.normpath(posixpath.join(posixpath.dirname(link), cmd[2]))
+            self._links[self._resolve(cmd[3])] = cmd[2]
             return ExecResult(exit_code=0, stdout="", stderr="")
         if cmd[:2] == ["head", "-c"]:
-            return ExecResult(exit_code=0, stdout=(stdin or b"")[: int(cmd[2])].decode(), stderr="")
+            return ExecResult(exit_code=0, stdout=stdin[: int(cmd[2])].decode(), stderr="")
         if cmd[:3] == ["sh", "-c", conformance_harness._FILE_LOOK_SCRIPT]:
             return ExecResult(exit_code=0 if self._resolve(cmd[4]) in self._files else 1, stdout="", stderr="")
         if cmd[:3] == ["sh", "-c", conformance_harness._FILE_READ_SCRIPT]:
@@ -450,7 +497,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         if self._resolve(conformance_deadline._UNREAD_STARTED_MARKER) not in self._files:
             return ExecResult(exit_code=3, stdout="", stderr="")
         unread = (conformance_deadline._unread_exec_argv(), conformance_deadline._output_closing_exec_argv())
-        if any(handle.running and handle.argv in unread for handle in self._handles):
+        if any(handle.running and handle.argv in unread for handle in self.handles):
             return ExecResult(exit_code=4, stdout="", stderr="")
         return ExecResult(exit_code=0, stdout="", stderr="")
 
@@ -462,17 +509,11 @@ class FakeSandboxSession(ManagedSandboxSession):
             return ExecResult(exit_code=4, stdout="", stderr="")
         return ExecResult(exit_code=0, stdout="", stderr="")
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
-        self._start_exec(argv)
-        handle = self._interactive(argv, timeout_seconds=timeout_seconds)
-        self._handles.append(handle)
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+        command, length = self._start_exec(argv)
+        handle = self._interactive(command, timeout_seconds=timeout_seconds)
+        handle.await_block(length)
+        self.handles.append(handle)
         return handle
 
     def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
@@ -530,65 +571,101 @@ class FakeSandboxSession(ManagedSandboxSession):
             return self.handle_cls(argv, timeout_seconds=timeout_seconds, output=bytes(4096), held=True)
         return self.handle_cls(argv, timeout_seconds=timeout_seconds)
 
-    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+    async def _put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
         self._files[path] = data
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         if path not in self._files:
             if any(name.startswith(f"{path}/") for name in self._files):
                 raise SandboxIsADirectoryError(path)
             raise SandboxFileNotFoundError(path)
         return self._files[path]
 
-    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
         prefix = path.rstrip("/") + "/"
-        names = sorted({name[len(prefix) :].split("/")[0] for name in self._files if name.startswith(prefix)})
         stamp = datetime(2020, 1, 1, tzinfo=UTC)
         entries: list[SandboxDirEntry] = []
-        for name in names:
-            full = prefix + name
-            if full in self._files:
-                entries.append(SandboxDirEntry(name=name, kind="file", bytes=len(self._files[full]), modified_at=stamp))
-            else:
-                entries.append(SandboxDirEntry(name=name, kind="directory", bytes=0, modified_at=stamp))
+        for name in sorted({under.removeprefix(prefix).split("/")[0] for under in self._paths_under(path)}):
+            entry = await self._stat(prefix + name)
+            assert entry is not None
+            kind = "dir" if entry.kind == "directory" else "file"
+            size = len(self._files.get(prefix + name, b""))
+            entries.append(SandboxDirEntry(name=name, kind=kind, bytes=size, modified_at=stamp))
         return entries
 
-    async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        """Each entry lands at its path under ``path``, every link on it followed as the entries before it left
-        them, a symbolic-link entry's own name not followed; one landing at the marker, or a hard link to it,
-        is refused, before any file is stored."""
-        marker = posixpath.join(self.workspace_path, SESSION_MARKER_NAME)
-        landed: dict[str, bytes] = {}
+    def _paths_under(self, path: str) -> list[str]:
+        """Every path stored under the directory ``path``, each directory above one among them."""
+        prefix = path.rstrip("/") + "/"
+        found: set[str] = set()
+        for stored in (*self._files, *self._links, *self._members):
+            while stored.startswith(prefix) and stored not in found:
+                found.add(stored)
+                stored = posixpath.dirname(stored)
+        return sorted(found)
+
+    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+        """Each member lands as it is at its name under ``path``, in place of what is there."""
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
-                named = posixpath.normpath(posixpath.join(path, member.name.lstrip("/")))
-                if member.issym():
-                    landing = posixpath.join(await self._landing(posixpath.dirname(named)), posixpath.basename(named))
-                else:
-                    landing = await self._landing(named)
-                if landing == marker or (
-                    member.islnk() and await self._landing(posixpath.join(path, member.linkname)) == marker
-                ):
-                    raise SandboxPlatformPathError(member.name)
-                if member.issym():
-                    self._links[landing] = posixpath.normpath(
-                        posixpath.join(posixpath.dirname(landing), member.linkname)
-                    )
-                elif member.isfile():
+                landing = await self._landing(path, member.name)
+                if member.isdir():
+                    self._members[landing] = member
+                    continue
+                shared = await self._landing(path, member.linkname) if member.islnk() else ""
+                content = self._files.get(shared, b"")
+                if member.isfile():
                     extracted = archive.extractfile(member)
                     assert extracted is not None
-                    landed[landing] = extracted.read()
-        self._files.update(landed)
+                    content = extracted.read()
+                for held in (self._files, self._links, self._members):
+                    held.pop(landing, None)
+                if member.issym():
+                    self._links[landing] = member.linkname
+                elif member.islnk() and shared in self._links:
+                    self._links[landing] = self._links[shared]
+                else:
+                    self._members[landing] = member
+                    if not member.isfifo():
+                        self._files[landing] = content
+                    if member.islnk():
+                        member.linkname = shared
 
-    async def get_directory(self, path: str) -> bytes:
-        prefix = path.rstrip("/") + "/"
-        return tar_of(
-            *(
-                ("file", name[len(prefix) :], data)
-                for name, data in sorted(self._files.items())
-                if name.startswith(prefix)
-            )
-        )
+    async def _landing(self, directory: str, name: str) -> str:
+        """The path of ``name`` under ``directory``, each link above its last component followed."""
+        parent, last = posixpath.split(posixpath.normpath(posixpath.join(directory, name)))
+        if parent == posixpath.dirname(self.workspace_path):
+            return self.workspace_path
+        return posixpath.join((await walk_workspace_path(parent, root=self.workspace_path, stat=self._stat)).path, last)
+
+    async def _get_directory(self, path: str) -> bytes:
+        stream = io.BytesIO()
+        first_names: dict[str, str] = {}
+        with tarfile.open(fileobj=stream, mode="w") as archive:
+            for stored in (path, *self._paths_under(path)):
+                name = "." if stored == path else f"./{posixpath.relpath(stored, path)}"
+                held = self._members.get(stored)
+                member = tarfile.TarInfo(name)
+                content = b""
+                if stored in self._links:
+                    member.type, member.linkname = tarfile.SYMTYPE, self._links[stored]
+                elif stored in self._files:
+                    shared = held.linkname if held is not None and held.islnk() else stored
+                    if shared in first_names:
+                        member.type, member.linkname = tarfile.LNKTYPE, first_names[shared]
+                    else:
+                        first_names[shared] = name
+                        content = self._files[stored]
+                        member.size = len(content)
+                else:
+                    member.type = tarfile.DIRTYPE if held is None else held.type
+                if member.issym():
+                    member.mode = 0o777
+                elif held is not None:
+                    member.mode = held.mode
+                elif member.isdir():
+                    member.mode = 0o755
+                archive.addfile(member, io.BytesIO(content))
+        return stream.getvalue()
 
 
 class FakeSandbox(ManagedSandbox):
@@ -741,7 +818,6 @@ class FakeSandbox(ManagedSandbox):
             workspace_key=key,
             durability=spec.durability,
             home_path=spec.home_path,
-            env={name: value.get_secret_value() for name, value in spec.env.items()},
             files=files,
             home=home,
             reach=self.reach[spec.network],
@@ -795,9 +871,9 @@ class FakeSandbox(ManagedSandbox):
 class VerbLackingSession(FakeSandboxSession):
     """A session of a provider that lacks the directory verbs and ``list_dir``: the base's refusals stand."""
 
-    put_directory = ManagedSandboxSession.put_directory
-    get_directory = ManagedSandboxSession.get_directory
-    list_dir = ManagedSandboxSession.list_dir
+    _put_directory = ManagedSandboxSession._put_directory
+    _get_directory = ManagedSandboxSession._get_directory
+    _list_dir = ManagedSandboxSession._list_dir
 
 
 class VerbLackingSandbox(FakeSandbox):
@@ -827,10 +903,10 @@ class EphemeralOwnNameSandbox(FakeSandbox):
 
 
 class AlteringFileSession(FakeSandboxSession):
-    """A session whose ``get_file`` answers a stored file with a byte appended."""
+    """A session whose ``_get_file`` answers a stored file with a byte appended."""
 
-    async def get_file(self, path: str) -> bytes:
-        return await super().get_file(path) + b"~"
+    async def _get_file(self, path: str) -> bytes:
+        return await super()._get_file(path) + b"~"
 
 
 class AlteringFileSandbox(FakeSandbox):
@@ -838,9 +914,9 @@ class AlteringFileSandbox(FakeSandbox):
 
 
 class ReadFailingSession(FakeSandboxSession):
-    """A session whose ``get_file`` fails with a failure other than a missing file."""
+    """A session whose ``_get_file`` fails with a failure other than a missing file."""
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         raise SandboxError("the read failed")
 
 
@@ -851,12 +927,12 @@ class ReadFailingSandbox(FakeSandbox):
 class PhantomFileSession(FakeSandboxSession):
     """A session that answers a file where nothing is, and reads it as bytes."""
 
-    async def stat_path(self, path: str) -> PathEntry | None:
-        return await super().stat_path(path) or PathEntry("file", None)
+    async def _stat(self, path: str) -> PathEntry | None:
+        return await super()._stat(path) or PathEntry("file", None)
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         try:
-            return await super().get_file(path)
+            return await super()._get_file(path)
         except SandboxError:
             return b"phantom"
 
@@ -866,9 +942,9 @@ class PhantomFileSandbox(FakeSandbox):
 
 
 class EmptyListingSession(FakeSandboxSession):
-    """A session whose ``list_dir`` lists nothing."""
+    """A session whose ``_list_dir`` lists nothing."""
 
-    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
         return []
 
 
@@ -879,7 +955,7 @@ class EmptyListingSandbox(FakeSandbox):
 class EmptyDirectorySession(FakeSandboxSession):
     """A session whose directory get answers a tar stream with no member."""
 
-    async def get_directory(self, path: str) -> bytes:
+    async def _get_directory(self, path: str) -> bytes:
         return tar_of()
 
 
@@ -895,8 +971,8 @@ class CommandFailingSession(FakeSandboxSession):
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None,
-        stdin: bytes | None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
     ) -> ExecResult:
         sandbox = self._sandbox

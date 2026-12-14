@@ -1,9 +1,8 @@
 """What a host-process compute's runtime session needs and no marker, ledger row or record holds.
 
 The facts file stands in the compute directory beside the compute record, outside the workspace,
-and goes with the directory, so any worker builds the runtime session from it. It holds the
-session's env, a credential, so only the provider's own user can read it and no error names a
-value of it.
+and goes with the directory, so any worker builds the runtime session from it. Only the provider's
+own user can read it.
 """
 
 from __future__ import annotations
@@ -12,19 +11,18 @@ import json
 import os
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from tai42_contract.sandbox import SandboxError
 
 FACTS_NAME = "session.json"
 
 
 class SessionFacts(BaseModel):
-    """A compute's workspace root, resolved, the base env of every exec in it, and the provider's own fields."""
+    """A compute's workspace root, resolved, and the provider's own fields."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     workspace_path: str
-    env: dict[str, SecretStr]
     fields: dict[str, JsonValue] = Field(default_factory=dict)
 
 
@@ -33,7 +31,6 @@ def write_session_facts(directory: Path, facts: SessionFacts) -> None:
     path = directory / FACTS_NAME
     payload = {
         "workspace_path": facts.workspace_path,
-        "env": {name: value.get_secret_value() for name, value in facts.env.items()},
         "fields": facts.fields,
     }
     try:
@@ -57,5 +54,4 @@ def read_session_facts(directory: Path) -> SessionFacts:
     except ValidationError as exc:
         errors = exc.errors(include_url=False, include_context=False, include_input=False)
         named = "; ".join(f"{'.'.join(map(str, error['loc'])) or 'the file'}: {error['msg']}" for error in errors)
-        # The validation error carries the file's text, the env among it: it is not chained.
-        raise SandboxError(f"{path} holds no session facts: {named}") from None
+        raise SandboxError(f"{path} holds no session facts: {named}") from exc

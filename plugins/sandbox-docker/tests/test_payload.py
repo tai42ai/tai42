@@ -102,7 +102,7 @@ def test_the_container_runs_an_init_as_its_main_process() -> None:
 
 
 def test_spec_env_is_on_no_container_config() -> None:
-    # The spec's env reaches each exec's own environment; the container's config is readable from its inspect.
+    # The container's config is readable from its inspect.
     assert "Env" not in build_container_config(_spec(env={"TOKEN": SecretStr("s3cr3t")}))
 
 

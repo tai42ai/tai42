@@ -10,10 +10,10 @@ Every session's compute, persistent or ephemeral, is a compute directory
 ``.tai-sandbox/<key>.<suffix>`` under the root, the suffix minted per compute, holding the kit's
 host-process compute record with the creating worker's process as the holder, and the session's
 facts (:mod:`~tai42_kit.sandbox.host_session_facts`), from which any worker builds the runtime
-session. An ephemeral session's workspace is a fresh scratch directory inside its compute directory
-and dies with it; a persistent session's workspace is ``<root>/<key>`` with its sidecar
-``.tai-sandbox/<key>.json``, kept disks, never listed. The listing is the kit's reading of the
-compute directories' records, so a crashed worker's computes read dead and go with the listing.
+session. It is the compute's scratch directory too. An ephemeral session's workspace is a fresh
+directory inside it and dies with it; a persistent session's workspace is ``<root>/<key>`` with its
+sidecar ``.tai-sandbox/<key>.json``, kept disks, never listed. The listing is the kit's reading of
+the compute directories' records, so a crashed worker's computes read dead and go with the listing.
 An exec is a child of the worker that started it: a compute's end on another worker leaves it
 running until this worker's next listing, or its own timeout.
 
@@ -44,7 +44,6 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     ProviderCapabilities,
@@ -233,9 +232,9 @@ class LocalSandbox(ManagedSandbox):
         self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         """Make the compute directory of ``row``'s session, held by this process, with the session's facts in it."""
-        settings = self._settings()
-        parent = _compute_parent(settings.root)
-        disk = _workspace_disk(settings.root, row.workspace_key)
+        root = self._settings().root
+        parent = _compute_parent(root)
+        disk = _workspace_disk(root, row.workspace_key)
         if spec.durability == "persistent" and not disk.is_dir():
             raise SandboxDiskGoneError("workspace")
         await remove_computes_left_on_key(parent, row.workspace_key, renew=renew, end_holder=self._end_held_compute)
@@ -243,10 +242,7 @@ class LocalSandbox(ManagedSandbox):
             workspace_key=row.workspace_key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)
         )
         made = await make_compute_directory(parent, markers, end_holder=self._end_held_compute)
-        facts = SessionFacts(
-            workspace_path=os.path.realpath(disk if made.scratch is None else made.scratch),
-            env={"PATH": SecretStr(settings.base_path), **spec.env},
-        )
+        facts = SessionFacts(workspace_path=os.path.realpath(disk if made.scratch is None else made.scratch))
         try:
             write_session_facts(made.directory, facts)
         except SandboxError as failed:
@@ -265,7 +261,7 @@ class LocalSandbox(ManagedSandbox):
             session_id=str(directory),
             workspace_path=facts.workspace_path,
             home_path=row.home_path,
-            base_env=facts.env,
+            base_path=self._settings().base_path,
             execs=self._execs.setdefault(directory, ComputeExecs(str(directory))),
         )
 

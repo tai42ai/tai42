@@ -16,7 +16,7 @@ sandbox_module: tai42_sandbox_docker
 
 ## Session image
 
-A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `kill`,
+A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `dd`, `kill`,
 `readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `/proc`, and a
 writable `/tmp`. The provider runs every command inside a small shell wrapper that records
 what the command's output is connected to, in `/tmp/tai-exec.<id>.out`, then starts the
@@ -151,14 +151,15 @@ exec-timeout knobs round out the group.
 ## Durability model
 
 An ephemeral session's workspace is an anonymous volume reaped with the session, its home
-the image's own directory. A persistent session binds two durable named volumes,
-`tai-sbx-<workspace_key>` at `/workspace` and `tai-sbx-<workspace_key>.home` at the spec's
-`home_path` (any path but `/workspace`), that survive the session, its sleep and its reap,
-removed only by an explicit unforced teardown.
+the image's own directory at the spec's `home_path`, if it has one. A persistent session binds
+two durable named volumes, `tai-sbx-<workspace_key>` at `/workspace` and
+`tai-sbx-<workspace_key>.home` at the spec's `home_path` (any path but `/workspace`), that
+survive the session, its sleep and its reap, removed only by an explicit unforced teardown.
 
-The environment a session is created with is held in the memory of the worker that created
-it, and is in no description of the container. An exec of such a session on another worker,
-or after that worker restarted, raises `SandboxError`.
+The environment a session is created with is held in one file in the container's `/tmp`, which
+the container's user alone reads and which goes with the container: every worker's execs run
+under it, and it is in no description of the container and no command line. `HOME` is the
+spec's `home_path` unless that environment names another.
 
 The durable store is provisioned by the deployment that runs the engine.
 

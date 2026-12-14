@@ -16,11 +16,10 @@ identity that speaks the engine control API.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     ProviderCapabilities,
@@ -81,9 +80,6 @@ class DockerSandbox(ManagedSandbox):
     named volumes outlive the session, its sleep and its reap; only an explicit
     ``destroy_session`` or ``remove_workspace`` removes them, and even then UNFORCED so the
     engine's "volume in use" guard blocks removal while a container still mounts one.
-
-    A session's create-time env is held by the worker that created it alone, by its container's
-    id, and is in no description of the container; the session's ref says that there is one.
     """
 
     def __init__(
@@ -101,8 +97,6 @@ class DockerSandbox(ManagedSandbox):
         self._settings_override = settings
         self._engine = EngineConnection(self._settings, docker=docker, attach=attach)
         self._egress_gate = EgressFirewallGate(self, self._engine, ensure_image=self._ensure_image)
-        # The create-time env of each container this worker created with one, by the container's id.
-        self._create_envs: dict[str, Mapping[str, SecretStr]] = {}
 
     def _settings(self) -> DockerSandboxSettings:
         return self._settings_override or docker_sandbox_settings()
@@ -176,11 +170,7 @@ class DockerSandbox(ManagedSandbox):
         async with self._engine.typed_errors():
             container = await docker.containers.create(config)
             await container.start()
-        ref: ProviderRef = {"container": container.id}
-        if spec.env:
-            self._create_envs[container.id] = spec.env
-            ref["create_env"] = True
-        return ref
+        return {"container": container.id}
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         container_id = str(provider_ref["container"])
@@ -191,7 +181,6 @@ class DockerSandbox(ManagedSandbox):
             session_id=container_id,
             container=docker.containers.container(container_id),
             home_path=row.home_path,
-            base_env=self._create_envs.get(container_id) if "create_env" in provider_ref else {},
         )
 
     async def _volume_stands(self, docker: Any, name: str) -> bool:
@@ -275,7 +264,6 @@ class DockerSandbox(ManagedSandbox):
                 if not _container_gone(exc):
                     raise
                 deleted = False
-        self._create_envs.pop(container_id, None)
         return deleted
 
     async def _remove_disks(self, workspace_key: str) -> None:
@@ -303,7 +291,6 @@ class DockerSandbox(ManagedSandbox):
         and not listed.
         """
         docker = await self._engine.client()
-        held_envs = set(self._create_envs)
         async with self._engine.typed_errors():
             containers = await docker.containers.list(all="true", filters=label_filter(MARKER_WORKSPACE))
         listed: list[ProviderObject] = []
@@ -312,7 +299,6 @@ class DockerSandbox(ManagedSandbox):
             ref: ProviderRef = {"container": container.id}
             state = container["State"]
             if state in _STANDING_STATES:
-                held_envs.discard(container.id)
                 listed.append(
                     ListedCompute(
                         workspace_key=labels[MARKER_WORKSPACE],
@@ -328,9 +314,6 @@ class DockerSandbox(ManagedSandbox):
                 descriptor=container.id,
                 why=f"its state is {state}",
             )
-        # A container another worker ended takes its env with it here.
-        for container_id in held_envs:
-            self._create_envs.pop(container_id, None)
         return listed
 
 

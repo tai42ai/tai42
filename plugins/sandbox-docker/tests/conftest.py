@@ -894,5 +894,4 @@ def container_session(
         session_id=container.id,
         container=container,
         home_path="/home/user",
-        base_env={},
     )

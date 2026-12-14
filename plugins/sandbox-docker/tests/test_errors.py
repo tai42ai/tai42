@@ -461,7 +461,7 @@ async def test_get_file_404_raises_typed_not_found() -> None:
     # The workspace has no such path: the engine's archive endpoint 404s, which is a
     # genuine miss and surfaces as the typed subclass carrying the requested path.
     with pytest.raises(SandboxFileNotFoundError) as excinfo:
-        await session.get_file("absent.txt")
+        await session._get_file("absent.txt")
     assert excinfo.value.path == "absent.txt"
     assert str(excinfo.value) == "sandbox file 'absent.txt' not found"
 
@@ -473,5 +473,5 @@ async def test_get_file_non_404_raises_base_sandbox_error() -> None:
     # A non-404 engine error is a real fault, not a miss: it stays the base error and is
     # never mistaken for the not-found subclass.
     with pytest.raises(SandboxError) as excinfo:
-        await session.get_file("note.txt")
+        await session._get_file("note.txt")
     assert not isinstance(excinfo.value, SandboxFileNotFoundError)

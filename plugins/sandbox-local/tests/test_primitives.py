@@ -8,12 +8,12 @@ import json
 import os
 import shutil
 import signal
-import stat
 from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    ExecResult,
     SandboxActsFailedError,
     SandboxError,
     SandboxSpecRejectedError,
@@ -29,6 +29,14 @@ from tai42_kit.sandbox import (
     compute_directory_of,
 )
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
+from tai42_kit.sandbox.exec_channels import (
+    base_env_file,
+    base_env_path,
+    base_env_write_command,
+    block_stdin,
+    env_block,
+    wrap_exec,
+)
 from tai42_kit.sandbox.ledger import SessionRow
 
 import tai42_sandbox_local
@@ -66,13 +74,10 @@ def _row(key: str = "ws", *, durability: str = "ephemeral") -> SessionRow:
 
 
 async def _compute(
-    sandbox: LocalSandbox,
-    row: SessionRow | None = None,
-    env: dict[str, SecretStr] | None = None,
-    renew: ClaimRenewal = no_claim_to_lose,
+    sandbox: LocalSandbox, row: SessionRow | None = None, renew: ClaimRenewal = no_claim_to_lose
 ) -> ProviderRef:
     row = row or _row()
-    spec = session_spec(workspace_key=row.workspace_key, durability=row.durability, env=env or {})
+    spec = session_spec(workspace_key=row.workspace_key, durability=row.durability)
     return await sandbox._make_compute(row, spec, ("192.0.2.7",), renew)
 
 
@@ -83,7 +88,7 @@ async def _runtime(sandbox: LocalSandbox, ref: ProviderRef) -> LocalSandboxSessi
 
 
 async def _start_sleep(runtime: LocalSandboxSession) -> HostExecHandle:
-    handle = await runtime.exec_start(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60)
+    handle = await runtime._exec_start(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60)
     assert isinstance(handle, HostExecHandle)
     return handle
 
@@ -293,29 +298,48 @@ async def test_a_cleanup_that_fails_too_is_noted_on_the_failure_that_asked_for_i
 # -- the runtime session ---------------------------------------------------------
 
 
-async def test_another_worker_s_session_of_a_compute_has_its_workspace_home_and_env(sandbox: LocalSandbox) -> None:
-    ref = await _compute(sandbox, env={"CREDENTIAL": SecretStr("top-secret")})
+async def test_another_worker_s_session_of_a_compute_has_its_workspace_home_and_scratch(sandbox: LocalSandbox) -> None:
+    ref = await _compute(sandbox)
     mine, theirs = await _runtime(sandbox, ref), await _runtime(local_sandbox(), ref)
-    await mine.put_file(f"{mine.workspace_path}/a.txt", b"a", existing_directory=mine.workspace_path)
-    assert await theirs.get_file(f"{theirs.workspace_path}/a.txt") == b"a"
+    await mine._put_file(f"{mine.workspace_path}/a.txt", b"a", existing_directory=mine.workspace_path)
+    assert await theirs._get_file(f"{theirs.workspace_path}/a.txt") == b"a"
     assert theirs.home_path == "/home/user"
-    result = await theirs.exec(
-        ["printenv", "CREDENTIAL"], cwd=theirs.workspace_path, timeout_seconds=30, output_max_bytes=1000
-    )
-    assert result.stdout == "top-secret\n"
+    assert theirs.scratch_path == mine.scratch_path == str(compute_directory_of(ref))
+    assert Path(theirs.workspace_path).parent == compute_directory_of(ref)
     await sandbox._destroy_compute(ref)
 
 
-async def test_a_session_s_env_is_in_no_record_and_readable_by_the_provider_s_user_alone(
+async def test_a_command_is_spawned_with_the_provider_s_path_and_nothing_of_the_worker_s(
+    sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CREDENTIAL", "top-secret")
+    ref = await _compute(sandbox)
+    runtime = await _runtime(sandbox, ref)
+    result = await runtime._exec(["env"], cwd=runtime.workspace_path, timeout_seconds=30, max_output_bytes=1000)
+    assert result.stdout == "PATH=/usr/local/bin:/usr/bin:/bin\n"
+    await sandbox._destroy_compute(ref)
+
+
+async def test_a_command_under_the_kit_s_channels_gets_the_session_s_env_and_its_overlay(
     sandbox: LocalSandbox,
 ) -> None:
-    ref = await _compute(sandbox, env={"CREDENTIAL": SecretStr("top-secret")})
-    directory = compute_directory_of(ref)
-    holding = [path for path in directory.rglob("*") if path.is_file() and "top-secret" in path.read_text()]
-    assert [path.name for path in holding] == ["session.json"]
-    assert stat.S_IMODE(holding[0].stat().st_mode) == 0o600
-    assert "top-secret" not in repr(ref)
+    ref = await _compute(sandbox)
+    runtime = await _runtime(sandbox, ref)
+    env_file = base_env_path(runtime.scratch_path)
+    base = base_env_file({"BASE": SecretStr("base")}, home_path="/home/user")
+
+    async def run(argv: list[str], stdin: bytes) -> ExecResult:
+        return await runtime._exec(
+            argv, cwd=runtime.workspace_path, stdin=stdin, timeout_seconds=30, max_output_bytes=1000
+        )
+
+    assert (await run(base_env_write_command(env_file), base)).exit_code == 0
+    assert Path(env_file).stat().st_mode & 0o777 == 0o600
+    block = env_block({"OVER": SecretStr("over")})
+    command = wrap_exec(["sh", "-c", 'echo "$HOME $BASE $OVER"; cat'], env_file=env_file, block_length=len(block))
+    assert (await run(command, block_stdin(block) + b"mine")).stdout == "/home/user base over\nmine"
     await sandbox._destroy_compute(ref)
+    assert not Path(env_file).exists()
 
 
 async def test_a_command_that_cannot_start_is_a_failure_and_the_session_serves_the_next(
@@ -324,14 +348,15 @@ async def test_a_command_that_cannot_start_is_a_failure_and_the_session_serves_t
     ref = await _compute(sandbox)
     runtime = await _runtime(sandbox, ref)
     cwd = runtime.workspace_path
-    for argv, text in (([], "non-empty argv"), (["/nonexistent/binary"], "could not spawn '/nonexistent/binary'")):
-        with pytest.raises(SandboxError, match=text):
-            await runtime.exec(argv, cwd=cwd, timeout_seconds=30, output_max_bytes=1000)
-        with pytest.raises(SandboxError, match=text):
-            await runtime.exec_start(argv, cwd=cwd, timeout_seconds=30)
-    result = await runtime.exec(["pwd"], cwd=cwd, timeout_seconds=30, output_max_bytes=1000)
+    for start in (
+        runtime._exec(["/nonexistent/binary"], cwd=cwd, timeout_seconds=30, max_output_bytes=1000),
+        runtime._exec_start(["/nonexistent/binary"], cwd=cwd, timeout_seconds=30),
+    ):
+        with pytest.raises(SandboxError, match="could not spawn '/nonexistent/binary'"):
+            await start
+    result = await runtime._exec(["pwd"], cwd=cwd, timeout_seconds=30, max_output_bytes=1000)
     assert result.stdout == f"{cwd}\n"
-    assert await runtime.stat_path(f"{cwd}/absent") is None
+    assert await runtime._stat(f"{cwd}/absent") is None
     await sandbox._destroy_compute(ref)
 
 
@@ -352,7 +377,7 @@ async def test_a_destroy_ends_every_exec_this_worker_started_through_any_session
     first, second = await _runtime(sandbox, ref), await _runtime(sandbox, ref)
     handle = await _start_sleep(first)
     one_shot = asyncio.create_task(
-        second.exec(["sleep", "60"], cwd=second.workspace_path, timeout_seconds=60, output_max_bytes=1000)
+        second._exec(["sleep", "60"], cwd=second.workspace_path, timeout_seconds=60, max_output_bytes=1000)
     )
     await asyncio.sleep(0.2)
 
@@ -390,7 +415,7 @@ async def test_a_cancelled_caller_of_a_one_shot_exec_gets_its_own_cancellation(s
     ref = await _compute(sandbox)
     runtime = await _runtime(sandbox, ref)
     one_shot = asyncio.create_task(
-        runtime.exec(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60, output_max_bytes=1000)
+        runtime._exec(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60, max_output_bytes=1000)
     )
     await asyncio.sleep(0.2)
     one_shot.cancel()

@@ -73,47 +73,6 @@ async def test_per_exec_env_overlays_spec_env(sandbox: LocalSandbox) -> None:
         await session.destroy()
 
 
-@pytest.mark.parametrize(
-    ("env", "reason"),
-    [
-        pytest.param({"ACME=X": "secret-value"}, "illegal environment variable name", id="name-holds-equals"),
-        pytest.param({"": "secret-value"}, "illegal environment variable name", id="empty-name"),
-        pytest.param({"ACME": "secret\0value"}, "embedded null byte", id="value-holds-nul"),
-        pytest.param(
-            {"\xe9": "secret-value", "\udcc3\udca9": "secret-value"},
-            "env names 'é' and '\\udcc3\\udca9' are the same name on the host: b'\\xc3\\xa9'",
-            id="names-the-host-holds-as-one",
-        ),
-    ],
-)
-@pytest.mark.parametrize("door", ["exec", "exec_start"])
-async def test_an_env_the_host_cannot_hold_raises_a_typed_error_naming_no_value(
-    sandbox: LocalSandbox, env: dict[str, str], reason: str, door: str
-) -> None:
-    session = await sandbox.create_session(session_spec())
-    try:
-        secret_env = {name: SecretStr(value) for name, value in env.items()}
-        start = session.exec if door == "exec" else session.exec_start
-        with pytest.raises(SandboxError) as raised:
-            await start(["true"], env=secret_env, timeout_seconds=30)
-        assert str(raised.value) == f"sandbox exec could not spawn 'true': {reason}"
-        assert isinstance(raised.value.__cause__, ValueError)
-    finally:
-        await session.destroy()
-
-
-# -- argv guard ------------------------------------------------------------------
-
-
-async def test_empty_argv_rejected(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(session_spec())
-    try:
-        with pytest.raises(SandboxError, match="non-empty argv"):
-            await session.exec([], timeout_seconds=30)
-    finally:
-        await session.destroy()
-
-
 # -- interactive reader / stderr -------------------------------------------------
 
 
@@ -461,9 +420,9 @@ async def test_a_file_transfer_through_a_link_leaving_the_workspace_is_refused(
     session = await sandbox.create_session(session_spec())
     try:
         os.symlink(outside, os.path.join(session.workspace_path, "out"))
-        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'out' escapes the workspace root"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path out leaves the workspace$"):
             await session.get_file("out")
-        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path 'out' escapes the workspace root"):
+        with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path out leaves the workspace$"):
             await session.put_file("out", b"forged")
         assert outside.read_bytes() == b"host"
     finally:

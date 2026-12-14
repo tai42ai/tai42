@@ -3,7 +3,8 @@
 The row is ``creating`` under the claim before anything is made, and ``running`` by the claim's own
 write once the compute serves. A new key's disks are made and marked by its first create; a wake,
 and a create over a key's kept disks, bring the compute up over them and read their markers before
-anything else runs in it. A create that fails or is cancelled has one end, whatever the step it
+anything else runs in it. The session's env then goes into the compute's base-env file, the one
+place it is held: no primitive is handed it. A create that fails or is cancelled has one end, whatever the step it
 reached: its compute ended, the disks kept, and the key left as the take found it.
 """
 
@@ -18,6 +19,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, NoReturn, cast
 
 from tai42_contract.sandbox import (
+    ExecResult,
     SandboxActsFailedError,
     SandboxCreateTakenOverError,
     SandboxDiskLostError,
@@ -38,6 +40,7 @@ from tai42_kit.sandbox.disk_marker import (
     marker_write_command,
 )
 from tai42_kit.sandbox.environment_ledger import EnvironmentUseOutcome
+from tai42_kit.sandbox.exec_channels import base_env_file, base_env_path, base_env_write_command
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.sandbox.provider_seam import ProviderRef, SandboxDiskGoneError
 from tai42_kit.utils.uncancellable_wait import finish_after_failure, wait_through_cancellation
@@ -49,7 +52,11 @@ if TYPE_CHECKING:
 
 
 async def create_session(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> SessionRow:
-    """Create or wake a session of the policy-resolved ``spec``; return its ``running`` row."""
+    """Create or wake a session of the policy-resolved ``spec``; return its ``running`` row.
+
+    An env its base-env file cannot carry is refused before anything is written.
+    """
+    base_env = base_env_file(spec.env, home_path=spec.home_path)
     row = creating_row(sandbox, spec)
     claim = Claim.new(sandbox.sandbox_settings().create_timeout_seconds)
     taken, cancelled = await _take(sandbox, row, claim)
@@ -59,7 +66,7 @@ async def create_session(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> S
         if taken.outcome is CreateOutcome.HELD:
             raise SandboxWorkspaceHeldError(row.workspace_key)
         raise SandboxDurabilityChangeError(row.workspace_key)
-    create = _Create(sandbox, spec, row, claim, taken.outcome, taken.row)
+    create = _Create(sandbox, spec, base_env, row, claim, taken.outcome, taken.row)
     if cancelled is not None:
         await create.end_after(cancelled)
     try:
@@ -91,15 +98,20 @@ class _Create:
         self,
         sandbox: ManagedSandbox,
         spec: SandboxSessionSpec,
+        base_env: bytes,
         row: SessionRow,
         claim: Claim,
         outcome: CreateOutcome,
         found: SessionRow,
     ) -> None:
-        """Bind the create to its ``claim``, the ``outcome`` of its take and the row it ``found``."""
+        """Bind the create to its ``claim``, the ``outcome`` of its take and the row it ``found``.
+
+        ``base_env`` is the content of the compute's base-env file.
+        """
         self._sandbox = sandbox
         self._ledger = sandbox.session_ledger
-        self._spec = spec
+        self._spec = spec.model_copy(update={"env": {}})
+        self._base_env = base_env
         # A wake brings the row it found up with the new spec.
         self._row = replace(row, id=found.id, created_at=found.created_at)
         self._claim = claim
@@ -144,6 +156,7 @@ class _Create:
         runtime = await sandbox._session(self._provider_ref, self._row)
         if persistent:
             await self._settle_disk_markers(runtime)
+        await self._write_base_env(runtime)
         await sandbox._materialise_environment(self._provider_ref, spec, self._provider_renewal)
         ttl_seconds = spec.ttl_seconds
         return replace(
@@ -167,16 +180,33 @@ class _Create:
         paths = disk_marker_paths(workspace_path=runtime.workspace_path, home_path=runtime.home_path)
         key, session_id = self._row.workspace_key, self._row.id
         first = self._outcome is CreateOutcome.FIRST
-        result = await runtime.exec(
-            marker_write_command(key, paths) if first else marker_read_command(paths),
-            cwd=runtime.workspace_path,
-            timeout_seconds=self._sandbox.exec_default_timeout_seconds,
-            output_max_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
-        )
+        result = await self._run_own(runtime, marker_write_command(key, paths) if first else marker_read_command(paths))
         if first:
             check_markers_written(result, session_id=session_id)
         else:
             check_markers_read(result, session_id=session_id, workspace_key=key)
+
+    async def _write_base_env(self, runtime: ManagedSandboxSession) -> None:
+        """Write the session's environment where every exec in the compute reads it."""
+        command = base_env_write_command(base_env_path(runtime.scratch_path))
+        result = await self._run_own(runtime, command, stdin=self._base_env)
+        if result.exit_code != 0:
+            raise SandboxError(
+                f"the write of the environment of sandbox session {self._row.id} failed with exit code"
+                f" {result.exit_code}: {result.stderr.strip()}"
+            )
+
+    async def _run_own(
+        self, runtime: ManagedSandboxSession, command: list[str], *, stdin: bytes | None = None
+    ) -> ExecResult:
+        """Run a command of the create's own in the compute, under the compute's own environment."""
+        return await runtime._exec(
+            command,
+            cwd=runtime.workspace_path,
+            stdin=stdin,
+            timeout_seconds=self._sandbox.exec_default_timeout_seconds,
+            max_output_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
+        )
 
     async def _write_running(self, running: SessionRow) -> bool:
         self._running_stamp = self._ledger.stamp()

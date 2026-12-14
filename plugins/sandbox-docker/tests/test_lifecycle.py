@@ -28,6 +28,7 @@ from tai42_kit.sandbox import (
     MARKER_WORKSPACE,
 )
 from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, moved_clock, no_claim_to_lose, runtime_of
+from tai42_kit.sandbox.exec_channels import base_env_write_command, block_stdin, env_block
 
 from tai42_sandbox_docker.container_config import (
     INTERNAL_NETWORK,
@@ -56,24 +57,35 @@ async def test_create_ephemeral_session(fake_docker: FakeDocker) -> None:
     assert container.running
 
 
-async def test_spec_env_reaches_each_exec_of_the_session_and_not_the_container_config(
+async def test_the_session_s_env_is_written_over_stdin_into_the_container_s_tmp_and_is_in_no_engine_payload(
     fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_docker.seed_image("img:1")
+    payloads: list[dict[str, Any]] = []
+    created = FakeContainer.exec
+
+    async def recorded(container: FakeContainer, **kwargs: Any) -> Any:
+        payloads.append(kwargs)
+        return await created(container, **kwargs)
+
+    monkeypatch.setattr(FakeContainer, "exec", recorded)
     sandbox = docker_sandbox(fake_docker)
     session = await sandbox.create_session(session_spec(workspace_key="wsV", env={"TOKEN": SecretStr("s3cr3t")}))
     container = await _container_of(fake_docker, session)
-    assert "Env" not in container.config
-    created = container.exec
-    environments: list[dict[str, str]] = []
+    [write] = container.execs
+    assert write.cmd[4:] == base_env_write_command("/tmp/tai-env")
+    assert write.attachment is not None
+    assert b"".join(write.attachment.written) == b"export HOME='/home/user'\nexport TOKEN='s3cr3t'\n"
+    assert write.attachment.input_ended
 
-    async def recorded(**kwargs: Any) -> Any:
-        environments.append(kwargs["environment"])
-        return await created(**kwargs)
-
-    monkeypatch.setattr(container, "exec", recorded)
-    await session.exec(["true"], timeout_seconds=5)
-    assert environments == [{"TOKEN": "s3cr3t"}]
+    await session.exec(["true"], env={"OVERLAY": SecretStr("an0ther")}, timeout_seconds=5)
+    [_, ran] = container.execs
+    assert ran.attachment is not None
+    assert b"".join(ran.attachment.written) == block_stdin(env_block({"OVERLAY": SecretStr("an0ther")}))
+    described = repr((container.config, payloads))
+    assert "s3cr3t" not in described
+    assert "an0ther" not in described
+    assert all("environment" not in payload for payload in payloads)
 
 
 async def test_missing_image_is_pulled_under_missing_policy(fake_docker: FakeDocker) -> None:
@@ -302,66 +314,14 @@ async def test_the_capabilities_are_what_a_create_is_honoured_for(fake_docker: F
 
 async def test_a_worker_that_did_not_create_the_session_runs_its_execs(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    session = await docker_sandbox(fake_docker).create_session(session_spec(workspace_key="wsP"))
+    spec = session_spec(workspace_key="wsP", env={"TOKEN": SecretStr("s3cr3t")})
+    session = await docker_sandbox(fake_docker).create_session(spec)
 
     reached = await docker_sandbox(fake_docker).get_session(session.id)
 
     assert (await reached.exec(["true"], timeout_seconds=5)).exit_code == 0
     runtime = await runtime_of(reached)
     assert (runtime.id, runtime.home_path) == (fake_docker.store_containers[0].id, "/home/user")
-
-
-async def test_an_exec_on_a_worker_without_the_session_s_env_is_refused_and_never_runs(
-    fake_docker: FakeDocker,
-) -> None:
-    fake_docker.seed_image("img:1")
-    session = await docker_sandbox(fake_docker).create_session(session_spec(env={"TOKEN": SecretStr("s3cr3t")}))
-    reached = await docker_sandbox(fake_docker).get_session(session.id)
-
-    with pytest.raises(SandboxError, match="create-time env is held only by the worker that created it"):
-        await reached.exec(["true"], timeout_seconds=5)
-
-    assert fake_docker.store_containers[0].execs == []
-    await reached.put_file("note.txt", b"bytes")
-    assert await reached.get_file("note.txt") == b"bytes"
-
-
-async def test_the_env_of_a_session_is_dropped_with_its_container(fake_docker: FakeDocker) -> None:
-    fake_docker.seed_image("img:1")
-    sandbox = docker_sandbox(fake_docker)
-    env = {"TOKEN": SecretStr("s3cr3t")}
-    ended_here = await sandbox.create_session(session_spec(workspace_key="ws1", env=env))
-    ended_elsewhere = await sandbox.create_session(session_spec(workspace_key="ws2", env=env))
-    standing = await sandbox.create_session(session_spec(workspace_key="ws3", env=env))
-    ids = [(await runtime_of(session)).id for session in (ended_here, ended_elsewhere, standing)]
-    assert list(sandbox._create_envs) == ids
-
-    await sandbox._destroy_compute({"container": ids[0]})
-    assert list(sandbox._create_envs) == ids[1:]
-    await docker_sandbox(fake_docker)._destroy_compute({"container": ids[1]})
-    await sandbox._list_objects()
-    assert list(sandbox._create_envs) == ids[2:]
-
-
-async def test_a_listing_keeps_the_env_of_a_session_created_while_its_list_call_is_out(
-    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_docker.seed_image("img:1")
-    sandbox = docker_sandbox(fake_docker)
-    engine_list = fake_docker.containers.list
-    created: list[Any] = []
-
-    async def _a_create_lands_after_the_engine_answered(**kwargs: Any) -> list[FakeContainer]:
-        answer = await engine_list(**kwargs)
-        created.append(await sandbox.create_session(session_spec(env={"TOKEN": SecretStr("s3cr3t")})))
-        return answer
-
-    monkeypatch.setattr(fake_docker.containers, "list", _a_create_lands_after_the_engine_answered)
-    assert await sandbox._list_objects() == []
-    monkeypatch.setattr(fake_docker.containers, "list", engine_list)
-
-    ran = await created[0].exec(["printenv", "TOKEN"], timeout_seconds=5)
-    assert ran.exit_code == 0
 
 
 async def test_the_disks_of_a_key_are_removed_unforced_and_once(fake_docker: FakeDocker) -> None:
