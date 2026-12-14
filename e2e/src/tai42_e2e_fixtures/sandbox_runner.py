@@ -1,63 +1,69 @@
-"""The runner-selection seam of the process-based fake sandbox: which host process an exec's argv spawns.
+"""Which host process an exec's argv spawns in the process-based fake sandbox.
 
-The ``claude_code`` adapter always drives ``exec_start(["python", "-m", "tai_runner"], ...)``, so
-the adapter code under test stays byte-identical to production. That argv is routed by the
-``SANDBOX_FAKE_RUNNER`` env var — ``stub:<script>`` runs the scripted
-:mod:`tai42_e2e_fixtures.claude_runner_stub` (the pure JSONL emulator, no vendor import), while
-UNSET / ``real`` runs the actual materialized ``tai_runner`` payload under this interpreter (the
-real-SDK smoke leg). A bare ``python`` / ``python3`` argv runs under this interpreter, so the
-child is the SUT venv's Python, never a PATH-resolved one; every other argv spawns as given.
+``SANDBOX_FAKE_EXEC_ROUTES`` routes an argv to a script that stands in for a program the sandbox's
+image would hold: a JSON object from an argv prefix, its words written as a shell line, to the path
+of the Python script that runs in its place. The script runs under this interpreter with the words
+after the prefix as its arguments; of two prefixes an argv starts with, the longer routes it. The
+setting is read from the server's environment, never from an exec's.
+
+An argv no route takes whose program is a bare ``python`` / ``python3`` runs under this interpreter,
+so the child is the server's own Python, never a PATH-resolved one; every other argv spawns as given.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import shlex
 import sys
 from collections.abc import Sequence
-from pathlib import Path
 
 from tai42_contract.sandbox import SandboxError
 
-# The runner-selection env var. ``stub:<script>`` routes ``tai_runner`` to the scripted
-# emulator with ``<script>`` named in the child env; UNSET or ``real`` runs the actual
-# materialized payload under this interpreter.
-_RUNNER_ENV = "SANDBOX_FAKE_RUNNER"
-
-# The env var the scripted stub reads its script name off.
-_RUNNER_SCRIPT_ENV = "SANDBOX_FAKE_RUNNER_SCRIPT"
-
-# The env var the scripted stub reads the pinned SDK version off, and the version it is handed.
-_SDK_VERSION_ENV = "CLAUDE_AGENT_SDK_VERSION"
-_SDK_VERSION = "0.2.144"
-
-# The argv the ``claude_code`` adapter always drives its in-session runner with.
-_RUNNER_ARGV = ["python", "-m", "tai_runner"]
-
-# The scripted stub script beside this module.
-_STUB_PATH = str(Path(__file__).with_name("claude_runner_stub.py"))
+#: The setting that maps an argv prefix to the script that runs in its place.
+EXEC_ROUTES_SETTING = "SANDBOX_FAKE_EXEC_ROUTES"
 
 
-def _runner_launch() -> tuple[list[str], dict[str, str]]:
-    """The ``tai_runner`` invocation ``SANDBOX_FAKE_RUNNER`` selects, and the extra env its child needs."""
-    selector = os.environ.get(_RUNNER_ENV)
-    if selector is None or selector == "real":
-        return [sys.executable, "-m", "tai_runner"], {}
-    if not selector.startswith("stub:"):
-        raise SandboxError(
-            f"{_RUNNER_ENV}={selector!r} is not a valid runner selector (expected 'real' or 'stub:<script>')"
-        )
-    script = selector[len("stub:") :]
-    if not script:
-        raise SandboxError(f"{_RUNNER_ENV}={selector!r} names no stub script after 'stub:'")
-    extra = {_RUNNER_SCRIPT_ENV: script, _SDK_VERSION_ENV: _SDK_VERSION}
-    return [sys.executable, _STUB_PATH], extra
+def _exec_routes() -> list[tuple[list[str], str]]:
+    """The routes the setting holds, each prefix's words beside its script; none where it is unset."""
+    raw = os.environ.get(EXEC_ROUTES_SETTING)
+    if raw is None:
+        return []
+    try:
+        routes = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise SandboxError(f"{EXEC_ROUTES_SETTING} is not JSON: {exc}") from exc
+    if not isinstance(routes, dict):
+        raise SandboxError(f"{EXEC_ROUTES_SETTING} is not a JSON object from an argv prefix to a script")
+    parsed: list[tuple[list[str], str]] = []
+    for prefix, script in routes.items():
+        try:
+            words = shlex.split(prefix)
+        except ValueError as exc:
+            raise SandboxError(f"{EXEC_ROUTES_SETTING} holds the prefix {prefix!r}, no shell line: {exc}") from exc
+        if not words:
+            raise SandboxError(f"{EXEC_ROUTES_SETTING} holds a prefix with no words")
+        if not isinstance(script, str) or not script:
+            raise SandboxError(f"{EXEC_ROUTES_SETTING} names no script for the prefix {prefix!r}")
+        parsed.append((words, script))
+    return parsed
 
 
-def resolve_launch(argv: Sequence[str]) -> tuple[list[str], dict[str, str]]:
-    """The host argv to spawn for ``argv``, and the extra env its child needs."""
+def _routed_launch(cmd: list[str]) -> list[str] | None:
+    """The script that runs in ``cmd``'s place, with its arguments, or ``None`` where no route takes it."""
+    matching = [(words, script) for words, script in _exec_routes() if cmd[: len(words)] == words]
+    if not matching:
+        return None
+    words, script = max(matching, key=lambda route: len(route[0]))
+    return [sys.executable, script, *cmd[len(words) :]]
+
+
+def resolve_launch(argv: Sequence[str]) -> list[str]:
+    """The host argv to spawn for ``argv``."""
     cmd = list(argv)
-    if cmd == _RUNNER_ARGV:
-        return _runner_launch()
+    routed = _routed_launch(cmd)
+    if routed is not None:
+        return routed
     if cmd and cmd[0] in {"python", "python3"}:
-        return [sys.executable, *cmd[1:]], {}
-    return cmd, {}
+        return [sys.executable, *cmd[1:]]
+    return cmd

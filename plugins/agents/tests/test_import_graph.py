@@ -157,8 +157,8 @@ def _allowed_in_engine(root: str) -> bool:
 
 # Program run in the subprocess: install a meta-path finder that simulates the
 # shipped install (below), bind a stub app to the ``tai42_app`` handle (the agent
-# modules register through ``tai42_app.agents.agent(name)`` at import time, so the
-# handle must be bound first, exactly as the host binds it before importing a
+# modules register through ``tai42_app.agents.agent(name)`` or ``tai42_app.agent_kinds.register``
+# at import time, so the handle must be bound first, exactly as the host binds it before importing a
 # manifest module), import tai42_agents and every submodule, then print each
 # imported root that is NOT on the allowlist.
 #
@@ -227,6 +227,11 @@ class _StubAgents:
         return decorator
 
 
+class _StubAgentKinds:
+    def register(self, kind):
+        pass
+
+
 class _StubTools:
     def tool(self, *args, **kwargs):
         def decorator(func):
@@ -239,6 +244,7 @@ class _StubTools:
 
 class _StubApp:
     agents = _StubAgents()
+    agent_kinds = _StubAgentKinds()
     tools = _StubTools()
 
 

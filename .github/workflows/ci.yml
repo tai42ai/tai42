@@ -38,9 +38,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The e2e sets that exist only for the plugins/agents kinds: out of the e2e member's
+  # The e2e sets of every plugins/agents agent but claude_code: out of the e2e member's
   # collection and of the e2e job's run, as plugins/agents is out of the member matrix.
-  E2E_IGNORED_SETS: --ignore=tests/agents --ignore=tests/agents_claude --ignore=tests/agents_deep_durable
+  E2E_IGNORED_SETS: --ignore=tests/agents --ignore=tests/agents_deep_durable
 
 jobs:
   # An identical tree already proven green by a pull-request run is not re-tested; the run still concludes success for the release gate.

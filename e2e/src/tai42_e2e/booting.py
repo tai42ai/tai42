@@ -9,8 +9,10 @@ conftests share the same basename, so a cross-conftest import is ambiguous)."""
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import functools
+import secrets
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,16 @@ def allocate_and_build(
     except BaseException:
         release_resources(infra, resources)
         raise
+
+
+def connector_keys() -> dict[str, str]:
+    """A stack's own random connector keys, as the resources a connections stack is allocated with.
+
+    The connector settings decode them as strict standard base64, the KEK to exactly 32 bytes."""
+    return {
+        name: base64.b64encode(secrets.token_bytes(32)).decode()
+        for name in ("connectors_kek", "connectors_state_hmac_key")
+    }
 
 
 def target_stack(infra: Infra) -> TargetStack:

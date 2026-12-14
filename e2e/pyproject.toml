@@ -242,8 +242,13 @@ ignore = [
 [tool.pyright]
 include = ["src", "tests", "fixtures"]
 # Import roots: the harness source, and the etalib fixture distribution's source tree,
-# which the eta fixture server imports as the dependency installed beside it at run time.
-extraPaths = ["src", "fixtures/marketplace_plugins/etalib/src"]
+# which the eta fixture server imports as the dependency installed beside it at run time,
+# and the directory of the package ``engine`` the scripted engine imports by that name.
+extraPaths = [
+    "src",
+    "fixtures/marketplace_plugins/etalib/src",
+    "../plugins/agents/src/tai42_agents/claude_code",
+]
 pythonVersion = "3.13"
 typeCheckingMode = "basic"
 reportMissingImports = "warning"

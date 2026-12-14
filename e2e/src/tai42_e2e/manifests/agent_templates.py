@@ -33,7 +33,7 @@ TEMPLATES_DEFAULT_TOOLS = '["docs_*"]'
 
 
 def agent_kind_row(module: str) -> dict[str, str]:
-    """The ``agents`` row that loads the fake kind item ``module`` names."""
+    """The ``agents`` row that loads the agent-kind item ``module`` names."""
     return {"title": module, "module": module}
 
 

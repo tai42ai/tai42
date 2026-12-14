@@ -28,7 +28,8 @@ spec is taken, its process left on the host network (a session's tier the e2e se
 confined), and the provider declares no tier. An image's name may order a prepare, a create, a session's sleep
 to be refused or to fail, a create to find its workspace lost or to be held until the test releases it, or a session's
 read of one file to be held open, for a time or until the test releases it, a read whose compute ended meanwhile failing
-(``sandbox_switches``).
+(``sandbox_switches``). An exec whose argv ``SANDBOX_FAKE_EXEC_ROUTES`` routes runs the script named there in the
+argv's place (``sandbox_runner``).
 
 REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton binds the
 operator-resolved policy onto the instance), so a manifest activates it by naming this module in
@@ -36,8 +37,9 @@ the scalar ``sandbox_module`` slot.
 
 SECURITY INVARIANTS (mirroring the real host provider): a subprocess is spawned with a CLEAN env
 (a fixed ``PATH`` base, the home, the session's ``spec.env`` and any per-exec overlay, never the
-host ``os.environ``); a ``SecretStr`` value is unwrapped ONLY at the spawn call; every kill goes
-through the kit's :class:`HostProcess`, which signals a group only while its own anchor holds it.
+host ``os.environ``); a ``SecretStr`` value is unwrapped ONLY at the spawn call; an exec's kill goes
+through the kit's :class:`HostProcess`, which signals a group only while its own anchor holds it, and a
+compute's end reaches the processes whose environment names that compute (``sandbox_compute_processes``).
 """
 
 from __future__ import annotations
@@ -89,6 +91,11 @@ from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.session_marker import marker_refusing_filter
 
+from tai42_e2e_fixtures.sandbox_compute_processes import (
+    COMPUTE_VARIABLE,
+    end_compute_processes,
+    end_fallen_processes,
+)
 from tai42_e2e_fixtures.sandbox_computes import compute_directories, compute_parent
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
@@ -246,9 +253,9 @@ class FakeSandboxSession(ManagedSandboxSession):
 
     # -- env --------------------------------------------------------------------------------
 
-    def _build_env(self, env: dict[str, SecretStr] | None, extra: dict[str, str]) -> dict[str, str]:
+    def _build_env(self, env: dict[str, SecretStr] | None) -> dict[str, str]:
         """The CLEAN subprocess env: ``PATH``, the home disk as ``HOME``, ``spec.env``, the per-exec
-        ``env`` (per-exec keys win) and the runner seam's ``extra``. ``SecretStr`` values are
+        ``env`` (per-exec keys win) and, over them all, the compute the process belongs to. ``SecretStr`` values are
         unwrapped ONLY here, never logged."""
         merged: dict[str, str] = {"PATH": _BASE_PATH}
         if self._home_dir is not None:
@@ -257,7 +264,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             merged[key] = value.get_secret_value()
         for key, value in (env or {}).items():
             merged[key] = value.get_secret_value()
-        merged.update(extra)
+        merged[COMPUTE_VARIABLE] = self.id
         return merged
 
     async def _spawn(
@@ -268,10 +275,10 @@ class FakeSandboxSession(ManagedSandboxSession):
         A spawn failure (a missing binary, an unwritable cwd, an env the host cannot hold)
         raises a typed error NAMING the binary, never any env value.
         """
-        launch, extra = resolve_launch(argv)
+        launch = resolve_launch(argv)
         if not launch:
             raise SandboxError("sandbox exec requires a non-empty argv")
-        child_env = self._build_env(env, extra)
+        child_env = self._build_env(env)
         try:
             process = await HostProcess.spawn(launch, cwd=cwd, env=child_env, stdin=stdin)
         except (OSError, ValueError) as exc:
@@ -367,7 +374,7 @@ class FakeSandboxSession(ManagedSandboxSession):
     # -- teardown ---------------------------------------------------------------------------
 
     async def end_processes(self) -> None:
-        """Kill every process the session's execs started, and whatever each left in its process group.
+        """Kill every process the session's execs started, and whatever each left, in its process group or out of it.
 
         Idempotent on a process already ended.
         """
@@ -377,6 +384,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             await handle.kill()
         for process in processes:
             await process.kill()
+        await end_compute_processes(Path(self.id))
 
 
 class FakeSandbox(ManagedSandbox):
@@ -385,8 +393,8 @@ class FakeSandbox(ManagedSandbox):
     It meets every verb over the directories of its root (the module's layout). ``root`` replaces
     ``SANDBOX_FAKE_ROOT``; ``ledger_client`` and ``settings`` replace the kit's pooled ledger client
     and ``TAI_SANDBOX_`` settings. Two instances on one root and one ledger are two workers over
-    one hosting layer. The processes a
-    worker's sessions run are that worker's: it ends them, and no other worker reaches them.
+    one hosting layer. A
+    compute's end, by any worker, ends every process of it.
     """
 
     def __init__(
@@ -563,16 +571,21 @@ class FakeSandbox(ManagedSandbox):
     # -- the listing ------------------------------------------------------------------------
 
     async def _list_labelled_objects(self) -> list[LabelledObject]:
-        return await list_compute_objects(self._compute_parent(), end_holder=self._end_held_compute)
+        listed = await list_compute_objects(self._compute_parent(), end_holder=self._end_held_compute)
+        # The listing removed the computes whose worker is gone, which no worker's runtime is left to end.
+        await end_fallen_processes(self._compute_parent().resolve())
+        return listed
 
     async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
         return await destroy_compute_object(obj, end_holder=self._end_held_compute)
 
     async def _end_held_compute(self, compute: StandingCompute) -> None:
-        """End the processes this worker runs in a held compute, where this worker holds it."""
+        """End a held compute's processes, and this worker's runtime of it where it holds it."""
         runtime = self._runtimes.get(compute.record.workspace_key)
         if runtime is not None and runtime.id == str(compute.directory):
             await self._end_runtime(runtime)
+        else:
+            await end_compute_processes(compute.directory)
 
     async def describe_session_objects(self, session: SandboxSession) -> str:
         """The host's account of ``session``'s objects: its directories and the command lines of its processes.

@@ -9,7 +9,7 @@ from typing import Any
 from tai42_contract.sessions import AgentTemplate
 from tai42_kit.utils.data.json_schema_util import to_portable_schema
 
-from tai42_agents.claude_code.declaration import ENGINE_HOME
+from tai42_agents.claude_code.declaration import plugin_directory
 from tai42_agents.claude_code.settings import deployment_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
@@ -53,9 +53,7 @@ def compose_options(template: AgentTemplate) -> dict[str, Any]:
         "agents": written.get("agents"),
         "mcp_servers": written.get("mcp_servers"),
         "settings": _overlaid(said.settings or {}, deployment.settings or {}),
-        "plugins": [
-            {"type": "local", "path": f"{ENGINE_HOME}/plugins/{folder.name}"} for folder in template.kind_folders
-        ],
+        "plugins": [{"type": "local", "path": plugin_directory(folder.name)} for folder in template.kind_folders],
         "output_format": output_format
         and {"type": output_format.type, "schema": to_portable_schema(output_format.json_schema)},
         "betas": said.betas,

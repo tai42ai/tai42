@@ -35,6 +35,11 @@ FIXED_ENGINE_HOSTS = (
 )
 
 
+def plugin_directory(name: str) -> str:
+    """Where the engine reads the plugin that the template's kind folder ``name`` is."""
+    return f"{ENGINE_HOME}/plugins/{name}"
+
+
 class ClaudeCodeDeclaration:
     """The members of the kind the platform reads without a session."""
 
@@ -70,4 +75,4 @@ class ClaudeCodeDeclaration:
         )
 
 
-__all__ = ["ENGINE_HOME", "FIXED_ENGINE_HOSTS", "HOME_PATH", "ClaudeCodeDeclaration"]
+__all__ = ["ENGINE_HOME", "FIXED_ENGINE_HOSTS", "HOME_PATH", "ClaudeCodeDeclaration", "plugin_directory"]

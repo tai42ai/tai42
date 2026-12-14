@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
+from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tai42_e2e.manifests.agent_templates import agent_kind_row
+from tai42_e2e.manifests.connectors import plugin_installed_connector
 from tai42_e2e.manifests.feature_env import (
     _base_env,
     _llm_env,
@@ -12,9 +17,13 @@ from tai42_e2e.manifests.feature_env import (
     _redis_agent_state_env,
     _switch,
 )
+from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
 from tai42_e2e.settings import LLM_PROVIDERS
 from tai42_e2e.topology import StackConfig, StackResources, Topology
+from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
+from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot
+from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -34,7 +43,7 @@ _SANDBOX_EXEC_ENTRY = {"title": "builtin-sandbox-exec", "module": "tai42_skeleto
 
 
 # A digest-pinned stub image reference: inert under the fake/local providers (the host is the
-# execution environment), but both agent plugins reject a bare tag, so a digest is required.
+# execution environment), but the agent items reject a bare tag, so a digest is required.
 _STUB_SESSION_IMAGE = "img@sha256:" + "0" * 64
 
 
@@ -45,6 +54,11 @@ _DEEP_AGENT_ENTRY = {
     "module": "tai42_agents.langchain_deep_agent",
     "include": ["langchain_deep_agent"],
 }
+
+
+# The ``claude_code`` agent kind: the module its ``agents`` row loads, and the plugin directory its connector ships in.
+_CLAUDE_CODE_MODULE = "tai42_agents.claude_code"
+_CLAUDE_CODE_PLUGIN = "agents"
 
 
 def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -80,16 +94,16 @@ def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
     )
 
 
-def _sandbox_local_env(res: StackResources, variants: Variants) -> dict[str, str]:
-    """The base env for a ``sandbox-local`` stack: the direct provider's host workspace ROOT on
-    a per-stack dir, and the operator policy pinned at the floor the host provider can satisfy —
+def _sandbox_local_env(res: StackResources) -> dict[str, str]:
+    """The settings of a stack on the direct/host provider: its workspace root on a per-stack dir,
+    and the operator policy pinned at the floor the host provider can satisfy —
     isolation ``none`` and egress ``egress``. A tighter floor makes the provider reject every
     create (the isolation/egress rejection legs assert exactly that)."""
-    env = _base_env(res, variants)
-    env["SANDBOX_LOCAL_ROOT"] = os.path.join(res.storage_root, "sandbox-local")
-    env["TAI_MCP_SANDBOX_ISOLATION"] = "none"
-    env["TAI_MCP_SANDBOX_EGRESS"] = "egress"
-    return env
+    return {
+        "SANDBOX_LOCAL_ROOT": os.path.join(res.storage_root, "sandbox-local"),
+        "TAI_MCP_SANDBOX_ISOLATION": "none",
+        "TAI_MCP_SANDBOX_EGRESS": "egress",
+    }
 
 
 def build_sandbox_local_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -116,7 +130,7 @@ def build_sandbox_local_stack(res: StackResources, variants: Variants) -> StackC
         name="sandbox-local",
         topology=Topology.MULTIWORKER,
         manifest=manifest,
-        env=_sandbox_local_env(res, variants),
+        env={**_base_env(res, variants), **_sandbox_local_env(res)},
         workers=1,
         run_backend=False,
         run_metrics=True,
@@ -141,7 +155,7 @@ def build_sandbox_local_deep_stack(res: StackResources, variants: Variants) -> S
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }
-    env = _sandbox_local_env(res, variants)
+    env = {**_base_env(res, variants), **_sandbox_local_env(res)}
     env.update(_memory_agent_state_env())
     env.update(_llm_env(res))
     env["TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE"] = _STUB_SESSION_IMAGE
@@ -157,98 +171,39 @@ def build_sandbox_local_deep_stack(res: StackResources, variants: Variants) -> S
     )
 
 
-def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """``build_sandbox_local_stack`` plus the ``claude_code`` entry — the direct-mode claude leg,
-    GATED on ``TAI_E2E_REAL=claude_agent`` (direct ``claude_code`` assumes the operator-installed
-    ``claude-agent-sdk`` wheel + the model credential on the host). Maps the single ``.env``
-    ``ANTHROPIC_API_KEY`` onto the operator auth env and runs the real materialized payload."""
+def _build_claude_code_sessions_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack with the ``claude_code`` kind installed beside the fake kinds: its row, its connector
+    and its image. It sets no credential: a turn runs on its owner's connection, a shared one, or the fall-back
+    setting a case sets."""
+    base = build_sessions_stack(res, variants)
+    connector = plugin_installed_connector(_CLAUDE_CODE_PLUGIN)
     manifest = {
-        "default_routers": "none",
-        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.agents"],
-        "extensions_modules": ["tai42_toolbox.extensions.prometheus", "tai42_toolbox.extensions.proxy"],
-        "sandbox_module": _SANDBOX_LOCAL_MODULE,
-        "tools": [
-            _probe_tools_entry(with_backend_branches=False),
-            _SANDBOX_EXEC_ENTRY,
-            *_builtin_entries(),
-        ],
-        "api_tools": _PROJECTED_API_TOOLS,
-        "user_tools": ["ask", "reload_config"],
+        **base.manifest,
+        "agents": [*base.manifest["agents"], agent_kind_row(_CLAUDE_CODE_MODULE)],
+        "connectors": [*base.manifest["connectors"], connector.model_dump(mode="json", exclude_none=True)],
     }
-    env = _sandbox_local_env(res, variants)
-    env.update(_memory_agent_state_env())
-    env.update(_llm_env(res))
-    env["TAI_AGENTS_CLAUDE_SESSION_IMAGE"] = _STUB_SESSION_IMAGE
-    # The direct-mode leg runs only under TAI_E2E_REAL=claude_agent: the adapter materializes the real
-    # ``tai_runner`` into the host-dir workspace and drives the operator-installed SDK against the
-    # real key mapped onto the operator auth env (no fake-runner seam — that is the fake provider's).
-    if _switch().is_real("claude_agent"):
-        env["TAI_AGENTS_CLAUDE_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
-    else:
-        # Without the claude_agent real seam the leg is skipped at collection; a placeholder key keeps the exactly-
-        # one-auth validator happy so the stack still boots for the non-gated sibling suites.
-        env["TAI_AGENTS_CLAUDE_API_KEY"] = "e2e-fake-claude-key"
-    return StackConfig(
+    return replace(base, manifest=manifest, env={**base.env, "TAI_AGENTS_CLAUDE_BASE_IMAGE": _STUB_SESSION_IMAGE})
+
+
+def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The sessions stack with the ``claude_code`` kind over the direct/host provider: a session's engine is the
+    real one, run as host processes. Access control is on (``seed_auth=True``)."""
+    base = _build_claude_code_sessions_stack(res, variants)
+    return replace(
+        base,
         name="sandbox-local-claude",
-        topology=Topology.MULTIWORKER,
-        manifest=manifest,
-        env=env,
-        workers=1,
-        run_backend=False,
-        run_metrics=True,
-        auth=False,
+        manifest={**base.manifest, "sandbox_module": _SANDBOX_LOCAL_MODULE},
+        env={**base.env, **_sandbox_local_env(res)},
     )
 
 
 def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """MULTIWORKER(1), no backend — the ``claude_code`` agent over the process-based fake sandbox.
-
-    The ``build_agents_stack`` shape (agents router + memory checkpoint + scripted LLM stub) PLUS
-    the fake ``sandbox_module``, the ``claude_code`` agent entry, and the fixture monitoring backend
-    (for the attribution/cost leg). A scripted runner is selected per test via ``SANDBOX_FAKE_RUNNER``;
-    the probe tools are registered so a ``tool_names`` bridge can proxy a real platform tool. The
-    ``_llm_env`` mock wiring stays for consistency though the SDK never runs in stub mode (the runner
-    stub replaces it). API-key auth by default; a test overrides ``TAI_AGENTS_CLAUDE_OAUTH_TOKEN`` /
-    unsets the key per-test to exercise the OAuth mode. Auth toggled per test (off for the run/tools
-    legs)."""
-    manifest = {
-        "default_routers": "none",
-        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.agents"],
-        "extensions_modules": ["tai42_toolbox.extensions.prometheus", "tai42_toolbox.extensions.proxy"],
-        "sandbox_module": _SANDBOX_FAKE_MODULE,
-        "monitoring_module": "tai42_e2e_fixtures.monitor_backend",
-        "tools": [
-            _probe_tools_entry(with_backend_branches=False),
-            _SANDBOX_EXEC_ENTRY,
-            *_builtin_entries(),
-        ],
-        "api_tools": _PROJECTED_API_TOOLS,
-        "user_tools": ["ask", "reload_config"],
-    }
-    env = _base_env(res, variants)
-    env.update(_memory_agent_state_env())
-    env.update(_llm_env(res))
-    # The fixture monitoring backend records the attribution wrap + the SDK cost emission only
-    # while it reports an active trace; name the opt-in so both fire on this stack.
-    env["E2E_MONITOR_ACTIVE_TRACE"] = "1"
-    # The metered API-key auth mode (the OAuth mode is exercised per-test); a stub digest image.
-    env["TAI_AGENTS_CLAUDE_API_KEY"] = "e2e-fake-claude-key"
-    env["TAI_AGENTS_CLAUDE_SESSION_IMAGE"] = _STUB_SESSION_IMAGE
-    # REAL leg: map the single .env ANTHROPIC_API_KEY onto the operator auth env and run the actual
-    # materialized payload (real claude-agent-sdk) instead of the scripted stub.
-    if _switch().is_real("claude_agent"):
-        env["TAI_AGENTS_CLAUDE_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
-        env["SANDBOX_FAKE_RUNNER"] = "real"
-    return StackConfig(
-        name="claude-agent",
-        topology=Topology.MULTIWORKER,
-        manifest=manifest,
-        env=env,
-        workers=1,
-        run_backend=False,
-        run_metrics=True,
-        auth=False,
-    )
+    """The sessions stack with the ``claude_code`` kind over the fake provider, the scripted engine in the place of
+    the engine's daemon. A start runs the script that stands in the stack's case slot, so one stack serves every
+    case; the engine's other commands run its own code. Access control is on (``seed_auth=True``)."""
+    base = _build_claude_code_sessions_stack(res, variants)
+    routes = exec_routes(case_slot(Path(res.storage_root)))
+    return replace(base, name="claude-agent", env={**base.env, EXEC_ROUTES_SETTING: json.dumps(routes)})
 
 
 def build_deep_agent_durable_stack(res: StackResources, variants: Variants) -> StackConfig:

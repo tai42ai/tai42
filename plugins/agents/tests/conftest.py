@@ -12,6 +12,8 @@ through the handle:
 * ``agents`` (``AppAgents``) — the decorator instantiates the class and stores
   the instance by name; ``get_agent`` raises on an unknown name (never a silent
   ``None``).
+* ``agent_kinds`` (``AppAgentKinds``) — ``register`` stores the kind by name, once; ``get``
+  returns it, or ``None``.
 * ``monitoring`` (``AppMonitoring``) — ``active`` exposes a backend whose writer is
   the kit's real OpenTelemetry writer over an in-memory exporter, so a test reads back
   the records an agent run produced with no live backend.
@@ -50,6 +52,7 @@ from fastmcp.tools import Tool
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.agent import Agent
+from tai42_contract.agent_kinds import AgentKind
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import TraceContext
 from tai42_contract.sandbox import Sandbox, SandboxPolicy, SandboxUnavailableError
@@ -88,6 +91,21 @@ class RecordingAgents:
         if agent is None:
             raise RuntimeError(f"No such agent: {name}.")
         return agent
+
+
+class RecordingAgentKinds:
+    """An ``AppAgentKinds`` impl that stores the registered kinds by name."""
+
+    def __init__(self) -> None:
+        self.registry: dict[str, AgentKind] = {}
+
+    def register(self, kind: AgentKind) -> None:
+        if kind.name in self.registry:
+            raise ValueError(f"agent kind {kind.name} is already registered")
+        self.registry[kind.name] = kind
+
+    def get(self, name: str) -> AgentKind | None:
+        return self.registry.get(name)
 
 
 class RecordingMonitoringWriter(OtelWriter):
@@ -378,6 +396,7 @@ class RecordingInteractions:
 
 class RecordingApp:
     agents = RecordingAgents()
+    agent_kinds = RecordingAgentKinds()
     monitoring = RecordingMonitoringFacet()
     tools = RecordingTools()
     storage = RecordingStorage()

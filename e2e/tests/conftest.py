@@ -21,7 +21,7 @@ import pytest
 from psycopg import sql
 
 from tai42_e2e import Infra, StackResources
-from tai42_e2e.booting import boot_seeded_stack, boot_stack
+from tai42_e2e.booting import boot_seeded_stack, boot_stack, connector_keys
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
 from tai42_e2e.connections import connect_shared
 from tai42_e2e.llmstub import LlmStub
@@ -350,8 +350,7 @@ def sessions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth
     stub sign-in service, over random connector keys. Seeded with a root key (``seed_auth=True``)."""
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from _boot(
         infra,
@@ -369,8 +368,7 @@ def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oaut
     sign-in service. Seeded with a root key (``seed_auth=True``)."""
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from _boot(
         infra,
@@ -403,8 +401,7 @@ def session_routes_stack(
     (``seed_auth=True``)."""
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from _boot(
         infra,
@@ -854,11 +851,7 @@ def connections_stack(
 ) -> Iterator[TaiStack]:
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
-        # The connector crypto settings decode these with STANDARD base64
-        # (``b64decode(validate=True)``, KEK to exactly 32 bytes), so mint padded
-        # standard-base64 keys, not ``token_urlsafe`` which fails that strict decode.
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from _boot(
         infra, tmp_path_factory.mktemp("connections"), build_connections_stack, resource_kwargs=resource_kwargs
@@ -878,8 +871,7 @@ def discovered_connectors_stack(
     """REPLICAS with access control ON, for MCP servers installed from their address (the provider door)."""
     resource_kwargs = {
         "oauth_mcp_base_url": oauth_mcp_profile_server.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from _boot(
         infra,
@@ -893,19 +885,12 @@ def discovered_connectors_stack(
 @pytest.fixture(scope="module")
 def shipped_connectors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The stack installing the four shipped OAuth connector items (google, atlassian,
-    slack, github), their connectors written into the manifest ``connectors`` field.
-    Its connector crypto reads the KEK and state-HMAC key as STANDARD base64
-    (``b64decode(validate=True)``, KEK to exactly 32 bytes), so mint padded
-    standard-base64 keys, not ``token_urlsafe`` which fails that strict decode."""
-    resource_kwargs = {
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
-    }
+    slack, github), their connectors written into the manifest ``connectors`` field."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("shipped-connectors"),
         build_shipped_connectors_stack,
-        resource_kwargs=resource_kwargs,
+        resource_kwargs=connector_keys(),
     )
 
 
@@ -1059,29 +1044,30 @@ def sandbox_local_deep_stack(
 
 
 @pytest.fixture(scope="module")
-def sandbox_local_claude_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """The ``sandbox-local`` provider plus the ``claude_code`` entry — the direct-mode claude leg,
-    which runs its one real turn only under TAI_E2E_REAL (gated on ``ANTHROPIC_API_KEY``)."""
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
+def sandbox_local_claude_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the direct/host ``sandbox-local`` provider: a session
+    runs the real engine as host processes, on the credential its case gives it. Its connections are made over
+    random connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("sandbox-local-claude"),
         build_sandbox_local_claude_stack,
-        resource_kwargs=resource_kwargs,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
     )
 
 
 @pytest.fixture(scope="module")
-def claude_agent_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    """MULTIWORKER(1), no backend — the ``claude_code`` agent over the process-based fake sandbox,
-    with the fixture monitoring backend for the attribution/cost leg. A scripted runner is selected
-    per test via ``SANDBOX_FAKE_RUNNER``; the real leg (``TAI_E2E_REAL=claude_agent``) runs the real
-    materialized payload instead."""
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
+def claude_agent_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the fake sandbox provider, the scripted engine in the
+    place of the engine's daemon: a case puts its script in the stack's case slot, with no restart. Its connections
+    are made over random connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
-        infra, tmp_path_factory.mktemp("claude-agent"), build_claude_agent_stack, resource_kwargs=resource_kwargs
+        infra,
+        tmp_path_factory.mktemp("claude-agent"),
+        build_claude_agent_stack,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
     )
 
 

@@ -1,0 +1,82 @@
+"""Every process of a fake compute, found by the compute its environment names, and their end.
+
+An exec's process group does not hold a descendant that left it (``setsid``), and the worker that ran the
+exec may be gone, so each exec's environment carries its compute directory in :data:`COMPUTE_VARIABLE`,
+which every descendant inherits. A program started with an environment of its own making is not found.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Final
+
+from tai42_contract.sandbox import SandboxError
+from tai42_kit.sandbox import ComputeHolder
+
+#: The variable of an exec's environment that names its compute directory.
+COMPUTE_VARIABLE: Final = "SANDBOX_FAKE_COMPUTE"
+
+_ENTRY: Final = f"{COMPUTE_VARIABLE}=".encode()
+_END_WAIT_SECONDS: Final = 10.0
+_POLL_SECONDS: Final = 0.02
+
+
+async def end_compute_processes(directory: Path) -> None:
+    """Kill every process of the compute at ``directory``, and return once none runs."""
+    await _end_processes(lambda compute: compute == directory)
+
+
+async def end_fallen_processes(parent: Path) -> None:
+    """Kill every process of a compute that lay in ``parent`` and is gone, and return once none runs."""
+    await _end_processes(lambda compute: compute.parent == parent and not compute.exists())
+
+
+async def _end_processes(of: Callable[[Path], bool]) -> None:
+    deadline = time.monotonic() + _END_WAIT_SECONDS
+    # Read again after each kill: a process may have started another one meanwhile.
+    while processes := _processes(of):
+        if time.monotonic() > deadline:
+            pids = ", ".join(str(process.pid) for process in processes)
+            raise SandboxError(
+                f"the compute's processes {pids} still run {_END_WAIT_SECONDS:g} seconds after their kill"
+            )
+        for process in processes:
+            # The pid may be another process's by now.
+            if process.stands():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(process.pid, signal.SIGKILL)
+        await asyncio.sleep(_POLL_SECONDS)  # noqa: TID251 — a killed process that is no child gives no signal of its end
+
+
+def _processes(of: Callable[[Path], bool]) -> list[ComputeHolder]:
+    """Each running process whose environment names a compute ``of`` takes, by its identity."""
+    found: list[ComputeHolder] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        compute = _compute_of(int(entry))
+        if compute is None or not of(compute):
+            continue
+        # One that ended since its environment was read has no identity.
+        with contextlib.suppress(SandboxError):
+            found.append(ComputeHolder.of_process(int(entry)))
+    return found
+
+
+def _compute_of(pid: int) -> Path | None:
+    """The compute directory the process's environment names, ``None`` where it names none."""
+    try:
+        environment = Path(f"/proc/{pid}/environ").read_bytes()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        # Ended, or another user's: no exec of this provider's.
+        return None
+    for variable in environment.split(b"\0"):
+        if variable.startswith(_ENTRY):
+            return Path(os.fsdecode(variable.removeprefix(_ENTRY)))
+    return None

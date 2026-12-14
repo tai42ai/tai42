@@ -1,0 +1,148 @@
+"""The end of a fake compute ends every process of it, the one that left its exec's process group included.
+
+Driven through the provider's own primitives, which need no ledger.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import SecretStr
+from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
+from tai42_kit.sandbox import LABEL_SESSION, ComputeHolder, permissive_policy, write_compute_record
+
+from tai42_e2e_fixtures import sandbox_compute_processes
+from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
+from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
+
+from ._engine_home import start_input, write_case
+from .conftest import fixture_module
+
+pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
+
+# Prints the pid of a process it leaves running in a session, and so a process group, of its own.
+_LEAVE_A_DAEMON = ["sh", "-c", "setsid sleep 600 </dev/null >/dev/null 2>&1 & echo $!"]
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return tmp_path.resolve()
+
+
+@pytest.fixture
+async def sandbox(root: Path) -> AsyncIterator[Any]:
+    fake = fixture_module().FakeSandbox(root=str(root))
+    fake.bind_policy(permissive_policy())
+    yield fake
+    for runtime in list(fake._runtimes.values()):
+        await fake._destroy_session_resources(runtime, remove_workspace=True)
+
+
+@pytest.fixture
+def watched() -> Iterator[list[ComputeHolder]]:
+    """The processes a test leaves in its computes, each by its pid and its start; ended with the test."""
+    processes: list[ComputeHolder] = []
+    yield processes
+    for process in processes:
+        if process.stands():
+            os.kill(process.pid, signal.SIGKILL)
+
+
+async def _compute(sandbox: Any, key: str) -> Any:
+    return await sandbox._create_session_resources(
+        SandboxSessionSpec(
+            image="host",
+            workspace_key=key,
+            durability="persistent",
+            ttl_seconds=60,
+            home_path="/home/agent",
+            labels={LABEL_SESSION: f"session-{key}"},
+        )
+    )
+
+
+async def _daemon(runtime: Any, watched: list[ComputeHolder]) -> ComputeHolder:
+    """Leave a daemon in the compute, through an exec that has ended."""
+    result = await runtime.exec(_LEAVE_A_DAEMON, cwd=runtime.workspace_path, timeout_seconds=30, output_max_bytes=65536)
+    watched.append(ComputeHolder.of_process(int(result.stdout)))
+    assert watched[-1].stands()
+    return watched[-1]
+
+
+async def test_a_destroy_ends_the_daemon_an_exec_left(sandbox: Any, watched: list[ComputeHolder]) -> None:
+    ended, standing = await _compute(sandbox, "ended"), await _compute(sandbox, "standing")
+    daemon, other = await _daemon(ended, watched), await _daemon(standing, watched)
+    await sandbox._destroy_session_resources(ended, remove_workspace=False)
+    assert not daemon.stands()
+    # Another compute's processes are its own.
+    assert other.stands()
+
+
+async def test_a_listed_computes_destroy_by_another_worker_ends_its_daemon(
+    sandbox: Any, watched: list[ComputeHolder]
+) -> None:
+    daemon = await _daemon(await _compute(sandbox, "listed"), watched)
+    peer = sandbox.peer()
+    [listed] = await peer._list_labelled_objects()
+    assert daemon.stands()
+    assert await peer._destroy_labelled_object(listed) is True
+    assert not daemon.stands()
+
+
+async def test_the_fall_of_a_dead_workers_compute_ends_its_daemon(sandbox: Any, watched: list[ComputeHolder]) -> None:
+    runtime = await _compute(sandbox, "fallen")
+    daemon = await _daemon(runtime, watched)
+    worker = subprocess.Popen(["sleep", "600"])
+    holder = ComputeHolder.of_process(worker.pid)
+    worker.kill()
+    worker.wait(timeout=10)
+    await write_compute_record(
+        Path(runtime.id), workspace_key="fallen", session_id="session-fallen", durability="persistent", holder=holder
+    )
+    assert await sandbox._list_labelled_objects() == []
+    assert not daemon.stands()
+
+
+async def test_a_process_that_outlives_its_kill_fails_the_end(
+    sandbox: Any, watched: list[ComputeHolder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = await _compute(sandbox, "stuck")
+    daemon = await _daemon(runtime, watched)
+    with monkeypatch.context() as patched:
+        patched.setattr(sandbox_compute_processes, "_END_WAIT_SECONDS", 0.1)
+        patched.setattr(sandbox_compute_processes.os, "kill", lambda pid, sent: None)
+        with pytest.raises(SandboxError) as raised:
+            await sandbox._destroy_session_resources(runtime, remove_workspace=False)
+    assert str(raised.value) == f"the compute's processes {daemon.pid} still run 0.1 seconds after their kill"
+
+
+async def test_the_scripted_engines_daemon_goes_with_its_compute(
+    sandbox: Any, root: Path, watched: list[ComputeHolder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = root / "case.py"
+    write_case(script, "")
+    monkeypatch.setenv(EXEC_ROUTES_SETTING, json.dumps(exec_routes(script)))
+    runtime = await _compute(sandbox, "engine")
+    home = Path(sandbox.home_disk("engine"))
+    engine_home = home / ".tai42"
+    engine_home.mkdir()
+    started = await runtime.exec(
+        ["python3", "-m", "engine.tai_engine", "start"],
+        cwd=str(engine_home),
+        env={"HOME": SecretStr(str(home))},
+        stdin=start_input(),
+        timeout_seconds=30,
+        output_max_bytes=65536,
+    )
+    assert (started.exit_code, started.stderr) == (0, "")
+    watched.append(ComputeHolder.of_process(int((engine_home / "daemons").read_text())))
+    assert watched[-1].stands()
+    await sandbox._destroy_session_resources(runtime, remove_workspace=False)
+    assert not watched[-1].stands()

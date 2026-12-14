@@ -1,81 +1,74 @@
-"""Shared helpers for the ``claude_code`` deterministic e2e suite.
+"""Shared helpers of the ``claude_code`` sets: a person signed in, a session of the kind, the script its engine plays,
+and what the engine left on the session's home.
 
-Every deterministic leg boots a fresh ``build_claude_agent_stack`` SUT through the
-function-scoped ``fresh_stack`` factory, overriding ``SANDBOX_FAKE_RUNNER`` to select the
-scripted runner script for the turn (the runner-selection seam the fake sandbox provider
-reads at exec time). A per-test boot is what lets each leg pin its own script — the fake
-provider reads ``SANDBOX_FAKE_RUNNER`` from the SUT process env, fixed at boot.
-
-The claude turn is reached over the two identity-less, ephemeral doors the stack exposes:
-the ``/mcp`` tool face (``mcp.call_tool("claude_code", ...)``) and the SSE run route
-(``POST /api/agents/claude_code/runs``). ``claude_code`` refuses a caller-supplied
-``thread_id`` (workspace identity is never derivable from unauthenticated input), so every
-e2e turn here is a fresh ephemeral workspace — the threaded/identity-bound conversation-bridge
-door is not wired on this stack (see the module docstrings that skip those legs).
+A set drives the ``claude_agent_stack`` fixture through the sessions' doors (``tai42_e2e.session_driving``). The
+fake sandbox runs the scripted engine in the place of the engine's daemon, so what the engine does in a case is the
+script the case puts with :func:`play`. The kind's settings are the deployment's: a case changes one with
+``tai42_e2e.restarts.deployment_settings``.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
-import httpx
-
-from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.manifests import build_claude_agent_stack
+from tai42_e2e.connections import start_connect
+from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.session_driving import SESSION_DEADLINE, opened, person, template
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk
+from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot, put_case
+from tai42_e2e_fixtures.scripted_engine.wire import protocol
 
-# The SSE run route for the registered ``claude_code`` agent (the raw, identity-less,
-# ephemeral door — the tool-face's HTTP twin).
-CLAUDE_RUN_PATH = "/api/agents/claude_code/runs"
+#: The kind's name, and its sign-in connector's id.
+CLAUDE_CODE = "claude_code"
 
-# The fake session-image digest the stack pins; a bare tag is rejected at run start. A test
-# overrides ``TAI_AGENTS_CLAUDE_SESSION_IMAGE`` to exercise the digest-only rule.
-STUB_DIGEST = "registry.example/claude@sha256:" + "c" * 64
-
-
-def claude_stack(
-    fresh_stack: Callable[..., TaiStack],
-    llm_stub: LlmStub,
-    script: str,
-    **env: str,
-) -> TaiStack:
-    """Boot a fresh ``claude_code`` SUT wired to the scripted runner ``script``.
-
-    ``env`` overlays extra process env (auth-mode toggles, the session-image, the creds
-    list, the turn budget) onto the builder's env — the ``fresh_stack`` overlay wins, so a
-    leg pins exactly the operator config it drives. The scripted runner replaces the vendor
-    SDK, so no ``ANTHROPIC_API_KEY`` and no network are ever needed."""
-    return fresh_stack(
-        build_claude_agent_stack,
-        env_overrides={"SANDBOX_FAKE_RUNNER": f"stub:{script}", **env},
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
-    )
+#: The scripts the sets' engines play.
+ENGINE_SCRIPTS = Path(__file__).with_name("engine_scripts")
 
 
-async def run_sse(stack: TaiStack, body: dict, *, path: str = CLAUDE_RUN_PATH) -> list[dict]:
-    """Drive the SSE run route and return every ``data:`` frame parsed as JSON.
-
-    Each frame is one ``StreamEvent`` (``{"type": "message_final", ...}`` etc.), a terminal
-    ``{"type": "stream.end"}``, or a loud ``{"type": "stream.error", "message": ...}`` — the
-    adapter surfaces a protocol/budget/identity fault as the error frame, never a silent
-    close."""
-    url = f"{stack.origin(stack.port_a)}{path}"
-    frames: list[dict] = []
-    async with httpx.AsyncClient(timeout=30.0) as client, client.stream("POST", url, json=body) as response:
-        response.raise_for_status()
-        async for line in response.aiter_lines():
-            if line.startswith("data:"):
-                frames.append(json.loads(line[len("data:") :].strip()))
-    return frames
+def play(stack: TaiStack, case_script: Path) -> None:
+    """Have every engine ``stack`` starts from now on play ``case_script``."""
+    put_case(case_slot(Path(stack.resources.storage_root)), case_script)
 
 
-def frames_of_type(frames: list[dict], type_name: str) -> list[dict]:
-    """Every frame whose discriminator ``type`` equals ``type_name``."""
-    return [frame for frame in frames if frame.get("type") == type_name]
+async def signed_in(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
+    """A person holding their own connection of the kind's connector, by its ``api_key`` way."""
+    api = person(stack, uniq)
+    await start_connect(api, CLAUDE_CODE, way="api_key", fields={"anthropic_api_key": uniq("key")})
+    return api
 
 
-def error_text(result: object) -> str:
-    """The text of an ``is_error`` MCP tool result (a ``CallToolResult``)."""
-    content = getattr(result, "content", None) or []
-    return next((getattr(part, "text", "") for part in content), "")
+async def claude_session(api: ApiClient, uniq: Callable[[str], str], **fields: Any) -> str:
+    """An opened session of a fresh template of the kind, ``fields`` the template's; its id."""
+    return await opened(api, await template(api, uniq, kind=CLAUDE_CODE, **fields))
+
+
+def engine_home(stack: TaiStack, session_id: str) -> Path:
+    """Where the engine of ``session_id`` keeps its state, on the host: the fake provider's home disk of the session."""
+    return Path(home_disk(stack.config.env[ROOT_SETTING], session_id), ".tai42")
+
+
+async def starts(home: Path, count: int) -> list[dict[str, Any]]:
+    """The ``engine_id`` and the ``options`` of each start of ``stays_up.py`` on the engine's ``home``, in order, once
+    ``count`` are written; each has placed its credential file by then."""
+
+    async def written() -> list[str] | None:
+        record = home / "starts"
+        lines = record.read_text(encoding="utf-8").splitlines() if record.exists() else []
+        return lines if len(lines) >= count else None
+
+    lines = await wait_for_async(written, deadline=SESSION_DEADLINE, message=f"{home} never had {count} starts")
+    assert len(lines) == count, lines
+    return [json.loads(line) for line in lines]
+
+
+def assert_engine_code_written(home: Path) -> None:
+    """Assert the engine's ``home`` holds the engine's modules as the installed package ships them."""
+    shipped = Path(protocol.__file__).parent
+    assert {module.name: module.read_bytes() for module in (home / "engine").glob("*.py")} == {
+        module.name: module.read_bytes() for module in shipped.glob("*.py")
+    }

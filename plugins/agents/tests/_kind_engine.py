@@ -1,0 +1,94 @@
+"""One hold of a ``claude_code`` session, and the engine a test plays on each relay the holder starts."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable, Coroutine
+from typing import Any
+
+from tai42_contract.agent_kinds import SessionRuntime
+
+from tai42_agents.claude_code.engine.codec import write_up_frame
+from tai42_agents.claude_code.engine.protocol import CLAUDE_AGENT_SDK_VERSION, HelloFrame, UpFrame
+from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
+
+from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
+
+HELLO = HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state="idle")
+#: The exec that looks for an engine's socket before the first relay to it.
+LOOK = ["sh", "-c", "test -S /home/sandbox/.tai42/engine.sock"]
+#: The exit of a relay whose join no engine accepts.
+REFUSED = 3
+
+
+class Hold:
+    """The hold's runtime and delivery; ``reports`` is each end of the relays the kind was told of."""
+
+    def __init__(self, runtime: FakeSessionRuntime) -> None:
+        self.runtime = runtime
+        self.reports: list[tuple[str, str]] = []
+        self.act_error: Exception | None = None
+        self.delivery = Delivery(
+            runtime,
+            DeliveryActs(
+                act=self._act,
+                engine_gone=self._report("engine_gone"),
+                protocol_fault=self._report("protocol_fault"),
+                relay_killed=self._relay_killed,
+                act_failed=self._report("act_failed"),
+            ),
+        )
+
+    @property
+    def sandbox(self) -> FakeSessionSandbox:
+        return self.runtime.sandbox
+
+    async def _act(self, runtime: SessionRuntime, frame: object) -> None:
+        if self.act_error is not None:
+            raise self.act_error
+
+    def _report(self, name: str) -> Callable[[SessionRuntime, object], Coroutine[Any, Any, None]]:
+        async def report(runtime: SessionRuntime, cause: object) -> None:
+            assert runtime is self.runtime
+            self.reports.append((name, str(cause)))
+
+        return report
+
+    async def _relay_killed(self, runtime: SessionRuntime, message: str) -> bool:
+        self.reports.append(("relay_killed", message))
+        return True
+
+    async def relay(self, *frames: UpFrame) -> FakeExecHandle:
+        """The next relay the holder starts, with ``frames`` sent on it."""
+        handle = await asyncio.wait_for(self.sandbox.started.get(), 5)
+        send(handle, *frames)
+        return handle
+
+    async def refuse(self) -> None:
+        """No engine accepts the next relay's join."""
+        (await self.relay()).exit(REFUSED)
+
+
+def send(handle: FakeExecHandle, *frames: UpFrame) -> None:
+    for frame in frames:
+        handle.send(write_up_frame(frame, max_body_bytes=10_000, store=lambda path, data: None))
+
+
+async def read(handle: FakeExecHandle) -> dict[str, Any]:
+    """The next down frame the holder wrote, its version apart."""
+    data = await asyncio.wait_for(handle.written.get(), 5)
+    body = json.loads(data.split(b"\n", 1)[1])
+    assert body.pop("v") == 2
+    return body
+
+
+def run(runtime: FakeSessionRuntime, scenario: Callable[[Hold], Coroutine[Any, Any, None]]) -> None:
+    async def main() -> None:
+        hold = Hold(runtime)
+        try:
+            await asyncio.wait_for(scenario(hold), 10)
+        finally:
+            await hold.delivery.close()
+
+    asyncio.run(main())

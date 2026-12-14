@@ -17,13 +17,13 @@ and unsets them after.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable
 
 import pytest
 
 from tai42_e2e.connections import connect_oauth, fallback_credential, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import (
     REPORT_CREDENTIALS,
     close,
@@ -52,16 +52,6 @@ pytestmark = pytest.mark.needs(
     "process:restart",
     "mutable",
 )
-
-
-@contextmanager
-def _settings(stack: TaiStack, values: Mapping[str, str]) -> Iterator[None]:
-    """The deployment restarted with ``values`` set, and restarted with them unset after."""
-    stack.restart_with_env(values)
-    try:
-        yield
-    finally:
-        stack.restart_with_env(dict.fromkeys(values))
 
 
 def _entries(*connection_ids: str) -> str:
@@ -102,7 +92,7 @@ async def test_a_listed_shared_connection_is_handed_under_its_id_and_named_on_th
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     values = {FAKE_KIND_SETTING: "e2e-fake-kind-key", FAKE_KIND_CONNECTIONS_SETTING: _entries(shared)}
     try:
-        with _settings(sessions_stack, values):
+        with deployment_settings(sessions_stack, values):
             session_id, handed = await credentials_handed(api, agent)
             assert handed == {FAKE_KIND_SETTING: None, shared: "form"}, handed
             assert await turn_row_connections(api, session_id) == [{"connection_id": shared, "shared": True}]
@@ -117,7 +107,7 @@ async def test_a_listed_connection_that_is_not_shared_refuses_the_turn_with_the_
     api = person(sessions_stack, uniq)
     private = await _connected(api)
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
-    with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(private)}):
+    with deployment_settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(private)}):
         session_id, refusal = await _refused(api, agent)
         assert refusal == f"setting {FAKE_KIND_CONNECTIONS_SETTING} names connection {private}, which is not shared"
         await close(api, session_id)
@@ -129,7 +119,7 @@ async def test_a_listed_id_naming_no_connection_refuses_the_turn_with_the_resolv
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     absent = uniq("absent-connection")
-    with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(absent)}):
+    with deployment_settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(absent)}):
         session_id, refusal = await _refused(api, agent)
         owner = (await api.get(f"/api/sessions/{session_id}"))["owner"]
         assert refusal == f"no connection for {absent}: {owner} has none and the deployment shares none"
@@ -164,7 +154,7 @@ async def test_the_sign_in_credential_falls_back_to_the_setting_else_refuses_the
 ) -> None:
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
-    with _settings(
+    with deployment_settings(
         sessions_stack, {SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})}
     ):
         session_id, handed = await credentials_handed(api, agent)
@@ -195,7 +185,7 @@ async def test_a_shared_sign_in_connection_in_a_refusing_state_refuses_the_turn_
             await mcp.call_tool("e2e_age_connection_token", {"connection_id": shared})
         api = person(sessions_stack, uniq)
         agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
-        with _settings(
+        with deployment_settings(
             sessions_stack, {SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})}
         ):
             session_id, refusal = await _refused(api, agent)

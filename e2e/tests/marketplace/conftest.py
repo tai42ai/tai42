@@ -19,10 +19,8 @@ area runs AND after it finishes, raising loudly (never auto-cleaning) on a find.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import importlib.metadata
-import secrets
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -31,7 +29,7 @@ from pathlib import Path
 import pytest
 
 from tai42_e2e import Infra
-from tai42_e2e.booting import boot_stack
+from tai42_e2e.booting import boot_stack, connector_keys
 from tai42_e2e.catalog_seed import (
     assert_zeta_ranges_bracket_running_contract,
     forge_zeta_wheel,
@@ -360,15 +358,12 @@ def marketplace_connectors_stack(
     per-stack crypto keys) so the installed provider is listed and a no-auth connect
     launches its managed stdio MCP server. The OAuth/MCP stub base
     (``idp_base_url``) is the value the seeded iota descriptor is rendered against, so the
-    installed manifest's connector endpoints match this stack's IdP. The connector crypto
-    reads the KEK/state-HMAC as STANDARD base64 (KEK to exactly 32 bytes), so mint padded
-    standard-base64 keys."""
+    installed manifest's connector endpoints match this stack's IdP."""
     resource_kwargs = {
         "marketplace_url": marketplace_service.base_url,
         "package_index_url": package_index.url,
         "idp_base_url": oauth_idp.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from boot_stack(
         infra,

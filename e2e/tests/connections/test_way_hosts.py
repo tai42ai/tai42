@@ -12,8 +12,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,10 +23,11 @@ from tai42_e2e.connections import fallback_credential, start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import build_minimal_stack, with_laid_plugin
 from tai42_e2e.plugin_layer import LaidPlugin, lay_fixture_plugin
+from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants
-from tai42_e2e_fixtures.sandbox_computes import compute_records
+from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_FALLBACK_SETTING, SIGNIN_KIND
 
@@ -70,28 +70,10 @@ async def test_hosts_over_a_secret_field_or_a_key_the_way_lacks_or_on_no_agent_k
     ) in text
 
 
-@contextmanager
-def _settings(stack: TaiStack, values: Mapping[str, str]) -> Iterator[None]:
-    """The deployment restarted with ``values`` set, and restarted with them unset after."""
-    stack.restart_with_env(values)
-    try:
-        yield
-    finally:
-        stack.restart_with_env(dict.fromkeys(values))
-
-
-def _created_way_hosts(stack: TaiStack, session_id: str) -> list[str]:
-    """The ``way_hosts`` the session's create carried, as the fake provider recorded them."""
-    (record,) = compute_records(stack.config.env[ROOT_SETTING], session_id)
-    hosts = record.fields["way_hosts"]
-    assert isinstance(hosts, list)
-    return [str(host) for host in hosts]
-
-
 async def _session_way_hosts(stack: TaiStack, api: ApiClient, agent: str) -> list[str]:
     session_id = await opened(api, agent)
     try:
-        return _created_way_hosts(stack, session_id)
+        return created_hosts(stack.config.env[ROOT_SETTING], session_id, "way_hosts")
     finally:
         await close(api, session_id)
 
@@ -134,5 +116,5 @@ async def test_with_no_connection_the_fall_back_setting_s_value_s_way_hosts_are_
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind=SIGNIN_KIND)
     value = fallback_credential("form", {"token": "e2e-fallback", "region": "ap"})
-    with _settings(sessions_stack, {SIGNIN_FALLBACK_SETTING: value}):
+    with deployment_settings(sessions_stack, {SIGNIN_FALLBACK_SETTING: value}):
         assert await _session_way_hosts(sessions_stack, api, agent) == ["api.ap.signin.e2e.test"]

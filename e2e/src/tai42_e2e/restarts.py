@@ -8,6 +8,7 @@ on the slot's generation (a worker reuses its stable slot name across lives).
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from tai42_e2e import child_env, ports, readiness, spawning
@@ -15,7 +16,7 @@ from tai42_e2e.port_ownership import pids_in_session
 from tai42_e2e.waiting import wait_for
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Collection, Iterator, Mapping
 
     from tai42_e2e.procs import ProcessHandle
     from tai42_e2e.stack import TaiStack
@@ -67,6 +68,17 @@ def restart_with_env(stack: TaiStack, changes: Mapping[str, str | None]) -> None
             else:
                 env[key] = value
         restart(stack, name)
+
+
+@contextmanager
+def deployment_settings(stack: TaiStack, values: Mapping[str, str]) -> Iterator[None]:
+    """The deployment restarted with ``values`` set, and restarted with what they replaced after."""
+    replaced = {key: stack.config.env.get(key) for key in values}
+    restart_with_env(stack, values)
+    try:
+        yield
+    finally:
+        restart_with_env(stack, replaced)
 
 
 def respawn_with_process_env(stack: TaiStack, name: str, changes: Mapping[str, str | None]) -> None:

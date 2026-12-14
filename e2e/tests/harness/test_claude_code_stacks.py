@@ -1,0 +1,84 @@
+"""The ``claude_code`` stacks as a boot reads them: the platform's manifest model accepts each manifest, the module
+its row names registers the kind, and the kind's own settings read each stack's environment."""
+
+from __future__ import annotations
+
+import importlib
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from tai42_contract.app import tai42_app
+from tai42_skeleton.app.server import TaiMCP
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.sessions.kind_registry import installed_kind
+
+from tai42_e2e import StackConfig, StackResources
+from tai42_e2e.manifests import build_claude_agent_stack, build_sandbox_local_claude_stack, build_sessions_stack
+from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.variants import Variants, resolve_variants
+from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
+from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot
+from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
+
+pytestmark = pytest.mark.needs("no-stack")
+
+_VARIANTS = resolve_variants(HarnessSettings(backend="arq", identity="redis", storage="local"))
+
+_BUILDERS = [build_claude_agent_stack, build_sandbox_local_claude_stack]
+
+_PREFIX = "TAI_AGENTS_CLAUDE_"
+
+
+def _res(storage_root: Path) -> StackResources:
+    return StackResources(
+        redis_idx=1,
+        redis_url="redis://127.0.0.1:6379/1",
+        probe_redis_url="redis://127.0.0.1:6379/0",
+        pg_host="127.0.0.1",
+        pg_port=5432,
+        pg_user="postgres",
+        pg_password="postgres",
+        pg_db="tai42_e2e_probe",
+        storage_root=str(storage_root),
+    )
+
+
+@pytest.mark.parametrize("builder", _BUILDERS)
+def test_the_stack_installs_the_kind_with_its_connector_and_an_image_its_settings_accept(
+    builder: Callable[[StackResources, Variants], StackConfig], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = builder(_res(tmp_path), _VARIANTS)
+    manifest = Manifest.model_validate(config.manifest)
+    (connector,) = [entry for entry in manifest.connectors if entry.item == "claude_code"]
+    assert connector.connector.id == "claude_code"
+    (row,) = [entry for entry in manifest.agents if entry.module == "tai42_agents.claude_code"]
+    with tai42_app.bound(TaiMCP(name="e2e-claude-code-stack")):
+        importlib.import_module(row.module)
+        settings_module = importlib.import_module(f"{row.module}.settings")
+        assert installed_kind("claude_code") is not None
+    kind_env = {key: value for key, value in config.env.items() if key.startswith(_PREFIX)}
+    assert list(kind_env) == [f"{_PREFIX}BASE_IMAGE"]
+    for key, value in kind_env.items():
+        monkeypatch.setenv(key, value)
+    settings = settings_module.ClaudeCodeSettings()
+    assert settings.base_image == kind_env[f"{_PREFIX}BASE_IMAGE"]
+
+
+def test_the_fake_provider_s_stack_routes_the_daemon_to_its_case_slot(tmp_path: Path) -> None:
+    res = _res(tmp_path)
+    config = build_claude_agent_stack(res, _VARIANTS)
+    assert config.manifest["sandbox_module"] == build_sessions_stack(res, _VARIANTS).manifest["sandbox_module"]
+    assert json.loads(config.env[EXEC_ROUTES_SETTING]) == exec_routes(case_slot(tmp_path))
+
+
+def test_the_host_provider_s_stack_runs_the_engine_itself_under_the_policy_the_provider_satisfies(
+    tmp_path: Path,
+) -> None:
+    config = build_sandbox_local_claude_stack(_res(tmp_path), _VARIANTS)
+    assert config.manifest["sandbox_module"] == "tai42_sandbox_local.provider"
+    assert EXEC_ROUTES_SETTING not in config.env
+    assert config.env["SANDBOX_LOCAL_ROOT"] == str(tmp_path / "sandbox-local")
+    assert config.env["TAI_MCP_SANDBOX_ISOLATION"] == "none"
+    assert config.env["TAI_MCP_SANDBOX_EGRESS"] == "egress"
