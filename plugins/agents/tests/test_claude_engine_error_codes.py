@@ -5,7 +5,7 @@ from __future__ import annotations
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 
 
-def test_the_index_names_every_code_the_kind_writes() -> None:
+def test_the_index_names_every_code_the_kind_writes_or_carries() -> None:
     assert {code.value for code in ErrorCode} == {
         "engine_start_failed",
         "engine_version_mismatch",
@@ -22,6 +22,8 @@ def test_the_index_names_every_code_the_kind_writes() -> None:
         "engine_result_error",
         "unknown_ask",
         "describe_failed",
+        "engine_turn_refused",
+        "credential_unresolved",
         "rewind_refused",
         "transcript_redaction_failed",
         "credential_removal_failed",

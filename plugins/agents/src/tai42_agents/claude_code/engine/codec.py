@@ -245,7 +245,8 @@ def write_up_frame(frame: UpFrame, *, max_body_bytes: int, store: Callable[[str,
 async def read_body(stream: asyncio.StreamReader, *, max_body_bytes: int | None = None) -> bytes | None:
     """The next frame's body, or ``None`` where the stream ends before a whole frame.
 
-    A frame the stream's end cut short was never acknowledged, so its sender presents it again.
+    A frame the stream's end cut short reads as the end: a sender that keeps its frames until they are
+    acknowledged presents it again, and one nobody keeps is lost with the stream.
     """
     try:
         line = await stream.readuntil(b"\n")

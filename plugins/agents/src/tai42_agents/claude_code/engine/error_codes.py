@@ -1,4 +1,4 @@
-"""The index of the error codes the kind writes."""
+"""The index of the error codes the kind writes or its frames carry."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from enum import StrEnum
 
 
 class ErrorCode(StrEnum):
-    """Every error code the kind writes; a code the platform writes is none of them."""
+    """Every error code the kind writes, and the platform's two that a ``turn_opened`` carries."""
 
     # The engine's start.
     ENGINE_START_FAILED = "engine_start_failed"
@@ -28,6 +28,9 @@ class ErrorCode(StrEnum):
     ENGINE_RESULT_ERROR = "engine_result_error"
     UNKNOWN_ASK = "unknown_ask"
     DESCRIBE_FAILED = "describe_failed"
+    # The platform's: its refusal to open a turn the engine began.
+    ENGINE_TURN_REFUSED = "engine_turn_refused"
+    CREDENTIAL_UNRESOLVED = "credential_unresolved"
     # A rewind.
     REWIND_REFUSED = "rewind_refused"
     # The steps a shutdown owes, carried on ``shutdown_result`` alone.
