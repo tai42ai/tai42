@@ -19,7 +19,7 @@ _active: list[TaiStack] = []
 # The report of each boot that failed, taken while its logs are there, until a test report collects it.
 _failed_boots: list[str] = []
 
-_SECRET_HINTS = ("secret", "password", "kek", "hmac", "api_key", "token", "private_key")
+_SECRET_HINTS = ("secret", "password", "kek", "hmac", "api_key", "token", "private_key", "credential")
 
 
 def register(stack: TaiStack) -> None:

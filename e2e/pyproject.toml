@@ -176,6 +176,9 @@ markers = [
     # backend seam. Non-default backend legs deselect them with -m "not
     # backendless" — running them under every backend buys nothing.
     "backendless: the module's stacks run no backend; skip on non-default backend legs",
+    # These tests run turns on the real Claude Code engine, so they need a vendor
+    # credential and spend on it. They run in an invocation of their own.
+    "claude_code_real: the test runs the real Claude Code engine against a live vendor credential",
 ]
 
 [tool.uv]
