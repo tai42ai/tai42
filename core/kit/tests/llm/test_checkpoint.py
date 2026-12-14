@@ -9,7 +9,8 @@ the real module. No real Redis/Postgres/SQLite connection is opened.
 import os
 import sys
 import types
-from typing import Any, cast
+from dataclasses import dataclass
+from typing import Any, TypedDict, cast
 
 import pytest
 
@@ -926,3 +927,50 @@ def test_a_saver_built_outside_a_loop_refuses_its_sync_doors():
         saver.put(config, empty_checkpoint(), {}, {})
     with pytest.raises(RuntimeError, match="built outside a running event loop"):
         saver.get_tuple(config)
+
+
+# --------------------------------------------------------------------------- #
+# A compiled graph's msgpack allowlist reaches the saver the registry hands it
+# --------------------------------------------------------------------------- #
+@dataclass
+class _Allowlisted:
+    """A state value type a strict msgpack serializer reads back only when the graph allowlists it."""
+
+    text: str
+
+
+class _AllowlistedState(TypedDict):
+    item: _Allowlisted
+
+
+@pytest.mark.parametrize(("shared", "text"), [("false", "small"), ("true", "x" * 4096)], ids=["inline", "shared-value"])
+async def test_a_strict_saver_reads_back_a_type_the_graph_allowlists(monkeypatch, shared, text):
+    import langgraph._internal._serde as lg_serde
+    import langgraph.checkpoint.serde._msgpack as lg_msgpack
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+    from langgraph.graph import END, START, StateGraph
+
+    from tai42_kit.settings import reset_all_settings
+
+    monkeypatch.setattr(lg_msgpack, "STRICT_MSGPACK_ENABLED", True)
+    monkeypatch.setattr(lg_serde, "STRICT_MSGPACK_ENABLED", True)
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUES", shared)
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES", "1024")
+    reset_all_settings()
+    try:
+        resource, closer = await cp.create_checkpoint_resource("memory")
+        resource.handle.serde = JsonPlusSerializer()
+        saver = cp.get_saver_from_resource("memory", resource)
+
+        graph = StateGraph(_AllowlistedState)
+        graph.add_node("write", lambda state: {"item": _Allowlisted(text)})
+        graph.add_edge(START, "write")
+        graph.add_edge("write", END)
+        app = graph.compile(checkpointer=saver)
+        config: Any = {"configurable": {"thread_id": "t1"}}
+        await app.ainvoke({"item": _Allowlisted("start")}, config)
+
+        assert (await app.aget_state(config)).values["item"] == _Allowlisted(text)
+        await closer()
+    finally:
+        reset_all_settings()

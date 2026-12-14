@@ -308,3 +308,127 @@ def test_a_channel_reused_from_the_parent_is_not_walked_or_encoded(monkeypatch):
     data = encoder.encode_checkpoint(checkpoint, {"kept": stored}, ValueChunker(encoder.encoding, THRESHOLD))
     assert orjson.loads(data)["channel_values"]["kept"] == stored
     assert calls == ["probe"]
+
+
+# --------------------------------------------------------------------------- #
+# SharedValue: a value stored once per thread, whatever its size
+# --------------------------------------------------------------------------- #
+def _as_written(store: str, value: Any) -> Any:
+    """``value`` as the store's encoding pass hands it to the chunker: the Redis store walks it first."""
+    if store == "redis":
+        from tai42_kit.llm.checkpoint.codec import _walk
+
+        return _walk(value, "$")
+    return value
+
+
+def _read_back(store: str, encoding: Any, encoded: tuple[str, bytes]) -> Any:
+    """What the store's serializer reads back from ``encoded``."""
+    if store == "redis":
+        return encoding.serializer.loads_typed(encoded)
+    return encoding._serde.loads_typed(encoded)
+
+
+def _small_payload() -> dict[str, Any]:
+    return {f"k{i}": f"v{i}" for i in range(5)}
+
+
+@pytest.mark.parametrize("store", list(ENCODINGS))
+def test_a_shared_value_under_the_threshold_becomes_one_reference_and_one_blob(store):
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    encoding = ENCODINGS[store]()
+    chunker = ValueChunker(encoding, THRESHOLD)
+    payload = _small_payload()
+    rewritten, _ = chunker.chunk(_as_written(store, SharedValue(payload)))
+    assert type(rewritten) is SharedValue
+    ref = _ref(rewritten.value)
+    assert ref is not None
+    assert ref.closure == ()
+    assert list(chunker.blobs) == [ref.digest]
+    encoded = chunker.blobs[ref.digest]
+    assert encoded == encoding.encode(payload)
+    assert ref.digest == hashlib.sha256(encoded[1]).hexdigest()
+    assert ref.size == len(encoded[1])
+
+
+@pytest.mark.parametrize("store", list(ENCODINGS))
+def test_a_shared_values_children_above_the_threshold_are_chunked_first_and_named_in_its_closure(store):
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    encoding = ENCODINGS[store]()
+    chunker = ValueChunker(encoding, THRESHOLD)
+    rewritten, _ = chunker.chunk(_as_written(store, SharedValue({"doc": _doc(1), "n": 1})))
+    ref = _ref(rewritten.value)
+    assert ref is not None
+    doc_digest = hashlib.sha256(encoding.encode(_doc(1))[1]).hexdigest()
+    assert ref.closure == (doc_digest,)
+    assert set(chunker.blobs) == {ref.digest, doc_digest}
+    stored_doc = _read_back(store, encoding, chunker.blobs[ref.digest])["doc"]
+    assert encoding.as_reference(stored_doc) == CheckpointValueRef(doc_digest, len(encoding.encode(_doc(1))[1]))
+
+
+@pytest.mark.parametrize("store", list(ENCODINGS))
+def test_the_same_shared_value_as_two_channel_values_is_one_blob(store):
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    chunker = _chunker(store)
+    first, _ = chunker.chunk(_as_written(store, SharedValue(_small_payload())))
+    second, _ = chunker.chunk(_as_written(store, SharedValue(_small_payload())))
+    assert _ref(first.value) == _ref(second.value)
+    assert len(chunker.blobs) == 1
+
+
+@pytest.mark.parametrize("store", list(ENCODINGS))
+def test_a_shared_value_inside_a_container_above_the_threshold_is_shared(store):
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    chunker = _chunker(store)
+    # The container is above the threshold through the marked value alone, whose children are each below it.
+    payload = {f"k{i}": "s" * 100 for i in range(15)}
+    rewritten, _ = chunker.chunk(_as_written(store, {"marked": SharedValue(payload), "n": 1}))
+    assert rewritten["n"] == 1
+    assert type(rewritten["marked"]) is SharedValue
+    ref = _ref(rewritten["marked"].value)
+    assert ref is not None
+    assert list(chunker.blobs) == [ref.digest]
+
+
+@pytest.mark.parametrize("store", list(ENCODINGS))
+def test_a_shared_value_inside_a_container_under_the_threshold_stays_inline_with_it(store):
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    chunker = _chunker(store)
+    value = _as_written(store, {"marked": SharedValue(_small_payload()), "n": 1})
+    rewritten, _ = chunker.chunk(value)
+    assert rewritten is value
+    assert chunker.blobs == {}
+
+
+@pytest.mark.parametrize("store", list(ENCODINGS))
+async def test_a_resolved_shared_value_is_the_marker_around_its_payload(store):
+    from tai42_kit.llm.checkpoint.chunking import SharedValue, resolve_references
+
+    encoding = ENCODINGS[store]()
+    chunker = ValueChunker(encoding, THRESHOLD)
+    payload = {"doc": _doc(1), "n": 1}
+    _rewritten, encoded = chunker.chunk(_as_written(store, SharedValue(payload)))
+    blobs = {digest: encoding.store_form(blob) for digest, blob in chunker.blobs.items()}
+
+    async def fetch(digests: Any) -> Any:
+        return {digest: blobs[digest] for digest in digests}
+
+    resolved = await resolve_references(_read_back(store, encoding, encoded), encoding, fetch, "t1")
+    assert resolved == SharedValue(payload)
+
+
+def test_a_shared_value_is_descended_for_its_references_on_postgres():
+    from tai42_kit.llm.checkpoint.chunking import SharedValue, find_references
+
+    encoding = _postgres_encoding()
+    rewritten, _ = ValueChunker(encoding, THRESHOLD).chunk({"marked": SharedValue({"doc": _doc(2)})})
+    found: dict[str, CheckpointValueRef] = {}
+    find_references(rewritten, encoding, found)
+    ref = _ref(rewritten["marked"].value)
+    assert ref is not None
+    assert set(found) == {ref.digest}
