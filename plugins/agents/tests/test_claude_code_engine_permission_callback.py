@@ -332,6 +332,20 @@ def test_a_turn_that_cannot_be_told_raises_and_asks_nobody() -> None:
     asyncio.run(go())
 
 
+def test_an_agent_whose_work_cannot_be_told_raises_and_asks_nobody() -> None:
+    async def work_of(agent_id: str) -> None:
+        raise LookupError(f"no task {agent_id}")
+
+    async def go() -> None:
+        person = Person(answered({"decision": "allow"}))
+        asking = PermissionCallback(work_of=work_of, turn_in_flight=_turn_in_flight, send_ask=person.send_ask)
+        with pytest.raises(LookupError, match=r"^no task agent$"):
+            await asking.decide_tool_call("Bash", {}, ToolPermissionContext(agent_id="agent"))
+        assert person.asked == []
+
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize(
     ("tool_name", "tool_input"), [("AskUserQuestion", {"questions": [COLOR]}), ("ExitPlanMode", {}), ("Bash", {})]
 )

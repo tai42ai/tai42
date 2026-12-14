@@ -515,6 +515,25 @@ def test_a_turn_that_cannot_be_told_raises(outbox: Path) -> None:
     asyncio.run(go())
 
 
+def test_an_agents_act_raises_what_ended_the_wait_for_what_was_received(outbox: Path) -> None:
+    async def read_received() -> None:
+        raise ConnectionError("no reading")
+
+    async def go() -> None:
+        tasks = EngineTasks(
+            lineage=TaskLineage(),
+            turn_in_flight=_turn_in_flight,
+            read_received=read_received,
+            event_result_max_bytes=BOUND,
+            outbox_dir=outbox,
+        )
+        await tasks.read(started("t"), 1)
+        with pytest.raises(ConnectionError, match=r"^no reading$"):
+            await tasks.work_of("t")
+
+    asyncio.run(go())
+
+
 # --- The result -----------------------------------------------------------------------------
 
 

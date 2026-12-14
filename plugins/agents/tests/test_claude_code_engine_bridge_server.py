@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable, Hashable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
 
@@ -13,10 +12,10 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions, HookContext, PreToolUseHookInput
 from claude_agent_sdk._internal.sdk_mcp_bridge import SdkMcpBridge
 
+from tai42_agents.claude_code.engine.background_work import Binding
 from tai42_agents.claude_code.engine.bridge_server import BridgeFrame, BridgeServer
 from tai42_agents.claude_code.engine.protocol import (
     ABSENT,
-    Absent,
     CallFrame,
     CallResultFrame,
     DescribeFrame,
@@ -31,20 +30,17 @@ STATUS = ReachTool(name="status", description="Read a status")
 EVENTS = ReachTool(name="events", description="List the events")
 
 
-@dataclass(frozen=True)
-class Bound:
-    turn: int
-    work_id: str | Absent = ABSENT
-
-
 class Daemon:
     """What the server is handed: the frames it sends, the turn in flight, and whose work an agent's act is."""
 
     def __init__(self) -> None:
         self.frames: list[BridgeFrame] = []
         self.refused: Exception | None = None
+        #: What the stop of a turn's clock raises, and its going on.
+        self.unstoppable: Exception | None = None
+        self.stuck: Exception | None = None
         self.turn: asyncio.Future[int] = asyncio.get_running_loop().create_future()
-        self.agents: dict[str, asyncio.Future[Bound | None]] = {}
+        self.agents: dict[str, asyncio.Future[Binding | None]] = {}
         #: The wait each stopped clock stands for, with its turn, and those that ended.
         self.waits: list[tuple[Hashable, int]] = []
         self.answered: list[Hashable] = []
@@ -52,8 +48,8 @@ class Daemon:
             send=self._send,
             turn_in_flight=self._turn_in_flight,
             work_of=self._work_of,
-            wait_on_platform=lambda wait, *, turn: self.waits.append((wait, turn)),
-            platform_answered=self.answered.append,
+            wait_on_platform=self._wait_on_platform,
+            platform_answered=self._platform_answered,
         )
 
     def _send(self, number: Callable[[int], BridgeFrame]) -> None:
@@ -61,13 +57,23 @@ class Daemon:
             raise self.refused
         self.frames.append(number(len(self.frames) + 1))
 
+    def _wait_on_platform(self, wait: Hashable, *, turn: int) -> None:
+        if self.unstoppable is not None:
+            raise self.unstoppable
+        self.waits.append((wait, turn))
+
+    def _platform_answered(self, wait: Hashable) -> None:
+        if self.stuck is not None:
+            raise self.stuck
+        self.answered.append(wait)
+
     async def _turn_in_flight(self) -> int:
         return await asyncio.shield(self.turn)
 
-    async def _work_of(self, agent_id: str) -> Bound | None:
+    async def _work_of(self, agent_id: str) -> Binding | None:
         return await asyncio.shield(self.agent(agent_id))
 
-    def agent(self, agent_id: str) -> asyncio.Future[Bound | None]:
+    def agent(self, agent_id: str) -> asyncio.Future[Binding | None]:
         return self.agents.setdefault(agent_id, asyncio.get_running_loop().create_future())
 
     async def sent(self, count: int) -> list[BridgeFrame]:
@@ -350,8 +356,10 @@ def test_a_main_thread_call_waits_for_its_turns_number() -> None:
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("bound", [Bound(2, "run-1"), Bound(3)], ids=["an open work's", "the turn's"])
-def test_an_agents_call_is_whose_its_work_is_once_the_agent_is_known(bound: Bound) -> None:
+@pytest.mark.parametrize(
+    "bound", [Binding(turn=2, work_id="run-1"), Binding(turn=3)], ids=["an open work's", "the turn's"]
+)
+def test_an_agents_call_is_whose_its_work_is_once_the_agent_is_known(bound: Binding) -> None:
     async def run() -> None:
         daemon = Daemon()
         async with listing_done(daemon) as engine:
@@ -391,7 +399,7 @@ def test_calls_side_by_side_each_take_their_own_agent_and_result() -> None:
     async def run() -> None:
         daemon = Daemon()
         async with listing_done(daemon) as engine:
-            daemon.agent("agent-1").set_result(Bound(2, "run-1"))
+            daemon.agent("agent-1").set_result(Binding(turn=2, work_id="run-1"))
             await daemon.announce("toolu_1", "agent-1")
             await daemon.announce("toolu_2")
             second = asyncio.create_task(engine.call("toolu_2", arguments={"id": "a"}))
@@ -498,6 +506,64 @@ def test_a_call_whose_handed_callback_raises_is_an_error_result_with_its_text() 
     asyncio.run(run())
 
 
+def test_a_call_whose_turns_clock_cannot_be_stopped_is_an_error_result_and_waits_for_no_answer() -> None:
+    async def run() -> None:
+        daemon = Daemon()
+        async with listing_done(daemon) as engine:
+            daemon.unstoppable = RuntimeError("no clock")
+            await daemon.announce("toolu_1")
+            assert await engine.call("toolu_1") == text_result("no clock", is_error=True)
+            (frame,) = daemon.frames
+            assert isinstance(frame, CallFrame)
+            daemon.server.take_call_result(CallResultFrame(call_id=frame.call_id, ok=True, result=1))
+            assert daemon.answered == []
+
+    asyncio.run(run())
+
+
+def test_an_answered_call_whose_turns_clock_cannot_go_on_is_an_error_result() -> None:
+    async def run() -> None:
+        daemon = Daemon()
+        async with listing_done(daemon) as engine:
+            daemon.stuck = RuntimeError("no clock")
+            await daemon.announce("toolu_1")
+            call = asyncio.create_task(engine.call("toolu_1"))
+            (frame,) = await daemon.sent(1)
+            assert isinstance(frame, CallFrame)
+            daemon.server.take_call_result(CallResultFrame(call_id=frame.call_id, ok=True, result=1))
+            assert await call == text_result("no clock", is_error=True)
+
+    asyncio.run(run())
+
+
+def test_a_call_that_cannot_be_sent_is_an_error_result_of_that_whatever_the_clock_does() -> None:
+    async def run() -> None:
+        daemon = Daemon()
+        async with listing_done(daemon) as engine:
+            daemon.refused = RuntimeError("no room for the frame")
+            daemon.stuck = RuntimeError("no clock")
+            await daemon.announce("toolu_1")
+            assert await engine.call("toolu_1") == text_result("no room for the frame", is_error=True)
+            assert daemon.waits == []
+
+    asyncio.run(run())
+
+
+def test_a_call_ends_with_its_subprocess_though_its_turns_clock_cannot_go_on() -> None:
+    async def run() -> None:
+        daemon = Daemon()
+        async with listing_done(daemon) as engine:
+            daemon.stuck = RuntimeError("no clock")
+            await daemon.announce("toolu_1")
+            call = asyncio.create_task(engine.call("toolu_1"))
+            await daemon.sent(1)
+        with pytest.raises(Exception, match="SDK MCP server 'tai42' session closed"):
+            await call
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(run())
+
+
 def test_a_result_after_its_calls_subprocess_ended_changes_nothing() -> None:
     async def run() -> None:
         daemon = Daemon()
@@ -594,8 +660,8 @@ def test_a_stopped_call_whose_agent_is_known_later_is_sent_for_an_open_work_alon
             of_a_work = asyncio.create_task(engine.call("toolu_2"))
             await asyncio.sleep(0.05)
             daemon.server.stop_turn()
-            daemon.agent("agent-of-the-turn").set_result(Bound(4))
-            daemon.agent("agent-of-a-work").set_result(Bound(3, "run-1"))
+            daemon.agent("agent-of-the-turn").set_result(Binding(turn=4))
+            daemon.agent("agent-of-a-work").set_result(Binding(turn=3, work_id="run-1"))
             stopped = text_result("call toolu_1 was stopped with its turn", is_error=True)
             assert await of_the_turn == stopped
             (frame,) = await daemon.sent(1)

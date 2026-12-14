@@ -48,7 +48,8 @@ from .task_lineage import TaskLineage
 from .turn_drive import TurnDrive
 from .turns_ledger import TurnsLedger
 
-#: The platform decides itself whether the session may call a tool of its own, so Claude Code asks nobody.
+#: The platform decides itself whether the session may call a tool of its own, so a rule of Claude Code's allows
+#: each. In plan mode Claude Code asks about each all the same.
 _PLATFORM_PERMISSIONS: Final = {"blockWritesOutsideWorkingDirectories": True, "allow": [f"{BRIDGE_TOOL_PREFIX}*"]}
 
 _logger = logging.getLogger(__name__)

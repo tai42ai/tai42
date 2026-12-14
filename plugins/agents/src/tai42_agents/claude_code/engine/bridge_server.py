@@ -10,7 +10,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable, Hashable, Iterable
 from dataclasses import dataclass
-from typing import Any, Final, Protocol, cast
+from typing import Any, Final, cast
 from uuid import uuid4
 
 from claude_agent_sdk import HookContext, HookInput, HookMatcher, McpSdkServerConfig
@@ -19,11 +19,11 @@ from mcp import types
 from mcp.server import Server
 
 from .asks import WaitOnPlatform
+from .background_work import Binding
 from .bridge_names import BRIDGE_SERVER_NAME, BRIDGE_TOOL_PREFIX
 from .error_codes import ErrorCode
 from .protocol import (
     ABSENT,
-    Absent,
     CallFrame,
     CallResultFrame,
     DescribeFrame,
@@ -35,20 +35,6 @@ from .protocol import (
 
 #: Where the engine names, on a call's request, the model's tool use the call serves.
 _TOOL_USE_ID: Final = "claudecode/toolUseId"
-
-
-class Binding(Protocol):
-    """Whose an act is: the turn it belongs to, and the open work where it is one's."""
-
-    @property
-    def turn(self) -> int:
-        """The turn in flight, or the one that started the work."""
-        ...
-
-    @property
-    def work_id(self) -> str | Absent:
-        """The open work, absent where the act is the turn's own."""
-        ...
 
 
 BridgeFrame = CallFrame | DescribeFrame | EventFrame
@@ -227,10 +213,12 @@ class BridgeServer:
             )
             if work_id is ABSENT:
                 self._wait_on_platform(call_id, turn=turn)
-            result = await answer
+            try:
+                result = await answer
+            finally:
+                self._platform_answered(call_id)
         finally:
             del self._calls[call_id]
-            self._platform_answered(call_id)
         if result.error is not ABSENT:
             return _tool_result(result.error, is_error=True)
         return _tool_result(json.dumps(result.result, ensure_ascii=False), is_error=False)
