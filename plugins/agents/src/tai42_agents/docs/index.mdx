@@ -312,17 +312,19 @@ with `ModelReplayUnsupportedError`.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TAI_AGENTS_CLAUDE_API_KEY` | unset | The metered `ANTHROPIC_API_KEY` path. Set this XOR `OAUTH_TOKEN` — exactly one, or run start fails loudly. |
-| `TAI_AGENTS_CLAUDE_OAUTH_TOKEN` | unset | The subscription `CLAUDE_CODE_OAUTH_TOKEN` path (from `claude setup-token`). Set this XOR `API_KEY`. |
-| `TAI_AGENTS_CLAUDE_SESSION_IMAGE` | required | The claude session image — a digest reference `…@sha256:<64 hex>`; a bare tag is rejected. |
-| `TAI_AGENTS_CLAUDE_HOOK_SETTINGS` | unset | A Claude Code hooks fragment materialized verbatim into the adapter-authored `.claude/settings.json`. Executable configuration — operator-scoped, never a caller field. |
-| `TAI_AGENTS_CLAUDE_MODEL` | SDK default | Model pin; production deployments should pin. |
-| `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | Per-run turn ceiling. |
-| `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | Per-run cost ceiling. |
-| `TAI_AGENTS_CLAUDE_RUN_TIMEOUT_SECONDS` | `3600` | Wall-clock ceiling for one drive; the exec times out loudly on expiry. Set ≥ the platform turn budget. |
-| `TAI_AGENTS_CLAUDE_SESSION_TTL_SECONDS` | `86400` | Workspace/session idle-reap deadline. |
-| `TAI_AGENTS_CLAUDE_NETWORK` | inherit | Narrows the platform egress posture (`none`/`internal`/`egress`); a value looser than the platform ceiling is refused at session create. |
-| `TAI_AGENTS_CLAUDE_CRASH_RESUME` | `false` | Re-dispatch a recycled detached run at-least-once (re-executes from scratch). Recycle-class. |
+| `TAI_AGENTS_CLAUDE_BASE_IMAGE` | required | The image a session's engine runs on, by digest: `<name>@sha256:<64 hex>`. A bare tag is refused. |
+| `TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL` | unset | Secret. The model credential the deployment pays for, an object `{way, fields}`: one of the kind's sign-in ways and that way's fields. A turn runs under it where its owner has no connection. |
+| `TAI_AGENTS_CLAUDE_MODEL` | unset | The model a template that names none runs. Unset, Claude Code's own default. |
+| `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | The most model turns one reply may take: the default of a template that says none, and the bound on one that does. |
+| `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | The most one reply may cost, in USD: the default of a template that says none, and the bound on one that does. Unset, no bound. |
+| `TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS` | `3600` | The longest a turn's engine runs. |
+| `TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS` | `60` | The deadline of each one-shot command the kind runs in a session. |
+| `TAI_AGENTS_CLAUDE_LOCK_WAIT_INTERVAL_SECONDS` | `0.2` | How often an engine process that finds the home's engine lock taken tries again. |
+| `TAI_AGENTS_CLAUDE_FRAME_MAX_BYTES` | `262144` | The largest frame of the engine protocol. A larger value travels as a workspace file. |
+| `TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES` | `786432` | The most output one command of the kind's passes. Set it under the sandbox's `TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES`, which kills a command that passes it. |
+| `TAI_AGENTS_CLAUDE_SETTINGS` | unset | A Claude Code settings object for every session. It is joined with a template's key by key, and its keys win. An entry that would give the engine a second model credential or provider is refused. |
+| `TAI_AGENTS_CLAUDE_SDK_BUFFER_BYTES` | `1048576` | The longest line of Claude Code's output the Agent SDK reads. |
+| `TAI_AGENTS_CLAUDE_LOG_TAIL_LINES` | `20` | How many of the last lines of a process's log an error carries. |
 
 Session creds (`TAI_AGENTS_CLAUDE_CREDS`) are a list of static values or per-caller
 connection references injected into a CLEAN session env or a per-turn bearer
