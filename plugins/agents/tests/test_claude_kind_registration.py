@@ -38,7 +38,7 @@ for _ in range(2):
     modules = import_or_reload_package("tai42_agents.claude_code")
     kind_registry.commit_staging()
     installed = [[one.kind.name, type(one.kind).__name__, one.description] for one in kind_registry.installed_kinds()]
-    passes.append([installed, [name for name in modules if ".engine" in name]])
+    passes.append([installed, [name for name in modules if "engine" in name.split(".")]])
 print(json.dumps(passes))
 """
 
