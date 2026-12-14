@@ -19,6 +19,7 @@ from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED
 from tai42_agents.claude_code.kind.life import attach_engine, relay_settings, start_engine
 from tai42_agents.claude_code.kind.relay import RelaySettings
 from tai42_agents.claude_code.settings import claude_code_settings
+from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 from ._kind_engine import HELLO, LOOK, Hold, read, run, send
 from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template
@@ -155,7 +156,7 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
         assert json.loads(body) == {
             "v": 2,
             "type": "start",
-            "options": compose_options(template),
+            "options": compose_options(ClaudeCodeKindSettings.of_stored(template.kind_settings), template.kind_folders),
             "frame_max_bytes": 10000,
             "scrub_transcript": scrubs,
             "log_tail_lines": 3,

@@ -24,6 +24,7 @@ from tai42_agents.claude_code.engine.protocol import ConnectionSignin, Credentia
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
 from tai42_agents.claude_code.kind.home import replace_home_tree
 from tai42_agents.claude_code.settings import SIGNIN_FALLBACK_SETTING, SharedConnection, deployment_settings
+from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 #: The folder of the engine's home that holds the credential files.
 CREDENTIALS_HOME: Final = f"{ENGINE_HOME}/{CREDENTIALS_DIRECTORY}"
@@ -57,7 +58,7 @@ async def place_credentials(rt: SessionRuntime, delivery: Delivery) -> None:
     """
     signin, model_credential = _model_credential(rt.credentials)
     shared = _placed_connections(rt)
-    options = compose_options(rt.template)
+    options = compose_options(ClaudeCodeKindSettings.of_stored(rt.template.kind_settings), rt.template.kind_folders)
     await replace_home_tree(
         rt.sandbox,
         CREDENTIALS_HOME,

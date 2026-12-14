@@ -189,7 +189,7 @@ def _start_frame(rt: SessionRuntime) -> StartFrame:
     settings = deployment_settings()
     asked = ClaudeCodeKindSettings.of_stored(rt.template.kind_settings)
     return StartFrame(
-        options=compose_options(rt.template),
+        options=compose_options(asked, rt.template.kind_folders),
         frame_max_bytes=settings.frame_max_bytes,
         scrub_transcript=rt.sandbox.policy.scrub_transcript,
         log_tail_lines=settings.log_tail_lines,

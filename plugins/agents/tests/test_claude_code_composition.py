@@ -28,7 +28,7 @@ def _options(kind_settings: dict[str, Any] | None = None, *folders: str) -> dict
         kind_settings=kind_settings or {},
         kind_folders=[StoredFolder(name=name, source=f"plugins/{name}") for name in folders],
     )
-    return compose_options(stored)
+    return compose_options(template.ClaudeCodeKindSettings.of_stored(stored.kind_settings), stored.kind_folders)
 
 
 def test_a_template_that_says_nothing_on_a_deployment_that_says_nothing():

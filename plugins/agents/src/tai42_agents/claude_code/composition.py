@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from importlib.metadata import version
 from typing import Any
 
-from tai42_contract.sessions import AgentTemplate
+from tai42_contract.sessions import StoredFolder
 from tai42_kit.utils.data.json_schema_util import to_portable_schema
 
 from tai42_agents.claude_code.declaration import plugin_directory
@@ -29,14 +29,15 @@ def _is_said(value: Any) -> bool:
     return value is not None and value not in ("", [], {})
 
 
-def compose_options(template: AgentTemplate) -> dict[str, Any]:
-    """The options a stored template and the deployment decide, as JSON, each under its ``ClaudeAgentOptions`` name.
+def compose_options(said: ClaudeCodeKindSettings, kind_folders: Sequence[StoredFolder]) -> dict[str, Any]:
+    """The options a template and the deployment decide, as JSON, each under its ``ClaudeAgentOptions`` name.
+
+    ``said`` is the template's stored settings and ``kind_folders`` its plugins.
 
     ``agents`` and ``settings`` are objects the engine's side turns into the SDK's own forms. An option neither
     the template nor the deployment says is left out. Of the options the platform fixes, ``client_app`` is here, since
     it holds this package's version; the others are the engine's side's to add.
     """
-    said = ClaudeCodeKindSettings.of_stored(template.kind_settings)
     written = said.model_dump(by_alias=True, exclude_none=True)
     deployment = deployment_settings()
     output_format = said.output_format
@@ -53,7 +54,7 @@ def compose_options(template: AgentTemplate) -> dict[str, Any]:
         "agents": written.get("agents"),
         "mcp_servers": written.get("mcp_servers"),
         "settings": _overlaid(said.settings or {}, deployment.settings or {}),
-        "plugins": [{"type": "local", "path": plugin_directory(folder.name)} for folder in template.kind_folders],
+        "plugins": [{"type": "local", "path": plugin_directory(folder.name)} for folder in kind_folders],
         "output_format": output_format
         and {"type": output_format.type, "schema": to_portable_schema(output_format.json_schema)},
         "betas": said.betas,

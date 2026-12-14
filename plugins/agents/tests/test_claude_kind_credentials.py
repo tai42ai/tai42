@@ -29,6 +29,7 @@ from tai42_agents.claude_code.kind.delivery import (
 from tai42_agents.claude_code.kind.home import SessionCommandError
 from tai42_agents.claude_code.kind.relay import RelaySettings
 from tai42_agents.claude_code.settings import claude_code_settings
+from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime
 
@@ -413,7 +414,9 @@ def test_the_options_are_composed_as_the_settings_now_read(monkeypatch: pytest.M
 
     async def scenario(hold: Hold) -> None:
         _, frame = await hold.placed()
-        assert frame["options"] == compose_options(hold.runtime.template)
+        template = hold.runtime.template
+        said = ClaudeCodeKindSettings.of_stored(template.kind_settings)
+        assert frame["options"] == compose_options(said, template.kind_folders)
         assert frame["options"]["model"] == "a-model"
 
     run(SIGNED_IN, scenario)
