@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from tai42_contract.agent_kinds import AgentKind, AskOutcome, WithdrawCause
+from tai42_contract.agent_kinds import AgentKind, AskOutcome, ConnectionEntry, WithdrawCause
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
@@ -199,6 +199,7 @@ class HeldSession:
     partner_ids: tuple[str, ...] = ()
     held_under: str | None = None
     credentials: dict[str, Any] = field(default_factory=dict)
+    connection_entries: list[ConnectionEntry] = field(default_factory=list)
     credential_record: list[dict[str, Any]] = field(default_factory=list)
     credentials_due: datetime | None = None
     turn_binds: dict[int, TurnBind] = field(default_factory=dict)

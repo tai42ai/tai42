@@ -9,13 +9,12 @@ marked in flight on the held session while they run.
 
 from __future__ import annotations
 
-import json
 import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import SecretStr
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import ConnectionEntry, ConnectionsSetting, SessionRuntime
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
@@ -37,6 +36,7 @@ from tai42_skeleton.sessions.actor.failure import (
     write_error,
 )
 from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.connection_entries import connection_entries_of
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.signin_order import SigninFallback, SigninFallbackRefusedError, signin_credential
 
@@ -78,9 +78,10 @@ async def resolve_credentials(held: HeldSession, identity: Any) -> None:
     """Resolve the kind's credentials fresh for the session's owner into ``held.credentials``.
 
     The credential settings' values; the sign-in credential ``signin_credential`` reaches, or its
-    refusal; and each shared connection the kind's ``connections_setting`` lists, resolved as
-    ``identity`` under the connection's id. A connection the resolver refuses, or a fall-back value
-    the order refuses, is ``CredentialUnresolvedError`` with the refusal's text.
+    refusal; and each entry the kind's ``connections_setting`` lists, its shared connection resolved as
+    ``identity`` under the connection's id and the entries kept in ``held.connection_entries``. A
+    value the entries' schema refuses, a connection the resolver refuses, or a fall-back value the
+    order refuses, is ``CredentialUnresolvedError`` with the refusal's text.
     """
     try:
         await _resolve_into(held, identity)
@@ -108,17 +109,20 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
         else:
             credentials[kind.signin_connector] = signin
             record.append(connection_used_record(signin))
+    entries: list[ConnectionEntry] = []
     if kind.connections_setting is not None:
         if identity is None:
             raise CredentialUnresolvedError(
                 f"session {held.session_id}'s identity cannot be bound to resolve its connections"
             )
+        entries = _listed_entries(kind.connections_setting)
         with execution_identity_scope(identity):
-            for connection_id in _listed_connections(kind.connections_setting):
-                shared = await resolve_shared_connection(kind.connections_setting, connection_id)
-                credentials[connection_id] = shared
+            for entry in entries:
+                shared = await resolve_shared_connection(kind.connections_setting.name, entry.connection_id)
+                credentials[entry.connection_id] = shared
                 record.append(connection_used_record(shared))
     held.credentials = credentials
+    held.connection_entries = entries
     held.credential_record = record
     expiries = [
         value.expires_at for value in credentials.values() if isinstance(value, ResolvedConnection) and value.expires_at
@@ -127,18 +131,15 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
     held.credentials_due = min(expiries) - margin if expiries else None
 
 
-def _listed_connections(setting: str) -> list[str]:
-    """The connection ids the setting's value lists; unset lists none, and a value that is no list is refused."""
-    value = present_env_value(os.environ, setting)
+def _listed_entries(declaration: ConnectionsSetting) -> list[ConnectionEntry]:
+    """The entries the setting's value lists; unset lists none, and a value its schema refuses is refused."""
+    value = present_env_value(os.environ, declaration.name)
     if value is None:
         return []
     try:
-        listed = json.loads(value)
-    except json.JSONDecodeError as exc:
-        raise CredentialUnresolvedError(f"{setting} is not a list of connection ids: {exc}") from exc
-    if not isinstance(listed, list) or not all(isinstance(item, str) and item for item in listed):
-        raise CredentialUnresolvedError(f"{setting} is not a list of connection ids")
-    return listed
+        return connection_entries_of(declaration, value)
+    except ValueError as exc:
+        raise CredentialUnresolvedError(str(exc)) from exc
 
 
 async def refresh_credentials(held: HeldSession, runtime: SessionRuntime) -> None:

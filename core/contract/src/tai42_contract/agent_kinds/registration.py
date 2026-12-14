@@ -20,9 +20,10 @@ def _named(setting: str | None) -> set[str]:
 
 def _setting_roles(kind: AgentKind) -> list[tuple[str, set[str]]]:
     """Each role a kind names settings in, in the order a refusal names two of them, with its settings."""
+    connections = kind.connections_setting
     return [
         ("a credential setting", set(kind.credential_settings)),
-        ("its connections setting", _named(kind.connections_setting)),
+        ("its connections setting", _named(None if connections is None else connections.name)),
         ("its sign-in fall-back", _named(kind.signin_fallback_setting)),
     ]
 

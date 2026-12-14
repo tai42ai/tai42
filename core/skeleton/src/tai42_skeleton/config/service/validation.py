@@ -3,7 +3,8 @@
 Covers the pydantic ``Manifest`` schema, the boundary refusals (X-band, unknown owned-prefix
 settings, key material, a key the deployment sets, an unrecyclable change, dangling ``!ENV``,
 incomplete admin pair, a setting naming a stored file not shared with everyone, a loaded
-kind's sign-in fall-back value that is no credential of its item's connector), the backend-needs-bus
+kind's sign-in fall-back value that is no credential of its item's connector, an installed
+kind's connections setting value its entries' schema refuses), the backend-needs-bus
 and backend-needs-hooks-store invariants in both directions, the workers-need-shared-stores
 invariants (a multi-worker server keeps its sub-MCP registration store and hooks registry
 shared), and the apply-window invariant (a bus-enabled config's fleet apply window covers the
@@ -51,6 +52,7 @@ from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.reference_check import as_template_ref, reference_fault_lines
 from tai42_skeleton.operations.reference_graph import setting_references
+from tai42_skeleton.sessions.connection_entries import refuse_invalid_connection_entries
 from tai42_skeleton.sessions.signin_fallback import refuse_invalid_signin_fallbacks
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_env_write
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
@@ -113,15 +115,17 @@ def _refuse_stored_env_write(
     ``written`` is the write's declared payload, ``stored`` the stored env it is judged against
     and ``after`` the stored env it would leave. Refuses, in order: an X-band key in ``written``;
     a key under an owned prefix no setting accepts; an ``after`` that sets one name under two
-    spellings (named by ``source``); a change to key material; and a new value for a key the
-    deployment sets. The last two are change-aware: a value ``written`` carries as ``stored`` holds
-    it is not refused. Each refusal raises ``ValueError``.
+    spellings (named by ``source``); a change to key material; a new value for a key the
+    deployment sets; and an installed kind's connections setting value its entries' schema refuses.
+    The last three are change-aware: a value ``written`` carries as ``stored`` holds it is not
+    refused. Each refusal raises ``ValueError``.
     """
     refuse_x_band(written.keys())
     refuse_unknown_owned_env_write([key for key, value in written.items() if value != ""])
     refuse_colliding_spellings(after, source=source)
     refuse_key_material(written, stored)
     refuse_deployment_owned(written, stored, ownership)
+    refuse_invalid_connection_entries(written, stored)
 
 
 def _check_apply_window(effective: dict[str, str], *, stored_env_file: str | None) -> None:

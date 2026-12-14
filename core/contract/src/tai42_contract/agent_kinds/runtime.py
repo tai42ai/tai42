@@ -13,6 +13,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from tai42_contract.agent_kinds.connection_entries import ConnectionEntry
 from tai42_contract.agent_kinds.events import KindEvent
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.interactions.models.formats import AnswerFormat
@@ -171,7 +172,19 @@ class SessionRuntime(Asker, Protocol):
 
     @property
     def credentials(self) -> Mapping[str, SecretStr | ResolvedConnection]:
-        """The kind's credential settings' values and its sign-in credential, by setting name or connector id."""
+        """The kind's credential settings' values, its sign-in credential and its shared connections.
+
+        Each by setting name, connector id or connection id.
+        """
+        ...
+
+    @property
+    def connection_entries(self) -> Sequence[ConnectionEntry]:
+        """The entries of the kind's connections setting as validated at this turn's resolution, in the value's order.
+
+        Each is an instance of the kind's declared entry class and its ``connection_id`` a key of
+        ``credentials``; empty where the setting is unset, lists none, or the kind declares none.
+        """
         ...
 
     def work(self, work_id: str) -> WorkRuntime:

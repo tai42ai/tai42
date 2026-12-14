@@ -19,6 +19,7 @@ from tai42_contract.agent_kinds import (
     BridgeCallResult,
     BridgeTool,
     BridgeToolDefinition,
+    ConnectionEntry,
     EngineOrigin,
     KindEvent,
     ToolBridge,
@@ -155,6 +156,11 @@ class HolderRuntime:
     def credentials(self) -> Mapping[str, SecretStr | ResolvedConnection]:
         """The kind's credentials resolved for this turn."""
         return dict(self._held.credentials)
+
+    @property
+    def connection_entries(self) -> Sequence[ConnectionEntry]:
+        """The entries of the kind's connections setting resolved for this turn."""
+        return tuple(self._held.connection_entries)
 
     async def ask(
         self,

@@ -11,6 +11,7 @@ from typing import Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict
 
 from tai42_contract.agent_kinds.acknowledged import Acknowledged
+from tai42_contract.agent_kinds.connection_entries import ConnectionsSetting
 from tai42_contract.agent_kinds.events import KindEvent
 from tai42_contract.agent_kinds.inputs import ResolvedInput
 from tai42_contract.agent_kinds.outcomes import AskOutcome, RewindResult, ShutdownResult
@@ -40,7 +41,7 @@ class AgentKind(Protocol):
 
     ``skills_path`` is relative to ``/workspace`` and stays inside it; ``signin_connector`` names a
     connector the kind's own item ships; ``signin_fallback_setting`` is the one its item declares;
-    no setting is named in two of ``credential_settings``, ``connections_setting`` and
+    no setting is named in two of ``credential_settings``, ``connections_setting.name`` and
     ``signin_fallback_setting``. ``connections_setting`` is ``None`` for an engine that uses no
     shared connection. ``engine_hosts`` answers ``[]`` for an engine that runs outside the session
     or dials nothing; ``remove`` and ``state_lifetime_seconds`` are ``None`` for a kind that keeps
@@ -73,8 +74,8 @@ class AgentKind(Protocol):
         ...
 
     @property
-    def connections_setting(self) -> str | None:
-        """The setting whose value is the list of the shared connections' ids the engine uses."""
+    def connections_setting(self) -> ConnectionsSetting | None:
+        """The setting whose value lists the shared connections the engine uses, and its entries' schema."""
         ...
 
     @property

@@ -13,6 +13,8 @@ from tai42_contract.agent_kinds import (
     AskOutcome,
     BackgroundStartedEvent,
     BridgeCallResult,
+    ConnectionEntry,
+    ConnectionsSetting,
     EngineState,
     FinalMessage,
     KindCapabilities,
@@ -65,7 +67,7 @@ class ScriptedKind:
     skills_path = ".skills"
     signin_connector: str | None = None
     signin_fallback_setting: str | None = None
-    connections_setting: str | None = None
+    connections_setting: ConnectionsSetting | None = None
     state_lifetime_seconds: Callable[[], int] | None = None
 
     def __init__(self, name: str) -> None:
@@ -101,6 +103,7 @@ class ScriptedKind:
         self.runtime: SessionRuntime | None = None
         self.listed: list[list[str]] = []
         self.credentials_seen: list[list[str]] = []
+        self.entries_seen: list[list[ConnectionEntry]] = []
         self.bridge_calls: list[tuple[str, str, dict[str, Any]]] = []
         self.bridge_results: list[BridgeCallResult] = []
         self.bridge_wait: float | None = None
@@ -165,6 +168,7 @@ class ScriptedKind:
     async def place_credentials(self, rt: SessionRuntime) -> None:
         self.calls.append("place")
         self.credentials_seen.append(sorted(rt.credentials))
+        self.entries_seen.append(list(rt.connection_entries))
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         self.calls.append(f"attach {acknowledged.frame_id}")

@@ -5,10 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from tai42_contract.agent_kinds import (
     Acknowledged,
     AskOutcome,
+    ConnectionEntries,
+    ConnectionEntry,
+    ConnectionsSetting,
     EngineState,
     KindCapabilities,
     KindEvent,
@@ -31,6 +34,26 @@ class NeutralSettings(BaseModel):
     depth: int = 1
 
 
+class LabelledEntry(ConnectionEntry):
+    """A kind's entry: the connection's id and a label of the kind's own."""
+
+    label: str
+
+
+class LabelledEntries(ConnectionEntries):
+    """A kind's entries, each label named once."""
+
+    root: list[LabelledEntry]
+
+    @model_validator(mode="after")
+    def _labels_named_once(self) -> LabelledEntries:
+        labels = [entry.label for entry in self.root]
+        for label in labels:
+            if labels.count(label) > 1:
+                raise ValueError(f"label {label} is named twice")
+        return self
+
+
 class NeutralKind:
     """A kind whose engine the tests never run."""
 
@@ -44,7 +67,7 @@ class NeutralKind:
         name: str = "neutral",
         *,
         skills_path: str = ".skills",
-        connections_setting: str | None = None,
+        connections_setting: ConnectionsSetting | None = None,
         signin_connector: str | None = None,
         signin_fallback_setting: str | None = None,
     ) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tai42_contract.agent_kinds.acknowledged import Acknowledged, AcknowledgedAsk, AcknowledgedTurn
+from tai42_contract.agent_kinds.connection_entries import ConnectionEntries, ConnectionEntry, ConnectionsSetting
 from tai42_contract.agent_kinds.events import (
     KIND_EVENT_NAMES,
     BackgroundFinishedEvent,
@@ -66,6 +67,9 @@ __all__ = [
     "BridgeCallResult",
     "BridgeTool",
     "BridgeToolDefinition",
+    "ConnectionEntries",
+    "ConnectionEntry",
+    "ConnectionsSetting",
     "EngineOrigin",
     "EngineState",
     "EngineToolCall",

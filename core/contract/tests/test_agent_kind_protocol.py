@@ -10,6 +10,8 @@ from pydantic import BaseModel
 
 from tai42_contract.agent_kinds import (
     AgentKind,
+    ConnectionEntries,
+    ConnectionsSetting,
     KindCapabilities,
     SessionRuntime,
     TurnRuntime,
@@ -24,12 +26,16 @@ class _NoSettings(BaseModel):
     pass
 
 
+def _connections(name: str) -> ConnectionsSetting:
+    return ConnectionsSetting(name=name, entries=ConnectionEntries)
+
+
 @dataclass
 class _Declaration:
     name: str = "neutral"
     skills_path: str = ".skills"
     credential_settings: list[str] = field(default_factory=lambda: ["NEUTRAL_KEY"])
-    connections_setting: str | None = None
+    connections_setting: ConnectionsSetting | None = None
     signin_connector: str | None = None
     signin_fallback_setting: str | None = None
     capabilities: KindCapabilities = field(default_factory=KindCapabilities)
@@ -72,6 +78,7 @@ def test_the_unbound_runtime_offers_open_turn_fail_and_engine_gone_and_no_emit()
         "sandbox",
         "bridge",
         "credentials",
+        "connection_entries",
         "ask",
         "work",
         "open_turn",
@@ -109,7 +116,7 @@ def test_a_sound_declaration_registers() -> None:
 
 def test_a_signin_connector_and_fallback_its_item_ships_and_declares_registers() -> None:
     declaration = _Declaration(
-        connections_setting="NEUTRAL_CONNECTIONS",
+        connections_setting=_connections("NEUTRAL_CONNECTIONS"),
         signin_connector="neutral-signin",
         signin_fallback_setting="NEUTRAL_FALLBACK",
     )
@@ -162,7 +169,7 @@ def test_a_fallback_setting_its_item_declares_otherwise_is_refused_both_ways() -
     ("declaration", "refusal"),
     [
         (
-            _Declaration(connections_setting="NEUTRAL_KEY", signin_connector="neutral_signin"),
+            _Declaration(connections_setting=_connections("NEUTRAL_KEY"), signin_connector="neutral_signin"),
             "agent kind neutral: NEUTRAL_KEY is both a credential setting and its connections setting",
         ),
         (
@@ -171,7 +178,7 @@ def test_a_fallback_setting_its_item_declares_otherwise_is_refused_both_ways() -
         ),
         (
             _Declaration(
-                connections_setting="NEUTRAL_SHARED",
+                connections_setting=_connections("NEUTRAL_SHARED"),
                 signin_connector="neutral_signin",
                 signin_fallback_setting="NEUTRAL_SHARED",
             ),
