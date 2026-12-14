@@ -1,0 +1,242 @@
+"""The environment channels under a real shell: the wrapper, the base-env file, the block, and what each refuses."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic import SecretStr
+from tai42_contract.sandbox import SandboxRefusedError, SandboxSpecRejectedError
+
+from tai42_kit.sandbox.exec_channels import (
+    BASE_ENV_FILE_NAME,
+    ENV_BLOCK_END,
+    base_env_file,
+    base_env_write_command,
+    check_spec_env,
+    env_block,
+    unwrap_exec,
+    wrap_exec,
+)
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
+
+# Prints what the command was given: its pid, its arguments, its environment and its stdin.
+_REPORT = """
+import json, os, sys
+print(json.dumps([os.getpid(), os.getpgid(0), sys.argv[1:], dict(os.environ), sys.stdin.buffer.read().decode()]))
+"""
+_REPORTING = [sys.executable, "-I", "-c", _REPORT]
+
+# A value with everything a shell reads: quotes, expansions, newlines, a trailing one among them.
+_HARD_VALUE = 'it\'s "$HOME" `id` \\ $(id)\n  ü;&|\n'
+
+
+def _env(**values: str) -> dict[str, SecretStr]:
+    return {name: SecretStr(value) for name, value in values.items()}
+
+
+def _run(argv: list[str], *, path: str, stdin: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(argv, input=stdin, env={"PATH": path}, capture_output=True, timeout=WAIT_TIMEOUT_S)
+
+
+class _Exec:
+    """Wrapped execs over one base-env file, written as a compute's is."""
+
+    def __init__(self, scratch: Path, image_path: str, env: dict[str, SecretStr]) -> None:
+        self.file = scratch / BASE_ENV_FILE_NAME
+        self._image_path = image_path
+        written = _run(
+            base_env_write_command(str(self.file)), path=image_path, stdin=base_env_file(env, home_path="/home/u")
+        )
+        assert (written.returncode, written.stdout, written.stderr) == (0, b"", b"")
+
+    def run(
+        self, argv: list[str], *, overlay: dict[str, SecretStr] | None = None, stdin: bytes = b""
+    ) -> subprocess.CompletedProcess[bytes]:
+        block = env_block(overlay or {})
+        prefix = block + ENV_BLOCK_END if block else b""
+        command = wrap_exec(argv, env_file=str(self.file), block_length=len(block))
+        return _run(command, path=self._image_path, stdin=prefix + stdin)
+
+    def report(
+        self, *args: str, overlay: dict[str, SecretStr] | None = None, stdin: bytes = b""
+    ) -> tuple[list[str], dict[str, str], str]:
+        done = self.run([*_REPORTING, *args], overlay=overlay, stdin=stdin)
+        assert (done.returncode, done.stderr) == (0, b"")
+        _, _, argv, env, read = json.loads(done.stdout)
+        return argv, env, read
+
+
+def test_a_command_gets_home_the_spec_s_env_and_the_overlay_over_both(tmp_path: Path, image_path: str) -> None:
+    execs = _Exec(tmp_path, image_path, _env(BASE="base", BOTH="base", HARD=_HARD_VALUE))
+    argv, env, stdin = execs.report("one two", "*", overlay=_env(BOTH="overlay", HARDER=_HARD_VALUE), stdin=b"in\n")
+    assert argv == ["one two", "*"]
+    assert (env["HOME"], env["BASE"], env["BOTH"]) == ("/home/u", "base", "overlay")
+    assert env["HARD"] == env["HARDER"] == _HARD_VALUE
+    assert stdin == "in\n"
+
+
+@pytest.mark.parametrize("overlaid", [False, True], ids=["by-the-spec", "by-the-overlay"])
+def test_a_given_home_wins_over_the_session_s(tmp_path: Path, image_path: str, overlaid: bool) -> None:
+    given = _env(HOME="/given")
+    execs = _Exec(tmp_path, image_path, {} if overlaid else given)
+    _, env, _ = execs.report(overlay=given if overlaid else None)
+    assert env["HOME"] == "/given"
+
+
+def test_an_exec_with_no_overlay_hands_the_command_its_whole_stdin(tmp_path: Path, image_path: str) -> None:
+    _, _, stdin = _Exec(tmp_path, image_path, {}).report(stdin=b"tai-exec-env-end\nrest")
+    assert stdin == "tai-exec-env-end\nrest"
+
+
+def test_the_block_takes_nothing_of_the_command_s_stdin(tmp_path: Path, image_path: str) -> None:
+    body = b"x" * 100_000
+    _, _, stdin = _Exec(tmp_path, image_path, {}).report(overlay=_env(KEY="v"), stdin=body)
+    assert stdin.encode() == body
+
+
+def test_the_wrapper_s_own_names_reach_the_command_and_change_nothing_of_the_wrapper(
+    tmp_path: Path, image_path: str
+) -> None:
+    own = _env(b="file", m="file", n="9", IFS="/", PATH="/nope")
+    _, env, stdin = _Exec(tmp_path, image_path, own).report(overlay=_env(b="block"), stdin=b"in")
+    assert (env["b"], env["m"], env["n"], env["IFS"], env["PATH"]) == ("block", "file", "9", "/", "/nope")
+    assert stdin == "in"
+
+
+def test_the_command_is_found_on_the_path_its_environment_sets(tmp_path: Path, image_path: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "own-command").write_text("#!/bin/sh\necho found\n")
+    (bin_dir / "own-command").chmod(0o755)
+    done = _Exec(tmp_path, image_path, {}).run(["own-command"], overlay=_env(PATH=str(bin_dir)))
+    assert (done.returncode, done.stdout) == (0, b"found\n")
+
+
+def test_the_command_takes_the_wrapper_s_process_and_its_exit_is_the_exec_s(tmp_path: Path, image_path: str) -> None:
+    execs = _Exec(tmp_path, image_path, {})
+    command = wrap_exec(_REPORTING, env_file=str(execs.file), block_length=0)
+    with subprocess.Popen(
+        command,
+        env={"PATH": image_path},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    ) as started:
+        out, _ = started.communicate(timeout=WAIT_TIMEOUT_S)
+    pid, group, *_ = json.loads(out)
+    assert (pid, group) == (started.pid, started.pid)
+    assert execs.run(["sh", "-c", "exit 7"]).returncode == 7
+    assert execs.run(["no-such-command"]).returncode == 127
+
+
+@pytest.mark.parametrize(
+    "arrived", [b"", b"export KEY=", b"export KEY='secret'\n", b"export KEY='secret'\ntai-exec-en"]
+)
+def test_a_block_that_did_not_arrive_whole_fails_the_exec_and_runs_nothing(
+    tmp_path: Path, image_path: str, arrived: bytes
+) -> None:
+    execs = _Exec(tmp_path, image_path, {})
+    length = len(env_block(_env(KEY="secret")))
+    done = _run(
+        wrap_exec(["echo", "ran"], env_file=str(execs.file), block_length=length), path=image_path, stdin=arrived
+    )
+    assert (done.returncode, done.stdout) == (126, b"")
+    assert done.stderr == b"tai-exec: the environment block did not arrive whole\n"
+
+
+def test_an_image_with_no_dd_fails_the_exec_and_runs_nothing(tmp_path: Path) -> None:
+    execs = _Exec(tmp_path, "/usr/bin:/bin", {})
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "sh").symlink_to("/bin/sh")
+    block = env_block(_env(KEY="v"))
+    command = wrap_exec(["echo", "ran"], env_file=str(execs.file), block_length=len(block))
+    done = _run(command, path=str(bare), stdin=block + ENV_BLOCK_END)
+    assert (done.returncode, done.stdout) == (126, b"")
+    assert done.stderr == b"tai-exec: cannot read the environment block\n"
+
+
+def test_a_missing_base_env_file_fails_the_exec_and_runs_nothing(tmp_path: Path, image_path: str) -> None:
+    missing = tmp_path / "gone"
+    done = _run(wrap_exec(["echo", "ran"], env_file=str(missing), block_length=0), path=image_path)
+    assert done.returncode != 0
+    assert done.stdout == b""
+    assert str(missing).encode() in done.stderr
+
+
+def test_the_base_env_file_is_its_user_s_alone(tmp_path: Path, image_path: str) -> None:
+    execs = _Exec(tmp_path, image_path, _env(KEY="v"))
+    assert execs.file.stat().st_mode & 0o777 == 0o600
+    assert execs.file.read_bytes() == b"export HOME='/home/u'\nexport KEY='v'\n"
+
+
+def test_a_base_env_file_that_cannot_be_written_fails_its_command(tmp_path: Path, image_path: str) -> None:
+    written = _run(base_env_write_command(str(tmp_path / "gone" / "file")), path=image_path, stdin=b"x")
+    assert written.returncode != 0
+
+
+def test_no_value_of_the_environment_is_in_a_command() -> None:
+    env = _env(KEY="the-secret")
+    command = wrap_exec(["true"], env_file="/tmp/tai-env", block_length=len(env_block(env)))
+    assert "the-secret" not in " ".join([*command, *base_env_write_command("/tmp/tai-env")])
+    assert b"the-secret" in env_block(env)
+
+
+def test_the_block_is_one_quoted_export_line_per_key() -> None:
+    block = env_block(_env(A="plain", B="it's"))
+    assert block == b"export A='plain'\nexport B='it'\\''s'\n"
+    assert shlex.split(block.decode()) == ["export", "A=plain", "export", "B=it's"]
+    assert env_block({}) == b""
+
+
+def test_a_wrapped_command_reads_back_as_it_was_given() -> None:
+    wrapped = wrap_exec(["cmd", "", "a b"], env_file="/scratch/tai-env", block_length=12)
+    read = unwrap_exec(wrapped)
+    assert read is not None
+    assert (read.argv, read.env_file, read.block_length) == (["cmd", "", "a b"], "/scratch/tai-env", 12)
+
+
+@pytest.mark.parametrize("argv", [[], ["sh", "-c", "true"], base_env_write_command("/tmp/tai-env")])
+def test_a_command_that_is_no_wrapped_one_reads_back_as_none(argv: list[str]) -> None:
+    assert unwrap_exec(argv) is None
+
+
+def test_an_exec_of_no_command_is_refused() -> None:
+    with pytest.raises(SandboxRefusedError, match=r"^the exec names no command$"):
+        wrap_exec([], env_file="/tmp/tai-env", block_length=0)
+
+
+_BAD_ENV = [
+    pytest.param("A-B", "secret", "env name A-B is not a shell variable name", id="a-dash"),
+    pytest.param("1A", "secret", "env name 1A is not a shell variable name", id="a-digit-first"),
+    pytest.param("", "secret", "env name  is not a shell variable name", id="empty"),
+    pytest.param("A\n", "secret", "env name A\n is not a shell variable name", id="a-trailing-newline"),
+    pytest.param("É", "secret", "env name É is not a shell variable name", id="a-letter-no-shell-reads"),
+    pytest.param("A;id", "secret", "env name A;id is not a shell variable name", id="a-command"),
+    pytest.param(
+        "KEY", "sec\0ret", "the value of env name KEY is not UTF-8 text free of NUL bytes", id="a-value-with-a-nul"
+    ),
+    pytest.param(
+        "KEY", "sec\ud800ret", "the value of env name KEY is not UTF-8 text free of NUL bytes", id="a-lone-surrogate"
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "value", "text"), _BAD_ENV)
+def test_an_env_the_channels_cannot_carry_is_refused_by_name_and_never_by_value(
+    name: str, value: str, text: str
+) -> None:
+    env = {"GOOD": SecretStr("v"), name: SecretStr(value)}
+    with pytest.raises(SandboxRefusedError) as of_an_exec:
+        env_block(env)
+    assert (type(of_an_exec.value), str(of_an_exec.value)) == (SandboxRefusedError, text)
+    with pytest.raises(SandboxSpecRejectedError) as of_a_spec:
+        check_spec_env(env)
+    assert str(of_a_spec.value) == text
+    with pytest.raises(SandboxSpecRejectedError):
+        base_env_file(env, home_path="/home/u")

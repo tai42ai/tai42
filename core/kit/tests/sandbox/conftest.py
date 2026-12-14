@@ -1,4 +1,4 @@
-"""The sandbox tests' shared fixtures: the ledger's in-process Redis, and the ``ls`` the exec group scripts use."""
+"""The sandbox tests' shared fixtures: the ledger's in-process Redis, and the commands an image's scripts use."""
 
 from __future__ import annotations
 
@@ -30,6 +30,24 @@ def ls_command(
     bin_dir: Path = tmp_path_factory.mktemp("busybox-ls")
     (bin_dir / "ls").symlink_to(busybox)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+# The commands the kit runs in a compute, as an image carries them: the host's own, or busybox's applets alone.
+_IMAGE_COMMANDS = ("sh", "dd", "cat", "find", "stat")
+
+
+@pytest.fixture(params=["host-commands", "busybox-commands"])
+def image_path(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The PATH of an image whose commands are the ones the param names."""
+    if request.param == "host-commands":
+        return "/usr/bin:/bin"
+    busybox = shutil.which("busybox")
+    if busybox is None:
+        pytest.skip("busybox is not on this host")
+    bin_dir: Path = tmp_path_factory.mktemp("busybox-image")
+    for command in _IMAGE_COMMANDS:
+        (bin_dir / command).symlink_to(busybox)
+    return str(bin_dir)
 
 
 @pytest.fixture(autouse=True)
