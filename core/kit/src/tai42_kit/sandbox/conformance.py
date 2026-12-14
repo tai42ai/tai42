@@ -59,13 +59,14 @@ _Check = Callable[[ManagedSandbox, conformance_harness.SandboxConformanceConfig]
 
 logger = logging.getLogger(__name__)
 
-_Need = Literal["persistent", "environment", "tiers"]
+_Need = Literal["persistent", "environment", "tiers", "home_path"]
 
 # Why an item is left out where the provider has not what it needs.
 _WITHOUT: dict[_Need, str] = {
     "persistent": "the provider keeps no persistent session",
     "environment": "the provider prepares no environment",
     "tiers": "the config turns the network tier checks off",
+    "home_path": "the config turns the home path check off",
 }
 
 
@@ -84,6 +85,7 @@ class _Item:
             "persistent": config.check_persistent_survives,
             "environment": config.supports.environment is not None,
             "tiers": config.check_network_tiers,
+            "home_path": config.check_home_path,
         }
         return None if met[self.needs] else f"{self.check.__name__} left out: {_WITHOUT[self.needs]}"
 
@@ -128,6 +130,7 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_session.check_list_dir_and_directory_transfer),
     _Item(conformance_bounds.check_the_marker_is_the_platform_s),
     _Item(conformance_disks.check_the_home_is_served_by_no_file_verb, needs="persistent"),
+    _Item(conformance_disks.check_the_home_is_at_the_spec_s_home_path, needs="home_path"),
     _Item(conformance_disks.check_sleep_and_wake_with_the_new_spec, needs="persistent"),
     _Item(conformance_disks.check_a_wake_applies_each_facet_of_the_new_spec, needs="persistent"),
     _Item(conformance_disks.check_remove_workspace, needs="persistent"),

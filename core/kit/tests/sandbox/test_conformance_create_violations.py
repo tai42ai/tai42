@@ -3,8 +3,9 @@ against a provider that breaks exactly the property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_create` against deliberately
 non-conformant fakes: one that leaves or drops a failed create's row, drops the failure of its end,
-recovers nothing, runs a session with no prepared environment in place of the one it lacks, or
-leaves standing the compute of a create taken over or the one it found on its key.
+recovers nothing, runs a session with no prepared environment in place of the one it lacks,
+leaves standing the compute of a create taken over or the one it found on its key, or answers every
+end of a compute as made.
 """
 
 from __future__ import annotations
@@ -71,6 +72,14 @@ class _NeverEndingSandbox(FakeSandbox):
     """A provider whose end of a compute leaves it standing."""
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        return True
+
+
+class _EveryEndClaimingSandbox(FakeSandbox):
+    """A provider that answers each end of a compute as made, one already gone too."""
+
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        await super()._destroy_compute(provider_ref)
         return True
 
 
@@ -146,3 +155,8 @@ async def test_a_create_taken_over_that_leaves_its_compute_is_caught() -> None:
 async def test_a_create_that_leaves_the_compute_it_found_on_its_key_is_caught() -> None:
     with pytest.raises(AssertionError, match="a create over a leftover compute left other computes on its key"):
         await _drive(check_a_leftover_compute_is_removed, _LeftoverKeepingSandbox())
+
+
+async def test_an_end_of_a_compute_already_gone_answered_as_made_is_caught() -> None:
+    with pytest.raises(AssertionError, match="the end of a compute that no longer stood was answered as made"):
+        await _drive(check_a_leftover_compute_is_removed, _EveryEndClaimingSandbox())

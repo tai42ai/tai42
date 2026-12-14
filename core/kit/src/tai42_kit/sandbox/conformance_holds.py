@@ -1,6 +1,6 @@
 """The checks of the sandbox conformance suite on a key another act holds: the refusals, the races and the failed acts.
 
-A create over a ``running`` or a ``creating`` key is refused, on any worker and whatever its spec,
+A create over a ``running`` or a ``creating`` key is refused, on any worker and whatever its durability,
 and an ephemeral create never comes up on a key with durable disks, asleep or kept. A session still
 being created is neither slept nor destroyed. Creates racing on one key, new or ``asleep``, make one
 session, and an ``asleep`` row wakes on any worker. A touch that races an act never brings the row
@@ -30,6 +30,7 @@ from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
     delayed,
+    expect_exec_works,
     expect_failure,
     expect_refusal,
     moved_clock,
@@ -61,9 +62,7 @@ async def check_create_over_a_running_key(sandbox: ManagedSandbox, config: Sandb
     try:
         await _expect_held(sandbox, spec, "a create over a running key")
         await _expect_held(peer_of(config), spec, "a create over a running key on another worker")
-        ran = await session.exec(["true"], timeout_seconds=30)
-        if ran.exit_code != 0:
-            raise AssertionError(f"an exec after a refused create on the session's key failed: {ran}")
+        await expect_exec_works(session, "an exec after a refused create on the session's key")
     finally:
         await session.destroy()
 
@@ -203,9 +202,7 @@ async def check_a_slept_row_woken_on_another_worker(sandbox: ManagedSandbox, con
         if (info.state, info.state_cause) != ("running", None):
             raise AssertionError(f"a row woken on another worker does not read running: {info}")
         for session in (woken, created):
-            ran = await session.exec(["true"], timeout_seconds=30)
-            if ran.exit_code != 0:
-                raise AssertionError(f"an exec in a session woken on another worker failed: {ran}")
+            await expect_exec_works(session, "an exec in a session woken on another worker")
     finally:
         await drop_key(sandbox, key)
 
@@ -292,9 +289,7 @@ async def check_a_sleep_whose_primitive_raises(sandbox: ManagedSandbox, config: 
 
         async def _still_serves() -> None:
             await interactive.write_stdin(b"alive\n")
-            ran = await session.exec(["true"], timeout_seconds=30)
-            if ran.exit_code != 0:
-                raise AssertionError(f"an exec after a sleep whose primitive raised failed: {ran}")
+            await expect_exec_works(session, "an exec after a sleep whose primitive raised")
 
         await _check_an_act_that_fails(sandbox, key, "_destroy_compute", _sleep, "a sleep", between=_still_serves)
         if (await session.info()).state != "asleep":

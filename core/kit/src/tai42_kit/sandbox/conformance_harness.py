@@ -82,7 +82,9 @@ class SandboxConformanceConfig:
     sets it False and lists a persistent spec in ``reject_specs`` instead. ``refused_verbs`` names
     the verbs of :data:`REFUSABLE_VERBS` the provider answers with the refusal of a verb it lacks:
     the suite asserts that refusal in each such item's place. ``check_network_tiers`` turns the tier
-    and allow-list items on; ``tier_probe`` is how they probe a tier's reach.
+    and allow-list items on; ``tier_probe`` is how they probe a tier's reach. A provider that cannot
+    put a home at the path its spec names, every process of it on the host's own filesystem, sets
+    ``check_home_path`` False.
     """
 
     image: str
@@ -95,6 +97,7 @@ class SandboxConformanceConfig:
     refused_verbs: frozenset[str] = frozenset()
     check_network_tiers: bool = False
     tier_probe: TierProbe | None = None
+    check_home_path: bool = True
 
     def __post_init__(self) -> None:
         """Refuse a refused verb the suite does not know."""
@@ -341,6 +344,13 @@ async def expect_file_as_put(session: SandboxSession, path: str, expected: bytes
         raise AssertionError(clause) from missing
     if held != expected:
         raise AssertionError(clause)
+
+
+async def expect_exec_works(session: SandboxSession, what: str) -> None:
+    """Run ``true`` in ``session`` and assert it exits 0; ``what`` is that exec."""
+    ran = await session.exec(["true"], timeout_seconds=30)
+    if ran.exit_code != 0:
+        raise AssertionError(f"{what} failed: {ran}")
 
 
 def with_permissive_policy[S: ManagedSandbox](sandbox: S) -> S:

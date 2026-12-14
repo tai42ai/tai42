@@ -1,9 +1,9 @@
 """The conformance harness: a config refuses a refused verb the suite does not know, a session's
 runtime is its compute's on every worker, a peer keeps its ledger on the config's Redis, a refusal is
 asserted to be one, naming the provider or of its class and text, a failure to be the one made, a
-kept file is asserted to come back as it was put, and the ledger is kept on a given client for a
-block and on the one before it after; a tar holds each entry as given and refuses a value its kind
-does not take."""
+kept file is asserted to come back as it was put and an exec to exit 0, and the ledger is kept on a
+given client for a block and on the one before it after; a tar holds each entry as given and refuses
+a value its kind does not take."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.conformance_harness import (
     conformance_spec,
+    expect_exec_works,
     expect_failure,
     expect_file_as_put,
     expect_refusal,
@@ -40,6 +41,7 @@ from tai42_kit.sandbox.settings import SandboxSettings
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
     AlteringFileSandbox,
+    CommandFailingSandbox,
     FakeSandbox,
     ReadFailingSandbox,
     fake_config,
@@ -131,6 +133,12 @@ async def test_a_failed_act_reported_done_or_refused_is_caught(raised: SandboxEr
     call = _done() if raised is None else _raise(raised)
     with pytest.raises(AssertionError, match=f"^{caught}"):
         await expect_failure(call, "a sleep", SandboxError("made"))
+
+
+async def test_an_exec_that_exits_non_zero_is_caught() -> None:
+    session = await with_permissive_policy(CommandFailingSandbox("true")).create_session(session_spec())
+    with pytest.raises(AssertionError, match=r"^an exec after a wake failed: .*exit_code=1"):
+        await expect_exec_works(session, "an exec after a wake")
 
 
 async def test_another_failure_than_the_one_made_propagates() -> None:

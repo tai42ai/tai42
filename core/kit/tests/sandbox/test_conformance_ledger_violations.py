@@ -2,25 +2,36 @@
 ledger or recovery property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_ledger` against deliberately
-non-conformant fakes: one whose end of a compute drops its key's kept disks, one whose second worker
-does not list a row, reads it wrongly, moves no TTL or still finds a destroyed one, one whose walk
-does nothing, logs nothing of what it did, ends a live compute, a create under way or an environment
-in use, one whose listing drops a recovered row's cause.
+non-conformant fakes: one whose end of a compute drops its key's kept disks, one that empties the
+disks that stand or fails on them, one that lists a compute with the wrong durability, one whose
+second worker does not list a row, reads it wrongly, moves no TTL or still finds a destroyed one, one
+whose walk does nothing, logs nothing of what it did, ends a live compute, a create under way or an
+environment in use, one whose listing drops a recovered row's cause.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from dataclasses import replace
+from typing import Any, ClassVar
 
 import pytest
 from tai42_contract.sandbox import (
+    SandboxDurability,
+    SandboxError,
     SandboxSessionInfo,
     SandboxSessionNotFoundError,
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import KitSandboxSession, ManagedSandbox, ProviderRef, SandboxConformanceConfig
+from tai42_kit.sandbox import (
+    KitSandboxSession,
+    ListedCompute,
+    ManagedSandbox,
+    ProviderObject,
+    ProviderRef,
+    SandboxConformanceConfig,
+)
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_ledger import (
     check_creating_claim_renewed_through_a_slow_create,
@@ -61,6 +72,65 @@ class _DiskDroppingSandbox(FakeSandbox):
 async def test_a_walk_s_end_of_a_compute_with_no_row_that_drops_its_disks_is_caught() -> None:
     with pytest.raises(AssertionError, match="did not keep its disks"):
         await _drive(check_recovery_keeps_the_disks_of_a_compute_with_no_row, _DiskDroppingSandbox())
+
+
+class _StandingDisksEmptyingSandbox(FakeSandbox):
+    """A provider that empties the disk ``emptied`` of the two it is asked to make where they stand."""
+
+    emptied: ClassVar[int] = 0
+
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        await super()._ensure_disks(workspace_key, spec)
+        self.disks_of(workspace_key)[self.emptied].clear()
+
+
+class _StandingHomeEmptyingSandbox(_StandingDisksEmptyingSandbox):
+    emptied: ClassVar[int] = 1
+
+
+@pytest.mark.parametrize("sandbox", [_StandingDisksEmptyingSandbox(), _StandingHomeEmptyingSandbox()])
+async def test_a_first_create_that_empties_the_disks_that_stand_is_caught(sandbox: FakeSandbox) -> None:
+    with pytest.raises(AssertionError, match="did not keep its disks"):
+        await _drive(check_recovery_keeps_the_disks_of_a_compute_with_no_row, sandbox)
+
+
+class _StandingDisksRefusingSandbox(FakeSandbox):
+    """A provider that fails where the disks it is asked to make stand."""
+
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        if workspace_key in self.homes:
+            raise SandboxError("the disks are there already")
+        await super()._ensure_disks(workspace_key, spec)
+
+
+async def test_a_first_create_that_fails_on_the_disks_that_stand_fails_the_check_with_its_failure() -> None:
+    with pytest.raises(SandboxError, match=r"^the disks are there already$"):
+        await _drive(check_recovery_keeps_the_disks_of_a_compute_with_no_row, _StandingDisksRefusingSandbox())
+
+
+class _OneDurabilityListingSandbox(FakeSandbox):
+    """A provider that lists every compute with the durability ``listed``."""
+
+    listed: ClassVar[SandboxDurability] = "persistent"
+
+    async def _list_objects(self) -> list[ProviderObject]:
+        return [
+            replace(obj, durability=self.listed) if isinstance(obj, ListedCompute) else obj
+            for obj in await super()._list_objects()
+        ]
+
+
+class _EphemeralListingSandbox(_OneDurabilityListingSandbox):
+    listed: ClassVar[SandboxDurability] = "ephemeral"
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "durability"),
+    [(_OneDurabilityListingSandbox(), "ephemeral"), (_EphemeralListingSandbox(), "persistent")],
+)
+async def test_a_compute_listed_with_the_other_durability_is_caught(sandbox: FakeSandbox, durability: str) -> None:
+    with pytest.raises(AssertionError, match=f"^the compute of the {durability} session .* is listed as "):
+        await _drive(check_recovery_leaves_a_live_compute_alone, sandbox)
 
 
 class _UnlistingSandbox(FakeSandbox):

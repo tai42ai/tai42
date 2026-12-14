@@ -5,7 +5,7 @@ as it was, kept disks recorded, and no compute. Where the end of its compute fai
 raised carries both and the next recovery ends the compute. A creator that stops in the middle
 leaves its claim to lapse; the recovery then removes its row and the next create adopts the disks.
 A create whose claim another worker took ends what it made, and a compute an earlier creator left
-on the key is removed, never adopted.
+on the key is removed, never adopted; an end of it after that is reported as no act.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_environment,
     conformance_spec,
+    expect_exec_works,
     expect_failure,
     expect_file_as_put,
     expect_refusal,
@@ -279,7 +280,10 @@ async def check_a_create_taken_over(sandbox: ManagedSandbox, config: SandboxConf
 
 
 async def check_a_leftover_compute_is_removed(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A compute standing on the key with no row is removed by the create on it: the session's own alone stands."""
+    """A compute standing on the key with no row is removed by the create on it: the session's own alone stands.
+
+    Its end is then the act done, and the provider answers that the call did not make it.
+    """
     key = "conf-leftover"
     spec = conformance_spec(config, workspace_key=key)
     resolved = resolve_spec(spec, permissive_policy())
@@ -290,9 +294,9 @@ async def check_a_leftover_compute_is_removed(sandbox: ManagedSandbox, config: S
             standing = [listed.row_id for listed in await computes_on(sandbox, key)]
             if standing != [session.id]:
                 raise AssertionError(f"a create over a leftover compute left other computes on its key: {standing}")
-            ran = await session.exec(["true"], timeout_seconds=30)
-            if ran.exit_code != 0:
-                raise AssertionError(f"an exec after a create over a leftover compute failed: {ran}")
+            await expect_exec_works(session, "an exec after a create over a leftover compute")
+            if await sandbox._destroy_compute(leftover):
+                raise AssertionError("the end of a compute that no longer stood was answered as made by the call")
         finally:
             await session.destroy()
     finally:

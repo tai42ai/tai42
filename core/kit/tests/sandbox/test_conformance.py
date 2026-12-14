@@ -3,8 +3,8 @@
 A run that returns is the certification of every item it does not name left out: the shipped
 :class:`ManagedSandbox` base gives the fake, which writes only its primitives, the whole session
 lifecycle. The fake runs it offering every facet; taking no cap and preparing no environment; and
-keeping no persistent session and lacking the verbs a config may name refused. Each run names the
-items it left out.
+keeping no persistent session, lacking the verbs a config may name refused and its home path
+unchecked. Each run names the items it left out.
 """
 
 from __future__ import annotations
@@ -60,9 +60,11 @@ async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_a
         sandbox,
         reject_specs=[session_spec(workspace_key="persist", durability="persistent")],
         check_persistent_survives=False,
+        check_home_path=False,
         refused_verbs=REFUSABLE_VERBS,
     )
     persistent = _left_out("persistent", "the provider keeps no persistent session")
     environment = _left_out("environment", "the provider prepares no environment")
+    home_path = ["check_the_home_is_at_the_spec_s_home_path left out: the config turns the home path check off"]
     left_out = await run_sandbox_conformance(sandbox, config)
-    assert sorted(left_out) == sorted([*persistent, *environment, *_TIERS_OFF])
+    assert sorted(left_out) == sorted([*persistent, *environment, *home_path, *_TIERS_OFF])

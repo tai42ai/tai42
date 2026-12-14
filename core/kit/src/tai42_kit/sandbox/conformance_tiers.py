@@ -3,19 +3,18 @@
 A provider declares the network tiers it enforces as the contract means them and whether it
 enforces the egress allow-list. While the allow-list is set, an ``egress`` spec on a provider that
 cannot enforce it is refused with the contract's text. Each declared tier's reach is probed from
-inside a session.
+inside a session (:func:`expect_reach`).
 """
 
 from __future__ import annotations
 
 from typing import get_args
 
-from tai42_contract.sandbox import SandboxNetwork, SandboxSpecRejectedError
+from tai42_contract.sandbox import SandboxNetwork, SandboxSession, SandboxSpecRejectedError
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
-    TierProbe,
     conformance_spec,
     overridden_settings,
 )
@@ -31,26 +30,27 @@ _REACH: dict[str, tuple[tuple[str, bool], ...]] = {
 
 async def check_declared_tiers(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A probe proves the reach of each tier the provider offers."""
+    for tier in get_args(SandboxNetwork):
+        if tier in config.supports.tiers:
+            spec = conformance_spec(config, workspace_key=f"conf-tier-{tier}").model_copy(update={"network": tier})
+            session = await sandbox.create_session(spec)
+            try:
+                await expect_reach(session, config, tier, f"a session on the {tier!r} tier")
+            finally:
+                await session.destroy()
+
+
+async def expect_reach(session: SandboxSession, config: SandboxConformanceConfig, tier: str, what: str) -> None:
+    """Probe from inside ``session``, which is ``what``, that it reaches what ``tier`` means and nothing past it."""
     probe = config.tier_probe
     if probe is None:
         raise AssertionError("a provider that declares tiers gives the suite no tier probe")
-    for tier in get_args(SandboxNetwork):
-        if tier in config.supports.tiers:
-            await _probe_reach(sandbox, config, tier, probe)
-
-
-async def _probe_reach(sandbox: ManagedSandbox, config: SandboxConformanceConfig, tier: str, probe: TierProbe) -> None:
-    spec = conformance_spec(config, workspace_key=f"conf-tier-{tier}").model_copy(update={"network": tier})
-    session = await sandbox.create_session(spec)
-    try:
-        for target, expected in _REACH[tier]:
-            address = getattr(probe, target)
-            result = await session.exec(list(probe.argv(address)), timeout_seconds=60)
-            if (result.exit_code == 0) != expected:
-                reach = "reached" if result.exit_code == 0 else "did not reach"
-                raise AssertionError(f"a session on the {tier!r} tier {reach} its {target} target {address}")
-    finally:
-        await session.destroy()
+    for target, expected in _REACH[tier]:
+        address = getattr(probe, target)
+        result = await session.exec(list(probe.argv(address)), timeout_seconds=60)
+        if (result.exit_code == 0) != expected:
+            reach = "reached" if result.exit_code == 0 else "did not reach"
+            raise AssertionError(f"{what} {reach} its {target} target {address}")
 
 
 async def check_egress_allow_list(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:

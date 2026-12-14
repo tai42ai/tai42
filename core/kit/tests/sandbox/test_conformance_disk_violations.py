@@ -2,15 +2,17 @@
 disk property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_disks` against deliberately
-non-conformant fakes: one that lets a file verb reach the home disk, keeps a slept session running
+non-conformant fakes: one that lets a file verb reach the home disk, puts a home at a path of its
+own or leaves it at its first one, keeps a slept session running
 or its row's cause off the listing, drops what a slept session's disks hold, alters it or fails its
-read, wakes a session with its old spec, takes a facet it does not offer or drops the row of a wake
+read, wakes a session with its old spec or on its first tier, takes a facet it does not offer or drops the row of a wake
 it refuses, removes a held key's disks or refuses that with another text, or keeps a removed key's
 disks.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
@@ -23,19 +25,23 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldBySessionError,
 )
 
-from tai42_kit.sandbox import KitSandboxSession
+from tai42_kit.sandbox import KitSandboxSession, ProviderRef
 from tai42_kit.sandbox.conformance_disks import (
     check_a_wake_applies_each_facet_of_the_new_spec,
     check_remove_workspace,
     check_sleep_and_wake_with_the_new_spec,
+    check_the_home_is_at_the_spec_s_home_path,
     check_the_home_is_served_by_no_file_verb,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.session import PathEntry
 
 from .broken_fakes import NeverSleepingSandbox, RowDroppingSandbox
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
+    PUBLIC,
+    TIER_PROBE,
     AlteringFileSandbox,
     CauseDroppingSandbox,
     FakeSandbox,
@@ -123,6 +129,39 @@ class _OldSpecWakingSandbox(FakeSandbox):
         if self.created_specs:
             spec = spec.model_copy(update={name: getattr(self.created_specs[0], name) for name in self._kept})
         return await super().create_session(spec)
+
+
+class _FirstSpecComputeSandbox(FakeSandbox):
+    """A provider whose computes over a key keep the facets ``kept`` of its first compute's spec."""
+
+    def __init__(self, kept: Sequence[str] = (), **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._kept = kept
+        self._first: dict[str, SandboxSessionSpec] = {}
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        first = self._first.setdefault(row.workspace_key, spec)
+        spec = spec.model_copy(update={name: getattr(first, name) for name in self._kept})
+        return await super()._create_compute(row, spec, way_host_addresses)
+
+
+class _OwnHomePathSandbox(FakeSandbox):
+    """A provider that puts the home of every session of the durability ``at_its_own`` at a path of its own."""
+
+    at_its_own: ClassVar[str] = "ephemeral"
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        if spec.durability == self.at_its_own:
+            spec = spec.model_copy(update={"home_path": "/srv/elsewhere"})
+        return await super()._create_compute(row, spec, way_host_addresses)
+
+
+class _OwnPersistentHomePathSandbox(_OwnHomePathSandbox):
+    at_its_own: ClassVar[str] = "persistent"
 
 
 async def test_a_file_verb_that_reaches_the_home_disk_is_caught() -> None:
@@ -233,3 +272,46 @@ async def test_a_refused_wake_that_drops_its_row_is_caught() -> None:
     sandbox = with_permissive_policy(RowDroppingSandbox())
     with pytest.raises(AssertionError, match=r"a wake with \['cpu', 'memory_mb'\] that was refused did not leave"):
         await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, fake_config(sandbox))
+
+
+async def test_a_wake_whose_compute_stays_on_its_first_tier_is_caught() -> None:
+    sandbox = with_permissive_policy(_FirstSpecComputeSandbox(["network"], reject_caps=False))
+    config = fake_config(sandbox, check_network_tiers=True, tier_probe=TIER_PROBE)
+    with pytest.raises(
+        AssertionError, match=f"^a session woken on the 'none' tier reached its public target {re.escape(PUBLIC)}$"
+    ):
+        await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, config)
+
+
+async def test_a_wake_on_another_tier_is_not_probed_where_the_tier_checks_are_off() -> None:
+    sandbox = with_permissive_policy(FakeSandbox(reject_caps=False))
+    await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, fake_config(sandbox))
+    lines = [line for session in sandbox.sessions.values() for line in session.command_lines]
+    assert [line for line in lines if line.startswith("dial ")] == []
+
+
+@pytest.mark.parametrize(
+    ("sandbox", "found"),
+    [
+        (_OwnHomePathSandbox(), "an ephemeral session is at /srv/elsewhere"),
+        (_OwnPersistentHomePathSandbox(), "a persistent session is at /srv/elsewhere"),
+        (_FirstSpecComputeSandbox(["home_path"]), "a session woken on another home_path is at /home/conf-home-path"),
+    ],
+    ids=["ephemeral", "persistent", "woken"],
+)
+async def test_a_home_that_is_not_at_its_spec_s_home_path_is_caught(sandbox: FakeSandbox, found: str) -> None:
+    with pytest.raises(AssertionError, match=f"^the home of {found}, not at its spec's home_path "):
+        await check_the_home_is_at_the_spec_s_home_path(with_permissive_policy(sandbox), fake_config(sandbox))
+
+
+async def test_a_kept_home_that_is_not_at_the_wake_s_home_path_is_caught() -> None:
+    sandbox = with_permissive_policy(_HomeDroppingSleepSandbox())
+    with pytest.raises(AssertionError, match=r"^a wake on another home_path did not have the kept home there: "):
+        await check_the_home_is_at_the_spec_s_home_path(sandbox, fake_config(sandbox))
+
+
+async def test_the_home_path_of_a_provider_of_no_persistent_session_is_checked_on_an_ephemeral_one() -> None:
+    sandbox = with_permissive_policy(FakeSandbox(supports_persistent=False))
+    config = fake_config(sandbox, check_persistent_survives=False)
+    await check_the_home_is_at_the_spec_s_home_path(sandbox, config)
+    assert [spec.durability for spec in sandbox.created_specs] == ["ephemeral"]

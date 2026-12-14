@@ -5,14 +5,13 @@ its claim and is never ended under its creator. The recovery leaves alone a ``ru
 compute runs, and what came up since it read the rows; a ``running`` row whose compute was ended
 behind the ledger's back (:func:`end_listed_objects`) becomes ``asleep`` with ``state_cause``
 ``recovered`` and its finding where persistent and is removed where ephemeral; a compute with no row
-is ended, its disks kept; a ``creating`` row whose claim lapsed is removed, and so is an environment
-no prepare holds and no row names.
+is ended, its disks kept, and the next create on its key comes up over them; a ``creating`` row
+whose claim lapsed is removed, and so is an environment no prepare holds and no row names.
 """
 
 from __future__ import annotations
 
 import asyncio
-import posixpath
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
@@ -31,25 +30,27 @@ from tai42_kit.sandbox.conformance_harness import (
     conformance_environment,
     conformance_spec,
     delayed,
+    expect_exec_works,
     expect_file_as_put,
     moved_clock,
     overridden_settings,
     peer_of,
     permissive_policy,
     persistent_spec,
+    runtime_of,
     wrapped_primitive,
 )
 from tai42_kit.sandbox.conformance_key import (
-    compute_of_the_suite,
     computes_on,
     drop_key,
+    expect_home_file,
     expect_no_compute,
     forget_row,
-    read_on_disk,
+    write_home_file,
 )
 from tai42_kit.sandbox.create_checks import resolve_spec
 from tai42_kit.sandbox.kit_session import KitSandboxSession
-from tai42_kit.sandbox.provider_seam import ListedEnvironment, SandboxDiskGoneError
+from tai42_kit.sandbox.provider_seam import ListedEnvironment
 from tai42_kit.sandbox.session_create import creating_row
 
 # The timeout of a claim the suite plants and leaves to lapse.
@@ -80,9 +81,7 @@ async def check_one_ledger_across_workers(sandbox: ManagedSandbox, config: Sandb
         info = await theirs.info()
         if (info.state, info.workspace_key) != ("running", "conf-durable"):
             raise AssertionError(f"a second worker's handle did not read the row: {info}")
-        ran = await theirs.exec(["true"], timeout_seconds=30)
-        if ran.exit_code != 0:
-            raise AssertionError(f"an exec on a second worker's handle failed: {ran}")
+        await expect_exec_works(theirs, "an exec on a second worker's handle")
         interactive = await theirs.exec_start(["cat"], timeout_seconds=30)
         await interactive.kill()
         await theirs.put_file("theirs.txt", b"theirs")
@@ -164,8 +163,9 @@ async def _has_file(session: KitSandboxSession, path: str) -> bool:
 async def check_recovery_leaves_a_live_compute_alone(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A ``running`` row whose compute runs is left alone by the walk, in each durability the provider keeps.
 
-    An exec in flight across the walk completes, the walk acts on nothing of its key, ``info``
-    reads ``running`` and a second exec succeeds.
+    The listing the walk reads names the compute with its row and its durability. An exec in flight
+    across the walk completes, the walk acts on nothing of its key, ``info`` reads ``running`` and a
+    second exec succeeds.
     """
     keys = [("conf-live-e", "ephemeral")]
     if config.check_persistent_survives:
@@ -178,6 +178,7 @@ async def check_recovery_leaves_a_live_compute_alone(sandbox: ManagedSandbox, co
     try:
         for session, task in zip(sessions, in_flight, strict=True):
             await _wait_until_started(session, task)
+            await _expect_listed(sandbox, session)
         acts = await sandbox.recover_orphans()
         for session, task in zip(sessions, in_flight, strict=True):
             await _expect_left_alone(session, task, acts)
@@ -187,6 +188,16 @@ async def check_recovery_leaves_a_live_compute_alone(sandbox: ManagedSandbox, co
         await asyncio.gather(*in_flight, return_exceptions=True)
         for session in sessions:
             await session.destroy()
+
+
+async def _expect_listed(sandbox: ManagedSandbox, session: KitSandboxSession) -> None:
+    """Assert the provider lists one compute on ``session``'s key, with its row and its durability."""
+    key = session.workspace_key
+    found = [(listed.row_id, listed.durability) for listed in await computes_on(sandbox, key)]
+    if found != [(session.id, session.durability)]:
+        raise AssertionError(
+            f"the compute of the {session.durability} session {session.id} on workspace {key} is listed as {found}"
+        )
 
 
 async def _expect_left_alone(session: KitSandboxSession, in_flight: asyncio.Task[ExecResult], acts: list[str]) -> None:
@@ -202,9 +213,7 @@ async def _expect_left_alone(session: KitSandboxSession, in_flight: asyncio.Task
         raise AssertionError(f"the exec in flight on workspace {key} did not complete: {finished}")
     if (await session.info()).state != "running":
         raise AssertionError(f"the live session of workspace {key} did not read running after the walk")
-    after = await session.exec(["true"], timeout_seconds=30)
-    if after.exit_code != 0:
-        raise AssertionError(f"an exec after the walk on workspace {key} failed: {after}")
+    await expect_exec_works(session, f"an exec after the walk on workspace {key}")
 
 
 async def check_recovery_removes_a_lost_ephemeral_session(
@@ -264,22 +273,22 @@ async def check_recovery_destroys_a_compute_with_no_row(
 async def check_recovery_keeps_the_disks_of_a_compute_with_no_row(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
-    """A persistent session's compute with no row is destroyed, its disks kept for the next session on its key."""
+    """A persistent session's compute with no row is destroyed, its disks kept for the next session on its key.
+
+    The ledger that lost the row lost the record of the disks too, so the provider is asked to make
+    the disks that stand, and leaves them as they are.
+    """
     key = "conf-rowless-kept"
     spec = persistent_spec(config, key)
     clause = "the walk's end of a compute with no row did not keep its disks"
     try:
         rowless = await sandbox.create_session(spec)
         await rowless.put_file("kept.txt", b"kept")
+        await write_home_file(await runtime_of(rowless), "kept")
         await _walk_over_a_compute_with_no_row(sandbox, rowless)
-        # The ledger that lost the row lost the record of the disks too, so they are read beside it.
-        try:
-            async with compute_of_the_suite(sandbox, spec) as own:
-                held = await read_on_disk(own, posixpath.join(own.workspace_path, "kept.txt"))
-        except SandboxDiskGoneError as gone:
-            raise AssertionError(clause) from gone
-        if held != "kept":
-            raise AssertionError(clause)
+        following = await sandbox.create_session(spec)
+        await expect_file_as_put(following, "kept.txt", b"kept", clause)
+        await expect_home_file(await runtime_of(following), "kept", clause)
     finally:
         await drop_key(sandbox, key)
 

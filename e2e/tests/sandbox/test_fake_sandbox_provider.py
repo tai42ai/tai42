@@ -81,14 +81,16 @@ def _start_time(pid: int) -> int:
 
 
 def _config(sandbox: Any) -> SandboxConformanceConfig:
-    """The fake's conformance config: the cap it cannot enforce is its reject spec, and the tier items are off,
-    its ``none`` and ``egress`` sessions running on the host's own network."""
+    """The fake's conformance config: the cap it cannot enforce is its reject spec, the tier items are off,
+    its ``none`` and ``egress`` sessions running on the host's own network, and so is the home path's, a
+    home being a directory of the host."""
     base = SandboxConformanceConfig(
         image=_IMAGE,
         make_peer=sandbox.peer,
         describe=sandbox.describe,
         redis_url=sandbox.sandbox_settings().redis_url,
         supports=_SUPPORTS,
+        check_home_path=False,
     )
     cap = conformance_spec(base, workspace_key="conf-cap").model_copy(update={"cpu": 1.0})
     return dataclasses.replace(base, reject_specs=(cap,))
