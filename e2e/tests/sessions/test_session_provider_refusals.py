@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tai42_contract.sandbox import SandboxDiskLostError
+from tai42_contract.sandbox import SESSION_MARKER_NAME, SandboxDiskLostError
 from tai42_kit.sandbox.settings import SandboxSettings
 
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
@@ -73,6 +73,11 @@ def _refused(act: str, image: str) -> str:
 
 def _failed(act: str, image: str) -> str:
     return f"the fake provider failed to {act} {image}"
+
+
+def _lose_the_marker(stack: TaiStack, session_id: str) -> None:
+    """Remove the platform's marker from the session's workspace disk: what stands there is no longer known as its."""
+    Path(workspace_disk(stack.config.env[ROOT_SETTING], session_id), SESSION_MARKER_NAME).unlink()
 
 
 def _kept_on_disk(stack: TaiStack, session_id: str) -> bytes:
@@ -198,9 +203,9 @@ async def test_a_wake_over_a_lost_workspace_fails_create_refused_and_the_next_in
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = switch_image(uniq, "create-lost-after-1")
-    session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
+    session_id = await opened(api, await template(api, uniq))
     await file_put(api, session_id, KEPT_FILE, KEPT_BYTES)
+    _lose_the_marker(sessions_clock_stack, session_id)
     await event(api, session_id, "session.asleep")
     for count in (1, 2):
         await api.post(f"/api/sessions/{session_id}/input", json={"text": "wake"})
@@ -216,9 +221,9 @@ async def test_a_wake_of_an_expired_session_over_a_lost_workspace_writes_the_err
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image = switch_image(uniq, "create-lost-after-1")
-    session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
+    session_id = await opened(api, await template(api, uniq))
     await file_put(api, session_id, KEPT_FILE, KEPT_BYTES)
+    _lose_the_marker(sessions_clock_stack, session_id)
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
     await api.request_raw("GET", f"/api/sessions/{session_id}/files/{KEPT_FILE}")
     refused = await event(api, session_id, "error")

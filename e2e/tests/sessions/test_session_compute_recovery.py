@@ -1,7 +1,7 @@
 """A session's compute lost behind the platform's back: the ledger's recovery puts it to sleep and says why.
 
 The sandbox probe ends the session's compute where the provider lists it, as a host losing it does, and runs the
-provider's recovery, which finds the running row with no object. The session reads ``asleep`` with
+provider's recovery, which finds the running row with no compute. The session reads ``asleep`` with
 ``compute_cause`` ``recovered`` and the recovery's finding on its detail and on the listing, and its next input
 wakes it and runs its turn on its kept disks.
 """
@@ -41,7 +41,7 @@ async def test_a_compute_the_recovery_put_to_sleep_reads_recovered_with_its_find
     acts = (await sandbox_probe(sessions_stack, "recover"))["acts"]
     assert any(lost in act for act in acts), acts
 
-    finding = f"the provider lists no object for the running row {lost} on workspace "
+    finding = f"the provider lists no compute for the running row {lost} on workspace "
     detail = await api.get(f"/api/sessions/{session_id}")
     assert (detail["state"], detail["compute"], detail["compute_cause"]) == ("idle", "asleep", "recovered"), detail
     assert detail["compute_detail"].startswith(finding), detail

@@ -70,6 +70,9 @@ os.environ.setdefault("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-docker:{uuid.uuid4
 TEST_HOST = os.environ.get("SANDBOX_DOCKER_TEST_HOST")
 TEST_IMAGE = os.environ.get("SANDBOX_DOCKER_TEST_IMAGE", "busybox:latest")
 
+# The home every session names: the home of the test image's user.
+TEST_HOME = "/root"
+
 SKIP_REASON = (
     "SANDBOX_DOCKER_TEST_HOST is unset: the docker-gated sandbox leg needs a live "
     "rootless-dind engine (the harness `sandbox` compose profile) and runs on CI / an "
@@ -174,6 +177,7 @@ def egress_spec(*, workspace_key: str) -> SandboxSessionSpec:
         workspace_key=workspace_key,
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
 

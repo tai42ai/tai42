@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator
 import pytest
 from tai42_contract.sandbox import SandboxExecTimeoutError, SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
 
 # The command: it writes to its stdout without pause, more than every buffer between it and
 # the reader holds, and never ends.
@@ -45,6 +45,7 @@ async def test_a_command_writing_past_its_deadline_to_a_paused_reader_times_out_
         workspace_key="exec-deadline-paused-reader",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:

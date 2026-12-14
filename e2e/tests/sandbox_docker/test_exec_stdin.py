@@ -19,7 +19,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 from tai42_kit.sandbox.sibling_kill_handle import STDIN_STREAM_CLOSED
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
 
 # A stdin write far past every buffer between the provider and the command: the attach
 # connection's socket and transport buffers, and those of each proxy that forwards the engine's
@@ -39,6 +39,7 @@ async def test_an_interactive_exec_whose_command_exits_under_a_large_stdin_write
         workspace_key="exec-stdin-unread",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:

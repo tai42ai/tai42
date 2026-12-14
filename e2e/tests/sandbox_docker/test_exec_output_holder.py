@@ -27,7 +27,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS, OUTPUT_HELD_NOTE
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
 
 # A command that exits at once, leaving a process in its group that writes a line a second for
 # five seconds on the exec's stdout.
@@ -47,6 +47,7 @@ def _spec(workspace_key: str) -> SandboxSessionSpec:
         workspace_key=workspace_key,
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
 

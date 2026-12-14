@@ -11,8 +11,8 @@ is what the operator floor resolves to:
 * With the floor at ``none`` (the run/durability posture) a create resolves to isolation
   ``none`` and is ACCEPTED.
 * A VARIANT whose operator floor is ``container`` resolves EVERY create to isolation
-  ``container`` — above what the host provider can give — so the provider rejects every
-  create with a typed ``SandboxSpecRejectedError`` at the kit create seam. A loud capability
+  ``container`` — above what the host provider declares — so every create is refused
+  with a typed ``SandboxSpecRejectedError`` at the kit create seam. A loud capability
   mismatch, never a silent fallback to an unisolated host process.
 """
 
@@ -72,5 +72,4 @@ async def test_container_isolation_floor_is_rejected_loudly(
         )
     assert rejected.is_error, f"a container isolation floor must be rejected by the host provider: {rejected.data}"
     text = " ".join(getattr(part, "text", "") for part in rejected.content)
-    assert "cannot enforce" in text, f"the rejection is not the loud capability mismatch: {text}"
-    assert "isolation" in text, f"the rejection does not name the isolation facet: {text}"
+    assert "this provider does not reach the isolation container" in text, text

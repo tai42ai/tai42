@@ -6,8 +6,8 @@ cannot enforce network isolation on the host, and never silently falls back to a
 network for a request that asked for lockdown.
 
 The operator egress CEILING is ``egress`` (open) on this stack, so a tighter ``none`` /
-``internal`` request passes the kit ceiling check and reaches the provider, where the
-capability rejection bites with a typed ``SandboxSpecRejectedError`` at the create seam."""
+``internal`` request passes the kit ceiling check and is refused against the provider's declared
+capabilities with a typed ``SandboxSpecRejectedError`` at the create seam."""
 
 from __future__ import annotations
 
@@ -41,8 +41,8 @@ async def test_confined_network_is_rejected_loudly(
     sandbox_local_stack: TaiStack, uniq: Callable[[str], str], network: str
 ) -> None:
     # A ``none`` / ``internal`` request is tighter than the open egress ceiling, so it clears
-    # the kit ceiling and reaches the provider — which refuses it: a bare host process cannot
-    # be confined to a locked-down network, and it never degrades to an open one instead.
+    # the kit ceiling and is refused for the tier the provider does not declare: a bare host process
+    # cannot be confined to a locked-down network, and it never degrades to an open one instead.
     async with sandbox_local_stack.mcp() as mcp:
         rejected = await mcp.call_tool(
             "e2e_sandbox_probe",
@@ -51,5 +51,4 @@ async def test_confined_network_is_rejected_loudly(
         )
     assert rejected.is_error, f"network {network!r} must be rejected by the host provider: {rejected.data}"
     text = " ".join(getattr(part, "text", "") for part in rejected.content)
-    assert "cannot enforce" in text, f"the rejection is not the loud capability mismatch: {text}"
-    assert "network" in text, f"the rejection does not name the network facet: {text}"
+    assert f"this provider does not enforce the network tier {network}" in text, text

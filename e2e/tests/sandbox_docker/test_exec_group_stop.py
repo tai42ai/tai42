@@ -29,7 +29,7 @@ from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS
 
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
 
 # The file the process the command leaves in its group records its pid in.
 _LEFT_PID = "/tmp/left-in-group.pid"
@@ -69,6 +69,7 @@ def _spec(workspace_key: str) -> SandboxSessionSpec:
         workspace_key=workspace_key,
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
 

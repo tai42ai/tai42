@@ -16,7 +16,7 @@ import time
 import pytest
 from tai42_contract.sandbox import SandboxSessionSpec
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
 
 
 @requires_engine
@@ -27,6 +27,7 @@ async def test_an_exec_whose_output_a_process_it_started_held_leaves_no_identity
         workspace_key="exec-files-identity",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:

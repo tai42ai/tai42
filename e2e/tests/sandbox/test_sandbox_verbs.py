@@ -17,7 +17,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.mcp import McpClient
-from tai42_e2e.session_driving import reap_until, sandbox_probe_on
+from tai42_e2e.session_driving import sandbox_probe_on
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -78,7 +78,7 @@ async def test_an_ephemeral_create_over_an_asleep_key_is_refused(
         created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         await sandbox_probe_on(mcp, "sleep", session_id=created["session_id"])
         refused = await _probe_error(mcp, "create", workspace_key=key, durability="ephemeral")
-        assert f"a session is asleep on workspace {key}" in refused, refused
+        assert f"workspace {key} has durable disks: a wake cannot change durability" in refused, refused
         woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
@@ -96,18 +96,21 @@ async def test_a_create_over_a_running_key_is_refused(sandbox_stack: TaiStack, u
 # ---- remove_workspace ------------------------------------------------------------
 
 
-async def test_remove_workspace_is_refused_while_a_row_holds_the_key_and_removes_the_kept_disk_after(
+async def test_remove_workspace_is_refused_while_a_row_holds_the_key_and_removes_the_kept_disks_after(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     key = uniq("remove")
     async with sandbox_stack.mcp() as mcp:
-        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=1)
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         await sandbox_probe_on(mcp, "put", session_id=created["session_id"], path="gone.txt", data="gone")
+        held = f"workspace {key} is held by session {created['session_id']}"
         refused = await _probe_error(mcp, "remove_workspace", workspace_key=key)
-        assert f"a session is up on workspace {key}" in refused, refused
+        assert held in refused, refused
+        await sandbox_probe_on(mcp, "sleep", session_id=created["session_id"])
+        refused = await _probe_error(mcp, "remove_workspace", workspace_key=key)
+        assert held in refused, refused
 
-        # The reap ends the row and keeps the disk; the key is then rowless.
-        await reap_until(mcp, created["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"], remove_workspace=False)
         await sandbox_probe_on(mcp, "remove_workspace", workspace_key=key)
         await sandbox_probe_on(mcp, "remove_workspace", workspace_key=key)  # idempotent on a key with no disks
 
@@ -249,7 +252,7 @@ async def test_the_recovery_sleeps_a_persistent_row_whose_compute_was_lost_writi
         info = await sandbox_probe_on(mcp, "info", session_id=created["session_id"])
         assert (info["state"], info["state_cause"]) == ("asleep", "recovered"), info
         assert info["state_detail"] == (
-            f"the provider lists no object for the running row {created['session_id']} on workspace {key}"
+            f"the provider lists no compute for the running row {created['session_id']} on workspace {key}"
         ), info
         woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         got = await sandbox_probe_on(mcp, "get", session_id=woken["session_id"], path="kept.txt")
@@ -257,7 +260,7 @@ async def test_the_recovery_sleeps_a_persistent_row_whose_compute_was_lost_writi
         await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
 
-async def test_the_recovery_removes_an_ephemeral_row_whose_object_is_gone(
+async def test_the_recovery_removes_an_ephemeral_row_whose_compute_is_gone(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     key = uniq("lost")

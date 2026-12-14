@@ -3,8 +3,8 @@
 Durability under the direct provider IS the named host directory
 ``<SANDBOX_LOCAL_ROOT>/<workspace_key>``: a ``persistent`` session keyed by
 ``workspace_key`` writes under that stable dir. The two teardown paths are pinned as a
-CONTRAST — a ``reap`` (``remove_workspace=False``) PRESERVES the named host dir, so a
-LATER ``create_session`` on the SAME key RE-ATTACHES the very same dir and reads the
+CONTRAST — a ``reap`` puts the session to sleep and PRESERVES the named host dir, so a
+LATER ``create_session`` on the SAME key WAKES it over the very same dir and reads the
 bytes back; an explicit ``destroy`` (``remove_workspace=True``) REMOVES even the durable
 named dir, so a re-create lands on a freshly remade dir with none of the prior bytes.
 An ``ephemeral`` session's workspace is a throwaway scratch dir that never survives its
@@ -46,22 +46,20 @@ async def test_persistent_workspace_reattaches_the_named_host_dir_across_session
 
         await sandbox_probe_on(mcp, "put", session_id=first["session_id"], path="state.txt", data=token)
 
-        # End the first session WITHOUT an explicit destroy: poll reap until the short TTL
-        # lapses and the session is torn down. A reap is remove_workspace=False, so the named
-        # host dir is PRESERVED (persistence means surviving reap / session-end, NOT an
-        # explicit destroy).
+        # Past its short TTL a reap puts the session to sleep: its compute ends and the named
+        # host dir is PRESERVED.
         await reap_until(mcp, first["session_id"])
 
-        # A LATER create on the SAME key re-attaches the identical named host dir...
+        # A LATER create on the SAME key wakes the session over the identical named host dir...
         second = await sandbox_probe_on(
             mcp, "create", workspace_key=workspace_key, durability="persistent", ttl_seconds=60
         )
+        assert second["session_id"] == first["session_id"], f"the create did not wake the reaped session: {second}"
         assert second["workspace_path"] == first_path, (
-            "a re-create on the same key did not re-attach the same host dir: "
-            f"{first_path} != {second['workspace_path']}"
+            f"a wake on the same key did not come up over the same host dir: {first_path} != {second['workspace_path']}"
         )
 
-        # ...and the bytes written by the reaped session survive into it.
+        # ...and the bytes written before the reap are there.
         got = await sandbox_probe_on(mcp, "get", session_id=second["session_id"], path="state.txt")
         assert got["data"] == token, f"the durable host dir did not retain the bytes across a reap: {got}"
 

@@ -21,7 +21,7 @@ import signal
 import pytest
 from tai42_contract.sandbox import SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
 
 _KILLED_EXIT_CODE = 128 + signal.SIGKILL
 
@@ -41,6 +41,7 @@ async def test_killed_execs_leave_no_zombie_and_end_with_the_killed_status() -> 
         workspace_key="exec-kill-reap",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:
@@ -77,6 +78,7 @@ async def test_a_kill_stops_the_child_a_command_started_in_its_process_group() -
         workspace_key="exec-kill-group",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:
@@ -105,6 +107,7 @@ async def test_a_kill_of_a_command_writing_without_pause_ends_its_output_with_th
         workspace_key="exec-kill-chatty",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:

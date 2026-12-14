@@ -24,6 +24,9 @@ pytestmark = pytest.mark.backendless
 # environment) but the model requires a digest, never a bare tag.
 _IMAGE = "img@sha256:" + "0" * 64
 
+# The home each session names, absent from the host: the fake gives the session a directory of its own.
+_HOME = "/home/agent"
+
 # A caller input contract for an ``input_schema`` preset: one required string, no extras.
 _INPUT_SCHEMA = {
     "type": "object",
@@ -48,7 +51,9 @@ def _sandbox_exec_no_provider(res, variants):
 async def test_sandbox_exec_runs_argv_in_a_session(sandbox_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     token = uniq("exec")
     async with sandbox_stack.mcp() as mcp:
-        result = await mcp.call_tool("sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE})
+        result = await mcp.call_tool(
+            "sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE, "home_path": _HOME}
+        )
     assert result.data.exit_code == 0, result.data
     assert token in result.data.stdout, result.data
 
@@ -59,7 +64,7 @@ async def test_two_persistent_calls_on_one_workspace_key_share_its_workspace(
 ) -> None:
     key = uniq("shared")
     token = uniq("kept")
-    persistent = {"image": _IMAGE, "workspace_key": key, "durability": "persistent"}
+    persistent = {"image": _IMAGE, "home_path": _HOME, "workspace_key": key, "durability": "persistent"}
     async with sandbox_stack.mcp() as mcp:
         first = await mcp.call_tool("sandbox_exec", {"argv": ["sh", "-c", f"printf {token} > kept.txt"], **persistent})
         assert first.data.exit_code == 0, first.data
@@ -74,7 +79,9 @@ async def test_sandbox_exec_is_loud_without_a_provider(fresh_stack) -> None:
     stack: TaiStack = fresh_stack(_sandbox_exec_no_provider)
     async with stack.mcp() as mcp:
         result = await mcp.call_tool(
-            "sandbox_exec", {"argv": ["python", "-c", "pass"], "image": _IMAGE}, raise_on_error=False
+            "sandbox_exec",
+            {"argv": ["python", "-c", "pass"], "image": _IMAGE, "home_path": _HOME},
+            raise_on_error=False,
         )
     assert result.is_error, result
     text = " ".join(getattr(part, "text", "") for part in result.content)
@@ -102,6 +109,7 @@ async def test_input_schema_preset_validates_the_caller_and_routes_payload(
             "fixed_kwargs": {
                 "argv": ["python", "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
                 "image": _IMAGE,
+                "home_path": _HOME,
             },
             "input_schema": _INPUT_SCHEMA,
         },
@@ -141,6 +149,7 @@ async def test_an_extension_branch_of_an_input_schema_preset_presents_the_schema
         "fixed_kwargs": {
             "argv": ["python", "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
             "image": _IMAGE,
+            "home_path": _HOME,
         },
         "input_schema": _INPUT_SCHEMA,
         "extensions": [["prometheus_metrics"]],
@@ -208,6 +217,8 @@ async def test_invocation_fence_is_a_no_op_with_access_control_off(
     # call SUCCEEDS, proving the fence bites only where the platform fences at all.
     token = uniq("fence")
     async with sandbox_stack.mcp() as mcp:
-        result = await mcp.call_tool("sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE})
+        result = await mcp.call_tool(
+            "sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE, "home_path": _HOME}
+        )
     assert result.data.exit_code == 0, result.data
     assert token in result.data.stdout, result.data
