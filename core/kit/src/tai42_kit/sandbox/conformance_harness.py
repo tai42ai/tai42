@@ -303,6 +303,20 @@ def followed_by(
     return _wrap
 
 
+async def recovered_beside(
+    sandbox: ManagedSandbox, peer: ManagedSandbox, end: Callable[[], Awaitable[object]]
+) -> list[str]:
+    """Run ``end`` with ``peer``'s recovery between its end of the compute and its write; the recovery's acts."""
+    acts: list[str] = []
+
+    async def _recover() -> None:
+        acts.extend(await peer.recover_orphans())
+
+    with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_recover)):
+        await end()
+    return acts
+
+
 async def expect_refused(sandbox: ManagedSandbox, verb: str, call: Awaitable[object]) -> None:
     """Await ``call`` and assert it is the refusal of a verb the provider lacks, naming the provider."""
     try:

@@ -32,6 +32,7 @@ from tai42_kit.sandbox.conformance_harness import (
     followed_by,
     overridden_settings,
     raising,
+    recovered_beside,
     with_permissive_policy,
     wrapped_primitive,
 )
@@ -504,18 +505,15 @@ async def test_a_destroy_whose_disks_went_under_a_wake_fails_and_can_be_run_agai
 @pytest.mark.parametrize("verb", ["sleep", "reap"])
 async def test_a_session_slept_beside_a_recovery_reads_slept_and_is_no_lost_compute(verb: str) -> None:
     sandbox, session = await _up(ttl_seconds=10)
-    peer = _peer(sandbox)
-    recovered: list[str] = []
 
-    async def _recover() -> None:
-        recovered.extend(await peer.recover_orphans())
-
-    with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_recover)):
+    async def _end() -> None:
         if verb == "sleep":
             await sandbox.sleep_session(session.id)
         else:
             sandbox.clock += timedelta(seconds=10)
             assert await sandbox.reap() == [session.id]
+
+    recovered = await recovered_beside(sandbox, _peer(sandbox), _end)
 
     info = await session.info()
     assert (info.state, info.state_cause, info.state_detail) == ("asleep", "sleep", None)
@@ -529,18 +527,15 @@ async def test_a_session_destroyed_beside_a_recovery_is_no_lost_compute(
     durability: SandboxDurability, verb: str
 ) -> None:
     sandbox, session = await _up(durability, ttl_seconds=10)
-    peer = _peer(sandbox)
-    recovered: list[str] = []
 
-    async def _recover() -> None:
-        recovered.extend(await peer.recover_orphans())
-
-    with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_recover)):
+    async def _end() -> None:
         if verb == "destroy":
             await sandbox.destroy_session(session.id)
         else:
             sandbox.clock += timedelta(seconds=10)
             assert await sandbox.reap() == [session.id]
+
+    recovered = await recovered_beside(sandbox, _peer(sandbox), _end)
 
     assert await row_of(sandbox) is None
     assert recovered == []

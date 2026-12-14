@@ -15,7 +15,7 @@ import pytest
 from tai42_contract.sandbox import SandboxCreateTakenOverError, SandboxError, SandboxWorkspaceHeldError
 
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError
-from tai42_kit.sandbox.conformance_harness import overridden_settings, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import overridden_settings, raising, with_permissive_policy
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.time_testing import in_virtual_time, wait_reached
 
@@ -33,16 +33,6 @@ _STEPS: dict[str, tuple[Callable[[FakeSandbox], object], bool]] = {
     "_materialise_environment": (lambda sandbox: sandbox, True),
     "write_running": (lambda sandbox: sandbox.session_ledger, True),
 }
-
-
-def _raising(failure: BaseException) -> Callable[[_Act], _Act]:
-    def _wrap(_original: _Act) -> _Act:
-        async def _act(*_args: object, **_kwargs: object) -> None:
-            raise failure
-
-        return _act
-
-    return _wrap
 
 
 def _raising_once_done(failure: BaseException) -> Callable[[_Act], _Act]:
@@ -102,7 +92,7 @@ async def test_a_create_whose_step_raises_ends_its_compute_and_leaves_the_key_as
     owner, computed = _STEPS[step]
     failure = SandboxError("the step failed")
     with monkeypatch.context() as patch:
-        _replace(patch, owner(sandbox), step, _raising(failure))
+        _replace(patch, owner(sandbox), step, raising(failure))
         with pytest.raises(SandboxError) as raised:
             await sandbox.create_session(persistent_spec())
     assert raised.value is failure
@@ -137,7 +127,7 @@ async def test_a_first_create_whose_disks_fail_leaves_no_row_and_no_compute(
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     owner = sandbox if step == "_ensure_disks" else sandbox.session_ledger
-    _replace(monkeypatch, owner, step, _raising(SandboxError("the step failed")))
+    _replace(monkeypatch, owner, step, raising(SandboxError("the step failed")))
     with pytest.raises(SandboxError, match=r"^the step failed$"):
         await sandbox.create_session(persistent_spec())
     assert await row_of(sandbox) is None
@@ -147,7 +137,7 @@ async def test_a_first_create_whose_disks_fail_leaves_no_row_and_no_compute(
 async def test_an_ephemeral_create_that_fails_leaves_its_key_free(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     with monkeypatch.context() as patch:
-        _replace(patch, sandbox, "_materialise_environment", _raising(SandboxError("the step failed")))
+        _replace(patch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
         with pytest.raises(SandboxError, match=r"^the step failed$"):
             await sandbox.create_session(session_spec(workspace_key=KEY))
     assert sandbox.objects_of(KEY) == []
@@ -160,7 +150,7 @@ async def test_a_step_that_raises_no_sandbox_error_leaves_the_create_as_one_with
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     failure = OSError("the runtime does not answer")
-    _replace(monkeypatch, sandbox, "_create_compute", _raising(failure))
+    _replace(monkeypatch, sandbox, "_create_compute", raising(failure))
     with pytest.raises(SandboxError, match=r"^the runtime does not answer$") as raised:
         await sandbox.create_session(persistent_spec())
     assert type(raised.value) is SandboxError
@@ -178,8 +168,8 @@ async def test_an_end_whose_compute_does_not_end_frees_the_key_all_the_same_and_
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way)
     with monkeypatch.context() as patch:
-        _replace(patch, sandbox, "_materialise_environment", _raising(SandboxError("the step failed")))
-        _replace(patch, sandbox, "_destroy_compute", _raising(OSError("no end")))
+        _replace(patch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
+        _replace(patch, sandbox, "_destroy_compute", raising(OSError("no end")))
         with pytest.raises(SandboxError, match=r"^the step failed") as raised:
             await sandbox.create_session(persistent_spec())
     [note] = raised.value.__notes__
@@ -191,9 +181,9 @@ async def test_an_end_whose_compute_does_not_end_frees_the_key_all_the_same_and_
 
 async def test_an_end_whose_two_acts_fail_notes_both(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox, "_materialise_environment", _raising(SandboxError("the step failed")))
-    _replace(monkeypatch, sandbox, "_destroy_compute", _raising(OSError("no end")))
-    _replace(monkeypatch, sandbox.session_ledger, "remove_claimed", _raising(OSError("no ledger")))
+    _replace(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
+    _replace(monkeypatch, sandbox, "_destroy_compute", raising(OSError("no end")))
+    _replace(monkeypatch, sandbox.session_ledger, "remove_claimed", raising(OSError("no ledger")))
     with pytest.raises(SandboxError, match=r"^the step failed") as raised:
         await sandbox.create_session(persistent_spec())
     [note] = raised.value.__notes__
@@ -206,7 +196,7 @@ async def test_an_end_that_never_answers_is_cut_at_the_create_timeout_and_noted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox, "_materialise_environment", _raising(SandboxError("the step failed")))
+    _replace(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
     _replace(monkeypatch, sandbox, "_destroy_compute", _unanswered(asyncio.Event()))
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -234,7 +224,7 @@ async def test_a_cancellation_during_the_end_lets_it_finish_and_is_raised_naming
 
         return _destroy
 
-    _replace(monkeypatch, sandbox, "_materialise_environment", _raising(SandboxError("the step failed")))
+    _replace(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
     _replace(monkeypatch, sandbox, "_destroy_compute", _held)
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(ending, "the create's end")

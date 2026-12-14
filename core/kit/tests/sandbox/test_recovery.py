@@ -199,8 +199,9 @@ async def test_a_row_whose_compute_a_verb_ended_and_never_wrote_is_lost_once_its
 ) -> None:
     sandbox = _sandbox()
     session = await sandbox.create_session(_spec("unfinished", durability))
+    ledger, died = sandbox.session_ledger, raising(SandboxError("the worker died"))
     for write in ("write_asleep", "remove_ended"):
-        monkeypatch.setattr(sandbox.session_ledger, write, _failing(SandboxError("the worker died")))
+        monkeypatch.setattr(ledger, write, died(getattr(ledger, write)))
     with pytest.raises(SandboxError, match="the worker died"):
         await (session.destroy() if durability == "ephemeral" else sandbox.sleep_session(session.id))
     monkeypatch.undo()
@@ -218,13 +219,6 @@ async def test_a_row_whose_compute_a_verb_ended_and_never_wrote_is_lost_once_its
     assert act.startswith(f"the provider lists no compute for the running row {session.id} on workspace unfinished")
     after = await _row(sandbox, session.id)
     assert (None if after is None else after.state_cause) == ("recovered" if durability == "persistent" else None)
-
-
-def _failing(failure: Exception) -> _Primitive:
-    async def _raise(*_args: Any, **_kwargs: Any) -> Any:
-        raise failure
-
-    return _raise
 
 
 async def test_a_running_row_whose_key_lists_only_a_compute_of_no_row_has_lost_its_own() -> None:

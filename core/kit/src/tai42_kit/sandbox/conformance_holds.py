@@ -40,6 +40,7 @@ from tai42_kit.sandbox.conformance_harness import (
     peer_of,
     persistent_spec,
     raising,
+    recovered_beside,
     wrapped_primitive,
 )
 from tai42_kit.sandbox.conformance_key import computes_on, drop_key, expect_key_state, expect_no_compute, key_state
@@ -270,27 +271,12 @@ async def check_touch_against_a_sleep(sandbox: ManagedSandbox, config: SandboxCo
         await drop_key(sandbox, key)
 
 
-async def _recovered_beside(
-    sandbox: ManagedSandbox, config: SandboxConformanceConfig, end: Callable[[], Awaitable[object]]
-) -> list[str]:
-    """Run ``end`` with another worker's recovery between its end of the compute and its write; the recovery's acts."""
-    peer = peer_of(config)
-    acts: list[str] = []
-
-    async def _recover() -> None:
-        acts.extend(await peer.recover_orphans())
-
-    with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_recover)):
-        await end()
-    return acts
-
-
 async def check_a_sleep_and_a_recovery_on_one_key(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A session slept while another worker recovers reads slept by the platform, and the recovery acts on nothing."""
     key = "conf-sleep-recovery"
     try:
         session = await sandbox.create_session(persistent_spec(config, key))
-        acts = await _recovered_beside(sandbox, config, lambda: sandbox.sleep_session(session.id))
+        acts = await recovered_beside(sandbox, peer_of(config), lambda: sandbox.sleep_session(session.id))
         info = await session.info()
         if (info.state, info.state_cause, info.state_detail) != ("asleep", "sleep", None):
             raise AssertionError(f"a session slept during a recovery does not read as slept: {info}")
@@ -313,7 +299,7 @@ async def check_a_reap_and_a_recovery_on_one_key(sandbox: ManagedSandbox, config
         reaped.extend(await sandbox.reap())
 
     with moved_clock(sandbox, expires_at):
-        acts = await _recovered_beside(sandbox, config, _reap)
+        acts = await recovered_beside(sandbox, peer_of(config), _reap)
     if session.id not in reaped:
         raise AssertionError(f"a reap during a recovery did not name the session it ended: {reaped}")
     if any(key in act for act in acts):
