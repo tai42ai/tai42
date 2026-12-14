@@ -24,6 +24,7 @@ from tai42_skeleton.sessions.writes import SessionWrite, fenced_write
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.bridge import InFlightCall
+    from tai42_skeleton.sessions.actor.turn_step import TurnStep
 
 
 #: A kind member that brings the engine up or down, or reads whether it is up, in flight under the holder.
@@ -175,6 +176,7 @@ class HeldSession:
     ``attach`` in flight. ``engine_found_gone`` is set by the kind's report of its engine's end and cleared once the one
     rule decided the engine after it; any start or end of the engine clears it. ``engine_gone_at_attach`` is the message
     of the kind's first report of its engine's end during ``attach``, read by the take-over at the member's return.
+    ``turn_step`` is the step serving a turn before its ``turn.started``, while it runs.
     """
 
     session_id: str
@@ -198,6 +200,7 @@ class HeldSession:
     engine_call: EngineCall | None = None
     engine_found_gone: bool = False
     engine_gone_at_attach: str | None = None
+    turn_step: TurnStep | None = None
 
     @property
     def token(self) -> str:

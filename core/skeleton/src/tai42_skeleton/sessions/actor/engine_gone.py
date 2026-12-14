@@ -1,11 +1,12 @@
 """The kind's report that the engine up under its holder has ended, and the one rule's decision after it.
 
 The report makes the holder's fact that the engine is up false. Inside a turn it is kept on the turn, nothing written at
-the call; between turns the loss and the session's one ``error`` are written at the report, in one fenced write.
-During ``attach`` the report is kept for the take-over, which reads it as ``attach``'s answer ``gone``. A
-report during the kind's ``start`` is refused; one during or after the holder's ``shutdown``, a second report of one
-end and one on a session that failed change nothing. Once no turn runs, the engine is brought up again with
-``keep_running``, or ``kind.shutdown`` is called where no work is open and no turn is about to run.
+the call; between turns the loss and the session's one ``error`` are written at the report, in one fenced write, which
+ends the step serving a turn before its ``turn.started`` where one runs. During ``attach`` the report is kept for the
+take-over, which reads it as ``attach``'s answer ``gone``. A report during the kind's ``start`` is refused; one during
+or after the holder's ``shutdown``, a second report of one end and one on a session that failed change nothing. Once
+no turn runs, the engine is brought up again with ``keep_running``, or ``kind.shutdown`` is called where no work is
+open and no turn is about to run.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ if TYPE_CHECKING:
 #: The code of the session's one ``error`` of an engine's end.
 ENGINE_GONE = "engine_gone"
 
+#: Why an engine turn's command is not applied where its engine ended before the turn opened.
+ENGINE_ENDED_BEFORE_TURN = "engine ended before the turn opened"
+
 #: The refusal of a report made while the kind's ``start`` runs.
 REPORTED_DURING_START = "engine_gone during start: an engine that ends before start returns is the start's failure"
 
@@ -45,7 +49,8 @@ async def report_engine_gone(held: HeldSession, message: str) -> None:
 
     Refused, raising and writing nothing, once the hold has ended, and while the kind's ``start`` runs. During
     ``attach`` the first report's ``message`` is kept, nothing written. A report of an engine the holder does not hold
-    up, or made during its ``shutdown``, changes nothing.
+    up, or made during its ``shutdown``, changes nothing. Between turns the report's write ends the step serving a
+    turn, where one runs.
     """
     held.require_hold()
     if held.engine_call == "start":
@@ -58,14 +63,30 @@ async def report_engine_gone(held: HeldSession, message: str) -> None:
         return
     held.engine_up = False
     held.engine_found_gone = True
-    turn = held.turn
-    if turn is not None and not turn.end_writing:
-        turn.engine_gone = message
+    if _kept_on_the_turn(held, message):
         return
     async with held.fenced() as write:
+        if _kept_on_the_turn(held, message):
+            return
         record = await held.reread(write)
         if record.state != "failed":
             await write_engine_loss(held, write, message)
+            if held.turn_step is not None:
+                await held.turn_step.end_at_engine_end(write)
+
+
+def _kept_on_the_turn(held: HeldSession, message: str) -> bool:
+    """Keep ``message`` on the turn that runs, or that the serving step's ``turn.started`` opened, before its end write.
+
+    Read again in the report's write: a ``turn.started`` committed while the report waited on it makes it the turn's.
+    """
+    turn = held.turn
+    if turn is None and held.turn_step is not None:
+        turn = held.turn_step.turn
+    if turn is None or turn.end_writing:
+        return False
+    turn.engine_gone = message
+    return True
 
 
 async def decide_engine_after_report(holder: Holder, *, turn_due: bool) -> None:
@@ -88,6 +109,7 @@ async def decide_engine_after_report(holder: Holder, *, turn_due: bool) -> None:
 
 
 __all__ = [
+    "ENGINE_ENDED_BEFORE_TURN",
     "ENGINE_GONE",
     "REPORTED_DURING_START",
     "decide_engine_after_report",

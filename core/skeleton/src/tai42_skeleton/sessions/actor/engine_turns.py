@@ -8,10 +8,11 @@ executed, or raises where the holder's task ends first: the command lost with it
 the engine the event came from: none brought up or down, no compute woken since its write, the session neither ended
 nor failed, its compute still ``running`` at the ledger; the turn's credentials are resolved and placed as before every
 turn, and the turn is bound as the session's own identity under the ``engine`` door; a kind's ``fail`` pending in the
-write that would start the turn is executed there instead, the command left unapplied. A command whose frame the log
-holds on a ``turn.started`` at its execution — the event presented again while its first call waited — is done with
-nothing written, its call raising ``turn <n> ended``; every other refusal leaves the command unapplied with its
-``error`` at turn ``0``.
+write that would start the turn is executed there instead, the command left unapplied, and the kind's report of its
+engine's end during the step leaves it unapplied in the report's write. A command whose frame the log holds on a
+``turn.started`` at its execution — the event presented again while its first call waited — is done with nothing
+written, its call raising ``turn <n> ended``; every other refusal leaves the command unapplied with its ``error`` at
+turn ``0``.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from tai42_contract.agent_kinds import EngineOrigin, KindEvent, kind_event_refus
 
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
+from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     command_unapplied,
@@ -37,6 +39,7 @@ from tai42_skeleton.sessions.actor.failure import (
 )
 from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
 from tai42_skeleton.sessions.actor.turn_binds import session_identity
+from tai42_skeleton.sessions.actor.turn_step import TurnStep, serving_turn
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
     end_turn,
@@ -54,9 +57,6 @@ from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
-
-#: The cause of a refusal whose engine is not the one the event came from.
-_ENGINE_GONE = "engine ended before the turn opened"
 
 
 @dataclass
@@ -132,7 +132,7 @@ async def _refusal(holder: Holder, command: Command, call: EngineTurnCall | None
         return failed_refusal(await failed_code(held))
     gone = call is None or call.engine_epoch != held.engine_epoch or not held.engine_up
     if gone or await compute_state(record.sandbox_session_id) != "running":
-        return _ENGINE_GONE
+        return ENGINE_ENDED_BEFORE_TURN
     return None
 
 
@@ -190,15 +190,18 @@ async def execute_engine_turn(holder: Holder, command: Command) -> None:
         await _not_applied(holder, command, refusal)
         _answer(call, None, refusal)
         return
-    refusal = await credentials_for_turn(holder, command, identity, _refused_by_failure(holder, command))
-    if refusal is not None:
-        _answer(call, None, refusal)
-        return
-    try:
-        number = await _start_engine_turn(holder, command, identity)
-    except _NotStartedError as refused:
-        _answer(call, None, refused.message)
-        return
+    async with serving_turn(held, _refused(holder, command, ENGINE_ENDED_BEFORE_TURN)) as step:
+        refusal = await credentials_for_turn(
+            holder, command, identity, step, step.ending(_refused_by_failure(holder, command))
+        )
+        if refusal is not None:
+            _answer(call, None, refusal)
+            return
+        try:
+            number = await _start_engine_turn(holder, command, identity, step)
+        except _NotStartedError as refused:
+            _answer(call, None, refused.message)
+            return
     _answer(call, number, None)
 
 
@@ -210,17 +213,22 @@ class _NotStartedError(Exception):
         self.message = message
 
 
-async def _start_engine_turn(holder: Holder, command: Command, identity: object) -> int:
-    """Take the command in the write of its ``turn.started``; ended or failed by then, leave it unapplied."""
+async def _start_engine_turn(holder: Holder, command: Command, identity: object, step: TurnStep) -> int:
+    """Take the command in the write of its ``turn.started``; ended or failed by then, leave it unapplied.
+
+    A step the kind's report of its engine's end ended has left it unapplied already.
+    """
     held = holder.held
     reach = await compute_tool_reach(held.template.tools, identity)
     held.read_stop()
     async with held.fenced() as write:
         record = await held.reread(write)
         refusal = ended_detail(record, await write.now())
-        if refusal is not None:
-            await _refused(holder, command, refusal)(write)
-        elif await execute_pending_fail(held, write, _refused_by_failure(holder, command)):
+        if step.taken:
+            refusal = ENGINE_ENDED_BEFORE_TURN
+        elif refusal is not None:
+            await step.ending(_refused(holder, command, refusal))(write)
+        elif await execute_pending_fail(held, write, step.ending(_refused_by_failure(holder, command))):
             refusal = _session_failed(write)
         else:
             number = await next_turn_number(write, held.session_id)
@@ -235,6 +243,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object)
                 started_at=_now(),
                 address=origin_address(record),
             )
+            step.started(turn)
             await open_turn_row(write, held.session_id, turn)
             await write.take(command.id, held.token)
             await write.append(
