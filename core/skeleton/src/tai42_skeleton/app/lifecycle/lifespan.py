@@ -180,7 +180,8 @@ class LifespanMixin(LifecycleState):
             # stored on its strength, failing the start loudly where it cannot; a directory beneath
             # the root the home refuses is refused at the act, nothing stored.
             await prove_stored_file_records_home()
-            # Start the sessions' walk where a provider and the skeleton store back sessions.
+            # Start the sessions' walk. Spawned unconditionally (a no-op each tick absent a
+            # provider or the skeleton store), so a reload that brings either starts its walks.
             self._spawn_sessions_reaper()
             # Start the ownership completer where the skeleton store holds the acts' records.
             self._spawn_ownership_completer()
@@ -406,9 +407,13 @@ class LifespanMixin(LifecycleState):
         await self._cancel_perpetual_task(task)
 
     def _spawn_sessions_reaper(self) -> None:
-        """Start the sessions' walk, but ONLY where a sandbox provider and the skeleton store back sessions."""
-        if self._sandbox_holder.sandbox is None or not component_store_configured(SKELETON_COMPONENT):
-            return
+        """Start the sessions' walk on the serving loop.
+
+        Owned by ``app_context``; runs until cancelled at shutdown. A no-op each tick while no sandbox
+        provider is registered or the skeleton store is unconfigured. A reload leaves it running: a
+        walk cut between a session's take and its holder's start would keep the session held by
+        nobody until the lease lapses.
+        """
         from tai42_skeleton.sessions.reaper import run_sessions_reap_loop
 
         self._sessions_reaper_task = asyncio.create_task(run_sessions_reap_loop(), name="tai-sessions-reaper")
