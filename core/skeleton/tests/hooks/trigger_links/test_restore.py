@@ -27,6 +27,15 @@ from tai42_skeleton.hooks.trigger_links import (
 from ._records import name_keys, rec_keys, tomb_keys, valid_record
 
 
+async def test_restore_non_finite_tool_kwargs_400(store) -> None:
+    record = {**valid_record(), "tool_kwargs": {"level": float("nan")}}
+    with pytest.raises(TriggerLinkError) as ei:
+        await restore_trigger_link(name="rn", token_hash="a" * 64, record=record, scan=RunsAsScan())
+    assert ei.value.status == 400
+    assert "tool_kwargs holds a number JSON cannot carry (nan)" in ei.value.message
+    assert name_keys(store) == []
+
+
 @pytest.mark.parametrize(
     ("name", "token_hash", "match"),
     [

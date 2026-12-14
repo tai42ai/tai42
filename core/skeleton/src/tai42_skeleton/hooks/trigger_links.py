@@ -189,6 +189,12 @@ class TriggerLinkRecord(OwnedRecord):
             raise ValueError("topic must be a non-empty string")
         return value
 
+    @field_validator("tool_kwargs")
+    @classmethod
+    def _tool_kwargs_finite(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        refuse_non_finite_floats(value, "tool_kwargs")
+        return value
+
     @field_validator("created_at")
     @classmethod
     def _created_at_parseable(cls, value: str) -> str:
