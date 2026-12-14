@@ -1,0 +1,535 @@
+"""The daemon's delivery rule: what is kept, what each acknowledgement drops, and what a new connection is presented."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tai42_agents.claude_code.engine.codec import ProtocolFault, read_up_frame, write_down_frame
+from tai42_agents.claude_code.engine.delivery import Acknowledged, Acknowledgement, Delivery, NumberedFrame, Reply
+from tai42_agents.claude_code.engine.protocol import (
+    AckFrame,
+    AnswerFrame,
+    AskFrame,
+    AskRaisedFrame,
+    AttachFrame,
+    CallFrame,
+    CallResultFrame,
+    DescribeFrame,
+    DescribeResultFrame,
+    EngineEvent,
+    EngineTurnFrame,
+    EventFrame,
+    FailFrame,
+    FiguresFrame,
+    FrameError,
+    HelloFrame,
+    InterruptFrame,
+    KeptDownFrame,
+    OpenTurn,
+    RaisedAsk,
+    RewindFrame,
+    RewindResultFrame,
+    ShutdownFrame,
+    ShutdownResultFrame,
+    TakenFrame,
+    TurnDoneFrame,
+    TurnFrame,
+    TurnInput,
+    TurnOpenedFrame,
+    UpFrame,
+)
+
+BOUND = 400
+LIFE = "life-1"
+HELLO = HelloFrame(engine_id=LIFE, sdk_version="0.2.187", state="idle")
+NOTHING_LOGGED = AttachFrame(acknowledged=None, turn=None, asks=[])
+
+
+class Connection:
+    """The bytes written to one connection, read back as the holder reads them."""
+
+    def __init__(self, workspace: Path) -> None:
+        self._workspace = workspace
+        self._written = b""
+
+    def write(self, data: bytes) -> None:
+        self._written += data
+
+    def frames(self) -> list[UpFrame]:
+        """Every frame written since the last call."""
+        data, self._written = self._written, b""
+        return asyncio.run(self._read(data))
+
+    async def _read(self, data: bytes) -> list[UpFrame]:
+        stream = asyncio.StreamReader()
+        stream.feed_data(data)
+        stream.feed_eof()
+        frames = []
+        while (frame := await read_up_frame(stream, max_body_bytes=BOUND, fetch=self._fetch)) is not None:
+            frames.append(frame)
+        return frames
+
+    async def _fetch(self, path: str) -> bytes:
+        return (self._workspace / path).read_bytes()
+
+
+@pytest.fixture
+def delivery(tmp_path: Path) -> Delivery:
+    return Delivery(engine_id=LIFE, max_body_bytes=BOUND, workspace=tmp_path)
+
+
+@pytest.fixture
+def connection(delivery: Delivery, tmp_path: Path) -> Connection:
+    """A first connection, its ``hello`` read."""
+    connection = Connection(tmp_path)
+    delivery.attach(NOTHING_LOGGED)
+    delivery.present(HELLO, connection.write)
+    assert connection.frames() == [HELLO]
+    return connection
+
+
+def presented(delivery: Delivery, workspace: Path) -> list[UpFrame]:
+    """What a new connection is presented after its ``hello``."""
+    connection = Connection(workspace)
+    delivery.present(HELLO, connection.write)
+    hello, *frames = connection.frames()
+    assert hello == HELLO
+    return frames
+
+
+def event(text: str = "hi", turn: int = 1) -> Callable[[int], EventFrame]:
+    return lambda seq: EventFrame(seq=seq, turn=turn, event=EngineEvent(name="message.delta", data={"text": text}))
+
+
+def ask(seq: int) -> AskFrame:
+    return AskFrame(seq=seq, turn=1, question="Which?", answer_format="text")
+
+
+def call(call_id: str, value: str = "v") -> Callable[[int], CallFrame]:
+    return lambda seq: CallFrame(seq=seq, turn=1, call_id=call_id, name="lookup", arguments={"key": value})
+
+
+def describe(name: str) -> Callable[[int], DescribeFrame]:
+    return lambda seq: DescribeFrame(seq=seq, name=name)
+
+
+def engine_turn(seq: int) -> EngineTurnFrame:
+    return EngineTurnFrame(seq=seq, kind="peer")
+
+
+def figures(turn: int) -> Callable[[int], FiguresFrame]:
+    return lambda seq: FiguresFrame(seq=seq, turn=turn, input_tokens=1, output_tokens=2, cost_usd=0.5)
+
+
+def turn_done(turn: int) -> Callable[[int], TurnDoneFrame]:
+    return lambda seq: TurnDoneFrame(seq=seq, turn=turn)
+
+
+def fail(seq: int) -> FailFrame:
+    return FailFrame(seq=seq, code="resume_failed", message="No conversation found")
+
+
+def turn_frame(id_: str) -> TurnFrame:
+    return TurnFrame(id=id_, turn=2, input_id="i-2", input=TurnInput(text="go", attachments=[]), reach=[])
+
+
+# --- Sending --------------------------------------------------------------------------------
+
+
+def test_each_sent_frame_takes_the_next_seq_and_reaches_the_connection(
+    delivery: Delivery, connection: Connection
+) -> None:
+    sent = [delivery.send(event()), delivery.send(ask), delivery.send(fail)]
+
+    assert [frame.seq for frame in sent] == [1, 2, 3]
+    assert connection.frames() == sent
+
+
+def test_a_frame_sent_with_no_connection_is_presented_on_the_next_one(delivery: Delivery, tmp_path: Path) -> None:
+    sent = delivery.send(event())
+
+    assert presented(delivery, tmp_path) == [sent]
+
+
+def test_a_frame_sent_after_the_connection_ended_is_not_written_to_it(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    delivery.disconnect()
+    sent = delivery.send(event())
+
+    assert connection.frames() == []
+    assert presented(delivery, tmp_path) == [sent]
+
+
+def test_a_frame_that_cannot_be_built_takes_no_seq(delivery: Delivery, tmp_path: Path) -> None:
+    def refuse(seq: int) -> EventFrame:
+        raise ValueError(f"no frame {seq}")
+
+    with pytest.raises(ValueError, match=r"^no frame 1$"):
+        delivery.send(refuse)
+
+    assert delivery.send(event()).seq == 1
+
+
+def test_a_connection_that_raises_raises_to_the_sender_and_the_frame_stays_kept(
+    delivery: Delivery, tmp_path: Path
+) -> None:
+    def broken(data: bytes) -> None:
+        raise ConnectionResetError("the relay is gone")
+
+    with pytest.raises(ConnectionResetError, match=r"^the relay is gone$"):
+        delivery.present(HELLO, broken)
+    with pytest.raises(ConnectionResetError, match=r"^the relay is gone$"):
+        delivery.send(event("one"))
+    with pytest.raises(ConnectionResetError, match=r"^the relay is gone$"):
+        delivery.reply(TakenFrame(id="d-1"))
+
+    assert [frame.seq for frame in presented(delivery, tmp_path) if isinstance(frame, EventFrame)] == [1]
+
+
+# --- Acknowledging --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("build", "answer"),
+    [
+        (event(), AckFrame(seq=1)),
+        (turn_done(1), AckFrame(seq=1)),
+        (fail, AckFrame(seq=1)),
+        (call("c-1"), CallResultFrame(call_id="c-1", ok=True, result="r")),
+        (call("c-1"), CallResultFrame(call_id="c-1", ok=False, error="refused")),
+        (describe("lookup"), DescribeResultFrame(name="lookup", definition={})),
+        (describe("lookup"), DescribeResultFrame(name="lookup", error="unknown")),
+        (ask, AskRaisedFrame(seq=1, ask_id="a-1")),
+        (ask, AskRaisedFrame(seq=1, error="work w is not open")),
+        (engine_turn, TurnOpenedFrame(seq=1, turn=4)),
+        (engine_turn, TurnOpenedFrame(seq=1, error=FrameError(code="engine_turn_refused", message="turn 3 ran"))),
+    ],
+)
+def test_each_frame_is_kept_until_its_own_acknowledgement(
+    delivery: Delivery, tmp_path: Path, build: Callable[[int], NumberedFrame], answer: Acknowledgement
+) -> None:
+    sent = delivery.send(build)
+    assert presented(delivery, tmp_path) == [sent]
+
+    assert delivery.acknowledge(answer) == Acknowledged(frame=sent, by=answer)
+
+    assert presented(delivery, tmp_path) == []
+    assert delivery.acknowledge(answer) is None
+
+
+def test_a_result_answers_the_call_and_the_describe_it_names_alone(delivery: Delivery, tmp_path: Path) -> None:
+    builds = [call("c-1"), call("c-2"), describe("one"), describe("two")]
+    first_call, _, first_describe, _ = [delivery.send(build) for build in builds]
+
+    delivery.acknowledge(CallResultFrame(call_id="c-2", ok=True, result=None))
+    delivery.acknowledge(DescribeResultFrame(name="two", definition={}))
+
+    assert presented(delivery, tmp_path) == [first_call, first_describe]
+
+
+def test_a_turns_figures_leave_with_its_turn_done(delivery: Delivery, tmp_path: Path) -> None:
+    delivery.send(figures(1))
+    delivery.send(figures(1))
+    done = delivery.send(turn_done(1))
+    next_figures = delivery.send(figures(2))
+
+    assert delivery.acknowledge(AckFrame(seq=3)) == Acknowledged(frame=done, by=AckFrame(seq=3))
+
+    assert presented(delivery, tmp_path) == [next_figures]
+
+
+@pytest.mark.parametrize(
+    ("build", "answer", "fault"),
+    [
+        (call("c-1"), AckFrame(seq=1), "ack does not answer frame 1, which is call"),
+        (figures(1), AckFrame(seq=1), "ack does not answer frame 1, which is figures"),
+        (event(), AskRaisedFrame(seq=1, ask_id="a-1"), "ask_raised does not answer frame 1, which is event"),
+        (ask, TurnOpenedFrame(seq=1, turn=2), "turn_opened does not answer frame 1, which is ask"),
+    ],
+)
+def test_an_acknowledgement_of_another_kind_of_frame_is_a_fault(
+    delivery: Delivery, tmp_path: Path, build: Callable[[int], NumberedFrame], answer: Acknowledgement, fault: str
+) -> None:
+    sent = delivery.send(build)
+
+    with pytest.raises(ProtocolFault) as raised:
+        delivery.acknowledge(answer)
+
+    assert str(raised.value) == f"{fault}: {write_down_frame(answer).decode()}"
+    assert presented(delivery, tmp_path) == [sent]
+
+
+def test_the_wait_ends_once_no_frame_is_kept(delivery: Delivery) -> None:
+    async def scenario() -> None:
+        await delivery.wait_until_acknowledged()
+        delivery.send(event())
+        delivery.send(event())
+        waiting = asyncio.create_task(delivery.wait_until_acknowledged())
+
+        await asyncio.sleep(0)
+        delivery.acknowledge(AckFrame(seq=1))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+
+        # A frame sent before the waiter runs again is waited for too.
+        delivery.acknowledge(AckFrame(seq=2))
+        delivery.send(event())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not waiting.done()
+
+        delivery.acknowledge(AckFrame(seq=3))
+        await asyncio.wait_for(waiting, timeout=5)
+
+    asyncio.run(scenario())
+
+
+# --- A new connection -----------------------------------------------------------------------
+
+
+def test_a_new_connection_is_presented_hello_and_every_kept_frame_in_seq_order(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    builds = [event(), call("c-1"), ask, describe("lookup"), engine_turn, figures(1), turn_done(1), fail, event()]
+    sent = [delivery.send(build) for build in builds]
+
+    assert delivery.attach(NOTHING_LOGGED) == []
+
+    assert presented(delivery, tmp_path) == sent
+
+
+def test_the_connection_before_is_written_to_no_more_once_another_attaches(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    delivery.attach(NOTHING_LOGGED)
+    sent = delivery.send(event())
+    delivery.reply(TakenFrame(id="d-1"))
+
+    assert connection.frames() == []
+    assert presented(delivery, tmp_path) == [sent]
+
+
+def test_attach_drops_the_events_and_the_turn_done_the_log_holds(delivery: Delivery, tmp_path: Path) -> None:
+    logged_event = delivery.send(event())
+    kept = [delivery.send(build) for build in (call("c-1"), describe("lookup"), engine_turn, ask, fail)]
+    delivery.send(figures(1))
+    logged_done = delivery.send(turn_done(1))
+    newest = delivery.send(event(turn=2))
+    kept += [delivery.send(build) for build in (event(turn=2), figures(2), turn_done(2))]
+
+    acknowledged = delivery.attach(AttachFrame(acknowledged=f"{LIFE}/{newest.seq}", turn=None, asks=[]))
+
+    assert acknowledged == [
+        Acknowledged(frame=frame, by=AckFrame(seq=frame.seq)) for frame in (logged_event, logged_done, newest)
+    ]
+    assert presented(delivery, tmp_path) == kept
+
+
+def test_attach_keeps_the_figures_of_a_turn_whose_turn_done_is_not_logged(delivery: Delivery, tmp_path: Path) -> None:
+    mid_turn = delivery.send(figures(1))
+    logged = delivery.send(event())
+    done = delivery.send(turn_done(1))
+
+    delivery.attach(AttachFrame(acknowledged=f"{LIFE}/{logged.seq}", turn=None, asks=[]))
+
+    assert presented(delivery, tmp_path) == [mid_turn, done]
+
+
+def test_attach_takes_the_handed_turn_as_the_engine_turns_answer(delivery: Delivery, tmp_path: Path) -> None:
+    sent = delivery.send(engine_turn)
+    handed = AttachFrame(acknowledged=f"{LIFE}/1", turn=OpenTurn(turn=7, frame_id=f"{LIFE}/1"), asks=[])
+
+    assert delivery.attach(handed) == [Acknowledged(frame=sent, by=TurnOpenedFrame(seq=1, turn=7))]
+
+    assert presented(delivery, tmp_path) == []
+    assert delivery.attach(handed) == []
+
+
+def test_attach_takes_a_logged_ask_as_raised_and_presents_the_others(delivery: Delivery, tmp_path: Path) -> None:
+    raised, unraised = delivery.send(ask), delivery.send(ask)
+    handed = AttachFrame(
+        acknowledged=f"{LIFE}/1",
+        turn=OpenTurn(turn=1, frame_id=None),
+        asks=[RaisedAsk(frame_id=f"{LIFE}/1", ask_id="a")],
+    )
+
+    assert delivery.attach(handed) == [Acknowledged(frame=raised, by=AskRaisedFrame(seq=1, ask_id="a"))]
+
+    assert presented(delivery, tmp_path) == [unraised]
+
+
+def test_attach_naming_another_engine_life_drops_nothing(delivery: Delivery, tmp_path: Path) -> None:
+    sent = [delivery.send(build) for build in (event(), engine_turn, ask)]
+    other = AttachFrame(
+        acknowledged="life-0/9",
+        turn=OpenTurn(turn=1, frame_id="life-0/2"),
+        asks=[RaisedAsk(frame_id="life-0/3", ask_id="a-1")],
+    )
+
+    assert delivery.attach(other) == []
+
+    assert presented(delivery, tmp_path) == sent
+
+
+def test_attach_with_what_is_no_frame_id_is_a_fault(delivery: Delivery) -> None:
+    with pytest.raises(ProtocolFault, match=r"^not a frame id: nine$"):
+        delivery.attach(AttachFrame(acknowledged="nine", turn=None, asks=[]))
+
+
+def test_attach_handing_a_turn_for_another_kind_of_frame_is_a_fault(delivery: Delivery) -> None:
+    delivery.send(ask)
+    handed = AttachFrame(acknowledged=None, turn=OpenTurn(turn=7, frame_id=f"{LIFE}/1"), asks=[])
+
+    with pytest.raises(ProtocolFault) as raised:
+        delivery.attach(handed)
+
+    fault = "turn_opened does not answer frame 1, which is ask"
+    assert str(raised.value) == f"{fault}: {write_down_frame(handed).decode()}"
+
+
+# --- The spilled file -----------------------------------------------------------------------
+
+
+def test_a_spilled_file_stands_until_its_frames_acknowledgement(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    event_file, call_file = tmp_path / ".outbox/1/frames/1", tmp_path / ".outbox/1/frames/2"
+    sent = [delivery.send(event("x" * BOUND)), delivery.send(call("c-1", "y" * BOUND))]
+    assert connection.frames() == sent
+    assert json.loads(event_file.read_bytes()) == {"text": "x" * BOUND}
+
+    delivery.acknowledge(AckFrame(seq=1))
+    assert not event_file.exists()
+    assert call_file.exists()
+
+    delivery.acknowledge(CallResultFrame(call_id="c-1", ok=True, result="r"))
+    assert not call_file.exists()
+
+
+def test_a_spilled_file_is_removed_where_the_log_acknowledges_its_frame(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    delivery.send(event("x" * BOUND))
+
+    delivery.attach(AttachFrame(acknowledged=f"{LIFE}/1", turn=None, asks=[]))
+
+    assert not (tmp_path / ".outbox/1/frames/1").exists()
+
+
+def test_a_spilled_file_the_session_removed_is_written_again_with_its_frame(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    sent = delivery.send(event("x" * BOUND))
+    (tmp_path / ".outbox/1/frames/1").unlink()
+
+    assert presented(delivery, tmp_path) == [sent]
+
+    (tmp_path / ".outbox/1/frames/1").unlink()
+    assert delivery.acknowledge(AckFrame(seq=1)) == Acknowledged(frame=sent, by=AckFrame(seq=1))
+
+
+def test_a_spill_that_cannot_be_written_raises_and_the_frame_stays_kept(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    (tmp_path / ".outbox").write_text("in the way")
+
+    with pytest.raises(NotADirectoryError):
+        delivery.send(event("x" * BOUND))
+
+    assert connection.frames() == []
+    (tmp_path / ".outbox").unlink()
+    assert [frame.seq for frame in presented(delivery, tmp_path) if isinstance(frame, EventFrame)] == [1]
+
+
+def test_a_spilled_file_that_cannot_be_removed_raises(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    delivery.send(event("x" * BOUND))
+    (tmp_path / ".outbox/1/frames/1").unlink()
+    (tmp_path / ".outbox/1/frames").rmdir()
+    (tmp_path / ".outbox/1/frames").write_text("in the way")
+
+    with pytest.raises(NotADirectoryError):
+        delivery.acknowledge(AckFrame(seq=1))
+
+
+# --- Down frames ----------------------------------------------------------------------------
+
+REPLIED: list[tuple[KeptDownFrame, Any]] = [
+    (turn_frame("d-1"), TakenFrame(id="d-1")),
+    (InterruptFrame(id="d-1", turn=1), TakenFrame(id="d-1")),
+    (AnswerFrame(id="d-1", ask_id="a-1", outcome="expired"), TakenFrame(id="d-1")),
+    (RewindFrame(id="d-1", turn=1), RewindResultFrame(id="d-1", files_restored=True)),
+    (ShutdownFrame(id="d-1"), ShutdownResultFrame(id="d-1", ok=True)),
+]
+
+
+@pytest.mark.parametrize(("frame", "reply"), REPLIED)
+def test_a_down_frame_is_taken_once_and_answered_each_time_with_the_same_reply(
+    delivery: Delivery, connection: Connection, tmp_path: Path, frame: KeptDownFrame, reply: Reply
+) -> None:
+    assert delivery.take(frame) is True
+    assert connection.frames() == []
+    delivery.reply(reply)
+    assert connection.frames() == [reply]
+
+    delivery.attach(NOTHING_LOGGED)
+    delivery.present(HELLO, connection.write)
+    assert connection.frames() == [HELLO]
+    assert delivery.take(frame) is False
+    assert connection.frames() == [reply]
+
+
+def test_a_down_frame_sent_again_while_its_act_runs_is_answered_once_at_the_acts_end(
+    delivery: Delivery, connection: Connection
+) -> None:
+    rewind = RewindFrame(id="d-1", turn=1)
+    result = RewindResultFrame(id="d-1", files_restored=False)
+
+    assert delivery.take(rewind) is True
+    assert delivery.take(rewind) is False
+    assert connection.frames() == []
+
+    delivery.reply(result)
+    assert connection.frames() == [result]
+
+
+def test_a_reply_given_with_no_connection_waits_for_its_frame_to_be_sent_again(
+    delivery: Delivery, tmp_path: Path
+) -> None:
+    interrupt = InterruptFrame(id="d-1", turn=1)
+    delivery.take(interrupt)
+    delivery.reply(TakenFrame(id="d-1"))
+
+    connection = Connection(tmp_path)
+    delivery.present(HELLO, connection.write)
+    assert connection.frames() == [HELLO]
+    assert delivery.take(interrupt) is False
+    assert connection.frames() == [TakenFrame(id="d-1")]
+
+
+def test_a_new_turn_answers_the_engine_turn_it_crossed(delivery: Delivery, tmp_path: Path) -> None:
+    delivery.send(engine_turn)
+    kept = delivery.send(event())
+
+    assert delivery.take(turn_frame("d-1")) is True
+
+    assert presented(delivery, tmp_path) == [kept]
+    assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
+
+
+def test_no_other_frame_and_no_turn_sent_again_answers_an_engine_turn(delivery: Delivery, tmp_path: Path) -> None:
+    delivery.take(turn_frame("d-1"))
+    sent = delivery.send(engine_turn)
+
+    delivery.take(InterruptFrame(id="d-2", turn=1))
+    delivery.take(turn_frame("d-1"))
+
+    assert presented(delivery, tmp_path) == [sent]
