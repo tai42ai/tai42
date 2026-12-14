@@ -1,0 +1,147 @@
+"""The fork: the source session's conversation carried into the home of a session no engine was ever up on.
+
+The source's engine copies the conversation beside the one it keeps. The copy is read through the source's exec
+channel and written through the new session's, so no more than one piece of it is held here.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+import shlex
+from dataclasses import dataclass
+from typing import Final
+
+from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.sandbox import SessionSandbox
+
+from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
+from tai42_agents.claude_code.engine.conversation_commands import (
+    CONVERSATION_ID_FILE,
+    COPY_STORE,
+    EXIT_FAILED,
+    TRANSCRIPTS_DIRECTORY,
+    WHOLE_CONVERSATION,
+    ConversationCommand,
+)
+from tai42_agents.claude_code.kind.conversation_commands import (
+    CommandExitError,
+    run_conversation_command,
+    unreadable_output,
+)
+from tai42_agents.claude_code.kind.home import run_session_command, write_engine_code, write_home_file
+from tai42_agents.claude_code.settings import deployment_settings
+
+_COPY_LINE: Final = re.compile(r"(\S+) ([1-9][0-9]*) (\S+)")
+
+
+class ForkError(Exception):
+    """The conversation could not be carried over; the text is the one a person reads."""
+
+
+@dataclass(frozen=True)
+class _Copy:
+    """The copy in the source's home: its conversation id, its size, and the name of its project's directory."""
+
+    conversation_id: str
+    size: int
+    directory: str
+
+
+async def fork_conversation(rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
+    """Carry the conversation of ``source`` as it stood before ``turn``, or as it stands, into the session of ``rt``.
+
+    Run again, it leaves the one conversation it carried last. Where there is nothing to carry, nothing is written
+    to the session of ``rt``.
+
+    Raises:
+        ForkError: The source has no such point, or the deployment's settings let no piece through.
+        ConversationCommandError: A command of the source's engine failed.
+        SessionCommandError: A write under either home failed.
+        SandboxError: The sandbox could not run a command, or the command passed its deadline.
+    """
+    settings = deployment_settings()
+    seconds = settings.exec_timeout_seconds
+    piece_bytes = _piece_bytes(settings.exec_output_bytes)
+    await write_engine_code(source, timeout_seconds=seconds)
+    copy = await _copy_in_source(source, turn, timeout_seconds=seconds)
+    if copy is None:
+        return
+    await _transfer(source, rt.sandbox, copy, piece_bytes=piece_bytes, timeout_seconds=seconds)
+    await run_session_command(source, ["rm", "-rf", f"{ENGINE_HOME}/{COPY_STORE}"], timeout_seconds=seconds)
+    # Last: a session whose copy is not whole goes on with no conversation.
+    await write_home_file(
+        rt.sandbox,
+        f"{ENGINE_HOME}/{CONVERSATION_ID_FILE}",
+        f"{copy.conversation_id}\n".encode(),
+        timeout_seconds=seconds,
+    )
+
+
+def _piece_bytes(output_bytes: int) -> int:
+    """The most bytes whose base64 stays under ``output_bytes``."""
+    piece_bytes = (output_bytes - 1) // 4 * 3
+    if piece_bytes == 0:
+        raise ForkError(
+            f"TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES is {output_bytes}, under which no piece of a conversation is read; "
+            "set it to 5 or more"
+        )
+    return piece_bytes
+
+
+async def _copy_in_source(source: SessionSandbox, turn: int | None, *, timeout_seconds: float) -> _Copy | None:
+    """Have the source's engine make the copy; ``None`` where there is nothing to copy."""
+    point = WHOLE_CONVERSATION if turn is None else str(turn)
+    try:
+        line = await run_conversation_command(source, ConversationCommand.FORK, point, timeout_seconds=timeout_seconds)
+    except CommandExitError as error:
+        if error.exit_code == EXIT_FAILED and error.stderr:
+            raise ForkError(error.stderr) from error
+        raise
+    if not line:
+        return None
+    fields = _COPY_LINE.fullmatch(line)
+    if fields is None:
+        raise unreadable_output(ConversationCommand.FORK, line)
+    conversation_id, size, directory = fields.groups()
+    return _Copy(conversation_id, int(size), directory)
+
+
+async def _transfer(
+    source: SessionSandbox, target: SessionSandbox, copy: _Copy, *, piece_bytes: int, timeout_seconds: float
+) -> None:
+    """Write the copy into the target's home, piece after piece, in place of what an earlier run left there."""
+    project = f"{HOME_PATH}/{TRANSCRIPTS_DIRECTORY}/{copy.directory}"
+    directory = shlex.quote(project)
+    await run_session_command(
+        target, ["sh", "-c", f"rm -rf {directory} && mkdir -p {directory}"], timeout_seconds=timeout_seconds
+    )
+    append = f"cat >> {shlex.quote(f'{project}/{copy.conversation_id}.jsonl')}"
+    for offset in range(0, copy.size, piece_bytes):
+        length = min(piece_bytes, copy.size - offset)
+        piece = await _read_piece(source, copy, offset, length, timeout_seconds=timeout_seconds)
+        await run_session_command(target, ["sh", "-c", append], stdin=piece, timeout_seconds=timeout_seconds)
+
+
+async def _read_piece(
+    source: SessionSandbox, copy: _Copy, offset: int, length: int, *, timeout_seconds: float
+) -> bytes:
+    encoded = await run_conversation_command(
+        source,
+        ConversationCommand.FORK_READ,
+        copy.conversation_id,
+        str(offset),
+        str(length),
+        timeout_seconds=timeout_seconds,
+    )
+    try:
+        piece = base64.b64decode(encoded, validate=True)
+    except ValueError as error:
+        # Not quoted: it may be a piece of the conversation.
+        raise ForkError(f"the piece of the conversation's copy at byte {offset} is not base64: {error}") from error
+    if len(piece) != length:
+        raise ForkError(f"the piece of the conversation's copy at byte {offset} holds {len(piece)} bytes of {length}")
+    return piece
+
+
+__all__ = ["ForkError", "fork_conversation"]
