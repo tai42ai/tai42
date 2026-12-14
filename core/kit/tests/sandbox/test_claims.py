@@ -118,17 +118,6 @@ class _Frame:
         await asyncio.sleep(0.03)
         raise ConnectionError("redis gone during the abort")
 
-    async def discard(self, result: str) -> None:
-        self.log.append(f"discard {result}")
-
-    async def discard_raises(self, _result: str) -> None:
-        self.log.append("discard-raises")
-        raise RuntimeError("the discard failed")
-
-    async def discard_never_answers(self, _result: str) -> None:
-        self.log.append("discard-start")
-        await asyncio.Event().wait()
-
 
 def _held(
     frame: _Frame,
@@ -137,7 +126,6 @@ def _held(
     renew: Callable[[], Awaitable[bool]] | None = None,
     release: Callable[[str], Awaitable[bool]] | None = None,
     abort: Callable[[], Awaitable[object]] | None = None,
-    discard: Callable[[str], Awaitable[None]] | None = None,
     timeout_seconds: float = 30,
 ) -> asyncio.Task[str]:
     return asyncio.create_task(
@@ -147,7 +135,6 @@ def _held(
             renew=renew or frame.renew,
             release=release or frame.release,
             abort=abort or frame.abort,
-            discard=discard,
             what="the act",
         )
     )
@@ -215,52 +202,25 @@ async def test_a_lost_claim_cancels_the_work_awaits_its_end_then_aborts(answer: 
     assert frame.log == ["work-dying", "work-dead", "abort"]
 
 
-@pytest.mark.parametrize(("discarded", "log"), [(True, ["release-false", "discard done"]), (False, ["release-false"])])
-async def test_a_release_that_changed_nothing_discards_the_result_if_given_and_is_a_lost_claim(
-    discarded: bool, log: list[str]
-) -> None:
+async def test_a_release_that_changed_nothing_is_a_lost_claim() -> None:
     frame = _Frame()
 
     with pytest.raises(ClaimLostError) as raised:
         await asyncio.wait_for(
-            _held(
-                frame, frame.done, release=frame.release_changed_nothing, discard=frame.discard if discarded else None
-            ),
+            _held(frame, frame.done, release=frame.release_changed_nothing),
             WAIT_TIMEOUT_S,
         )
     assert str(raised.value) == "the claim of the act was lost before its release"
     assert _notes(raised.value) == []
     assert raised.value.__context__ is None
-    assert frame.log == log
-
-
-async def test_a_release_that_changed_nothing_whose_discard_raises_is_a_lost_claim_that_names_the_discard_s_error() -> (
-    None
-):
-    frame = _Frame()
-
-    with pytest.raises(ClaimLostError) as raised:
-        await asyncio.wait_for(
-            _held(frame, frame.done, release=frame.release_changed_nothing, discard=frame.discard_raises),
-            WAIT_TIMEOUT_S,
-        )
-    assert str(raised.value) == (
-        "the claim of the act was lost before its release; the discard of its result failed: "
-        "RuntimeError('the discard failed')"
-    )
-    assert _notes(raised.value) == []
-    assert isinstance(raised.value.__context__, RuntimeError)
-    assert raised.value.__cause__ is None
-    assert frame.log == ["release-false", "discard-raises"]
+    assert frame.log == ["release-false"]
 
 
 async def test_a_release_that_raises_is_the_exit_s_error_with_its_own_context_kept_and_no_abort() -> None:
     frame = _Frame()
 
     with pytest.raises(ConnectionError, match="redis gone during the release") as raised:
-        await asyncio.wait_for(
-            _held(frame, frame.done, release=frame.release_raises, discard=frame.discard), WAIT_TIMEOUT_S
-        )
+        await asyncio.wait_for(_held(frame, frame.done, release=frame.release_raises), WAIT_TIMEOUT_S)
     assert isinstance(raised.value.__context__, KeyError)
     assert raised.value.__cause__ is None
     assert _notes(raised.value) == []
@@ -269,7 +229,7 @@ async def test_a_release_that_raises_is_the_exit_s_error_with_its_own_context_ke
 
 async def test_a_cancel_during_a_release_that_raises_is_raised_with_the_release_s_error_noted() -> None:
     frame = _Frame()
-    held = _held(frame, frame.done, release=frame.release_raises, discard=frame.discard)
+    held = _held(frame, frame.done, release=frame.release_raises)
     await asyncio.wait_for(frame.exit_started.wait(), WAIT_TIMEOUT_S)
     held.cancel()
 
@@ -349,37 +309,18 @@ async def test_a_cancellation_during_an_abort_that_raises_is_raised_with_both_er
     ]
 
 
-@pytest.mark.parametrize(("discarded", "log"), [(True, ["release-false", "discard done"]), (False, ["release-false"])])
-async def test_a_cancel_during_a_release_that_changed_nothing_discards_if_given_and_notes_the_lost_claim(
-    discarded: bool, log: list[str]
-) -> None:
+async def test_a_cancel_during_a_release_that_changed_nothing_notes_the_lost_claim() -> None:
     frame = _Frame()
-    held = _held(frame, frame.done, release=frame.release_changed_nothing, discard=frame.discard if discarded else None)
+    held = _held(frame, frame.done, release=frame.release_changed_nothing)
     await asyncio.wait_for(frame.exit_started.wait(), WAIT_TIMEOUT_S)
     held.cancel()
 
     with pytest.raises(asyncio.CancelledError) as raised:
         await asyncio.wait_for(held, WAIT_TIMEOUT_S)
-    assert frame.log == log
+    assert frame.log == ["release-false"]
     assert _notes(raised.value) == [
         "the exit of the act failed under the cancellation: "
         "ClaimLostError('the claim of the act was lost before its release')"
-    ]
-
-
-async def test_a_cancel_during_a_release_whose_discard_raises_names_the_discard_s_error_on_the_lost_claim() -> None:
-    frame = _Frame()
-    held = _held(frame, frame.done, release=frame.release_changed_nothing, discard=frame.discard_raises)
-    await asyncio.wait_for(frame.exit_started.wait(), WAIT_TIMEOUT_S)
-    held.cancel()
-
-    with pytest.raises(asyncio.CancelledError) as raised:
-        await asyncio.wait_for(held, WAIT_TIMEOUT_S)
-    assert frame.log == ["release-false", "discard-raises"]
-    assert _notes(raised.value) == [
-        "the exit of the act failed under the cancellation: "
-        'ClaimLostError("the claim of the act was lost before its release; the discard of its result failed: '
-        "RuntimeError('the discard failed')\")"
     ]
 
 
@@ -439,54 +380,6 @@ async def test_an_exit_that_never_answers_under_cancels_ends_once_the_timeout_pa
         'the exit of the act failed under the cancellation: ClaimExitUnansweredError("the exit of the act did not '
         "end within its claim's timeout; what it wrote is not known\")"
     )
-
-
-@in_virtual_time
-async def test_a_discard_that_never_answers_ends_once_the_claim_s_timeout_passed() -> None:
-    frame = _Frame()
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    held = _held(
-        frame,
-        frame.done,
-        release=frame.release_changed_nothing,
-        discard=frame.discard_never_answers,
-        timeout_seconds=0.2,
-    )
-
-    with pytest.raises(
-        ClaimExitUnansweredError,
-        match=r"^the exit of the act did not end within its claim's timeout; what it wrote is not known$",
-    ):
-        await asyncio.wait_for(held, WAIT_TIMEOUT_S)
-    assert loop.time() - started == pytest.approx(0.2)
-    assert frame.log == ["release-false", "discard-start"]
-
-
-@in_virtual_time
-async def test_a_discard_that_never_answers_under_cancels_ends_once_the_timeout_passed_the_unknown_exit_noted() -> None:
-    frame = _Frame()
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    held = _held(
-        frame,
-        frame.done,
-        release=frame.release_changed_nothing,
-        discard=frame.discard_never_answers,
-        timeout_seconds=0.2,
-    )
-    await _logged(frame, "discard-start")
-    for _ in range(3):
-        held.cancel()
-        await asyncio.sleep(0.02)
-
-    with pytest.raises(asyncio.CancelledError) as raised:
-        await asyncio.wait_for(held, WAIT_TIMEOUT_S)
-    assert loop.time() - started == pytest.approx(0.2)
-    assert _notes(raised.value) == [
-        'the exit of the act failed under the cancellation: ClaimExitUnansweredError("the exit of the act did not '
-        "end within its claim's timeout; what it wrote is not known\")"
-    ]
 
 
 async def test_a_lost_claim_whose_work_fails_as_it_stops_raises_the_lost_claim_naming_that_error() -> None:

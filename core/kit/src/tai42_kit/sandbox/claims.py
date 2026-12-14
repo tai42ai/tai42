@@ -88,20 +88,18 @@ async def run_under_claim[T](
     renew: Callable[[], Awaitable[bool]],
     release: Callable[[T], Awaitable[bool]],
     abort: Callable[[], Awaitable[object]],
-    discard: Callable[[T], Awaitable[None]] | None = None,
     what: str,
 ) -> T:
     """Run ``work`` under ``claim``, renewed every third of its timeout, then one exit, and return its result.
 
     The exit is ``release`` of the work's result or, where the work failed, was cancelled or its
-    claim was lost, ``abort``. A release that changed nothing ``discard``s the result and is a
-    :class:`ClaimLostError`. A cancellation of the caller cancels the work once; from that
-    cancellation, or with none from the work's end, to the exit's end every cancellation is held
-    back for at most the claim's timeout, the dying work and the exit sharing that time, past which
-    what still runs is cancelled and the exit's outcome is unknown
-    (:class:`ClaimExitUnansweredError`). The first cancellation is then raised, the work's error and
-    the exit's noted on it; with none, the exit's error is raised, the work's as its context, or
-    else the work's error.
+    claim was lost, ``abort``. A release that changed nothing is a :class:`ClaimLostError`. A
+    cancellation of the caller cancels the work once; from that cancellation, or with none from the
+    work's end, to the exit's end every cancellation is held back for at most the claim's timeout,
+    the dying work and the exit sharing that time, past which what still runs is cancelled and the
+    exit's outcome is unknown (:class:`ClaimExitUnansweredError`). The first cancellation is then
+    raised, the work's error and the exit's noted on it; with none, the exit's error is raised, the
+    work's as its context, or else the work's error.
     """
     loop = asyncio.get_running_loop()
     lost = asyncio.Event()
@@ -129,7 +127,6 @@ async def run_under_claim[T](
         _release(
             work_task.result(),
             release,
-            discard,
             lost=f"the claim of {what} was lost before its release",
         )
         if succeeded
@@ -229,17 +226,9 @@ async def _renew_while_running(
 async def _release[T](
     result: T,
     release: Callable[[T], Awaitable[bool]],
-    discard: Callable[[T], Awaitable[None]] | None,
     *,
     lost: str,
 ) -> None:
-    """Release ``result``; a release that changed nothing discards it and raises the claim ``lost``, by that text."""
-    if await release(result):
-        return
-    raised = ClaimLostError(lost)
-    if discard is not None:
-        try:
-            await discard(result)
-        except Exception as error:
-            raised = _lost_after(f"{lost}; the discard of its result failed: {error!r}", error)
-    raise raised
+    """Release ``result``; a release that changed nothing raises the claim ``lost``, by that text."""
+    if not await release(result):
+        raise ClaimLostError(lost)
