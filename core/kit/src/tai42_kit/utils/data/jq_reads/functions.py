@@ -5,12 +5,14 @@ A run of ``def``s binds each function over the defs after it and the rest of its
 call's input in the scope the def was made in, with a frame that binds the parameters only: a filter argument is
 evaluated where the body applies it, a ``$x`` argument on the call's input (:func:`call`). Which function a call names
 is settled by the parser, by jq's scoping; a function's call of itself inside its own body is never an outer def of the
-same name. Its result may be anything the body returns on another input: the input and arguments of that call, or a
-value the body takes from the scope its def was made in (:func:`captured`).
+same name; it is read as :mod:`~tai42_kit.utils.data.jq_reads.recursion` says.
+
+A variable is read through its :class:`Binding`, the frame that binds it and its name: two frames binding one name are
+two bindings, so what a test learns of one tells nothing of the other.
 """
 
 from bisect import bisect_left
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from operator import itemgetter
 from typing import NamedTuple
 
@@ -18,7 +20,7 @@ from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.tokens import Token
 from tai42_kit.utils.data.jq_reads.values import Value
 
-__all__ = ["Argument", "Closure", "Scope", "call", "captured", "define"]
+__all__ = ["Apply", "Argument", "Binding", "Body", "Closure", "Scope", "call", "define", "readable"]
 
 _POSITION = itemgetter(0)
 
@@ -59,12 +61,12 @@ class Scope(NamedTuple):
         charge(len(variables) + len(functions))
         return Scope(variables, {key: ((0, closure),) for key, closure in functions.items()}, self)
 
-    def variable(self, name: str) -> Value | None:
-        """The value the nearest binding of ``$name`` holds, or ``None`` where nothing binds it."""
+    def variable(self, name: str) -> "Binding | None":
+        """The nearest binding of ``$name``, or ``None`` where nothing binds it."""
         scope: Scope | None = self
         while scope is not None:
             if name in scope.variables:
-                return scope.variables[name]
+                return Binding(scope, name)
             scope = scope.parent
         return None
 
@@ -86,6 +88,74 @@ class Scope(NamedTuple):
         if closure is None:
             raise KeyError(key)
         return closure
+
+
+class Binding:
+    """A variable's binding: the frame that binds it, and its name.
+
+    Two are one binding only when they name the same frame object: two frames that bind equal values are still two
+    bindings. A binding holds its frame, so no other frame takes its identity while it lives.
+    """
+
+    __slots__ = ("_hash", "frame", "name")
+
+    def __init__(self, frame: Scope, name: str) -> None:
+        """The binding of ``$name`` in ``frame``, which binds it."""
+        self.frame = frame
+        self.name = name
+        self._hash = hash((id(frame), name))
+
+    @property
+    def value(self) -> Value:
+        """The value the binding holds."""
+        return self.frame.variables[self.name]
+
+    def __eq__(self, other: object) -> bool:
+        """Whether ``other`` binds the same name in the same frame."""
+        return isinstance(other, Binding) and other.frame is self.frame and other.name == self.name
+
+    def __hash__(self) -> int:
+        """The hash of the frame's identity and the name."""
+        return self._hash
+
+    def __repr__(self) -> str:
+        """``Binding($name)``."""
+        return f"Binding(${self.name})"
+
+
+def readable(bindings: Collection[Binding], scopes: Iterable[Scope]) -> frozenset[Binding]:
+    """The bindings among ``bindings`` that code read in one of ``scopes`` may read.
+
+    Code reads a variable through the frames of its scope, nearest first, and the functions it calls through the same
+    frames; a function's body reads through the frames of the scope it was made in, a filter argument's through the
+    caller's. So a binding is readable when its frame is on the chain of one of ``scopes``, or on the chain of the
+    scope of a function bound on such a chain, and so on. A frame made later binds no binding given here.
+
+    A frame binds either the defs of one run (:func:`define`), each made over the frame's own functions and parent, so
+    they lead to no frame its chain does not, or the parameters of one call (:func:`call`), each made over the
+    caller's scope.
+    """
+    wanted = {id(binding.frame) for binding in bindings}
+    found: set[int] = set()
+    seen: set[int] = set()
+    pending = list(scopes)
+    while pending and found != wanted:
+        scope: Scope | None = pending.pop()
+        while scope is not None and id(scope) not in seen:
+            seen.add(id(scope))
+            if id(scope) in wanted:
+                found.add(id(scope))
+            pending.extend(_made_elsewhere(scope))
+            scope = scope.parent
+    return frozenset(binding for binding in bindings if id(binding.frame) in found)
+
+
+def _made_elsewhere(frame: Scope) -> list[Scope]:
+    """The scopes of the functions ``frame`` binds when they were made over another scope: a call's parameters."""
+    first = next(iter(frame.functions.values()), None)
+    if first is None or first[0][1].scope.functions is frame.functions:
+        return []
+    return [closure.scope for bound in frame.functions.values() for _, closure in bound]
 
 
 def define(defs: Sequence[SyntaxNode], env: Scope, charge: Callable[[int], None]) -> Scope:
@@ -115,7 +185,10 @@ class Argument(NamedTuple):
     value: Value | None
 
 
-Apply = Callable[[Closure, Value, tuple[Argument, ...], Callable[[], Value]], Value]
+Body = Callable[[Value, tuple[Argument, ...]], Value]
+"""The evaluation of a call's body on an input, its parameters bound to the arguments."""
+
+Apply = Callable[[Closure, Value, tuple[Argument, ...], Body], Value]
 """How a call's body is evaluated: given the function, the input, the arguments and the evaluation of the body."""
 
 
@@ -130,8 +203,8 @@ def call(
     """The ``local_call`` ``node`` on ``v``, its function's body read with ``evaluate`` (the evaluator's ``eval``).
 
     A ``$x`` parameter is the argument's value on ``v`` (bound as ``$x`` and as the filter ``x``); a filter parameter
-    is the argument as a closure over the caller's scope, applied where the body applies it. The arguments are bound
-    here; ``apply`` is handed the evaluation of the body, whose scope is built once, its cost told to ``charge``.
+    is the argument as a closure over the caller's scope, applied where the body applies it. ``apply`` is handed the
+    arguments and the evaluation of the body, whose scope's cost is told to ``charge``.
     """
     closure = env.bound_function(f"{node.name}/{len(node.children)}")
     arguments = tuple(
@@ -139,7 +212,7 @@ def call(
         for param, arg in zip(closure.params, node.children, strict=True)
     )
 
-    def body() -> Value:
+    def body(v: Value, arguments: tuple[Argument, ...]) -> Value:
         variables: dict[str, Value] = {}
         functions: dict[str, Closure] = {}
         for param, argument in zip(closure.params, arguments, strict=True):
@@ -149,21 +222,3 @@ def call(
         return evaluate(closure.body, v, closure.scope.binding(charge, variables, functions))
 
     return apply(closure, v, arguments, body)
-
-
-def captured(closure: Closure) -> Iterator[tuple[SyntaxNode, Scope]]:
-    """Each node of ``closure``'s body, and of every function it calls from its def's scope, with that scope.
-
-    A variable among them may be resolved in its scope; a name the body binds itself resolves there to an outer
-    binding of that name or to nothing, which reads more, never less.
-    """
-    seen = {id(closure)}
-    pending = [(closure.body, closure.scope)]
-    while pending:
-        node, scope = pending.pop()
-        yield node, scope
-        pending.extend((child, scope) for child in (*node.children, *(n for group in node.extra for n in group)))
-        called = scope.function(f"{node.name}/{len(node.children)}") if node.kind == "local_call" else None
-        if called is not None and id(called) not in seen:
-            seen.add(id(called))
-            pending.append((called.body, called.scope))

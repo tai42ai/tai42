@@ -13,6 +13,10 @@ output category is always true, a comma or a ``//`` one of whose operands does, 
 yield and whose last stage does, and an ``if`` whose conditions yield and whose every branch, its ``else`` included,
 does. ``a // b`` runs ``b`` only where ``a`` gives no such output.
 
+A program :func:`never_yields` when no run gives an output: ``empty``, ``error`` and ``error(msg)``, a pipe one of whose
+stages (an ``as`` stage's source) never yields, a comma none of whose operands yields, and an ``if`` none of whose
+branches, its ``else`` included, yields.
+
 A chain of path steps is walked along its targets in a loop, and every other chain is one node of its parts
 (:class:`~tai42_kit.utils.data.jq_reads.syntax.JqParser`), so only real nesting costs recursion.
 """
@@ -20,12 +24,14 @@ A chain of path steps is walked along its targets in a loop, and every other cha
 from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
 from tai42_kit.utils.data.jq_reads.values import BUILTIN_OUTPUTS, TRUTHY_CATEGORIES
 
-__all__ = ["yields", "yields_truthy"]
+__all__ = ["never_yields", "yields", "yields_truthy"]
 
 _ALWAYS = frozenset({"identity", "recurse", "number", "literal", "var", "collect"})
 _WHEN_ALL_PARTS = frozenset({"pipe", "as", "compare", "consume_op", "arithmetic", "entry"})
 # The path steps that yield where their target and their operands (a dynamic index, a slice's bounds) do.
 _STEPS_WHEN_ALL_PARTS = frozenset({"key", "number_index", "number_indexes", "slice", "dynamic_index"})
+# The builtins, by ``name/arity``, that give no output.
+_NO_OUTPUT_BUILTINS = frozenset({"empty/0", "error/0", "error/1"})
 
 
 def yields(node: SyntaxNode) -> bool:
@@ -73,3 +79,21 @@ def yields_truthy(node: SyntaxNode) -> bool:
             and all(yields_truthy(branch) for branch in (*branches, node.extra[0][0]))
         )
     return kind == "call" and not node.children and BUILTIN_OUTPUTS.get(node.name) in TRUTHY_CATEGORIES
+
+
+def never_yields(node: SyntaxNode) -> bool:
+    """Whether no run of ``node`` gives an output: every run raises or gives none."""
+    kind = node.kind
+    if kind == "call":
+        return f"{node.name}/{len(node.children)}" in _NO_OUTPUT_BUILTINS
+    if kind == "pipe":
+        return any(
+            never_yields(stage.children[0] if stage.kind == "as" else stage)
+            for stage in node.children
+            if stage.kind != "defs"
+        )
+    if kind == "comma":
+        return all(never_yields(child) for child in node.children)
+    if kind == "if":
+        return bool(node.extra) and all(never_yields(branch) for branch in (*node.children[1::2], node.extra[0][0]))
+    return False

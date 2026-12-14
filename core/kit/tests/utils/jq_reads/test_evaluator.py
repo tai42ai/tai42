@@ -14,9 +14,10 @@ from tai42_kit.utils.data.jq_reads import (
     SourceType,
     parse,
 )
-from tai42_kit.utils.data.jq_reads.paths import ElementStep
+from tai42_kit.utils.data.jq_reads.paths import ElementStep, PathSegment
 from tai42_kit.utils.data.jq_reads.schema_fields import FieldDecl
 from tai42_kit.utils.data.jq_reads.syntax import JqLiteral
+from tai42_kit.utils.data.jq_reads.values import Origin
 
 from ._panel import OBJECT, Panel, Recorder
 
@@ -183,15 +184,61 @@ def test_a_filter_parameter_passed_on_under_its_own_name_reads_the_argument() ->
 
 
 def test_a_defs_own_name_inside_its_body_is_its_recursive_call() -> None:
-    assert _reads("def f: if .k then f else .a end; .left | f") == ({"a", "k"}, True, set(), False, None)
+    assert _reads("def f: if .k then f else .a end; .left | f") == ({"a", "k"}, False, set(), False, None)
 
 
-def test_a_recursive_def_consumes_its_input_whole() -> None:
+def test_a_recursive_def_yields_what_its_calls_of_itself_yield() -> None:
     assert _reads("def f: if . then f else . end; .left.a | f") == ({"a"}, False, set(), False, None)
 
 
-def test_a_recursive_call_consumes_what_its_def_captured_whole() -> None:
-    assert _read_set(".left as $o | def f: if .done then $o else (.next | f | .a) end; f | .c").fields["left"].whole
+def _table_reaches(text: str) -> tuple[SourceReads, set[tuple[Origin, tuple[PathSegment, ...]]]]:
+    listener = Recorder()
+    reads = parse(text).analyse(Panel(), listener).reads
+    return reads.variables["table"], {reach for reach in listener.reaches if reach[0][0] == "$table"}
+
+
+def test_a_recursive_call_reads_only_what_its_body_reads() -> None:
+    """A call of itself on its own input, with a computed argument, reads a captured variable by its keys only."""
+    text = "def r($n): if $n > 3 then null else ($table.a.k // r($n + 1)) end; r(0)"
+    assert _table_reaches(text) == (SourceReads(frozenset({"a"}), whole=False), {(("$table", "a", "k"), ())})
+    assert set(parse(text).analyse(Panel()).reads.variables) == {"table"}
+
+
+def test_a_recursive_call_on_another_input_reads_that_input_whole() -> None:
+    """``f`` runs on ``.left.next.next…`` and yields ``$o.a.a….a``: ``.left.next`` is read whole where ``f`` takes it,
+    and ``.right.a`` where the chain of ``.a`` starts growing."""
+    text = ".right as $o | .left | def f: if .done then $o else (.next | f | .a) end; f | .c"
+    listener = Recorder()
+    fields = parse(text).analyse(Panel(), listener).reads.fields
+    assert (fields["left"], fields["right"]) == (
+        SourceReads(frozenset({"done", "next"}), False),
+        SourceReads(frozenset({"a", "c"}), False),
+    )
+    assert {(("left", "next"), ()), (("right", "a"), ()), (("right", "c"), ())} <= set(listener.reaches)
+
+
+def test_a_recursive_def_whose_result_grows_with_its_depth_is_bounded() -> None:
+    assert _reads("def r: .a, (r | .b); .left | r") == ({"a"}, False, set(), False, None)
+
+
+def test_a_recursive_call_with_another_argument_reads_its_def_for_each_argument() -> None:
+    """``f("b")`` calls ``f("a")``: the body is read for both, so ``$table.x`` is the output read whole."""
+    text = 'def f($k): if $k == "a" then $table.x else (f("a") | .[$k]) end; f("b")'
+    assert _table_reaches(text) == (SourceReads(frozenset({"x"}), whole=False), {(("$table", "x"), ())})
+
+
+def test_a_def_nested_in_a_def_reads_its_call_of_the_outer_def_as_a_recursive_call() -> None:
+    assert _reads("def a: def b: if .k then a else .v end; b; .left | a") == ({"k", "v"}, False, set(), False, None)
+
+
+def test_a_recursive_def_passing_its_filter_on_reads_the_filter_where_it_applies_it() -> None:
+    text = "def m(g): if .done then g else (.next | m(g)) end; .left | m(.a)"
+    assert _reads(text) == ({"a", "done", "next"}, False, set(), False, None)
+
+
+def test_a_recursive_def_changing_its_filter_reads_what_the_filter_is_applied_to_whole() -> None:
+    text = "def m(g): if .done then g else m(g | .b) end; .left | m(.a)"
+    assert _reads(text)[1]
 
 
 def test_a_local_def_shadows_a_builtin() -> None:

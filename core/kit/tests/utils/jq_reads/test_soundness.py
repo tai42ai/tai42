@@ -121,6 +121,14 @@ _FIELD_CUT_PROGRAMS = (
     "def f(g): try g catch .; .right | f(error(.b)), f(empty), f(.a | error)",
     "[.left.a[] | if .q then .p else empty end]",
     '.left | error("fixed")?, .c',
+    "def r($n): if $n > 2 then .right.a.p else (.right.zz // r($n + 1)) end; r(0)",
+    'def w: if type == "object" and has("a") then .a | w else . end; .right | w',
+    'def w: if type == "array" then .[0] | w elif type == "object" then .p else . end; .left.a | w',
+    'def a: def b: if type == "array" then .[0] | a else .q end; b; .left.b | a',
+    'def m(g): if type == "array" then .[0] | m(g) else g end; .left.a | m(.q)',
+    'def m(g): if type == "array" then .[0] | m(g | .p) else g end; .left.b | m(.)',
+    ".right as $o | .left | def f($n): if $n > 1 then $o else (f($n + 1) | .a) end; f(0)",
+    'def f($k): if $k == "a" then .right else (f("a") | .[$k]) end; f("f"), f("a")',
 )
 
 

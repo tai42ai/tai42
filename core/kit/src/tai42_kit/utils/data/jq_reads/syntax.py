@@ -6,6 +6,7 @@ against a literal can be judged (:func:`literal_value`).
 """
 
 from collections.abc import Callable, Sequence
+from decimal import Decimal
 from typing import Any, Final, NamedTuple
 
 from tai42_kit.utils.data.jq_reads.destructuring import (
@@ -55,7 +56,8 @@ class JqParser:
     in a fold they open its update and its extract.
 
     A call is resolved as jq resolves it, by name and arity in the scope it stands in: a ``local_call`` of a def or
-    a def's parameter, a ``recursive_call`` of a def inside its own body, else a ``call`` of a builtin.
+    a def's parameter, a ``recursive_call`` of a def inside its own body, else a ``call`` of a builtin. A builtin jq
+    defines in jq by a body of the subset is parsed into that body (:data:`_DEFINED_BUILTINS`).
     """
 
     def __init__(self, tokens: Sequence[Token]) -> None:
@@ -487,7 +489,11 @@ class JqParser:
                 self._next()
                 args.append(self.parse_pipe())
             self._expect_op(")")
-        return SyntaxNode(self._functions.get(f"{tok.text}/{len(args)}", "call"), tuple(args), name=tok.text)
+        kind = self._functions.get(f"{tok.text}/{len(args)}", "call")
+        definition = _DEFINED_BUILTINS.get(f"{tok.text}/{len(args)}") if kind == "call" else None
+        if definition is not None:
+            return definition(args)
+        return SyntaxNode(kind, tuple(args), name=tok.text)
 
     def _parse_string(self, tok: Token, name: str = "") -> SyntaxNode:
         """A string term; its interpolations are parsed in the scope the string stands in."""
@@ -581,6 +587,16 @@ def _joined(kind: str, parts: list[SyntaxNode], name: str = "") -> SyntaxNode:
     return parts[0] if len(parts) == 1 else SyntaxNode(kind, tuple(parts), name=name)
 
 
+def _select(args: Sequence[SyntaxNode]) -> SyntaxNode:
+    """``select(f)``, as jq defines it: ``def select(f): if f then . else empty end;``."""
+    return SyntaxNode("if", (args[0], SyntaxNode("identity")), extra=((SyntaxNode("call", name="empty"),),))
+
+
+_DEFINED_BUILTINS: Final[dict[str, Callable[[Sequence[SyntaxNode]], SyntaxNode]]] = {"select/1": _select}
+"""The builtins, by ``name/arity``, that jq defines in jq by a body of the subset: each builds that body around the
+call's arguments, which it applies to its own input as jq applies a filter parameter."""
+
+
 def _bound(stages: tuple[SyntaxNode, ...], body: SyntaxNode) -> SyntaxNode:
     """``body`` run after the binding ``stages``: a fold's update or extract, with its pattern's variables bound."""
     return SyntaxNode("pipe", (*stages, body)) if stages else body
@@ -620,7 +636,7 @@ class JqLiteral(NamedTuple):
     known: bool
     """Whether the literal's value is a constant the enum-membership check can decide on."""
     value: Any
-    """The constant value when ``known`` (a number as a ``float``: jq has one number type), else ``None``."""
+    """The constant value when ``known`` (a number as the exact ``Decimal`` its text spells), else ``None``."""
 
 
 def literal_value(node: SyntaxNode) -> JqLiteral | None:
@@ -631,7 +647,7 @@ def literal_value(node: SyntaxNode) -> JqLiteral | None:
     test, never an enum member check, so it is not ``known`` either.
     """
     if node.kind == "number":
-        return JqLiteral("number", node.name, True, float(node.name))
+        return JqLiteral("number", node.name, True, Decimal(node.name))
     if node.kind == "literal" and node.name in ("true", "false"):
         return JqLiteral("boolean", node.name, True, node.name == "true")
     if node.kind == "literal" and node.name == "null":
