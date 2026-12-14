@@ -90,7 +90,9 @@ from tai42_e2e_kinds.engine_state import (
     LossPoint,
     SessionEngineState,
     count_step_call,
+    engine_is_up,
     lose_worker,
+    mark_engine_up,
     read_engine_state,
     record_attach,
     record_engine_act,
@@ -391,6 +393,7 @@ class ScriptedKind:
         self._engine_ended.add(rt.session.id)
         for _ in range(script.engine_gone_reports):
             await rt.engine_gone(script.engine_gone_text)
+        await mark_engine_up(rt.sandbox, False)
 
     async def _engine_gone_once_failed(self, rt: SessionRuntime) -> None:
         """Report the engine's end at the loop turn the held record reads ``failed``."""
@@ -441,6 +444,8 @@ class ScriptedKind:
             await self._engine_gone(rt)
         if started is None:
             started = await self._step(rt, "start")
+        if started and rt.session.id not in self._engine_ended:
+            await mark_engine_up(rt.sandbox, True)
         if started and script.engine_event is not None and script.engine_event_at == "start":
             self._spawn(self._engine_event(rt, EngineEvent(frame_id=self._frame(rt), kind=script.engine_event)))
 
@@ -572,7 +577,7 @@ class ScriptedKind:
             self._spawn(self._engine_gone(rt))
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
-        """Report the engine's state, matching what it holds to what the log acknowledged.
+        """Report the engine's state, matching what it holds to what the log acknowledged; an engine not up is gone.
 
         Turn frames it holds take up the log's open turn, unless the script drops the turn at the loss; an unfinished
         event is presented again — its turn taken up where the log holds it open, opened anew where it does not. The
@@ -580,6 +585,8 @@ class ScriptedKind:
         self._runtimes[rt.session.id] = rt
         await self._hold(rt, "attach")
         await record_attach(rt.sandbox, acknowledged)
+        if not await engine_is_up(rt.sandbox):
+            return "gone"
         if await self._reports_engine_gone(rt, "attach"):
             await self._engine_gone(rt)
         state = await read_engine_state(rt.sandbox)
@@ -897,6 +904,8 @@ class ScriptedKind:
             interrupted.set()
 
     async def fork(self, rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
+        # The workspace came from the source, its engine's state with it; no engine runs on the new session yet.
+        await mark_engine_up(rt.sandbox, False)
         await self._lose_worker_at(rt, "fork")
         await self._hold(rt, "fork")
         forked_from = rt.session.forked_from
@@ -941,6 +950,7 @@ class ScriptedKind:
         await self._raise_event_in(rt, "shutdown")
         await self._lose_worker_at(rt, "shutdown")
         if not await self._fails(rt, script, "shutdown"):
+            await mark_engine_up(rt.sandbox, False)
             return ShutdownResult(failure=None)
         if script.shutdown_raises:
             raise RuntimeError(script.fail_text)
