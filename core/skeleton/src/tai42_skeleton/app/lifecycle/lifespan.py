@@ -161,7 +161,7 @@ class LifespanMixin(LifecycleState):
             # caller that stops waiting (a budget, a cancelled request) never cuts one.
             refresh_owner.bind_to_running_loop()
             # Run the boot generation's post-swap handlers ON this serving loop: the
-            # registered sandbox provider's recovery, before its reaper starts, and the
+            # registered sandbox provider's recovery, then its reap loop, and the other
             # loop-affine background loops, registered with the boot epoch so they retire
             # with it. Boot raises loudly on a failed one (never a healthy-looking
             # half-start). A reload runs them again through the build+swap primitive.
@@ -180,10 +180,6 @@ class LifespanMixin(LifecycleState):
             # stored on its strength, failing the start loudly where it cannot; a directory beneath
             # the root the home refuses is refused at the act, nothing stored.
             await prove_stored_file_records_home()
-            # Start the sandbox session reap loop, but only when a provider backs the
-            # slot — the reaper is a no-op door otherwise, so it is never spawned
-            # without a provider to reap through.
-            self._spawn_sandbox_reaper()
             # Start the sessions' walk where a provider and the skeleton store back sessions.
             self._spawn_sessions_reaper()
             # Start the ownership completer where the skeleton store holds the acts' records.
@@ -381,13 +377,15 @@ class LifespanMixin(LifecycleState):
         await self._cancel_perpetual_task(task)
 
     def _spawn_sandbox_reaper(self) -> None:
-        """Start the sandbox session reap loop on the serving loop, but ONLY when a provider is registered.
+        """Start the live generation's sandbox reap loop, but ONLY when that generation registered a provider.
 
-        The loop is never started absent one. Owned by ``app_context``; runs until cancelled at
-        shutdown.
+        A post-swap handler: the loop starts at the boot and after every reload, on the serving loop,
+        and ends at its generation's retire or at shutdown, so a reload's provider and reap interval
+        are the ones it runs on.
         """
         if self._sandbox_holder.sandbox is None:
             return
+        from tai42_skeleton.app.epoch import current_epoch
         from tai42_skeleton.sandbox import run_sandbox_reap_loop
 
         self._sandbox_reaper_task = asyncio.create_task(
@@ -397,11 +395,12 @@ class LifespanMixin(LifecycleState):
         # Backstop a silent death OR an unexpected normal return loudly, mirroring the
         # interactions expiry reaper: a run-until-cancelled task.
         self._sandbox_reaper_task.add_done_callback(self._on_perpetual_task_done)
+        current_epoch().register_periodic_loop(self._cancel_sandbox_reaper)
 
     async def _cancel_sandbox_reaper(self) -> None:
-        """Cancel the sandbox reap loop and await its termination at shutdown.
+        """Cancel the sandbox reap loop and await its termination, at its generation's retire or at shutdown.
 
-        The shutdown counterpart of ``_spawn_sandbox_reaper`` (:meth:`_cancel_perpetual_task`).
+        The counterpart of ``_spawn_sandbox_reaper`` (:meth:`_cancel_perpetual_task`).
         """
         task, self._sandbox_reaper_task = self._sandbox_reaper_task, None
         await self._cancel_perpetual_task(task)

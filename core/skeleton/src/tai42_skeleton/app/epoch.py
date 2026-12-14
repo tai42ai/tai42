@@ -300,7 +300,7 @@ class Epoch:
         """Register a cancel-and-await callback for a periodic loop this generation owns.
 
         Covers the marketplace advisories poll, the conversations delivery sweep, the hook-runs
-        sweep and the states outbox sweep. Every registered loop is cancelled when the
+        sweep, the states outbox sweep and the sandbox reap loop. Every registered loop is cancelled when the
         epoch retires, so a retired generation leaves no timer running against the
         fresh one.
         """

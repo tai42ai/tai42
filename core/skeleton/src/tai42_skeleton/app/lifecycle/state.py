@@ -179,9 +179,9 @@ class LifecycleState(ABC):
         # continuation once its expiry passes. Runs until cancelled at shutdown.
         self._interactions_reaper_task: asyncio.Task[None] | None = None
 
-        # The sandbox session reap loop, owned by app_context and spawned ONLY when a
-        # sandbox provider is registered (a no-op absent one). Reaps expired sessions on
-        # a fixed cadence; runs until cancelled at shutdown.
+        # The live generation's sandbox reap loop, ``None`` while that generation registered no
+        # sandbox provider. Started at the boot and after every reload; runs until cancelled at
+        # its generation's retire or at shutdown.
         self._sandbox_reaper_task: asyncio.Task[None] | None = None
         self._sessions_reaper_task: asyncio.Task[None] | None = None
         self._ownership_completer_task: asyncio.Task[None] | None = None

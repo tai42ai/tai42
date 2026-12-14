@@ -1,7 +1,7 @@
 """The periodic sandbox reap loop.
 
-Spawned at app start only when a sandbox provider is registered, it ticks at the bound
-provider's own ``reap_interval_seconds``. It takes no lock: every act writes only a row it holds
+One loop runs per serving generation that registered a sandbox provider, at that provider's own
+``reap_interval_seconds``. It takes no lock: every act writes only a row it holds
 the claim of or one that still stands as the act read it.
 """
 
@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 async def run_sandbox_reap_loop() -> None:
     """Run the sandbox's interval acts on a fixed cadence until cancelled.
 
-    A tick with no provider is a benign no-op: the task is only spawned with one, but a reload
-    could retire it.
+    A tick with no provider is a benign no-op: a reload that registers none swaps its generation in
+    before it cancels this loop.
     """
     interval = tai42_app.sandboxes.require_sandbox().reap_interval_seconds
     while True:
