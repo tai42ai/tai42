@@ -1,7 +1,7 @@
 """Import-graph guard for the shipped package.
 
 Two complementary walks assert the same rule: every import root reachable from
-``tai42_agents`` is on the allowlist. The rule (see the README): the shipped
+``tai42_agents`` on the server is on the allowlist. The rule (see the README): the shipped
 package imports ``tai42-contract`` + ``tai42-kit`` + the agent runtime (deepagents /
 langgraph / langchain-core / langchain / langchain-anthropic / pydantic) and their
 dependency closure ONLY, plus the Python standard library. Anything else --
@@ -22,6 +22,12 @@ ANY nesting depth. This is what catches an import that the runtime walk cannot
 see: one placed inside a function body, a class body, or a ``TYPE_CHECKING``
 block never executes on a plain package import, so it would leave no trace in
 ``sys.modules``. Both walks share one allowlist, so neither is a weaker gate.
+
+The engine's sources, ``claude_code/engine/*.py``, are a graph of their own: they
+run inside the sandbox session, where the server's packages are not installed. The
+static walk holds them to the standard library and ``claude_agent_sdk``. Their
+directory has no ``__init__.py``, so the runtime walk imports an engine module only
+where a server module does.
 """
 
 from __future__ import annotations
@@ -114,6 +120,10 @@ ALLOWED_THIRD_PARTY = frozenset(
     }
 )
 
+# The engine's code, and the one third-party root the sandbox session installs for it.
+ENGINE_DIRECTORY = Path("claude_code", "engine")
+ENGINE_ALLOWED_THIRD_PARTY = frozenset({"claude_agent_sdk"})
+
 # Interpreter, compiler, and virtual-env roots that land in ``sys.modules`` as
 # ambient side effects of importing compiled extensions or running under a
 # virtual environment. They are not dependency packages, and their exact names
@@ -134,6 +144,10 @@ def _allowed(root: str) -> bool:
         or root in ALLOWED_THIRD_PARTY
         or _is_runtime_artifact(root)
     )
+
+
+def _allowed_in_engine(root: str) -> bool:
+    return root in sys.stdlib_module_names or root in ENGINE_ALLOWED_THIRD_PARTY
 
 
 # Program run in the subprocess: install a meta-path finder that simulates the
@@ -243,18 +257,25 @@ def _source_root() -> Path:
     return root
 
 
-def _static_import_roots() -> dict[str, set[str]]:
-    """Map each import root in the shipped sources to the files that import it.
+def _sources() -> tuple[list[Path], list[Path]]:
+    """The shipped source files: the server's, and the engine's."""
+    source_root = _source_root()
+    engine = source_root / ENGINE_DIRECTORY
+    paths = sorted(source_root.rglob("*.py"))
+    return [path for path in paths if engine not in path.parents], [path for path in paths if engine in path.parents]
+
+
+def _static_import_roots(paths: list[Path]) -> dict[str, set[str]]:
+    """Map each import root in ``paths`` to the files that import it.
 
     Walks the full AST of every source file, so an import nested inside a
     function body, a class body, or a conditional block is collected exactly
-    like a module-level one. Relative imports address the shipped package
-    itself and carry no root to check.
+    like a module-level one. Relative imports address the files' own package
+    and carry no root to check.
     """
     roots: dict[str, set[str]] = {}
     source_root = _source_root()
-    paths = sorted(source_root.rglob("*.py"))
-    assert paths, f"no source files found under {source_root}"
+    assert paths, f"no source files to read under {source_root}"
     for path in paths:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -284,6 +305,14 @@ def test_shipped_package_imports_only_allowlisted_roots() -> None:
     assert offenders == [], f"non-allowlisted roots in the tai42_agents module graph: {offenders}"
 
 
-def test_shipped_sources_name_only_allowlisted_roots() -> None:
-    offenders = {root: sorted(files) for root, files in _static_import_roots().items() if not _allowed(root)}
-    assert offenders == {}, f"non-allowlisted import roots in the tai42_agents sources: {offenders}"
+def test_server_sources_name_only_allowlisted_roots() -> None:
+    server, _ = _sources()
+    offenders = {root: sorted(files) for root, files in _static_import_roots(server).items() if not _allowed(root)}
+    assert offenders == {}, f"non-allowlisted import roots in the tai42_agents server sources: {offenders}"
+
+
+def test_engine_sources_name_only_what_the_session_installs() -> None:
+    _, engine = _sources()
+    roots = _static_import_roots(engine)
+    offenders = {root: sorted(files) for root, files in roots.items() if not _allowed_in_engine(root)}
+    assert offenders == {}, f"import roots of the engine's sources that the sandbox session does not hold: {offenders}"
