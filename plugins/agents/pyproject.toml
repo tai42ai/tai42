@@ -81,9 +81,9 @@ dev = [
     "fakeredis[lua]>=2.21",
     # The plugin-spec test parses tai-plugin.yml.
     "pyyaml>=6",
-    # The claude_code engine's modules run on it in a session's image, where this pin is
-    # installed; their tests import it here.
-    "claude-agent-sdk==0.2.187",
+    # The claude_code engine's modules run on it in a session's image; their tests import it
+    # here, at the version the lock holds.
+    "claude-agent-sdk",
     # Test-only: tests/test_config_util.py probes ``opentelemetry.context`` to prove a
     # root run leaves a caller's ambient attribution untouched (the builder attaches no
     # fresh context), and the monitoring tests record through the kit's OpenTelemetry

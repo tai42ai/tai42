@@ -19,7 +19,7 @@ from tai42_agents.claude_code.engine.restart import ClaudeCodeSubprocess, Engine
 from ._claude_sdk_fake import Connected, ScriptedClaude
 
 CONVERSATION = "c0000000-0000-4000-8000-000000000001"
-IDLE = EngineActivity(state="idle", work_open=False, turn_open=False)
+IDLE = EngineActivity(is_idle=True, work_open=False, turn_open=False)
 PLACEMENT = Placement(
     environment={"A_TOKEN": "one"},
     keys={},
@@ -47,6 +47,10 @@ class _Daemon:
         self.may_end: asyncio.Event | None = None
         #: Where set, ``connect`` waits for it.
         self.may_connect: asyncio.Event | None = None
+        #: Where set, a ``connect`` cancelled as it waits goes on until this, then raises ``leaves_connect_by``,
+        #: or connects all the same where that is ``None``.
+        self.may_leave_connect: asyncio.Event | None = None
+        self.leaves_connect_by: BaseException | None = None
         self.client: ClaudeSDKClient | None = None
         self.subprocess = ClaudeCodeSubprocess(
             connect=self._connect,
@@ -60,7 +64,10 @@ class _Daemon:
         if start.placement.runs_on_login and self.login_has_failed:
             return False
         if self.may_connect is not None:
-            await self.may_connect.wait()
+            try:
+                await self.may_connect.wait()
+            except asyncio.CancelledError:
+                await self._leave_connect()
         options = build_options(
             start.placement.options,
             workspace=Path("/workspace"),
@@ -78,6 +85,14 @@ class _Daemon:
             return False
         self.client = client
         return True
+
+    async def _leave_connect(self) -> None:
+        """Go on as a client does whose connect is cancelled: its process ends first."""
+        if self.may_leave_connect is None:
+            raise asyncio.CancelledError
+        await self.may_leave_connect.wait()
+        if self.leaves_connect_by is not None:
+            raise self.leaves_connect_by
 
     async def _disconnect(self) -> None:
         assert self.client is not None
@@ -224,12 +239,11 @@ def test_a_reach_of_the_same_names_restarts_nothing() -> None:
 @pytest.mark.parametrize(
     "busy",
     [
-        replace(IDLE, state="running"),
-        replace(IDLE, state="requires_action"),
+        replace(IDLE, is_idle=False),
         replace(IDLE, work_open=True),
         replace(IDLE, turn_open=True),
     ],
-    ids=["running", "requires_action", "work", "turn"],
+    ids=["running", "work", "turn"],
 )
 def test_a_placement_waits_for_the_quiet_moment(busy: EngineActivity) -> None:
     async def body(daemon: _Daemon) -> None:
@@ -245,9 +259,7 @@ def test_a_placement_waits_for_the_quiet_moment(busy: EngineActivity) -> None:
     _run(body)
 
 
-@pytest.mark.parametrize(
-    "busy", [replace(IDLE, state="running"), replace(IDLE, work_open=True)], ids=["running", "work"]
-)
+@pytest.mark.parametrize("busy", [replace(IDLE, is_idle=False), replace(IDLE, work_open=True)], ids=["running", "work"])
 def test_a_changed_reach_read_while_busy_waits_for_a_later_turn_and_never_lands_between_turns(
     busy: EngineActivity,
 ) -> None:
@@ -291,7 +303,7 @@ def test_nothing_is_connected_between_turns_and_a_turn_connects_whatever_the_act
         await daemon.subprocess.restart_between_turns()
         await daemon.subprocess.disconnect()
         assert daemon.acts == []
-        daemon.activity = EngineActivity(state="running", work_open=True, turn_open=True)
+        daemon.activity = EngineActivity(is_idle=False, work_open=True, turn_open=True)
         assert await daemon.subprocess.connect_for_turn([])
         assert daemon.acts == STARTED
 
@@ -442,5 +454,76 @@ def test_a_turn_stopped_while_the_subprocess_ends_lets_it_end_before_another_con
         daemon.may_end.set()
         assert await following
         assert daemon.acts == RESTARTED
+
+    _run(body)
+
+
+async def _stop_a_connecting_turn(daemon: _Daemon) -> asyncio.Event:
+    """Cancel a turn whose connect then takes until the event returned to leave."""
+    daemon.subprocess.place(PLACEMENT)
+    daemon.may_connect = asyncio.Event()
+    may_leave = daemon.may_leave_connect = asyncio.Event()
+    stopped = asyncio.create_task(daemon.subprocess.connect_for_turn([]))
+    while not daemon.starts:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    stopped.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopped
+    assert daemon.subprocess.started is None
+    daemon.may_connect = None
+    return may_leave
+
+
+async def _is_waiting(call: asyncio.Task[Any]) -> bool:
+    for _ in range(5):
+        await asyncio.sleep(0)
+    return not call.done()
+
+
+def test_a_connect_that_was_stopped_ends_before_another_begins() -> None:
+    async def body(daemon: _Daemon) -> None:
+        daemon.leaves_connect_by = asyncio.CancelledError()
+        may_leave = await _stop_a_connecting_turn(daemon)
+
+        following = asyncio.create_task(daemon.subprocess.connect_for_turn([]))
+        assert await _is_waiting(following)
+        assert len(daemon.starts) == 1
+        may_leave.set()
+        assert await following
+        assert daemon.acts == STARTED
+
+    _run(body)
+
+
+def test_a_disconnect_waits_for_the_end_of_a_connect_that_was_stopped() -> None:
+    async def body(daemon: _Daemon) -> None:
+        daemon.leaves_connect_by = asyncio.CancelledError()
+        may_leave = await _stop_a_connecting_turn(daemon)
+
+        ending = asyncio.create_task(daemon.subprocess.disconnect())
+        assert await _is_waiting(ending)
+        may_leave.set()
+        await ending
+        assert daemon.acts == []
+
+    _run(body)
+
+
+def test_a_connect_stopped_too_late_is_disconnected() -> None:
+    async def body(daemon: _Daemon) -> None:
+        (await _stop_a_connecting_turn(daemon)).set()
+        await daemon.subprocess.disconnect()
+        assert daemon.acts == ["Connected", "Disconnected"]
+
+    _run(body)
+
+
+def test_a_connect_that_fails_as_it_is_stopped_is_the_next_callers_failure() -> None:
+    async def body(daemon: _Daemon) -> None:
+        daemon.leaves_connect_by = OSError("it does not end")
+        (await _stop_a_connecting_turn(daemon)).set()
+        with pytest.raises(OSError, match=r"^it does not end$"):
+            await daemon.subprocess.disconnect()
 
     _run(body)

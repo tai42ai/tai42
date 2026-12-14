@@ -5,12 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Final, Protocol
+from typing import Protocol
 
 from .credentials import Placement
 from .protocol import ReachTool
-
-_IDLE: Final = "idle"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -25,8 +23,8 @@ class SubprocessStart:
 class EngineActivity:
     """What the engine is doing, as of the last message read."""
 
-    #: Claude Code's own word, ``idle`` from each connect until its first.
-    state: str
+    #: Whether no turn of Claude Code's runs, by its own word.
+    is_idle: bool
     #: Whether background work is open.
     work_open: bool
     #: Whether a platform turn runs: from its ``turn`` frame to its end.
@@ -45,7 +43,8 @@ class ClaudeCodeSubprocess:
     """The one Claude Code subprocess of an engine life: what it was started with, and when it is restarted.
 
     Its calls wait for one another, so there is never a second subprocess beside it. A call that raises or is
-    cancelled leaves none connected, unless it was still waiting.
+    cancelled leaves none connected, unless it was still waiting. One cancelled as its subprocess starts or ends
+    leaves it ending, and the next call waits for that end.
     """
 
     def __init__(
@@ -128,7 +127,7 @@ class ClaudeCodeSubprocess:
 
     def _is_quiet(self) -> bool:
         activity = self._read_activity()
-        return activity.state == _IDLE and not activity.work_open
+        return activity.is_idle and not activity.work_open
 
     async def _start(self, reach: Sequence[ReachTool], *, in_turn: bool) -> bool:
         if self._placement is None:
@@ -136,10 +135,22 @@ class ClaudeCodeSubprocess:
         await self._end()
         # A placement taken while this connects is not what the subprocess started with.
         start = SubprocessStart(placement=self._placement, reach=tuple(reach))
-        is_connected = await self._connect(start, in_turn=in_turn)
+        connecting = asyncio.ensure_future(self._connect(start, in_turn=in_turn))
+        try:
+            is_connected = await asyncio.shield(connecting)
+        except asyncio.CancelledError:
+            # Cancelled once: a client cancelled again as it ends its subprocess leaves that running.
+            connecting.cancel()
+            self._ending = asyncio.ensure_future(self._end_stopped(connecting))
+            raise
         if is_connected:
             self._started = start
         return is_connected
+
+    async def _end_stopped(self, connecting: asyncio.Future[bool]) -> None:
+        await asyncio.wait({connecting})
+        if not connecting.cancelled() and connecting.result():
+            await self._disconnect()
 
     async def _end(self) -> None:
         if self._started is not None:

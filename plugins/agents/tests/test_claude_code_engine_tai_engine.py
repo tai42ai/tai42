@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, __version__
 
-from tai42_agents.claude_code.engine import tai_engine
+from tai42_agents.claude_code.engine import composition, tai_engine
 from tai42_agents.claude_code.engine.codec import read_up_frame, write_down_frame
 from tai42_agents.claude_code.engine.engine_socket import EngineSocket
 from tai42_agents.claude_code.engine.life import live
@@ -30,6 +30,7 @@ from tai42_agents.claude_code.engine.protocol import (
     EventFrame,
     FailFrame,
     FatalFrame,
+    FiguresFrame,
     HelloFrame,
     InterruptFrame,
     OpenTurn,
@@ -37,6 +38,7 @@ from tai42_agents.claude_code.engine.protocol import (
     SettingSignin,
     ShutdownFrame,
     ShutdownResultFrame,
+    StartFrame,
     TakenFrame,
     TurnDoneFrame,
     TurnOpenedFrame,
@@ -44,7 +46,7 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 
 from . import _claude_sdk_frames as frames
-from ._asynchronous import asynchronous
+from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, start_frame, wait_until
@@ -66,10 +68,6 @@ def credentials(id_: str, **options: Any) -> CredentialsFrame:
     return CredentialsFrame(id=id_, signin=SettingSignin(setting="A_KEY"), secret=[], options=options)
 
 
-async def _fetch_nothing(path: str) -> bytes:
-    raise AssertionError(f"read {path}")
-
-
 class Holder:
     """One connection of the holder's, which acknowledges each event and each turn's end as it reads it."""
 
@@ -77,6 +75,8 @@ class Holder:
         self._writer = writer
         self.read: list[UpFrame] = []
         self.is_acknowledging = True
+        #: The paths of the payloads read from the workspace.
+        self.spilled: list[str] = []
         self.reading = asyncio.create_task(self._read(reader))
 
     @classmethod
@@ -89,10 +89,14 @@ class Holder:
         self._writer.write(b"".join(write_down_frame(frame) for frame in sent))
 
     async def _read(self, reader: asyncio.StreamReader) -> None:
-        while (frame := await read_up_frame(reader, max_body_bytes=262144, fetch=_fetch_nothing)) is not None:
+        while (frame := await read_up_frame(reader, max_body_bytes=262144, fetch=self._fetch)) is not None:
             self.read.append(frame)
             if self.is_acknowledging and isinstance(frame, EventFrame | TurnDoneFrame):
                 self.send(AckFrame(seq=frame.seq))
+
+    async def _fetch(self, path: str) -> bytes:
+        self.spilled.append(path)
+        return Path(path).read_bytes()
 
     async def next[F](self, kind: type[F], count: int = 1) -> F:
         """The ``count``-th frame of ``kind`` read on this connection."""
@@ -136,8 +140,13 @@ class Life:
         self.clients: list[ClaudeSDKClient] = []
         self._make_client = make_client or ScriptedClaude.client
         frame = start_frame()
-        self.engine = tai_engine.Engine(
-            frame, engine_id=ENGINE_ID, engine_home=Path(), workspace=Path.cwd(), make_client=self._client
+        self.engine = composition.Engine(
+            frame,
+            engine_id=ENGINE_ID,
+            engine_home=Path(),
+            workspace=Path.cwd(),
+            make_client=self._client,
+            redact_owed=lambda: None,
         )
         engine_socket = EngineSocket(
             Path(),
@@ -158,6 +167,18 @@ class Life:
     async def next_message(self) -> str:
         """The uuid of the next message Claude Code is sent."""
         return (await self.claude.next(Queried)).message["uuid"]
+
+    async def requested(self, count: int = 1) -> None:
+        """Wait until Claude Code was sent ``count`` control requests."""
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            while len(self.claude.requests) < count:
+                await asyncio.sleep(0.001)
+
+    async def acted(self) -> None:
+        """Wait until nothing the engine runs on a frame goes on."""
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            while self.engine._acts:
+                await asyncio.sleep(0.001)
 
     def disconnects(self) -> int:
         return sum(isinstance(act, Disconnected) for act in self.claude.acts)
@@ -232,9 +253,7 @@ async def test_an_interrupt_stops_the_turn_and_is_taken() -> None:
         uuid = await life.next_message()
         holder.send(InterruptFrame(id="stop", turn=1))
         await holder.taken("stop")
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while not life.claude.requests:
-                await asyncio.sleep(0.001)
+        await life.requested()
         life.claude.play(frames.interrupted_result(uuid))
         assert (await holder.next(TurnDoneFrame)).turn == 1
 
@@ -253,6 +272,53 @@ async def test_a_turn_sent_again_on_another_relay_runs_once_and_hello_names_it()
         await again.next(TurnDoneFrame)
         assert sum(isinstance(act, Queried) for act in life.claude.acts) == 1
         again.close()
+
+
+@asynchronous
+async def test_a_turn_runs_for_the_seconds_the_start_gives_it() -> None:
+    async with a_life() as (life, holder):
+        life.claude.answer("interrupt", CANCELLED)
+        holder.send(turn_frame(1))
+        await life.next_message()
+        let_pass(start_frame().turn_timeout_seconds - 60)
+        holder.send(credentials("c-2", model="one"))
+        await holder.taken("c-2")
+        assert life.claude.requests == []
+        let_pass(60)
+        assert (await holder.next(EventFrame)).event.data["code"] == "turn_timeout"
+
+
+@asynchronous
+async def test_a_turn_may_wait_on_a_question_for_longer_than_it_runs() -> None:
+    async with a_life() as (life, holder):
+        life.claude.answer("interrupt", CANCELLED)
+        holder.send(turn_frame(1))
+        await life.next_message()
+        asking = asyncio.create_task(life.engine._asks.ask(ask))
+        asked = await holder.next(AskFrame)
+        let_pass(2 * start_frame().turn_timeout_seconds)
+        holder.send(credentials("c-2", model="one"))
+        await holder.taken("c-2")
+        assert holder.events() == []
+        holder.send(AskRaisedFrame(seq=asked.seq, ask_id="ask-1"), answer("a-1"))
+        await asking
+        let_pass(start_frame().turn_timeout_seconds)
+        assert (await holder.next(EventFrame)).event.data["code"] == "turn_timeout"
+
+
+@asynchronous
+async def test_a_payload_past_the_bound_the_start_gives_is_spilled() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn_frame(1))
+        await life.next_message()
+        bound = start_frame().frame_max_bytes
+        life.claude.play(frames.text_delta("a" * (bound // 2)), frames.text_delta("b" * bound))
+        await holder.next(EventFrame, 2)
+        assert holder.events() == [
+            (1, "message.delta", "a" * (bound // 2)),
+            (1, "message.delta", "b" * bound),
+        ]
+        assert holder.spilled == [".outbox/1/frames/2"]
 
 
 # --- A turn of the engine's own -------------------------------------------------------------
@@ -301,9 +367,7 @@ async def test_a_refused_engine_turn_is_interrupted_and_its_task_started_for_not
         life.claude.play(frames.text_delta("a"), frames.task_started("k", run_id="r", tool_use_id="t"))
         asked = await holder.next(EngineTurnFrame)
         holder.send(TurnOpenedFrame(seq=asked.seq, error="turn 1 ran since the event"))
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while not life.claude.requests:
-                await asyncio.sleep(0.001)
+        await life.requested()
         life.claude.play(frames.interrupted_result(), frames.text_delta("next"))
         await holder.next(EngineTurnFrame, 2)
         assert not any(turn == 2 for turn, _, _ in holder.events())
@@ -341,6 +405,28 @@ async def test_an_answer_to_no_question_is_the_running_turns_error() -> None:
         life.claude.play(frames.result(uuid))
         await holder.next(TurnDoneFrame)
         assert holder.events()[0] == (1, "error", "the engine holds no question ask-1")
+
+
+@asynchronous
+async def test_an_answer_to_no_question_read_with_the_turns_frame_is_that_turns_error() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn_frame(1), answer("a-1"))
+        life.claude.play(frames.result(await life.next_message()))
+        await holder.next(TurnDoneFrame)
+        assert holder.events() == [
+            (1, "error", "the engine holds no question ask-1"),
+            (1, "message.final", "done"),
+        ]
+        assert not any(isinstance(frame, FailFrame) for frame in holder.read)
+
+
+@asynchronous
+async def test_an_answer_to_no_question_behind_the_turns_end_fails_the_session() -> None:
+    async with a_life() as (life, holder):
+        holder.is_acknowledging = False
+        await a_first_turn(life, holder)
+        holder.send(answer("a-1"))
+        assert (await holder.next(FailFrame)).code == "unknown_ask"
 
 
 @asynchronous
@@ -387,6 +473,40 @@ async def test_credentials_placed_in_a_turn_restart_claude_code_at_its_end() -> 
         assert (await life.claude.next(Connected)).options.model == "two"
 
 
+@asynchronous
+async def test_a_restart_ends_the_interrupt_claude_code_had_not_answered() -> None:
+    async with a_life() as (life, holder):
+        life.claude.hold("interrupt")
+        holder.send(turn_frame(1))
+        uuid = await life.next_message()
+        holder.send(credentials("c-2", model="two"), InterruptFrame(id="stop", turn=1))
+        await life.requested()
+        life.claude.play(frames.result(uuid), frames.state_changed("idle"))
+        for _ in range(2):
+            await life.claude.next(Connected)
+        # The SDK's own limit on the answer to a request.
+        let_pass(60)
+        await life.acted()
+        holder.send(turn_frame(2))
+        life.claude.play(frames.result(await life.next_message()))
+        await holder.next(TurnDoneFrame, 2)
+
+
+# --- A turn Claude Code ended on an error ---------------------------------------------------
+
+
+@asynchronous
+async def test_a_turns_error_carries_the_logs_last_lines() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn_frame(1))
+        uuid = await life.next_message()
+        Path("engine.log").write_text("one\ntwo\nthree\nclaude: warning: the proxy refused the connection\n")
+        life.claude.play(frames.error_result(uuid, subtype="error_during_execution", errors=["it stopped"]))
+        await holder.next(TurnDoneFrame)
+        text = "it stopped\ntwo\nthree\nclaude: warning: the proxy refused the connection"
+        assert holder.events() == [(1, "error", text)]
+
+
 # --- A failure ------------------------------------------------------------------------------
 
 
@@ -419,8 +539,7 @@ async def test_a_claude_code_that_dies_is_the_engines_end_and_is_disconnected() 
 async def test_a_claude_code_that_ends_with_no_error_is_the_engines_end_too() -> None:
     async with a_life() as (life, holder):
         await a_first_turn(life, holder)
-        # The end of the messages is all the SDK says of such an exit.
-        await life.clients[0].disconnect()
+        life.claude.die(0)
         assert await _fatal_of(holder) == "RuntimeError: Claude Code ended by itself"
 
 
@@ -476,9 +595,7 @@ async def test_a_second_failure_goes_to_the_log(caplog: pytest.LogCaptureFixture
         holder.send(turn_frame(1))
         await life.next_message()
         holder.send(InterruptFrame(id="stop", turn=1))
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while not life.claude.requests:
-                await asyncio.sleep(0.001)
+        await life.requested()
         life.claude.die(3)
         assert "exit code 3" in await _fatal_of(holder)
         assert "a further failure of the engine's" in caplog.text
@@ -527,6 +644,102 @@ async def test_a_shutdown_does_not_wait_for_an_interrupt_claude_code_leaves_unan
         await life.running
 
 
+class _SlowToLeave:
+    """A client whose process, stopped as it starts, takes until ``may_leave`` to end."""
+
+    def __init__(self) -> None:
+        self.is_starting = asyncio.Event()
+        self.may_leave = asyncio.Event()
+
+    async def connect(self) -> None:
+        self.is_starting.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await self.may_leave.wait()
+
+
+@asynchronous
+async def test_a_shutdown_waits_for_the_claude_code_a_stopped_turn_was_starting() -> None:
+    client: Any = _SlowToLeave()
+    async with a_life(lambda claude, options: client) as (life, holder):
+        holder.send(turn_frame(1))
+        await client.is_starting.wait()
+        holder.send(InterruptFrame(id="stop", turn=1))
+        await holder.next(TurnDoneFrame)
+        holder.send(ShutdownFrame(id="end"), credentials("c-2", model="one"))
+        await holder.taken("c-2")
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not any(isinstance(frame, ShutdownResultFrame) for frame in holder.read)
+        client.may_leave.set()
+        assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+        await life.running
+
+
+@asynchronous
+async def test_a_shutdown_waits_for_the_end_of_what_the_engine_ran() -> None:
+    may_end = asyncio.Event()
+
+    async def act() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await may_end.wait()
+
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.engine._begin(act())
+        holder.send(ShutdownFrame(id="end"))
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            while not life.engine._is_ending:
+                await asyncio.sleep(0.001)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert life.disconnects() == 0
+        may_end.set()
+        assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+
+
+async def _shut_down_at_the_question_after_the_result(life: Life, holder: Holder) -> list[UpFrame]:
+    """Shut down while Claude Code has not said where its servers stand; the frames since the result."""
+    await life.requested()
+    read = len(holder.read)
+    holder.send(ShutdownFrame(id="end"))
+    assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+    return holder.read[read:-1]
+
+
+@asynchronous
+async def test_a_shutdown_behind_a_turns_result_sends_its_figures() -> None:
+    async with a_life() as (life, holder):
+        life.claude.hold("mcp_status")
+        holder.send(turn_frame(1))
+        uuid = await life.next_message()
+        life.claude.play(frames.init({"name": "a", "status": "pending"}), frames.result(uuid, total_cost_usd=3))
+        assert (await holder.next(EventFrame)).event.name == "message.final"
+        assert await _shut_down_at_the_question_after_the_result(life, holder) == [
+            FiguresFrame(seq=2, turn=1, input_tokens=5, output_tokens=2, cost_usd=3),
+            TurnDoneFrame(seq=3, turn=1),
+        ]
+
+
+@asynchronous
+async def test_a_shutdown_behind_the_result_of_the_engines_own_turn_sends_its_figures_and_its_origin() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.claude.hold("mcp_status")
+        life.claude.play(frames.init({"name": "a", "status": "pending"}), frames.echo("e", "go", origin=PEER))
+        asked = await holder.next(EngineTurnFrame)
+        holder.send(TurnOpenedFrame(seq=asked.seq, turn=2))
+        life.claude.play(frames.result(origin=PEER, total_cost_usd=2.50012))
+        await holder.next(EventFrame, 2)
+        assert await _shut_down_at_the_question_after_the_result(life, holder) == [
+            FiguresFrame(seq=6, turn=2, input_tokens=5, output_tokens=2, cost_usd=2.5),
+            TurnDoneFrame(seq=7, turn=2, origin_kind="peer"),
+        ]
+
+
 @asynchronous
 async def test_a_frame_read_while_the_engine_ends_is_taken_and_begins_nothing() -> None:
     async with a_life() as (life, holder):
@@ -535,8 +748,10 @@ async def test_a_frame_read_while_the_engine_ends_is_taken_and_begins_nothing() 
         await life.next_message()
         holder.send(ShutdownFrame(id="end"))
         done = await holder.next(TurnDoneFrame)
-        holder.send(InterruptFrame(id="stop", turn=1), credentials("c-2", model="two"))
-        await holder.taken("stop", "c-2")
+        turn = turn_frame(2)
+        holder.send(InterruptFrame(id="stop", turn=1), credentials("c-2", model="two"), turn)
+        await holder.taken("stop", "c-2", turn.id)
+        assert not life.engine._acts
         holder.send(AckFrame(seq=done.seq))
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
         assert len(life.clients) == 1
@@ -572,9 +787,8 @@ def start(home: EngineHome) -> None:
     (home.path / "pids").write_text(f"{pid}\n")
 
 
-def test_a_daemon_started_attached_to_and_shut_down(home: EngineHome) -> None:
-    start(home)
-
+def shut_down(home: EngineHome) -> str:
+    """Shut the daemon down over a relay, and return what the relay wrote."""
     stdin = b"".join(write_down_frame(frame) for frame in (ATTACH, credentials("c-1"), ShutdownFrame(id="end")))
     relay = home.run("attach")
     assert relay.stdin is not None
@@ -584,10 +798,18 @@ def test_a_daemon_started_attached_to_and_shut_down(home: EngineHome) -> None:
     output = relay.stdout.read().decode()
 
     assert relay.wait(DEADLINE_SECONDS) == 0
-    assert '"state":"idle"' in output
-    assert f'"sdk_version":"{tai_engine.claude_agent_sdk.__version__}"' in output
-    assert '"shutdown_result"' in output
     wait_until(home.lock_is_free)
+    return output
+
+
+def test_a_daemon_started_attached_to_and_shut_down(home: EngineHome) -> None:
+    start(home)
+
+    output = shut_down(home)
+
+    assert '"state":"idle"' in output
+    assert f'"sdk_version":"{__version__}"' in output
+    assert '"shutdown_result"' in output
     assert home.log() == ""
 
 
@@ -602,6 +824,42 @@ def test_a_daemon_that_fails_says_so_and_ends(home: EngineHome) -> None:
     run()
     wait_until(home.lock_is_free)
     assert "RuntimeError: a turn came before any credentials frame" in home.log()
+
+
+def test_a_daemon_begins_on_a_workspace_with_none_of_an_ended_ones_spills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = tmp_path / ".outbox/1/frames/7"
+    left.parent.mkdir(parents=True)
+    left.write_text("{}")
+    left_at_the_start: list[bool] = []
+
+    async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
+        left_at_the_start.append(left.exists())
+
+    monkeypatch.setattr(tai_engine, "_WORKSPACE", tmp_path)
+    monkeypatch.setattr(composition, "run_engine", run_engine)
+    tai_engine._run_daemon(start_frame(), lambda: None)
+    assert left_at_the_start == [False]
+
+
+def _withhold_the_sdk(home: EngineHome) -> None:
+    """Have every import of the Agent SDK fail in the commands run from here on: the home comes first on their path."""
+    (home.path / "claude_agent_sdk.py").write_text("raise ImportError('the Agent SDK is withheld')\n")
+
+
+def test_a_relay_a_settle_and_a_start_that_joins_do_not_load_the_sdk(home: EngineHome) -> None:
+    start(home)
+    _withhold_the_sdk(home)
+
+    assert home.start() == (0, "")
+    assert '"shutdown_result"' in shut_down(home)
+    assert ended(home.run("settle")) == (0, "")
+
+
+def test_an_sdk_that_does_not_load_is_the_starts_failure(home: EngineHome) -> None:
+    _withhold_the_sdk(home)
+    assert home.start() == (1, "ImportError: the Agent SDK is withheld\n")
 
 
 def test_settle_removes_the_credentials_an_ended_engine_left(home: EngineHome) -> None:

@@ -7,8 +7,6 @@ from typing import Any
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
-    ClaudeAgentOptions,
-    Message,
     ResultMessage,
     StreamEvent,
     UserMessage,
@@ -27,34 +25,20 @@ from tai42_agents.claude_code.engine.message_table import (
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous
-from ._claude_sdk_fake import ScriptedClaude
+from ._claude_sdk_fake import messages_of
 
 RATE_LIMIT = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}
 
 
-async def _messages(*played: frames.Frame) -> list[Message]:
-    claude = ScriptedClaude()
-    client = claude.client(ClaudeAgentOptions())
-    await client.connect()
-    claude.play(*played)
-    read: list[Message] = []
-    async for message in client.receive_messages():
-        read.append(message)
-        if len(read) == len(played):
-            break
-    await client.disconnect()
-    return read
-
-
 async def _message(frame: frames.Frame) -> Any:
-    (message,) = await _messages(frame)
+    (message,) = await messages_of(frame)
     return message
 
 
 async def _events(*played: frames.Frame) -> list[tuple[str, dict[str, Any]]]:
     table = MessageTable()
     events: list[tuple[str, dict[str, Any]]] = []
-    for message in await _messages(*played):
+    for message in await messages_of(*played):
         assert isinstance(message, StreamEvent | AssistantMessage | UserMessage)
         events += [(event.name, event.data) for event in table.events(message)]
     return events
@@ -158,7 +142,7 @@ async def test_a_failed_tools_error_is_a_text(content: str | list[frames.Frame],
 async def _result_events(frame: frames.Frame) -> list[tuple[str, dict[str, Any]]]:
     message = await _message(frame)
     assert isinstance(message, ResultMessage)
-    return [(event.name, event.data) for event in result_events(message)]
+    return [(event.name, event.data) for event in result_events(message, with_log_tail=lambda text: f"{text}\nthe log")]
 
 
 @asynchronous
@@ -196,9 +180,9 @@ async def test_a_bound_is_named_by_its_subtype(subtype: str) -> None:
     ],
 )
 @asynchronous
-async def test_any_other_error_carries_what_the_engine_said(frame: frames.Frame, message: str) -> None:
+async def test_any_other_error_carries_what_the_engine_said_and_the_log(frame: frames.Frame, message: str) -> None:
     name, data = (await _result_events(frame))[-1]
-    assert (name, data) == ("error", {"code": "engine_result_error", "message": message})
+    assert (name, data) == ("error", {"code": "engine_result_error", "message": f"{message}\nthe log"})
     FailureText.model_validate(data)
 
 

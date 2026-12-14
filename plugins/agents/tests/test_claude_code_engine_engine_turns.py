@@ -13,7 +13,7 @@ from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import TurnOpenedFrame
 
 from . import _claude_sdk_frames as frames
-from ._asynchronous import asynchronous
+from ._asynchronous import asynchronous, let_pass
 from ._claude_turn_engine import TurnEngine
 
 PEER = {"kind": "peer"}
@@ -238,7 +238,7 @@ async def test_a_stopped_engines_turn_ends_at_the_next_result(tmp_path: Path) ->
         engine.claude.answer("interrupt", {"cancelled": []})
         await engine.read(frames.text_delta("a"))
         engine.open_engine_turn(1)
-        await engine.until(lambda: engine.drive.runs_turn)
+        await engine.drive.turn_in_flight()
         await engine.interrupt(1)
         assert engine.claude.requests == [STOP]
         assert engine.drive.runs_turn
@@ -248,13 +248,16 @@ async def test_a_stopped_engines_turn_ends_at_the_next_result(tmp_path: Path) ->
 
 @asynchronous
 async def test_an_engines_turn_has_the_same_time(tmp_path: Path) -> None:
-    async with TurnEngine(tmp_path, turn_timeout_seconds=0.02).running() as engine:
+    async with TurnEngine(tmp_path, turn_timeout_seconds=60).running() as engine:
         engine.claude.answer("interrupt", {"cancelled": []})
         await engine.read(frames.text_delta("a"))
-        await engine.open_engine_turn(1)
+        turn = engine.open_engine_turn(1)
+        await engine.drive.turn_in_flight()
+        let_pass(60)
+        await turn
         assert engine.claude.requests == [STOP]
         assert engine.log()[-1] == (
-            "1 error the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (0.02); it was stopped"
+            "1 error the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (60); it was stopped"
         )
 
 
@@ -263,7 +266,7 @@ async def test_an_engines_turn_that_is_cut_ends_with_no_origin(tmp_path: Path) -
     async with TurnEngine(tmp_path).running() as engine:
         await engine.read(frames.text_delta("a"))
         turn = engine.open_engine_turn(1)
-        await engine.until(lambda: engine.drive.runs_turn)
+        await engine.drive.turn_in_flight()
         await engine.drive.end_cut_turn()
         await turn
         assert engine.log()[-1] == "1 done None"
@@ -324,7 +327,7 @@ async def test_a_refused_turns_tasks_are_dropped_with_it_until_resumed(tmp_path:
             frames.task_notification("k", run_id="r", tool_use_id="t"),
         )
         engine.open_engine_turn(2)
-        await engine.until(lambda: engine.drive.runs_turn)
+        await engine.drive.turn_in_flight()
         await engine.read(
             frames.task_notification("n", run_id="s", tool_use_id="u"),
             frames.task_started("k", run_id="r2", tool_use_id="t2"),
@@ -332,6 +335,32 @@ async def test_a_refused_turns_tasks_are_dropped_with_it_until_resumed(tmp_path:
         assert engine.work.read_in == [("task_started", "k", 2)]
         assert engine.work.refused == ["k", "m", "n"]
         assert engine.log() == ["engine_turn None", "engine_turn peer", "2 background.started r2"]
+
+
+@asynchronous
+async def test_an_agent_of_a_refused_turn_resumed_in_the_foreground_writes_on_the_next_turn(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.task_started("k", run_id="r", tool_use_id="t"), frames.result())
+        await engine.refuse_engine_turn()
+        assert engine.lineage.is_refused("k")
+        await engine.sent_turn(2)
+        await engine.read(
+            frames.task_started("k", run_id="r2", tool_use_id="t", is_backgrounded=False),
+            frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
+        )
+        assert engine.log() == ["engine_turn None", "2 tool.call c"]
+
+
+@asynchronous
+async def test_a_restart_ends_the_interrupt_of_a_refused_turn(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.hold("interrupt")
+        await engine.read(frames.text_delta("a"))
+        refusing = engine.refuse_engine_turn()
+        await engine.until(lambda: engine.claude.requests == [{"subtype": "interrupt"}])
+        engine.drive.release_subprocess()
+        await engine.until(refusing.done)
+        assert engine.interrupts_answered == 0
 
 
 @asynchronous
@@ -346,7 +375,7 @@ async def test_a_task_of_a_refused_turn_held_beside_the_next_is_refused_as_that_
         await engine.refuse_engine_turn()
         assert engine.work.refused == ["k"]
         engine.open_engine_turn(2)
-        await engine.until(lambda: engine.drive.runs_turn)
+        await engine.drive.turn_in_flight()
         assert engine.work.refused == ["k", "n"]
 
 
@@ -410,7 +439,7 @@ async def test_an_engines_turn_is_open_from_its_number_before_any_of_it_runs(tmp
         await engine.read(frames.text_delta("a"))
         run = engine.drive.run_engine_turn(TurnOpenedFrame(seq=engine.asked()[-1].seq, turn=5))
         assert engine.drive.open_turn == 5
-        assert not engine.drive.runs_turn
+        assert engine.drive.runs_turn
         run.close()
 
 

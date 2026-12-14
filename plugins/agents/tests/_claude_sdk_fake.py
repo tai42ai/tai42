@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 from uuid import uuid4
 
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, CLIConnectionError, ProcessError, Transport
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, CLIConnectionError, Message, ProcessError, Transport
 
 from ._claude_sdk_frames import Frame, error_result
 
@@ -359,7 +359,7 @@ class _ScriptedProcess(Transport):
         self._claude = claude
         self._start_refusal: str | None = None
         self._exit_code: int | None = None
-        self._stdout: asyncio.Queue[Frame | ProcessError] = asyncio.Queue()
+        self._stdout: asyncio.Queue[Frame | ProcessError | None] = asyncio.Queue()
 
     async def connect(self) -> None:
         self.hooks = None
@@ -375,7 +375,9 @@ class _ScriptedProcess(Transport):
     def end(self, exit_code: int) -> None:
         self._exit_code = exit_code
         message = f"Command failed with exit code {exit_code}"
-        self._stdout.put_nowait(ProcessError(message, exit_code, "Check stderr output for details"))
+        # An exit with 0 is the end of the output alone.
+        error = ProcessError(message, exit_code, "Check stderr output for details") if exit_code else None
+        self._stdout.put_nowait(error)
         self._claude.stop(self)
 
     async def write(self, data: str) -> None:
@@ -401,8 +403,7 @@ class _ScriptedProcess(Transport):
             self.end(1)
 
     async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
-        while True:
-            item = await self._stdout.get()
+        while (item := await self._stdout.get()) is not None:
             if isinstance(item, ProcessError):
                 raise item
             yield item
@@ -415,3 +416,18 @@ class _ScriptedProcess(Transport):
 
     async def end_input(self) -> None:
         """Nothing waits on the end of a scripted process's stdin."""
+
+
+async def messages_of(*played: Frame) -> list[Message]:
+    """What the SDK makes of frames, a message of each."""
+    claude = ScriptedClaude()
+    client = claude.client(ClaudeAgentOptions())
+    await client.connect()
+    claude.play(*played)
+    read: list[Message] = []
+    async for message in client.receive_messages():
+        read.append(message)
+        if len(read) == len(played):
+            break
+    await client.disconnect()
+    return read

@@ -13,6 +13,7 @@ from uuid import uuid4
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     Message,
+    SystemMessage,
     TaskNotificationMessage,
     TaskStartedMessage,
     TaskUpdatedMessage,
@@ -33,6 +34,7 @@ from tai42_agents.claude_code.engine.protocol import (
     TurnInput,
     TurnOpenedFrame,
 )
+from tai42_agents.claude_code.engine.task_lineage import TaskLineage
 from tai42_agents.claude_code.engine.turn_drive import TurnDrive
 from tai42_agents.claude_code.engine.turns_ledger import TurnsLedger
 
@@ -72,6 +74,8 @@ class ScriptedWork:
         self.read_in: list[tuple[str, str, int | None]] = []
         self.refused: list[str] = []
         self.refusal_failure: Exception | None = None
+        #: Where set, each message's reading waits for it.
+        self.may_read: asyncio.Event | None = None
         self._open: dict[str, Bound] = {}
         self._parents: dict[str, str | None] = {}
 
@@ -79,6 +83,8 @@ class ScriptedWork:
         self, message: TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage, turn_in_flight: int | None
     ) -> list[WorkEvent]:
         self.read_in.append((message.subtype, message.task_id, turn_in_flight))
+        if self.may_read is not None:
+            await self.may_read.wait()
         if isinstance(message, TaskUpdatedMessage):
             return []
         if isinstance(message, TaskNotificationMessage):
@@ -120,6 +126,7 @@ class TurnEngine:
     work: ScriptedWork = field(default_factory=ScriptedWork)
     messages: list[Message] = field(default_factory=list[Message])
     on_message: Callable[[Message], None] | None = None
+    with_log_tail: Callable[[str], str] = lambda text: text
     refusal = "turn 1 ran since the event"
     interrupts_answered: int = 0
     quieter: int = 0
@@ -128,6 +135,7 @@ class TurnEngine:
         self.reaches: list[Sequence[ReachTool]] = []
         self.delivery = RecordedDelivery(self.workspace)
         self.ledger = TurnsLedger(self.workspace)
+        self.lineage = TaskLineage()
         self.tasks: list[asyncio.Task[None]] = []
         #: What a turn's connect does in the test's place of the subprocess's own.
         self.connect: Callable[[], Coroutine[Any, Any, bool]] = self._is_connected
@@ -135,14 +143,17 @@ class TurnEngine:
             delivery=self.delivery,
             ledger=self.ledger,
             work=self.work,
-            on_message=self.on_message or self.messages.append,
+            lineage=self.lineage,
+            on_message=self._take_message,
             connect_for_turn=self._connect_for_turn,
             on_interrupted=self._count_interrupt,
             on_quieter=self._count_quieter,
+            with_log_tail=self.with_log_tail,
             turn_timeout_seconds=self.turn_timeout_seconds,
             workspace=self.workspace,
         )
         self._marks = 0
+        self._state_read = ""
 
     async def _is_connected(self) -> bool:
         return True
@@ -150,6 +161,11 @@ class TurnEngine:
     async def _connect_for_turn(self, reach: Sequence[ReachTool]) -> bool:
         self.reaches.append(reach)
         return await self.connect()
+
+    def _take_message(self, message: Message) -> None:
+        if isinstance(message, SystemMessage) and message.subtype == "session_state_changed":
+            self._state_read = message.data["state"]
+        (self.on_message or self.messages.append)(message)
 
     def _count_interrupt(self) -> None:
         self.interrupts_answered += 1
@@ -204,7 +220,7 @@ class TurnEngine:
         self._marks += 1
         mark = f"mark {self._marks}"
         self.claude.play(*frames, state_changed(mark))
-        await self.until(lambda: self.drive.state == mark)
+        await self.until(lambda: self._state_read == mark)
 
     async def until(self, holds: Callable[[], bool]) -> None:
         async with asyncio.timeout(PATIENCE_SECONDS):

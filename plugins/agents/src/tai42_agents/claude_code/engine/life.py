@@ -1,10 +1,13 @@
 """The engine's process: one daemon on an engine home, from its start to its end.
 
-The home's lock, ``engine.lock``, is the one fact that a daemon lives there. The daemon holds it on a
-descriptor it keeps open, so the kernel frees it with the process, however that ends.
+The home's lock, ``engine.lock``, is the one fact that an engine lives there. The daemon and its guard hold it
+on a descriptor they keep open, so the kernel frees it with the two of them, however they end.
 
-A start is a process of its own: it forks the daemon and waits for its one word, ``listening``, on a pipe,
-or joins the daemon another start is bringing up.
+The guard is the daemon's parent. It waits for the daemon's end, however that comes, and then ends what is
+left of the daemon's process group, its Claude Code among it: the home is free once that has ended too.
+
+A start is a process of its own: it forks the guard, which forks the daemon, and waits for the daemon's one
+word, ``listening``, on a pipe, or joins the daemon another start is bringing up.
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import os
+import signal
 import sys
 import time
 import traceback
@@ -20,12 +24,16 @@ from pathlib import Path
 from typing import Any, Final
 
 from .codec import ProtocolFault, read_down_frame, read_up_frame, write_down_frame
-from .engine_log import direct_output, last_lines
+from .engine_log import direct_output, with_last_lines
 from .engine_socket import SOCKET_NAME, EngineSocket
 from .protocol import AttachFrame, FatalFrame, HelloFrame, StartFrame
 
 _LOCK_NAME: Final = "engine.lock"
 _LISTENING: Final = "listening"
+
+#: How long what a daemon left running has to end by itself.
+_LEFT_GRACE_SECONDS: Final = 5
+_LEFT_POLL_SECONDS: Final = 0.05
 
 #: The daemon's whole life, in its own process; it calls its second argument once its socket accepts.
 type Daemon = Callable[[StartFrame, Callable[[], None]], None]
@@ -46,8 +54,8 @@ def start(engine_home: Path, stdin: bytes, daemon: Daemon) -> int:
     """Have a daemon listen on the home, and return the process's exit status.
 
     ``stdin`` is the ``start`` frame's bytes. The status is ``0`` once a daemon listens, this start's or
-    another's, and ``1`` with the cause on stderr. This returns in the daemon's process too, at the end of
-    its life: the caller exits with the status in both.
+    another's, and ``1`` with the cause on stderr. This returns in the daemon's process and in its guard's too,
+    at the end of each: the caller exits with the status in all three.
     """
     try:
         frame = asyncio.run(_read_start_frame(stdin))
@@ -72,7 +80,7 @@ async def _read_start_frame(data: bytes) -> StartFrame:
 
 def _take_lock(engine_home: Path, frame: StartFrame) -> int | None:
     """The descriptor that holds the home's lock, or ``None`` where another daemon answers."""
-    lock = os.open(engine_home / _LOCK_NAME, os.O_RDWR | os.O_CREAT)
+    lock = os.open(engine_home / _LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -111,14 +119,12 @@ async def _fetch_nothing(path: str) -> bytes:
 
 def _fork_daemon(engine_home: Path, frame: StartFrame, daemon: Daemon, lock: int) -> int:
     said, saying = os.pipe()
-    child = os.fork()
-    if child == 0:
+    if os.fork() == 0:
         os.close(said)
         return _run_daemon(engine_home, frame, daemon, _Word(saying))
-    # The daemon's copies alone keep the lock held and the pipe open.
+    # The daemon's copy alone keeps the pipe open, and its and its guard's the lock held.
     os.close(saying)
     os.close(lock)
-    os.waitpid(child, 0)
     with open(said, encoding="utf-8") as pipe:
         word = pipe.read()
     if word == _LISTENING:
@@ -135,6 +141,10 @@ class _Word:
 
     def __init__(self, pipe: int) -> None:
         self._pipe: int | None = pipe
+
+    def leave(self) -> None:
+        """Leave the word to the process this one forked."""
+        self.say("")
 
     def say_listening(self) -> None:
         """Say that the socket accepts; a start killed meanwhile hears nothing, and the next joins this daemon."""
@@ -156,15 +166,44 @@ class _Word:
 def _run_daemon(engine_home: Path, frame: StartFrame, daemon: Daemon, word: _Word) -> int:
     try:
         os.setsid()
-        if os.fork() != 0:
-            os._exit(0)
         _leave_exec(engine_home)
+        guarded = os.fork()
+        if guarded != 0:
+            word.leave()
+            _guard(guarded)
+            return 0
+        # The group of everything the daemon starts, which the guard is not in.
+        os.setpgid(0, 0)
         daemon(frame, word.say_listening)
     except BaseException as error:
         if not word.say(_describe(error)):
             traceback.print_exc()
         return 1
     return 0
+
+
+def _guard(daemon: int) -> None:
+    """Wait for the daemon's end, then end the processes left of its group."""
+    # Left unreaped, the daemon keeps its id, so the signal reaches no group but its own.
+    os.waitid(os.P_PID, daemon, os.WEXITED | os.WNOWAIT)
+    _signal_group(daemon, signal.SIGTERM)
+    os.waitpid(daemon, 0)
+    deadline = time.monotonic() + _LEFT_GRACE_SECONDS
+    while _signal_group(daemon, 0):
+        # One that ended and that nobody reaps is here until the deadline as well.
+        if time.monotonic() > deadline:
+            _signal_group(daemon, signal.SIGKILL)
+            return
+        time.sleep(_LEFT_POLL_SECONDS)
+
+
+def _signal_group(group: int, number: int) -> bool:
+    """Whether a process of the group was there to be signalled."""
+    try:
+        os.killpg(group, number)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _leave_exec(engine_home: Path) -> None:
@@ -196,8 +235,8 @@ async def live(
     if error is None:
         await socket.close()
         return
-    tail = last_lines(engine_home, frame.log_tail_lines)
-    await socket.close(FatalFrame(message=f"{_describe(error)}\n{tail}".rstrip("\n")))
+    message = with_last_lines(engine_home, frame.log_tail_lines, _describe(error))
+    await socket.close(FatalFrame(message=message))
     running.cancel()
     await asyncio.wait({running})
     if not running.cancelled() and running.exception() not in (None, error):

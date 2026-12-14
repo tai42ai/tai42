@@ -30,9 +30,9 @@ class Shutdown:
         *,
         engine_home: Path,
         delivery: Delivery,
-        end_sign_in: Callable[[], Awaitable[None]],
+        end_acts: Callable[[], Awaitable[None]],
         disconnect: Callable[[], Awaitable[None]],
-        interrupt_turn: Callable[[], Awaitable[None]],
+        end_turn: Callable[[], Awaitable[None]],
         redact_owed: RedactOwed,
     ) -> None:
         """Build the shutdown, begun by the first ``take``.
@@ -40,17 +40,18 @@ class Shutdown:
         Args:
             engine_home: The engine's home.
             delivery: The engine life's frames.
-            end_sign_in: Ends the sign-in a connect waits on, where there is one: a disconnect waits for that connect.
+            end_acts: Ends what the engine runs on its own, a connect among it, and begins no more: a disconnect
+                waits for a connect.
             disconnect: Disconnects the client and returns once no Claude Code subprocess runs.
-            interrupt_turn: Ends the turn that is open, where there is one, and returns once its ``turn_done``
+            end_turn: Ends the turn that is open, where there is one, and returns once its ``turn_done``
                 is sent; called with no subprocess connected.
             redact_owed: Redacts the kept store.
         """
         self._engine_home = engine_home
         self._delivery = delivery
-        self._end_sign_in = end_sign_in
+        self._end_acts = end_acts
         self._disconnect = disconnect
-        self._interrupt_turn = interrupt_turn
+        self._end_turn = end_turn
         self._redact_owed = redact_owed
         # A holder lost while the shutdown runs leaves its frame's id, and the next one sends its own.
         self._ids: list[str] = []
@@ -67,12 +68,12 @@ class Shutdown:
         What a step handed to this shutdown raises is raised, and no frame is answered.
         """
         await self._taken.wait()
-        await self._end_sign_in()
+        await self._end_acts()
         # Before the turn's end: a running Claude Code could begin another turn after it.
         await self._disconnect()
         # Before it too: a turn the holder opens from here on would never be ended.
         self._delivery.drop_engine_turn()
-        await self._interrupt_turn()
+        await self._end_turn()
         errors = _pay_owed_steps(self._engine_home, self._redact_owed)
         await self._delivery.wait_until_acknowledged()
         for id_ in self._ids:

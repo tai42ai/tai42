@@ -26,11 +26,13 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 from tai42_agents.claude_code.engine.shutdown import Shutdown, settle
 
+from ._fetch_nothing import fetch_nothing
+
 HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle")
 NOT_REDACTED = FrameError(
     code="transcript_redaction_failed", message="PermissionError: refused at /home/.claude/projects/1.jsonl"
 )
-STEPS = ["end_sign_in", "disconnect", "interrupt_turn", "redact_owed"]
+STEPS = ["end_acts", "disconnect", "end_turn", "redact_owed"]
 
 
 @pytest.fixture
@@ -60,9 +62,9 @@ class _Engine:
         self.shutdown = Shutdown(
             engine_home=engine_home,
             delivery=self.delivery,
-            end_sign_in=self._end_sign_in,
+            end_acts=self._end_acts,
             disconnect=self._disconnect,
-            interrupt_turn=self._interrupt_turn,
+            end_turn=self._end_turn,
             redact_owed=self.redact_owed,
         )
 
@@ -80,7 +82,7 @@ class _Engine:
         stream.feed_data(self._written)
         stream.feed_eof()
         frames: list[UpFrame] = []
-        while (frame := await read_up_frame(stream, max_body_bytes=262144, fetch=_fetch_nothing)) is not None:
+        while (frame := await read_up_frame(stream, max_body_bytes=262144, fetch=fetch_nothing)) is not None:
             frames.append(frame)
         assert frames[0] == HELLO
         return frames[1:]
@@ -95,14 +97,14 @@ class _Engine:
         if name in self.raising:
             raise RuntimeError(f"{name} broke")
 
-    async def _end_sign_in(self) -> None:
-        self._step("end_sign_in")
+    async def _end_acts(self) -> None:
+        self._step("end_acts")
 
     async def _disconnect(self) -> None:
         self._step("disconnect")
 
-    async def _interrupt_turn(self) -> None:
-        self._step("interrupt_turn")
+    async def _end_turn(self) -> None:
+        self._step("end_turn")
         self.turn_ends()
 
     def redact_owed(self) -> FrameError | None:
@@ -110,10 +112,6 @@ class _Engine:
         assert (self.home / "creds" / "A_TOKEN").exists()
         self._step("redact_owed")
         return self.redaction
-
-
-async def _fetch_nothing(path: str) -> bytes:
-    raise AssertionError(f"read {path}")
 
 
 async def _let_run() -> None:

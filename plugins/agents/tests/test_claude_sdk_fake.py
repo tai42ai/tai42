@@ -340,6 +340,15 @@ def test_the_processs_state_and_its_tasks():
     assert notified.data["summary_is_report"] is True
 
 
+def test_a_process_that_exits_with_0_ends_the_messages_and_says_no_error():
+    async def body(claude: ScriptedClaude, client: ClaudeSDKClient) -> None:
+        claude.play(frames.result())
+        claude.die(0)
+        assert [type(message) async for message in client.receive_messages()] == [ResultMessage]
+
+    _connected(body)
+
+
 def test_a_process_that_dies_under_its_client():
     async def body(claude: ScriptedClaude, client: ClaudeSDKClient) -> None:
         claude.hold("interrupt")

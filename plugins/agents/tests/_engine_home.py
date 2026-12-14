@@ -25,7 +25,7 @@ SDK_VERSION = "0.2.187"
 OUTPUT_BYTES = 786432
 DEADLINE_SECONDS = 30
 
-_ENTRY = """
+_ENTRY = '''
 import asyncio, os, subprocess, sys, time
 from pathlib import Path
 from engine import life, relay
@@ -34,6 +34,19 @@ from engine.engine_socket import EngineSocket
 from engine.protocol import EngineEvent, EventFrame, InterruptFrame, ShutdownFrame, ShutdownResultFrame, TakenFrame
 
 HOME = Path()
+
+# Told to end, it writes ``told``, and ends only where its argument is ``ends``.
+CHILD = """
+import os, signal, sys, time
+def told(*_):
+    open("told", "w").close()
+    if sys.argv[1] == "ends":
+        os._exit(0)
+signal.signal(signal.SIGTERM, told)
+print(flush=True)
+while True:
+    time.sleep(60)
+"""
 
 
 class Engine:
@@ -62,7 +75,8 @@ def daemon(frame, listening):
         pids.write(f"{os.getpid()}\\n")
     options = frame.options
     if "child" in options:
-        child = subprocess.Popen(["sleep", "60"])
+        child = subprocess.Popen([sys.executable, "-c", CHILD, options["child"]], stdout=subprocess.PIPE)
+        child.stdout.readline()
         with open("pids", "a") as pids:
             pids.write(f"{child.pid}\\n")
     while options.get("until") and not Path(options["until"]).exists():
@@ -97,7 +111,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "start":
         raise SystemExit(life.start(HOME, sys.stdin.buffer.read(), daemon))
     raise SystemExit(relay.relay(HOME))
-"""
+'''
 
 
 def start_frame(**options: Any) -> StartFrame:

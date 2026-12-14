@@ -14,7 +14,14 @@ from typing import Any
 import pytest
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, read_up_frame, write_down_frame
-from tai42_agents.claude_code.engine.delivery import Acknowledged, Acknowledgement, Delivery, NumberedFrame, Reply
+from tai42_agents.claude_code.engine.delivery import (
+    Acknowledged,
+    Acknowledgement,
+    Delivery,
+    NumberedFrame,
+    Reply,
+    remove_left_spills,
+)
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
     AnswerFrame,
@@ -454,6 +461,42 @@ def test_attach_handing_a_turn_for_another_kind_of_frame_is_a_fault(delivery: De
 
 
 # --- The spilled file -----------------------------------------------------------------------
+
+
+def test_what_an_ended_engine_spilled_is_removed_and_nothing_beside_it(delivery: Delivery, tmp_path: Path) -> None:
+    for turn in (1, 2):
+        delivery.send(event("x" * BOUND, turn=turn))
+    of_a_work = tmp_path / ".outbox/1/a-work"
+    of_a_work.write_text("a result")
+    named_alike = tmp_path / ".outbox/frames"
+    named_alike.write_text("a file")
+
+    remove_left_spills(tmp_path)
+
+    assert sorted((tmp_path / ".outbox").rglob("*")) == [
+        tmp_path / ".outbox/1",
+        of_a_work,
+        tmp_path / ".outbox/2",
+        named_alike,
+    ]
+
+
+def test_a_workspace_no_engine_spilled_to_stays_as_it_is(tmp_path: Path) -> None:
+    remove_left_spills(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_what_cannot_be_removed_of_an_ended_engines_spills_raises(
+    delivery: Delivery, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delivery.send(event("x" * BOUND))
+
+    def refuse(path: object, **_: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(os, "unlink", refuse)
+    with pytest.raises(PermissionError):
+        remove_left_spills(tmp_path)
 
 
 def test_a_spilled_file_stands_until_its_frames_acknowledgement(

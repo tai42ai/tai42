@@ -7,12 +7,13 @@ frame is taken once by its ``id``, and one sent again is answered with the same 
 from __future__ import annotations
 
 import asyncio
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from .codec import ProtocolFault, spill_path, split_frame_id, write_down_frame, write_up_frame
+from .codec import SPILL_DIRECTORIES, ProtocolFault, spill_path, split_frame_id, write_down_frame, write_up_frame
 from .protocol import (
     AckFrame,
     AskFrame,
@@ -56,6 +57,12 @@ class Acknowledged:
 
     frame: NumberedFrame
     by: Acknowledgement
+
+
+def remove_left_spills(workspace: Path) -> None:
+    """Remove every file an engine life that ended left for the frames it kept, which no holder reads any more."""
+    for directory in list(workspace.glob(SPILL_DIRECTORIES)):
+        shutil.rmtree(directory)
 
 
 class Delivery:

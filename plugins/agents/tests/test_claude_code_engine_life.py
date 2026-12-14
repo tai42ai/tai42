@@ -28,6 +28,7 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, kill, start_frame, wait_until
+from ._fetch_nothing import fetch_nothing
 
 ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[]))
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
@@ -42,10 +43,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[EngineHome
     home.end()
 
 
-async def _fetch_nothing(path: str) -> bytes:
-    raise AssertionError(f"read {path}")
-
-
 def converse(*sent: bytes, count: int | None = None) -> list[UpFrame]:
     """What the daemon of the working directory answers ``sent``: ``count`` frames, or all to the connection's end."""
 
@@ -54,7 +51,7 @@ def converse(*sent: bytes, count: int | None = None) -> list[UpFrame]:
         writer.write(b"".join(sent))
         frames: list[UpFrame] = []
         while count is None or len(frames) < count:
-            frame = await read_up_frame(reader, max_body_bytes=262144, fetch=_fetch_nothing)
+            frame = await read_up_frame(reader, max_body_bytes=262144, fetch=fetch_nothing)
             if frame is None:
                 break
             frames.append(frame)
@@ -98,6 +95,17 @@ def test_a_home_the_daemon_cannot_write_its_log_on_is_the_starts_failure(home: E
 
     assert status == 1
     assert stderr == "IsADirectoryError: [Errno 21] Is a directory: 'engine.log'\n"
+
+
+def test_the_files_a_start_makes_are_no_programs(home: EngineHome) -> None:
+    before = os.umask(0)
+    try:
+        home.start()
+    finally:
+        os.umask(before)
+
+    modes = {name: (home.path / name).stat().st_mode & 0o777 for name in ("engine.lock", "engine.log")}
+    assert modes == {"engine.lock": 0o644, "engine.log": 0o644}
 
 
 def test_a_home_that_takes_no_lock_file_is_the_starts_failure(home: EngineHome) -> None:
@@ -172,14 +180,32 @@ def test_a_daemon_whose_start_was_killed_goes_on_to_listen_and_the_next_start_jo
     assert home.log() == ""
 
 
-def test_a_start_after_a_daemon_was_killed_starts_another_over_its_socket_file(home: EngineHome) -> None:
-    home.start(child=True)
-    daemon, child = home.pids()
+def _runs(pid: int) -> bool:
+    """Whether the process runs; one that ended and waits to be reaped does not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
 
-    # The daemon's own child lives on, and holds neither the lock nor the start's pipe.
+
+@pytest.mark.parametrize("child", ["ends", "stays"])
+def test_a_killed_daemons_processes_end_before_its_home_is_free(home: EngineHome, child: str) -> None:
+    home.start(child=child)
+    daemon, left = home.pids()
+    assert _runs(left)
+
     kill(daemon)
+
     wait_until(home.lock_is_free)
-    os.kill(child, 0)
+    assert not _runs(left)
+    assert (home.path / "told").exists()
+    assert home.log() == ""
+
+
+def test_a_start_after_a_daemon_was_killed_starts_another_over_its_socket_file(home: EngineHome) -> None:
+    home.start()
+    kill(*home.pids())
+    wait_until(home.lock_is_free)
     assert (home.path / "engine.sock").exists()
 
     assert home.start() == (0, "")
@@ -292,7 +318,7 @@ def live(
             reader, writer = await asyncio.open_unix_connection("engine.sock")
             writer.write(b"".join(sent))
             frames: list[UpFrame] = []
-            while (frame := await read_up_frame(reader, max_body_bytes=262144, fetch=_fetch_nothing)) is not None:
+            while (frame := await read_up_frame(reader, max_body_bytes=262144, fetch=fetch_nothing)) is not None:
                 frames.append(frame)
             writer.close()
             return frames
@@ -322,7 +348,7 @@ def test_the_engines_planned_end_closes_the_socket_with_no_fatal(home: EngineHom
 
 
 def test_a_home_with_no_log_has_no_last_lines(home: EngineHome) -> None:
-    assert engine_log.last_lines(Path(), 3) == ""
+    assert engine_log.with_last_lines(Path(), 3, "it stopped") == "it stopped"
 
 
 def test_the_engines_failure_is_a_fatal_with_the_logs_last_lines(home: EngineHome) -> None:

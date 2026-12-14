@@ -1,7 +1,7 @@
 """The relay: the holder's process that joins the daemon's socket and copies frames both ways.
 
-Its stdout never passes the bound it is given: before the up frame that would, it writes ``relay_end`` and
-ends, and the daemon presents that frame on the next relay.
+Before the up frame that would take its stdout past the bound it is given, it writes ``relay_end`` in that
+frame's place and ends, and the daemon presents the frame on the next relay.
 """
 
 from __future__ import annotations

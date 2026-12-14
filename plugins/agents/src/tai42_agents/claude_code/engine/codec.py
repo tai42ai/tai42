@@ -166,6 +166,10 @@ class Spilled:
     bytes: int
 
 
+#: The directories ``spill_path`` names files in, whatever their turns, as a pattern from the workspace.
+SPILL_DIRECTORIES: Final = ".outbox/*/frames/"
+
+
 def spill_path(turn: int, seq: int) -> str:
     """The workspace-relative path of the file a frame's payload is spilled to."""
     return f".outbox/{turn}/frames/{seq}"

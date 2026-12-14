@@ -8,11 +8,11 @@ under a number, refused, or taken into a platform turn whose ``turn`` frame cros
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from claude_agent_sdk import Message, ResultMessage, TaskStartedMessage, UserMessage
+from claude_agent_sdk import Message, ResultMessage, UserMessage
 
 from .delivery import Delivery
 from .figures import Figures
@@ -70,7 +70,6 @@ class EngineTurns:
         self._held: deque[HeldTurn] = deque()
         # The turn refused before its result, which Claude Code is still ending.
         self._refused_runs = False
-        self._refused_tasks: set[str] = set()
 
     @property
     def holds_any(self) -> bool:
@@ -98,19 +97,9 @@ class EngineTurns:
         self._held[-1].messages.append(message)
 
     def drop(self, message: Held) -> None:
-        """Drop a message of the refused turn, or of a task it started."""
+        """Drop a message of the refused turn, which its result ends."""
         if isinstance(message, ReadResult):
             self._refused_runs = False
-        else:
-            self._refused_tasks |= _tasks_started([message])
-
-    def is_refused_task(self, task_id: str | None) -> bool:
-        """Whether the task was started in a refused turn."""
-        return task_id in self._refused_tasks
-
-    def readmit_task(self, task_id: str) -> None:
-        """Take the task as started anew, whatever turn started it before."""
-        self._refused_tasks.discard(task_id)
 
     # --- How a held turn leaves -------------------------------------------------------------
 
@@ -137,7 +126,6 @@ class EngineTurns:
         """
         turn = self._answered(seq)
         if turn is not None:
-            self._refused_tasks |= _tasks_started(turn.messages)
             self._refused_runs = not turn.has_ended
         return turn
 
@@ -164,7 +152,3 @@ class EngineTurns:
         if message.uuid is not None:
             self._ledger.record_unopened(message.uuid)
         return HeldTurn(echo=message.uuid, kind=origin_kind(message.origin) or _UNATTRIBUTED, standing=standing)
-
-
-def _tasks_started(messages: Iterable[Held]) -> set[str]:
-    return {message.task_id for message in messages if isinstance(message, TaskStartedMessage)}

@@ -19,7 +19,7 @@ The bridge server's tools write their own events, so a use of one makes none her
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from enum import Enum, auto
 from typing import Any, Final, TypeIs
 
@@ -113,22 +113,26 @@ class MessageTable:
         return EngineEvent(name="tool.result", data=data)
 
 
-def result_events(result: ResultMessage) -> list[EngineEvent]:
-    """The events of a result, in their order: its answer, then its error."""
+def result_events(result: ResultMessage, *, with_log_tail: Callable[[str], str]) -> list[EngineEvent]:
+    """The events of a result, in their order: its answer, then its error.
+
+    An error that is no bound the template set has the engine's log behind its text, by ``with_log_tail``.
+    """
     events: list[EngineEvent] = []
     if result.result or result.structured_output is not None:
         data = {"text": result.result or "", "structured": result.structured_output}
         events.append(EngineEvent(name="message.final", data=data))
     if result.is_error:
-        events.append(_result_error(result))
+        events.append(_result_error(result, with_log_tail))
     return events
 
 
-def _result_error(result: ResultMessage) -> EngineEvent:
+def _result_error(result: ResultMessage, with_log_tail: Callable[[str], str]) -> EngineEvent:
     if result.subtype in _BOUND_SUBTYPES:
         return error_event(ErrorCode.TURN_BOUND, f"the turn ended at its bound: {result.subtype}")
     said = "; ".join(result.errors or []).strip() or (result.result or "").strip()
-    return error_event(ErrorCode.ENGINE_RESULT_ERROR, said or f"the engine ended the turn with {result.subtype}")
+    text = said or f"the engine ended the turn with {result.subtype}"
+    return error_event(ErrorCode.ENGINE_RESULT_ERROR, with_log_tail(text))
 
 
 def _is_own_tool_use(block: ContentBlock) -> TypeIs[ToolUseBlock]:

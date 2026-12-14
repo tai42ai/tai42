@@ -12,7 +12,7 @@ from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import ABSENT, Attachment
 
 from . import _claude_sdk_frames as frames
-from ._asynchronous import asynchronous
+from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Queried
 from ._claude_turn_engine import TurnEngine, cost_states, turn_frame
 
@@ -73,6 +73,32 @@ async def test_a_result_that_does_not_list_the_message_ends_nothing(tmp_path: Pa
 
 
 @asynchronous
+async def test_an_error_result_carries_the_logs_last_lines_and_a_bound_does_not(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path, with_log_tail=lambda text: f"{text}\nthe log").running() as engine:
+        await engine.sent_turn(1)
+        await engine.read(
+            frames.error_result(subtype="error_during_execution", errors=["x"]),
+            frames.error_result(subtype="error_max_turns", errors=["x"]),
+        )
+        errors = [line for line in engine.log() if "error" in line]
+        assert errors == ["1 error x\nthe log", "1 error the turn ended at its bound: error_max_turns"]
+
+
+@asynchronous
+async def test_a_log_that_cannot_be_read_ends_the_reading(tmp_path: Path) -> None:
+    def fail(text: str) -> str:
+        raise OSError("no log")
+
+    async def run() -> None:
+        async with TurnEngine(tmp_path, with_log_tail=fail).running() as engine:
+            await engine.sent_turn(1)
+            await engine.read(frames.error_result(subtype="error_during_execution", errors=["x"]))
+
+    with pytest.raises(OSError, match=r"^no log$"):
+        await run()
+
+
+@asynchronous
 async def test_an_older_results_one_uuid_ends_the_turn(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
         uuid = await engine.sent_turn(1)
@@ -97,7 +123,7 @@ async def test_a_turn_is_open_from_its_frame_before_any_of_it_runs(tmp_path: Pat
     async with TurnEngine(tmp_path).running() as engine:
         run = engine.drive.run_turn(turn_frame(3))
         assert engine.drive.open_turn == 3
-        assert not engine.drive.runs_turn
+        assert engine.drive.runs_turn
         run.close()
 
 
@@ -130,6 +156,17 @@ async def test_an_act_waits_for_the_turns_number(tmp_path: Path) -> None:
         assert not waiting.done()
         await engine.sent_turn(4)
         assert await waiting == 4
+
+
+@asynchronous
+async def test_an_act_between_two_turns_waits_for_the_second_ones_number(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.result(await engine.sent_turn(1)))
+        waiting = asyncio.create_task(engine.drive.turn_in_flight())
+        await engine.read()
+        assert not waiting.done()
+        await engine.sent_turn(2)
+        assert await waiting == 2
 
 
 @asynchronous
@@ -288,13 +325,15 @@ async def test_a_server_still_connecting_is_asked_for_at_the_turns_own_result(tm
 @asynchronous
 async def test_a_turns_end_the_idle_state_and_a_works_end_are_told(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
-        assert engine.drive.state == "idle"
+        assert engine.drive.is_idle
         uuid = await engine.sent_turn(1)
         await engine.read(frames.state_changed("running"), frames.task_started("k", run_id="r", tool_use_id="t"))
         assert engine.quieter == 0
         await engine.read(frames.result(uuid))
         assert engine.quieter == 1
-        await engine.read(frames.state_changed("idle"))
+        assert not engine.drive.is_idle
+        engine.claude.play(frames.state_changed("idle"))
+        await engine.until(lambda: engine.drive.is_idle)
         assert engine.quieter == 2
         await engine.read(frames.task_notification("k", run_id="r", tool_use_id="t"))
         assert engine.quieter == 3
@@ -438,6 +477,36 @@ async def test_an_interrupt_of_no_running_turn_or_of_one_interrupted_changes_not
 
 
 @asynchronous
+async def test_a_stop_behind_a_turns_frame_stops_it_though_a_message_is_still_read(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.connect = _wait_for_ever
+        may_read = engine.work.may_read = asyncio.Event()
+        engine.claude.play(frames.task_updated("k", run_id="r", patch={}))
+        await engine.until(lambda: engine.work.read_in != [])
+        engine.turn(1)
+        engine.interrupt(1)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        may_read.set()
+        await engine.until(lambda: engine.is_done(1))
+        assert engine.log() == ["1 done"]
+        assert engine.claude.requests == []
+
+
+@asynchronous
+async def test_a_stop_whose_subprocess_is_released_first_is_over(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.hold("interrupt")
+        await engine.sent_turn(1)
+        stop = engine.interrupt(1)
+        await engine.until(lambda: engine.claude.requests == [STOP])
+        engine.drive.release_subprocess()
+        await engine.until(stop.done)
+        assert engine.interrupts_answered == 0
+        assert engine.log() == []
+
+
+@asynchronous
 async def test_a_stop_before_the_message_is_sent_ends_the_connect_and_the_turn(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
         engine.connect = _wait_for_ever
@@ -464,12 +533,13 @@ async def test_a_stop_the_engine_never_answers_is_raised(tmp_path: Path) -> None
 
 @asynchronous
 async def test_a_turn_past_its_time_is_stopped_with_its_error_first(tmp_path: Path) -> None:
-    async with TurnEngine(tmp_path, turn_timeout_seconds=0.05).running() as engine:
+    async with TurnEngine(tmp_path, turn_timeout_seconds=60.5).running() as engine:
         engine.claude.answer("interrupt", {"cancelled": []})
         uuid = await engine.sent_turn(1)
+        let_pass(60.5)
         await engine.until(lambda: engine.claude.requests == [STOP])
         await engine.read(frames.interrupted_result(uuid))
-        assert engine.log()[0] == f"1 error {TIMED_OUT.format(0.05)}"
+        assert engine.log()[0] == f"1 error {TIMED_OUT.format(60.5)}"
         assert engine.log()[-1] == "1 done"
 
 
@@ -483,27 +553,30 @@ async def test_a_turn_past_its_time_before_its_message_is_sent_ends_at_once(tmp_
 
 @asynchronous
 async def test_a_stopped_turn_is_not_timed_out_too(tmp_path: Path) -> None:
-    async with TurnEngine(tmp_path, turn_timeout_seconds=0.1).running() as engine:
+    async with TurnEngine(tmp_path, turn_timeout_seconds=60).running() as engine:
         engine.claude.answer("interrupt", {"cancelled": []})
         await engine.sent_turn(1)
         await engine.interrupt(1)
-        await asyncio.sleep(0.15)
+        let_pass(60)
+        await engine.read()
         assert engine.log() == []
         assert engine.claude.requests == [STOP]
 
 
 @asynchronous
 async def test_a_wait_on_the_platform_stops_the_clock_of_its_own_turn_alone(tmp_path: Path) -> None:
-    async with TurnEngine(tmp_path, turn_timeout_seconds=0.1).running() as engine:
+    async with TurnEngine(tmp_path, turn_timeout_seconds=60).running() as engine:
         engine.drive.wait_on_platform("early", turn=1)
         engine.drive.platform_answered("early")
         engine.claude.answer("interrupt", {"cancelled": []})
         await engine.sent_turn(1)
         engine.drive.wait_on_platform("call", turn=1)
-        await asyncio.sleep(0.15)
+        let_pass(60)
+        await engine.read()
         assert engine.claude.requests == []
         engine.drive.wait_on_platform("another turn's", turn=9)
         engine.drive.platform_answered("call")
+        let_pass(60)
         await engine.until(lambda: engine.claude.requests == [STOP])
 
 
