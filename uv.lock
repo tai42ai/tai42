@@ -5222,6 +5222,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "claude-agent-sdk" },
     { name = "fakeredis", extra = ["lua"] },
     { name = "opentelemetry-api" },
     { name = "pyright" },
@@ -5238,6 +5239,7 @@ park = [
 
 [package.metadata]
 requires-dist = [
+    { name = "claude-agent-sdk", marker = "extra == 'dev'", specifier = "==0.2.187" },
     { name = "deepagents", specifier = ">=0.7.41" },
     { name = "fakeredis", extras = ["lua"], marker = "extra == 'dev'", specifier = ">=2.21" },
     { name = "langchain", specifier = ">=1.5.2" },
