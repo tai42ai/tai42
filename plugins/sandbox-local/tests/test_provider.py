@@ -35,11 +35,9 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, moved_clock, runtime_of
 
-import tai42_sandbox_local
+from tai42_sandbox_local.provider import LocalSandbox
 
 from .conftest import local_sandbox, session_spec
-
-LocalSandbox = tai42_sandbox_local.LocalSandbox
 
 
 def _compute_dirs(root: Path, key: str) -> list[Path]:

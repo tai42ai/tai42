@@ -38,12 +38,10 @@ from tai42_kit.sandbox import HostProcess
 from tai42_kit.sandbox.conformance_harness import output_bound_out_of_reach
 from tai42_kit.settings import reset_all_settings
 
-import tai42_sandbox_local
+from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.sessions import LocalSandboxSession
 
 from .conftest import session_spec
-
-LocalSandbox = tai42_sandbox_local.LocalSandbox
 
 # A command that leaves a descendant in its own process group, with its output sent to
 # /dev/null, prints the descendant's pid, and exits.

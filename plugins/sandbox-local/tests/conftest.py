@@ -38,7 +38,7 @@ _stub_app = StubApp()
 tai42_app.bind(_stub_app)
 
 # Imported AFTER the bind so the import-time registration lands in the stub.
-import tai42_sandbox_local  # noqa: E402
+from tai42_sandbox_local.provider import LocalSandbox  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -68,14 +68,14 @@ def local_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path
     reset_all_settings()
 
 
-def local_sandbox() -> tai42_sandbox_local.LocalSandbox:
+def local_sandbox() -> LocalSandbox:
     """A ``LocalSandbox`` with a permissive policy bound, so only a provider inability, never the policy chokepoint,
     rejects a spec."""
-    return with_permissive_policy(tai42_sandbox_local.LocalSandbox())
+    return with_permissive_policy(LocalSandbox())
 
 
 @pytest.fixture
-def sandbox(local_root: Path) -> tai42_sandbox_local.LocalSandbox:
+def sandbox(local_root: Path) -> LocalSandbox:
     """A live :func:`local_sandbox` over the test's workspace root."""
     return local_sandbox()
 

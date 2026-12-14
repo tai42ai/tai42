@@ -39,14 +39,12 @@ from tai42_kit.sandbox.exec_channels import (
 )
 from tai42_kit.sandbox.ledger import SessionRow
 
-import tai42_sandbox_local
 from tai42_sandbox_local import provider as provider_module
 from tai42_sandbox_local.execs import ComputeExecs
+from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.sessions import LocalSandboxSession
 
 from .conftest import local_sandbox, session_spec
-
-LocalSandbox = tai42_sandbox_local.LocalSandbox
 
 
 def _row(key: str = "ws", *, durability: str = "ephemeral") -> SessionRow:

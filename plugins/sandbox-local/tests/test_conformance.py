@@ -17,7 +17,7 @@ from tai42_contract.sandbox import ProviderCapabilities, SandboxSessionSpec
 from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 from tai42_kit.sandbox.ledger import SessionRow
 
-import tai42_sandbox_local
+from tai42_sandbox_local.provider import LocalSandbox
 
 # The verbs this provider answers with the refusal of a verb it lacks.
 _REFUSED_VERBS = frozenset({"list_dir", "directory_transfer"})
@@ -66,12 +66,10 @@ def _cap_reject_spec() -> SandboxSessionSpec:
     )
 
 
-async def test_local_sandbox_passes_kit_conformance(
-    sandbox: tai42_sandbox_local.LocalSandbox, local_root: Path
-) -> None:
+async def test_local_sandbox_passes_kit_conformance(sandbox: LocalSandbox, local_root: Path) -> None:
     config = SandboxConformanceConfig(
         image="host",
-        make_peer=tai42_sandbox_local.LocalSandbox,
+        make_peer=LocalSandbox,
         describe=_session_objects_reader(local_root),
         redis_url=_LEDGER_URL,
         supports=_SUPPORTS,
