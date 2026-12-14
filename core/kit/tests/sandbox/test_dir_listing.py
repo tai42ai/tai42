@@ -15,16 +15,15 @@ from tai42_kit.sandbox.dir_listing import dir_entry_kind, list_dir_command, list
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
-def _list(directory: Path, image_path: str) -> list[SandboxDirEntry]:
+def _run(command: list[str], image_path: str) -> ExecResult:
     done = subprocess.run(
-        list_dir_command(str(directory)),
-        env={"PATH": image_path},
-        capture_output=True,
-        text=True,
-        timeout=WAIT_TIMEOUT_S,
+        command, env={"PATH": image_path}, capture_output=True, text=True, timeout=WAIT_TIMEOUT_S, check=False
     )
-    result = ExecResult(exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr)
-    return listed_entries(result, path=str(directory))
+    return ExecResult(exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr)
+
+
+def _list(directory: Path, image_path: str) -> list[SandboxDirEntry]:
+    return listed_entries(_run(list_dir_command(str(directory)), image_path), path=str(directory))
 
 
 def test_every_entry_is_listed_with_its_kind_its_bytes_and_its_time(tmp_path: Path, image_path: str) -> None:
@@ -67,6 +66,45 @@ def test_an_empty_directory_lists_nothing(tmp_path: Path, image_path: str) -> No
 def test_a_listing_that_failed_raises_with_the_command_s_error(tmp_path: Path, image_path: str) -> None:
     with pytest.raises(SandboxError, match=r"^the listing of '.*gone' failed \(exit 1\): find: .*No such file"):
         _list(tmp_path / "gone", image_path)
+
+
+@pytest.mark.parametrize("name", ["gone", "it's gone"])
+def test_an_entry_gone_before_its_stat_is_left_out(tmp_path: Path, image_path: str, name: str) -> None:
+    (tmp_path / "kept").write_bytes(b"abc")
+    find = list_dir_command(str(tmp_path))
+    # The stat the listing runs, given an entry that went after the directory was read.
+    stat_both = [*find[: find.index("find")], *find[find.index("stat") : find.index("{}")]]
+    result = _run([*stat_both, str(tmp_path / name), str(tmp_path / "kept")], image_path)
+    assert result.exit_code == 1
+    assert [(entry.name, entry.bytes) for entry in listed_entries(result, path=str(tmp_path))] == [("kept", 3)]
+
+
+def test_an_entry_gone_before_find_reads_it_is_left_out(tmp_path: Path, image_path: str) -> None:
+    # What find says of an entry that went is what it says of any path with nothing at it.
+    result = _run(list_dir_command(str(tmp_path / "gone")), image_path)
+    assert result.exit_code == 1
+    assert listed_entries(result, path=str(tmp_path)) == []
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stderr"),
+    [
+        pytest.param(1, "", id="no-error-said"),
+        pytest.param(1, "stat: cannot statx '/ws/a': Permission denied\n", id="an-entry-that-cannot-be-read"),
+        pytest.param(
+            1,
+            "stat: cannot statx '/ws/a': No such file or directory\nstat: cannot statx '/ws/b': Permission denied\n",
+            id="an-entry-gone-and-one-that-cannot-be-read",
+        ),
+        pytest.param(1, "find: 'stat': No such file or directory\n", id="no-stat-in-the-image"),
+        pytest.param(1, "find: '/ws': No such file or directory\n", id="the-directory-itself-gone"),
+        pytest.param(137, "stat: cannot statx '/ws/a': No such file or directory\n", id="a-command-killed"),
+    ],
+)
+def test_any_other_failure_of_the_command_raises(exit_code: int, stderr: str) -> None:
+    failed = ExecResult(exit_code=exit_code, stdout="/ws/kept|81a4|1|5\n", stderr=stderr)
+    with pytest.raises(SandboxError, match=rf"^the listing of '/ws' failed \(exit {exit_code}\): "):
+        listed_entries(failed, path="/ws")
 
 
 def test_a_listing_cut_at_the_output_bound_raises() -> None:
