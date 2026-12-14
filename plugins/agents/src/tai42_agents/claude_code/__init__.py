@@ -1,1 +1,1 @@
-"""The ``claude_code`` package: Claude Code's operator settings and the exec protocol its frames follow."""
+"""The ``claude_code`` agent kind: its sign-in connector, its deployment settings and its exec protocol."""
