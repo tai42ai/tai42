@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import Literal, cast
 
 from tai42_contract.errors import ErrorKind
+from tai42_contract.sandbox.models import SandboxSessionState
 
 
 class SandboxError(Exception):
@@ -200,6 +201,16 @@ class SandboxEphemeralSleepError(SandboxRefusedError):
         self.session_id = session_id
 
 
+class SandboxSessionNotRunningError(SandboxRefusedError):
+    """An exec or a files verb on a session whose compute is not up: its row is ``creating`` or ``asleep``."""
+
+    def __init__(self, session_id: str, state: SandboxSessionState):
+        """Build the refusal for ``session_id``, its row in ``state``."""
+        super().__init__(f"session {session_id} is {state}: its compute is not up")
+        self.session_id = session_id
+        self.state = state
+
+
 class SandboxSessionHasNoTtlError(SandboxRefusedError):
     """A ``touch`` on a session whose ``ttl_seconds`` is ``null``: there is no TTL to refresh."""
 
@@ -216,9 +227,23 @@ class SandboxPathOutsideWorkspaceError(SandboxRefusedError):
 
     def __init__(self, path: str, root: str):
         """Build the refusal of ``path`` against the workspace ``root``."""
-        super().__init__(f"path {path!r} escapes the workspace root {root!r}")
+        super().__init__(f"path {path} leaves the workspace")
         self.path = path
         self.root = root
+
+
+class SandboxTarMemberOutsideWorkspaceError(SandboxRefusedError):
+    """A directory ``put_file`` with a tar member that lands outside the workspace, or links a file there.
+
+    Refused before anything of the tar is unpacked.
+    """
+
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+    def __init__(self, member: str):
+        """Build the refusal of the tar member named ``member``."""
+        super().__init__(f"tar member {member} leaves the workspace")
+        self.member = member
 
 
 class SandboxIsADirectoryError(SandboxRefusedError):
@@ -229,6 +254,15 @@ class SandboxIsADirectoryError(SandboxRefusedError):
     def __init__(self, path: str):
         """Build the refusal of ``path``."""
         super().__init__(f"path {path!r} is a directory")
+        self.path = path
+
+
+class SandboxNotADirectoryError(SandboxRefusedError):
+    """A listing, or a directory's get or put, at a workspace ``path`` that is something else than a directory."""
+
+    def __init__(self, path: str):
+        """Build the refusal of ``path``."""
+        super().__init__(f"path {path!r} is not a directory")
         self.path = path
 
 
@@ -250,7 +284,7 @@ class SandboxPutFileBoundError(SandboxRefusedError):
 
     def __init__(self, size: int, limit: int):
         """Build the refusal of a ``size``-byte put against the ``limit``-byte bound."""
-        super().__init__(f"put_file of {size} bytes is refused: the put-file bound is {limit} bytes")
+        super().__init__(f"a put of {size} bytes passes the bound {limit}")
         self.size = size
         self.limit = limit
 

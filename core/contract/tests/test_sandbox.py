@@ -248,13 +248,16 @@ def test_a_resource_reading_carries_its_value_or_its_reason():
 
 
 def test_a_dir_entry_carries_name_kind_bytes_and_modified_time():
-    from tai42_contract.sandbox import SandboxDirEntry
+    from typing import get_args
+
+    from tai42_contract.sandbox import SandboxDirEntry, SandboxDirEntryKind
 
     now = datetime.now(UTC)
     entry = SandboxDirEntry(name="a.txt", kind="file", bytes=3, modified_at=now)
     assert (entry.name, entry.kind, entry.bytes, entry.modified_at) == ("a.txt", "file", 3, now)
     with pytest.raises(ValidationError):
         SandboxDirEntry.model_validate({"name": "x", "kind": "socket", "bytes": 0, "modified_at": now})
+    assert get_args(SandboxDirEntryKind) == ("file", "dir")
 
 
 def test_session_info_carries_workspace_path_state_and_resources():
@@ -373,6 +376,7 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxExecTimeoutError,
         SandboxFileNotFoundError,
         SandboxIsADirectoryError,
+        SandboxNotADirectoryError,
         SandboxNotATarStreamError,
         SandboxPathOutsideWorkspaceError,
         SandboxPlatformPathError,
@@ -381,7 +385,9 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxSessionBeingCreatedError,
         SandboxSessionHasNoTtlError,
         SandboxSessionNotFoundError,
+        SandboxSessionNotRunningError,
         SandboxSpecRejectedError,
+        SandboxTarMemberOutsideWorkspaceError,
         SandboxUnavailableError,
         SandboxVerbNotSupportedError,
         SandboxWorkspaceHeldBySessionError,
@@ -401,7 +407,10 @@ def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusa
         SandboxEphemeralSleepError,
         SandboxEnvironmentNotReadyError,
         SandboxSessionHasNoTtlError,
+        SandboxSessionNotRunningError,
         SandboxPathOutsideWorkspaceError,
+        SandboxTarMemberOutsideWorkspaceError,
+        SandboxNotADirectoryError,
         SandboxPlatformPathError,
         SandboxPutFileBoundError,
         SandboxNotATarStreamError,
@@ -453,13 +462,13 @@ def test_the_refusal_texts_are_the_contract_s_words():
     assert (refused.verb, refused.provider) == ("sleep_session", "SomeSandbox")
     assert str(SandboxSessionHasNoTtlError("s1")) == "this session has no TTL"
     outside = SandboxPathOutsideWorkspaceError("../x", "/workspace")
-    assert str(outside) == "path '../x' escapes the workspace root '/workspace'"
+    assert str(outside) == "path ../x leaves the workspace"
     assert (outside.path, outside.root) == ("../x", "/workspace")
     assert str(SandboxPlatformPathError(".tai42-session")) == "path .tai42-session is the platform's"
     a_directory = SandboxIsADirectoryError("skills")
     assert (str(a_directory), a_directory.path) == ("path 'skills' is a directory", "skills")
     bound = SandboxPutFileBoundError(2, 1)
-    assert str(bound) == "put_file of 2 bytes is refused: the put-file bound is 1 bytes"
+    assert str(bound) == "a put of 2 bytes passes the bound 1"
     assert (bound.size, bound.limit) == (2, 1)
     not_a_tar = SandboxNotATarStreamError("truncated header")
     assert str(not_a_tar) == "the directory transfer is not a tar stream: truncated header"
@@ -468,6 +477,32 @@ def test_the_refusal_texts_are_the_contract_s_words():
     assert str(SandboxDiskLostError("workspace", "k2")) == "workspace lost: marker of k2"
     assert str(SandboxDiskLostError("home", None)) == "home lost: no marker"
     assert str(SandboxDiskLostError("home", "k2")) == "home lost: marker of k2"
+
+
+def test_an_act_on_a_session_whose_compute_is_not_up_is_refused_naming_its_state():
+    from tai42_contract.sandbox import SandboxSessionNotRunningError
+
+    refused = SandboxSessionNotRunningError("s1", "asleep")
+    assert str(refused) == "session s1 is asleep: its compute is not up"
+    assert (refused.session_id, refused.state) == ("s1", "asleep")
+
+
+def test_a_tar_member_outside_the_workspace_is_refused_naming_the_member():
+    from tai42_contract.sandbox import SandboxPathOutsideWorkspaceError, SandboxTarMemberOutsideWorkspaceError
+
+    refused = SandboxTarMemberOutsideWorkspaceError("../x")
+    assert str(refused) == "tar member ../x leaves the workspace"
+    assert refused.member == "../x"
+    # A door that answers a path's refusal with its own text still gives this one's.
+    assert not isinstance(refused, SandboxPathOutsideWorkspaceError)
+
+
+def test_a_directory_verb_at_something_else_is_refused_naming_the_path():
+    from tai42_contract.sandbox import SandboxNotADirectoryError
+
+    refused = SandboxNotADirectoryError("a.txt")
+    assert str(refused) == "path 'a.txt' is not a directory"
+    assert refused.path == "a.txt"
 
 
 def test_a_create_over_a_key_whose_session_is_up_is_refused_naming_the_key():

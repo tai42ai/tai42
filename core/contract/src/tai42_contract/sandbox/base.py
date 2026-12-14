@@ -106,6 +106,9 @@ class SandboxExecHandle(ABC):
 class SessionSandbox(ABC):
     """The narrowed handle a kind receives: it runs code and moves files, and nothing else.
 
+    Every exec and every files verb on a session that is not ``running`` is refused with
+    :class:`SandboxSessionNotRunningError`.
+
     It carries none of the session's lifecycle (``touch``, ``destroy``, ``info``, ``id``):
     those are the platform's acts.
     """
@@ -167,12 +170,17 @@ class SessionSandbox(ABC):
         Refused before the transfer starts: past the put-file bound with
         :class:`SandboxPutFileBoundError`, a path outside the workspace with
         :class:`SandboxPathOutsideWorkspaceError`, and a path at the platform's marker — alone or
-        as a tar entry — with :class:`SandboxPlatformPathError`. With ``directory``, ``data`` that
-        is no tar stream is refused with :class:`SandboxNotATarStreamError` before anything is
-        unpacked. A put at a directory is refused with
+        as a tar member — with :class:`SandboxPlatformPathError`. A put at a directory is refused with
         :class:`SandboxIsADirectoryError`; a path under a file, or at something that is not a regular
-        file — with ``directory``, not a directory — with :class:`SandboxRefusedError`. A put at a
-        symbolic link writes what it resolves to.
+        file, with :class:`SandboxRefusedError`. A put at a symbolic link writes what it resolves to.
+
+        With ``directory``, a path at something that is not a directory is refused with
+        :class:`SandboxNotADirectoryError`, ``data`` that is no tar stream with
+        :class:`SandboxNotATarStreamError`, a member that lands outside the workspace, is named by an
+        absolute path or is a hard link to a path outside with
+        :class:`SandboxTarMemberOutsideWorkspaceError`, and one that is no directory, regular file,
+        link or fifo with :class:`SandboxRefusedError`, each before anything is unpacked. A
+        symbolic-link member is written with its target as given.
         """
 
     @abstractmethod
@@ -183,7 +191,8 @@ class SessionSandbox(ABC):
         exist, and :class:`~tai42_contract.sandbox.SandboxIsADirectoryError` when, without
         ``directory``, ``path`` is a directory; any other read failure raises the base
         :class:`SandboxError` with the real message. A ``path`` at something that is not a regular
-        file — with ``directory``, not a directory — is refused with :class:`SandboxRefusedError`.
+        file is refused with :class:`SandboxRefusedError`; with ``directory``, one at something that is
+        not a directory with :class:`SandboxNotADirectoryError`.
         A symbolic link at or on ``path`` is read as what it resolves to. The containment and marker
         refusals are :meth:`put_file`'s; a directory's tar never carries the marker.
         """
@@ -193,7 +202,7 @@ class SessionSandbox(ABC):
         """The entries of the workspace directory ``path``, the platform's marker never among them.
 
         Raise :class:`SandboxFileNotFoundError` when ``path`` does not exist, and
-        :class:`SandboxRefusedError` when it is not a directory.
+        :class:`SandboxNotADirectoryError` when it is not a directory.
         """
 
 

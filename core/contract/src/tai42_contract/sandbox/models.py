@@ -51,8 +51,9 @@ SandboxSessionState = Literal["creating", "running", "asleep"]
 # ``recovered`` by the ledger's recovery, which records what it found beside it.
 SandboxSleepCause = Literal["sleep", "recovered"]
 
-# The kind of one workspace directory entry ``list_dir`` reports.
-SandboxDirEntryKind = Literal["file", "directory", "symlink", "other"]
+# The kind of one workspace directory entry ``list_dir`` reports: ``dir`` a directory, ``file`` every
+# other entry, a symbolic link or a device among them.
+SandboxDirEntryKind = Literal["file", "dir"]
 
 # A workspace key is embedded into provider resource names, so it is charset- and
 # length-constrained to what those names admit.
