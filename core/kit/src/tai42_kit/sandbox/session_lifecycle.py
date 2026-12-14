@@ -1,245 +1,172 @@
-"""The verbs on a session's row once it is created: touch, sleep, destroy, reap, and a kept workspace's removal."""
+"""The verbs on a session's row once it is created: touch, sleep, destroy, reap, and a kept workspace's removal.
+
+None of them holds the row. Each reads it, ends the compute the row records, then writes the row on
+the condition that its state was not written since that read. A sleep or a destroy whose write finds
+the row changed starts again from the row as it now is; a reap leaves such a row to the next one.
+An act that raises has not written the row, so the verb can be run again.
+"""
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable
 from datetime import timedelta
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING
 
 from tai42_contract.sandbox import (
     SandboxEphemeralSleepError,
+    SandboxSessionBeingCreatedError,
     SandboxSessionHasNoTtlError,
     SandboxSessionNotFoundError,
     SandboxVerbNotSupportedError,
     SandboxWorkspaceHeldBySessionError,
 )
 
-from tai42_kit.sandbox.claims import HOLD_WAIT_SECONDS, Hold, HoldKind, new_token, timeout_ms
+from tai42_kit.sandbox.claims import Claim, run_under_claim
 from tai42_kit.sandbox.interval_acts import act_on_each
-from tai42_kit.sandbox.key_acts import act_under_take
-from tai42_kit.sandbox.ledger import SessionRow, TakeOutcome, TakeResult
-from tai42_kit.sandbox.provider_seam import ProviderPrimitives
+from tai42_kit.sandbox.ledger import ActOutcome, LapsedTakeOutcome, SessionRow
+from tai42_kit.sandbox.provider_seam import ListedCompute, ProviderPrimitives
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
 
 
 async def touch_session(sandbox: ManagedSandbox, session_id: str) -> None:
-    """Refresh the row's ``expires_at`` by a write conditional on the row being the ``running`` row read."""
-    while True:
-        row = await sandbox.session_ledger.read_row(session_id)
-        if row is None or row.state != "running":
-            raise SandboxSessionNotFoundError(session_id)
-        if row.ttl_seconds is None:
-            raise SandboxSessionHasNoTtlError(session_id)
-        expires_at = (sandbox._now() + timedelta(seconds=row.ttl_seconds)).isoformat()
-        answer = await sandbox.session_ledger.refresh(row, state="running", name="expires_at", value=expires_at)
-        if answer == "ok":
-            return
-        if answer == "wait":
-            await asyncio.sleep(HOLD_WAIT_SECONDS)
-            continue
+    """Refresh the row's ``expires_at`` by its TTL, whatever the row's state."""
+    row = await sandbox.read_session(session_id)
+    if row.ttl_seconds is None:
+        raise SandboxSessionHasNoTtlError(session_id)
+    expires_at = (sandbox._now() + timedelta(seconds=row.ttl_seconds)).isoformat()
+    if not await sandbox.session_ledger.touch(session_id, expires_at=expires_at):
         raise SandboxSessionNotFoundError(session_id)
 
 
-@overload
-async def _take_row(
-    sandbox: ManagedSandbox, session_id: str, *, over: tuple[HoldKind, ...]
-) -> tuple[SessionRow, TakeResult] | None: ...
-
-
-@overload
-async def _take_row(
-    sandbox: ManagedSandbox, session_id: str, *, over: tuple[HoldKind, ...], when: Callable[[SessionRow], bool]
-) -> tuple[SessionRow, TakeResult | None] | None: ...
-
-
-async def _take_row(
-    sandbox: ManagedSandbox,
-    session_id: str,
-    *,
-    over: tuple[HoldKind, ...],
-    when: Callable[[SessionRow], bool] | None = None,
-) -> tuple[SessionRow, TakeResult | None] | None:
-    """Take row ``session_id``'s key over the holds ``over`` names, waiting on any other; ``None`` if gone.
-
-    A row ``when`` refuses is returned untaken.
-    """
-    timeout = sandbox.sandbox_settings().create_timeout_seconds
+async def sleep_session(sandbox: ManagedSandbox, session_id: str) -> None:
+    """End the session's compute, its disks kept, and write the row ``asleep``; idempotent on an ``asleep`` row."""
     while True:
-        row = await sandbox.session_ledger.read_row(session_id)
-        if row is None:
-            return None
-        if when is not None and not when(row):
-            return row, None
-        hold = Hold(kind=HoldKind.ACT, token=new_token())
-        taken = await sandbox.session_ledger.take(
-            row.workspace_key, hold, timeout_ms=timeout_ms(timeout), row=row, over=over
-        )
-        if taken.outcome is TakeOutcome.TAKEN:
-            return row, taken
-        if taken.outcome is TakeOutcome.HELD:
-            await asyncio.sleep(HOLD_WAIT_SECONDS)
-
-
-async def _take_to_sleep(sandbox: ManagedSandbox, session_id: str) -> tuple[SessionRow, TakeResult] | None:
-    """Take a ``running`` persistent row's key to sleep it; ``None`` on an ``asleep`` row, any other refused."""
-    while True:
-        found = await _take_row(
-            sandbox, session_id, over=(), when=lambda row: row.state == "running" and row.durability == "persistent"
-        )
-        if found is None:
-            raise SandboxSessionNotFoundError(session_id)
-        row, taken = found
-        if taken is not None:
-            return row, taken
+        row = await sandbox.read_session(session_id)
         if row.durability == "ephemeral":
             raise SandboxEphemeralSleepError(session_id)
-        if row.state == "asleep":
-            return None
-        await asyncio.sleep(HOLD_WAIT_SECONDS)
+        if row.state == "creating":
+            raise SandboxSessionBeingCreatedError(row.workspace_key)
+        if row.state == "asleep" or await _sleep_running(sandbox, row) is ActOutcome.WRITTEN:
+            return
 
 
-async def sleep_session(sandbox: ManagedSandbox, session_id: str) -> None:
-    """Stop the session's compute under the key's hold and keep its disks; the row becomes ``asleep``.
-
-    Idempotent on an ``asleep`` row; a ``creating`` row is waited on; a gone row and an
-    ephemeral session are refused.
-    """
-    found = await _take_to_sleep(sandbox, session_id)
-    if found is None:
-        return
-    row, taken = found
-    await act_under_take(
-        sandbox.session_ledger,
-        row.workspace_key,
-        taken,
-        lambda: _destroy_compute_of(sandbox, row),
-        timeout_seconds=sandbox.sandbox_settings().create_timeout_seconds,
-        what=f"the sleep of {session_id}",
-        row_id=row.id,
-        mode="write",
-        fields=lambda _: {"state": "asleep", "state_cause": "sleep", "state_detail": None},
-    )
+async def _sleep_running(sandbox: ManagedSandbox, row: SessionRow) -> ActOutcome:
+    """End the compute of the ``running`` ``row`` and write it ``asleep``."""
+    await _destroy_compute_of(sandbox, row)
+    return await sandbox.session_ledger.write_asleep(row.id, cause="sleep", as_read=row)
 
 
 async def destroy_session(sandbox: ManagedSandbox, session_id: str, remove_workspace: bool = True) -> None:
-    """End the session's compute and every exec in it; with ``remove_workspace`` its disks go too.
+    """End the session's compute and remove its row; with ``remove_workspace`` a persistent session's disks go too.
 
-    Idempotent on an already-gone session. Where the provider's destroy raises the session stays
-    live and the error is the caller's.
+    Idempotent on a gone row. A provider that removes no disks refuses such a destroy before
+    anything is ended.
     """
-    found = await _take_row(sandbox, session_id, over=(HoldKind.CREATE,))
-    if found is None:
-        return
-    row, taken = found
-    await _destroy_under_take(
-        sandbox, row, taken, remove_workspace=remove_workspace, what=f"the destroy of {session_id}"
-    )
+    while (row := await sandbox.session_ledger.read_row(session_id)) is not None:
+        remove_disks = remove_workspace and row.durability == "persistent"
+        if remove_disks and type(sandbox)._remove_disks is ProviderPrimitives._remove_disks:
+            raise SandboxVerbNotSupportedError("remove_workspace", type(sandbox).__name__)
+        if row.state == "creating":
+            ended = await _destroy_lapsed_create(sandbox, row, remove_disks=remove_disks)
+        else:
+            ended = await _destroy_created(sandbox, row, remove_disks=remove_disks) is ActOutcome.WRITTEN
+        if ended:
+            return
 
 
-async def _destroy_under_take(
-    sandbox: ManagedSandbox, row: SessionRow, taken: TakeResult, *, remove_workspace: bool, what: str
-) -> None:
-    """End ``row``'s compute under ``taken`` and remove the row by the release."""
-    await act_under_take(
-        sandbox.session_ledger,
-        row.workspace_key,
-        taken,
-        lambda: _end_compute(sandbox, row, remove_workspace=remove_workspace),
-        timeout_seconds=sandbox.sandbox_settings().create_timeout_seconds,
-        what=what,
-        row_id=row.id,
-        mode="remove",
-    )
-
-
-async def _end_compute(sandbox: ManagedSandbox, row: SessionRow, *, remove_workspace: bool) -> None:
-    """End a row's compute; with ``remove_workspace`` a persistent row's disks go too.
-
-    A provider that removes no disks refuses such a destroy before anything is ended.
-    """
-    removes_disks = remove_workspace and row.durability == "persistent"
-    if removes_disks and type(sandbox)._remove_disks is ProviderPrimitives._remove_disks:
-        raise SandboxVerbNotSupportedError("remove_workspace", type(sandbox).__name__)
+async def _destroy_created(sandbox: ManagedSandbox, row: SessionRow, *, remove_disks: bool) -> ActOutcome:
+    """End the compute of the ``running`` or ``asleep`` ``row``, its disks where asked, and remove the row."""
     await _destroy_compute_of(sandbox, row)
-    if removes_disks:
+    if remove_disks:
         await sandbox._remove_disks(row.workspace_key)
+    return await sandbox.session_ledger.remove_ended(row, disks_removed=remove_disks, as_read=row)
+
+
+async def _destroy_lapsed_create(sandbox: ManagedSandbox, row: SessionRow, *, remove_disks: bool) -> bool:
+    """Take the ``creating`` ``row`` whose claim lapsed, end its computes and remove it; ``False`` if it moved on.
+
+    A live claim is refused. The row does not record the compute its create made, which the
+    provider's listing names by the row's id. An end that raises leaves the row to lapse again.
+    """
+    ledger = sandbox.session_ledger
+    claim = Claim.new(sandbox.sandbox_settings().create_timeout_seconds)
+    taken = await ledger.take_lapsed_create(row.id, claim)
+    if taken is LapsedTakeOutcome.LIVE:
+        raise SandboxSessionBeingCreatedError(row.workspace_key)
+    if taken is LapsedTakeOutcome.NOT_CREATING:
+        return False
+
+    async def _end() -> None:
+        for listed in await sandbox._list_objects():
+            if isinstance(listed, ListedCompute) and listed.row_id == row.id:
+                await sandbox._destroy_compute(listed.provider_ref)
+        if remove_disks:
+            await sandbox._remove_disks(row.workspace_key)
+
+    await run_under_claim(
+        _end,
+        claim=claim,
+        renew=lambda: ledger.renew(row.id, claim),
+        release=lambda _: ledger.remove_claimed(row, claim, disks_removed=remove_disks),
+        abort=_leave_to_lapse,
+        what=f"the destroy of {row.id}",
+    )
+    return True
+
+
+async def _leave_to_lapse() -> None:
+    """The claim's exit of a destroy that failed: none, the claim lapses with no renewal."""
 
 
 async def _destroy_compute_of(sandbox: ManagedSandbox, row: SessionRow) -> None:
-    """End the compute ``row`` records, its disks kept; a row whose create never recorded one has none."""
+    """End the compute ``row`` records, its disks kept; idempotent where it already ended."""
     if row.provider_ref is not None:
         await sandbox._destroy_compute(row.provider_ref)
 
 
 async def remove_workspace(sandbox: ManagedSandbox, workspace_key: str) -> None:
-    """Remove the kept disks of a key no row holds, under the hold taken on the bare key."""
-    timeout = sandbox.sandbox_settings().create_timeout_seconds
-    while True:
-        hold = Hold(kind=HoldKind.ACT, token=new_token())
-        taken = await sandbox.session_ledger.take(
-            workspace_key, hold, timeout_ms=timeout_ms(timeout), row=None, over=()
-        )
-        if taken.outcome is TakeOutcome.TAKEN:
-            break
-        if taken.outcome is TakeOutcome.ROW:
-            row = await sandbox.session_ledger.read_row(taken.replaced)
-            if row is not None:
-                raise SandboxWorkspaceHeldBySessionError(workspace_key, row.id)
-            continue
-        await asyncio.sleep(HOLD_WAIT_SECONDS)
-    await act_under_take(
-        sandbox.session_ledger,
-        workspace_key,
-        taken,
-        lambda: sandbox._remove_disks(workspace_key),
-        timeout_seconds=timeout,
-        what=f"the removal of workspace {workspace_key}",
-        row_id="",
-        mode="keep",
-    )
+    """Remove the kept disks of a key no row holds, and their record; idempotent where none stand."""
+    holder = await sandbox.session_ledger.read_workspace_row(workspace_key)
+    if holder is not None:
+        raise SandboxWorkspaceHeldBySessionError(workspace_key, holder.id)
+    await sandbox._remove_disks(workspace_key)
+    created_since = await sandbox.session_ledger.clear_kept_disks(workspace_key)
+    if created_since is not None:
+        raise SandboxWorkspaceHeldBySessionError(workspace_key, created_since)
 
 
 async def reap(sandbox: ManagedSandbox) -> list[str]:
-    """End every session whose ``ttl_seconds`` is a number and whose ``expires_at`` passed, the disks kept.
+    """Sleep each persistent session and destroy each ephemeral one whose TTL passed; return the ids acted on.
 
-    Each row is ended under the key's hold, taken whatever its owner on the condition the row
-    still holds the state, holder and ``expires_at`` the reap read — a ``touch`` between keeps
-    the row — so two workers' reaps never act twice. A session's own disk goes with its
-    compute where the session is ephemeral; a persistent session's disks are kept.
+    Only a ``running`` row is acted on. Each is read again just before its compute is ended, so a
+    session touched or ended since the walk began is left alone.
     """
-    now = sandbox._now()
-    expired = [
-        row
-        for row in await sandbox.session_ledger.list_rows()
-        if row.state != "creating"
-        and row.ttl_seconds is not None
-        and (expires_at := row.expires_at_datetime()) is not None
-        and expires_at <= now
-    ]
     return await act_on_each(
-        expired,
-        lambda row, reaped: _reap_row(sandbox, row, reaped),
+        [row for row in await sandbox.session_ledger.list_rows() if _is_expired(sandbox, row)],
+        lambda row, reaped: _reap_row(sandbox, row.id, reaped),
         label=lambda row: f"the reap of {row.id} on workspace {row.workspace_key}",
         what="sandbox reap",
     )
 
 
-async def _reap_row(sandbox: ManagedSandbox, row: SessionRow, reaped: list[str]) -> None:
-    """End one expired ``row`` under a take on its read ``expires_at``; a take that does not take skips it."""
-    timeout = sandbox.sandbox_settings().create_timeout_seconds
-    taken = await sandbox.session_ledger.take(
-        row.workspace_key,
-        Hold(kind=HoldKind.ACT, token=new_token()),
-        timeout_ms=timeout_ms(timeout),
-        row=row,
-        over=(),
-        expires_at=row.expires_at,
-        check_expires_at=True,
+def _is_expired(sandbox: ManagedSandbox, row: SessionRow) -> bool:
+    expires_at = row.expires_at_datetime()
+    return (
+        row.state == "running"
+        and row.ttl_seconds is not None
+        and expires_at is not None
+        and expires_at <= sandbox._now()
     )
-    if taken.outcome is not TakeOutcome.TAKEN:
+
+
+async def _reap_row(sandbox: ManagedSandbox, session_id: str, reaped: list[str]) -> None:
+    row = await sandbox.session_ledger.read_row(session_id)
+    if row is None or not _is_expired(sandbox, row):
         return
-    await _destroy_under_take(sandbox, row, taken, remove_workspace=False, what=f"the reap of {row.id}")
-    reaped.append(row.id)
+    if row.durability == "persistent":
+        outcome = await _sleep_running(sandbox, row)
+    else:
+        outcome = await _destroy_created(sandbox, row, remove_disks=False)
+    if outcome is ActOutcome.WRITTEN:
+        reaped.append(row.id)

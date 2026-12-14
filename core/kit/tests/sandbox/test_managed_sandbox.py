@@ -257,13 +257,13 @@ async def test_a_sleep_of_a_session_a_peer_slept_and_woke_stops_the_woken_comput
     assert b"kept" in sandbox.disks_of("woken-sleep")[0].values()
 
 
-async def test_a_reap_of_a_session_a_peer_slept_and_woke_ends_the_woken_compute_with_the_row() -> None:
+async def test_a_reap_of_a_session_a_peer_slept_and_woke_sleeps_it_and_ends_the_woken_compute() -> None:
     sandbox, session, woken = await _woken_by_a_peer("woken-reap")
     sandbox.clock += timedelta(seconds=600)
 
     assert await sandbox.reap() == [session.id]
 
-    assert await sandbox.session_ledger.read_row(session.id) is None
+    assert (await session.info()).state == "asleep"
     assert _acts(sandbox, "destroy compute") == woken
     assert "woken-reap" in sandbox._persistent
 

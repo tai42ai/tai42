@@ -16,8 +16,9 @@ the contract because the contract carries no logic.
 
 from __future__ import annotations
 
-import functools
+import contextlib
 from abc import abstractmethod
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -33,17 +34,17 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import session_create
+from tai42_kit.sandbox import recovery, session_create, session_lifecycle
 from tai42_kit.sandbox.create_checks import check_offered, resolve_spec
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import LedgerClientFactory, LedgerStore, SessionLedger, SessionRow
+from tai42_kit.sandbox.prepared import PreparedEnvironments
 from tai42_kit.sandbox.provider_seam import ProviderPrimitives
 from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
 from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
 
 if TYPE_CHECKING:
-    from tai42_kit.sandbox.prepared import PreparedEnvironments
     from tai42_kit.sandbox.session import ManagedSandboxSession
 
 
@@ -59,6 +60,15 @@ def image_of(spec: SandboxSessionSpec) -> str:
     if spec.image is None:
         raise SandboxError("a sandbox spec reached the provider with no image")
     return spec.image
+
+
+@contextlib.contextmanager
+def _reaching_the_compute_of(row: SessionRow) -> Iterator[None]:
+    """Raise a provider's failure to read the compute ``row`` records as one naming the row."""
+    try:
+        yield
+    except Exception as error:
+        raise SandboxError(f"the compute the row {row.id} records could not be reached: {error}") from error
 
 
 class ManagedSandbox(ProviderPrimitives, Sandbox):
@@ -84,6 +94,7 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
         self._store = LedgerStore(settings=self.sandbox_settings, client=ledger_client)
         self.session_ledger = SessionLedger(self._store, now=lambda: self._now())
         self.environment_ledger = EnvironmentLedger(self._store, now=lambda: self._now())
+        self.prepared_environments = PreparedEnvironments(self._store, self.session_ledger, now=lambda: self._now())
         self._policy: SandboxPolicy | None = None
 
     def sandbox_settings(self) -> SandboxSettings:
@@ -136,10 +147,8 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
         """The runtime session of the compute the ``running`` ``row`` records."""
         if row.provider_ref is None:
             raise SandboxError(f"the running row {row.id} records no compute")
-        try:
+        with _reaching_the_compute_of(row):
             return await self._session(row.provider_ref, row)
-        except Exception as error:
-            raise SandboxError(f"the compute the row {row.id} records could not be reached: {error}") from error
 
     @failing_as_sandbox_error
     async def get_session(self, session_id: str) -> KitSandboxSession:
@@ -161,7 +170,8 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
 
     async def _build_info(self, row: SessionRow) -> SandboxSessionInfo:
         if row.state == "running" and row.provider_ref is not None:
-            cpu, memory = await self._describe_compute(row.provider_ref)
+            with _reaching_the_compute_of(row):
+                cpu, memory = await self._describe_compute(row.provider_ref)
         else:
             cpu = memory = SandboxResourceReading(reason="no compute of the session stands")
         return SandboxSessionInfo(
@@ -186,53 +196,34 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
     @failing_as_sandbox_error
     async def touch_session(self, session_id: str) -> None:
         """Refresh the row's ``expires_at`` by its TTL."""
-        from tai42_kit.sandbox import session_lifecycle
-
         await session_lifecycle.touch_session(self, session_id)
 
     @failing_as_sandbox_error
     async def sleep_session(self, session_id: str) -> None:
         """Stop the session's compute and keep its disks; the row becomes ``asleep``."""
-        from tai42_kit.sandbox import session_lifecycle
-
         await session_lifecycle.sleep_session(self, session_id)
 
     @failing_as_sandbox_error
     async def destroy_session(self, session_id: str, remove_workspace: bool = True) -> None:
         """End the session's compute and every exec in it; with ``remove_workspace`` its disks go too."""
-        from tai42_kit.sandbox import session_lifecycle
-
         await session_lifecycle.destroy_session(self, session_id, remove_workspace)
 
     @failing_as_sandbox_error
     async def remove_workspace(self, workspace_key: str) -> None:
         """Remove the kept disks of a key no row holds."""
-        from tai42_kit.sandbox import session_lifecycle
-
         await session_lifecycle.remove_workspace(self, workspace_key)
 
     @failing_as_sandbox_error
     async def reap(self) -> list[str]:
-        """End every session past its ``expires_at``, the disks kept; return their ids."""
-        from tai42_kit.sandbox import session_lifecycle
-
+        """Sleep or destroy, by its durability, every ``running`` session past its ``expires_at``; return their ids."""
         return await session_lifecycle.reap(self)
 
     @failing_as_sandbox_error
     async def recover_orphans(self) -> list[str]:
         """Reconcile the rows with the objects the provider lists (:mod:`~tai42_kit.sandbox.recovery`)."""
-        from tai42_kit.sandbox import recovery
-
         return await recovery.recover_orphans(self)
 
     # -- prepared environments -------------------------------------------------
-
-    @functools.cached_property
-    def prepared_environments(self) -> PreparedEnvironments:
-        """The prepare and the retention of this provider's environments."""
-        from tai42_kit.sandbox.prepared import PreparedEnvironments
-
-        return PreparedEnvironments(self._store, self.session_ledger, now=lambda: self._now())
 
     @failing_as_sandbox_error
     async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
