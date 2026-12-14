@@ -55,9 +55,6 @@ dependencies = [
     # with ``BRACE | GLOBSTAR``). Imported directly, so declared here rather than
     # leaned on as a transitive of the runtime.
     "wcmatch>=11.0.1",
-    # Shielded cancel scope: the claude_code session teardown finishes under an anyio
-    # cancellation, which re-delivers at every wake-up.
-    "anyio>=4.14",
 ]
 
 [project.urls]
@@ -114,9 +111,6 @@ tai42_agents = [
     "tai-plugin.yml",
     "docs/*",
     "docs/images/*",
-    # The claude_code in-session runner ships as DATA (never imported by the server); it is
-    # read via importlib.resources and put_file'd into each session, so the wheel MUST carry it.
-    "claude_code/runner_payload/*.tmpl",
 ]
 
 [tool.uv]

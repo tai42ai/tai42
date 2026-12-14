@@ -32,16 +32,6 @@ provides:
       - deep
       - planning
   - kind: agent
-    name: claude_code
-    module: tai42_agents.claude_code
-    description: >-
-      Run Claude Code inside a sandbox: it drives the real claude binary over a
-      versioned exec protocol, with tools, skills, and subagents.
-    tags:
-      - agents
-      - coding
-      - claude
-  - kind: agent
     name: refine_agent
     module: tai42_agents.refine_agent
     description: >-

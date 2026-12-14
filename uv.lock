@@ -5209,7 +5209,6 @@ name = "tai42-agents"
 version = "17.1.0"
 source = { editable = "plugins/agents" }
 dependencies = [
-    { name = "anyio" },
     { name = "deepagents" },
     { name = "langchain" },
     { name = "langchain-core" },
@@ -5239,7 +5238,6 @@ park = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anyio", specifier = ">=4.14" },
     { name = "deepagents", specifier = ">=0.7.41" },
     { name = "fakeredis", extras = ["lua"], marker = "extra == 'dev'", specifier = ">=2.21" },
     { name = "langchain", specifier = ">=1.5.2" },
