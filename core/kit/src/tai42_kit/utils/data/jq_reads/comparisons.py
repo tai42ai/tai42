@@ -6,6 +6,7 @@ another category or outside the field's declared ``enum``. A ``null`` literal is
 """
 
 from collections.abc import Callable
+from decimal import Decimal
 from typing import Any, Final
 
 from tai42_kit.utils.data.jq_reads.facts import ConstantComparison
@@ -13,7 +14,7 @@ from tai42_kit.utils.data.jq_reads.paths import read_path
 from tai42_kit.utils.data.jq_reads.schema_fields import DECLARED_TYPE_CATEGORY, SCALAR_CATEGORIES, FieldDecl
 from tai42_kit.utils.data.jq_reads.syntax import literal_value
 from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
-from tai42_kit.utils.data.jq_reads.values import Origin, Value
+from tai42_kit.utils.data.jq_reads.values import Origin, Value, number_equality
 
 __all__ = ["constant_comparison"]
 
@@ -61,18 +62,18 @@ def constant_comparison(
 def _enum_contains(enum_values: tuple[Any, ...], value: Any) -> bool:
     """Test jq-semantics membership of ``value`` in ``enum_values``.
 
-    A string equals only an identical string entry, a number equals a numerically-equal int/float entry (jq has one
-    number type, so ``2.0 == 2`` holds), and a boolean equals only the same boolean. Python's ``True == 1`` must NOT
-    count — jq ``true == 1`` is false — so bools are compared strictly by kind. A non-scalar enum entry
-    (object/array/null) can never equal a scalar literal and is skipped.
+    A string equals only an identical string entry, a number an int/float entry unless no jq build takes them as
+    equal (:func:`~tai42_kit.utils.data.jq_reads.values.number_equality`; ``2.0 == 2`` holds), and a boolean only the
+    same boolean. Python's ``True == 1`` must NOT count — jq ``true == 1`` is false — so bools are compared strictly
+    by kind. A non-scalar enum entry (object/array/null) can never equal a scalar literal and is skipped.
     """
     for entry in enum_values:
         if isinstance(value, bool) or isinstance(entry, bool):
             if isinstance(value, bool) and isinstance(entry, bool) and value == entry:
                 return True
             continue
-        if isinstance(value, float) and isinstance(entry, (int, float)):
-            if float(entry) == value:
+        if isinstance(value, Decimal) and isinstance(entry, (int, float)):
+            if number_equality(value, Decimal(entry)) is not False:
                 return True
             continue
         if isinstance(value, str) and isinstance(entry, str) and value == entry:

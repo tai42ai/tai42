@@ -265,6 +265,36 @@ def test_a_call_under_another_refinement_is_evaluated_anew() -> None:
     assert analysis.index_failures == (IndexFailure(("left", "a"), "x", "string"),)
 
 
+# ``$v`` is computed, so a test of it refines its binding and no read.
+_COMPUTED = "(.left.a | tojson | fromjson) as $v"
+_TESTED = '(if ($v | type) == "string" then {} else 0 end)'
+
+
+def test_a_call_that_cannot_read_a_refined_variable_is_replayed_under_its_refinement() -> None:
+    text = f"def f: .left.b | .x; {_COMPUTED} | f, {_TESTED.format('f')}"
+    with _counting() as seen:
+        _facts(text, Panel())
+    assert seen == ["run", "replay"]
+    _assert_memo_changes_nothing(text, Panel())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{_COMPUTED} | def f: $v | .x; f, {_TESTED.format('f')}",
+        f"def f(g): g | .x; {_COMPUTED} | f($v), {_TESTED.format('f($v)')}",
+        f"def f(g): def h: g | .x; h; {_COMPUTED} | f($v), {_TESTED.format('f($v)')}",
+    ],
+    ids=["captured", "filter-argument", "argument-of-an-inner-def"],
+)
+def test_a_call_that_can_read_a_refined_variable_is_evaluated_anew_under_its_refinement(text: str) -> None:
+    with _counting() as seen:
+        analysis, _ = _facts(text, Panel())
+    assert seen[:2] == ["run", "run"]
+    assert IndexFailure(None, "x", "string") in analysis.index_failures
+    _assert_memo_changes_nothing(text, Panel())
+
+
 def test_a_call_no_run_reaches_replays_none_of_its_failures() -> None:
     text = 'def f: .left.a | .x; (if (.left.a | type) == "string" and false then f else 0 end), f'
     _assert_memo_changes_nothing(text, Panel())

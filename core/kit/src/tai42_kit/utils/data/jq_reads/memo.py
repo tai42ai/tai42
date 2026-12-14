@@ -1,8 +1,9 @@
 """The call memo of the jq type analysis: a def's body evaluated once per distinct call, its effects replayed after.
 
 A call's body (:func:`~tai42_kit.utils.data.jq_reads.functions.call`) is evaluated from its function, its input, the
-arguments it binds and the narrowing in force where the call is
-(:attr:`~tai42_kit.utils.data.jq_reads.narrowing.Narrowing.state`), and nothing else: the function's scope and each
+arguments it binds and the narrowing in force where the call is on what its body can read
+(:meth:`~tai42_kit.utils.data.jq_reads.narrowing.Narrowing.state`: the variables of the function's scope and of the
+scopes of the filters it applies), and nothing else: the function's scope and each
 argument's scope are fixed by their identity, a ``$x`` argument by its value. A call is keyed by exactly those: a
 filter argument by its syntax node and the caller's scope, a ``$x`` argument by its value, and by its node and scope
 too where the body also applies it as the filter ``x``.
@@ -26,11 +27,17 @@ charged the size of its trace. The failures and comparisons a trace holds are th
 reaches inside the call dropped theirs; a replay adds them where the call is, so only the parts enclosing the call
 drop any of them again.
 
+A call that reads the summary of a recursive def still being settled
+(:mod:`~tai42_kit.utils.data.jq_reads.recursion`), itself or through a call inside it, depends on more than its key:
+its value holds that summary as one evaluation of the def's body left it. It is evaluated and not kept; once the
+summary is settled, the calls that read it are kept again.
+
 The memo lives for one analysis: one program under one typing. Every object a key names by identity is held by the
 entry, so no identity is reused while the memo lives.
 """
 
-from collections.abc import Callable, Hashable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Final, NamedTuple
 
 from tai42_kit.utils.data.jq_reads.facts import ReadSet
@@ -38,7 +45,7 @@ from tai42_kit.utils.data.jq_reads.functions import Argument, Closure
 from tai42_kit.utils.data.jq_reads.narrowing import Narrowing
 from tai42_kit.utils.data.jq_reads.paths import ElementStep, PathSegment
 from tai42_kit.utils.data.jq_reads.recorder import ReadRecorder
-from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
+from tai42_kit.utils.data.jq_reads.syntax_node import walk
 from tai42_kit.utils.data.jq_reads.values import Alt, Origin, Value
 
 __all__ = ["CallMemo", "Numbering", "Trace", "TracedReads"]
@@ -81,16 +88,18 @@ _NONE_MADE: Final = Numbering(0, 0)
 
 
 class _Effects:
-    """The effects told while a call is open, each once: the findings, and the reads."""
+    """The effects told while a call is open, each once: the findings, and the reads; and the summaries it read."""
 
     def __init__(self) -> None:
         self.findings: dict[_EffectKey, Effect] = {}
         self.reads: dict[_EffectKey, Effect] = {}
+        self.depends: set[Hashable] = set()
 
     def update(self, inner: "_Effects") -> None:
-        """Add the effects of a call made inside this one."""
+        """Add the effects of a call made inside this one, and the summaries it read."""
         self.findings.update(inner.findings)
         self.reads.update(inner.reads)
+        self.depends |= inner.depends
 
 
 class CallMemo:
@@ -111,28 +120,64 @@ class CallMemo:
         self._entries: dict[Hashable, _Entry] = {}
         self._open: list[_Effects] = []
         self._filters: dict[int, tuple[bool, ...]] = {}
+        self._unsettled: set[Hashable] = set()
 
     def finding(self, door: Callable[..., None], finding: object) -> None:
         """Hold ``door(finding)``, a failure or comparison found where a run reaches, for the calls open."""
         if self._open:
             self._open[-1].findings[(door, (finding,))] = (door, (finding,))
 
-    def read(self, door: Callable[..., None], *told: object) -> None:
+    def read(self, door: Callable[..., None], *told: Hashable) -> None:
         """Hold ``door(*told)``, a read told the recorder, for the calls open."""
         if self._open:
-            self._open[-1].reads[(door, _frozen(told))] = (door, told)
+            self._open[-1].reads[(door, told)] = (door, told)
+
+    def read_mapping(self, door: Callable[[Mapping[str, PathSegment]], None], reads: Mapping[str, PathSegment]) -> None:
+        """Hold ``door(reads)``, the reads a modelled call makes told the recorder, keyed as the set of their items."""
+        if self._open:
+            self._open[-1].reads[(door, (frozenset(reads.items()),))] = (door, (reads,))
+
+    @contextmanager
+    def unsettled(self, summary: Hashable) -> Iterator[None]:
+        """Inside the block, a call that reads ``summary`` (:meth:`depends`) is not kept."""
+        self._unsettled.add(summary)
+        try:
+            yield
+        finally:
+            self._unsettled.discard(summary)
+
+    def depends(self, summary: Hashable) -> None:
+        """Note that the call open, and every call around it, read ``summary``."""
+        if self._open:
+            self._open[-1].depends.add(summary)
+
+    def held_findings(self) -> int:
+        """How many findings the innermost call open holds."""
+        return len(self._open[-1].findings) if self._open else 0
+
+    def drop_findings(self, size: int) -> None:
+        """Drop the findings the innermost call open took after its first ``size``, newest first."""
+        if self._open:
+            findings = self._open[-1].findings
+            while len(findings) > size:
+                findings.popitem()
 
     def call(self, closure: Closure, v: Value, arguments: tuple[Argument, ...], body: Callable[[], Value]) -> Value:
         """The value of the call of ``closure`` on ``v`` with ``arguments``: ``body`` evaluated, or its trace replayed.
 
         This is the ``apply`` of :func:`~tai42_kit.utils.data.jq_reads.functions.call`.
         """
-        filters = self._applied_as_filters(closure)
+        filters = self.applied_as_filters(closure)
         key = (
             id(closure),
             v,
             tuple(_argument_key(argument, applied) for argument, applied in zip(arguments, filters, strict=True)),
-            self._narrowing.state,
+            self._narrowing.state(
+                (
+                    closure.scope,
+                    *(argument.env for argument, applied in zip(arguments, filters, strict=True) if applied),
+                )
+            ),
         )
         entry = self._entries.get(key)
         if entry is not None:
@@ -143,12 +188,14 @@ class CallMemo:
             value = body()
         finally:
             told = self._open.pop()
+        told.depends &= self._unsettled
         if self._open:
             self._open[-1].update(told)
+        if told.depends:
+            return value
         now = self._numbering()
         made = Numbering(now.bindings - at.bindings, now.copies - at.copies)
-        numbers = _Numbers(at)
-        effects = (*told.findings.values(), *(read for read in told.reads.values() if numbers.carried(read[1])))
+        effects = (*told.findings.values(), *_carried(told.reads.values(), at, made))
         held = (closure, *(argument.env for argument in arguments))
         self._entries[key] = _Entry(Trace(value, at, made, effects), held)
         return value
@@ -166,22 +213,25 @@ class CallMemo:
             door(*numbers.objects(told))
         return numbers.value(trace.value)
 
-    def _applied_as_filters(self, closure: Closure) -> tuple[bool, ...]:
+    def applied_as_filters(self, closure: Closure) -> tuple[bool, ...]:
         """For each parameter of ``closure``, whether its body may apply it as a filter.
 
         Every filter parameter may, and a ``$x`` parameter whose name the body calls with no argument.
         """
         filters = self._filters.get(id(closure.body))
         if filters is None:
-            called = {node.name for node in _nodes(closure.body) if node.kind == "local_call" and not node.children}
+            called = {node.name for node in walk(closure.body) if node.kind == "local_call" and not node.children}
             filters = tuple(param.kind != "var" or param.text in called for param in closure.params)
             self._filters[id(closure.body)] = filters
         return filters
 
 
-def _frozen(told: tuple[object, ...]) -> tuple[object, ...]:
-    """``told`` as a key: the reads a modelled call makes, the one mapping a door is told, as the set of its items."""
-    return tuple(frozenset(item.items()) if isinstance(item, Mapping) else item for item in told)
+def _carried(reads: Iterable[Effect], at: Numbering, made: Numbering) -> Iterator[Effect]:
+    """The ``reads`` that carry a number an evaluation made: one above ``at``, of which it made ``made``."""
+    if not any(made):
+        return iter(())
+    numbers = _Numbers(at)
+    return (read for read in reads if numbers.carried(read[1]))
 
 
 def _argument_key(argument: Argument, applied: bool) -> Hashable:
@@ -189,15 +239,6 @@ def _argument_key(argument: Argument, applied: bool) -> Hashable:
     if not applied:
         return argument.value
     return argument.value, id(argument.node), id(argument.env)
-
-
-def _nodes(node: SyntaxNode) -> Iterator[SyntaxNode]:
-    pending = [node]
-    while pending:
-        node = pending.pop()
-        yield node
-        pending.extend(node.children)
-        pending.extend(child for group in node.extra for child in group)
 
 
 class _Numbers:
@@ -209,13 +250,27 @@ class _Numbers:
     def __init__(self, at: Numbering, by: Numbering = _NONE_MADE) -> None:
         self._at = at
         self._by = by
-        self._found = False
 
     def carried(self, told: tuple[object, ...]) -> bool:
         """Whether ``told`` carries a number above ``at``."""
-        self._found = False
-        self.objects(told)
-        return self._found
+        return any(self._carries(item) for item in told)
+
+    def _carries(self, item: object) -> bool:
+        if isinstance(item, frozenset):
+            return any(self._carries(alt) for alt in item)
+        if isinstance(item, Alt):
+            return item.copy > self._at.copies or (item.origin is not None and self._origin_carries(item.origin))
+        if isinstance(item, ElementStep):
+            return item.binding > self._at.bindings
+        if type(item) is tuple:
+            return self._origin_carries(item)
+        if isinstance(item, Mapping):
+            return any(self._carries(entry) for entry in item.values())
+        return False
+
+    def _origin_carries(self, origin: Origin) -> bool:
+        bindings = self._at.bindings
+        return any(isinstance(step, ElementStep) and step.binding > bindings for step in origin)
 
     def value(self, value: Value) -> Value:
         return frozenset(self._alt(alt) for alt in value)
@@ -239,17 +294,15 @@ class _Numbers:
     def _alt(self, alt: Alt) -> Alt:
         copy = alt.copy
         if copy > self._at.copies:
-            self._found = True
             copy += self._by.copies
         origin = None if alt.origin is None else self._origin(alt.origin)
-        return Alt(alt.category, origin, copy)
+        return alt._replace(origin=origin, copy=copy)
 
     def _origin(self, origin: Origin) -> Origin:
         return tuple(self._step(step) for step in origin)
 
     def _step(self, step: PathSegment) -> PathSegment:
         if isinstance(step, ElementStep) and step.binding > self._at.bindings:
-            self._found = True
             return ElementStep(step.index, step.binding + self._by.bindings)
         return step
 
@@ -277,11 +330,13 @@ class TracedReads:
 
     def record_variable_reads(self, reads: Mapping[str, PathSegment]) -> None:
         """:meth:`ReadRecorder.record_variable_reads`."""
-        self._memo.read(self.record_variable_reads, reads)
+        self._memo.read_mapping(self.record_variable_reads, reads)
         self._recorder.record_variable_reads(reads)
 
     def consume(self, value: Value) -> None:
-        """:meth:`ReadRecorder.consume`."""
+        """:meth:`ReadRecorder.consume`; a value read off no source reads nothing, so is neither told nor held."""
+        if all(alt.origin is None for alt in value):
+            return
         self._memo.read(self.consume, value)
         self._recorder.consume(value)
 

@@ -1,11 +1,12 @@
 """The tree a parsed jq program is: its nodes, and the pipe stages that bind."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Final
 
 from tai42_kit.utils.data.jq_reads.tokens import Token
 
-__all__ = ["BINDING_STAGES", "SyntaxNode"]
+__all__ = ["BINDING_STAGES", "SyntaxNode", "walk"]
 
 BINDING_STAGES: Final = frozenset({"as", "defs"})
 """The pipe stages that bind for the stages after them and pass their input on: ``E as $x`` and a run of defs."""
@@ -24,3 +25,13 @@ class SyntaxNode:
     # operands of an arithmetic chain
     toks: tuple[Token, ...] = ()
     extra: tuple[tuple["SyntaxNode", ...], ...] = field(default=())
+
+
+def walk(node: SyntaxNode) -> Iterator[SyntaxNode]:
+    """``node`` and every node under it."""
+    pending = [node]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(node.children)
+        pending.extend(child for group in node.extra for child in group)
