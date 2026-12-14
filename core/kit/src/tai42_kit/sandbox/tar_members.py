@@ -23,6 +23,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.path_walk import PathStat, WalkedPath, walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.session_marker import check_not_marker
+from tai42_kit.sandbox.tar_stream import END_BLOCK
 
 _CARRIED_TYPES = frozenset(
     {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE}
@@ -35,9 +36,6 @@ _DIRECTORY = PathEntry("directory", None)
 _EXTENDING_TYPES = frozenset(
     {tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE}
 )
-
-# The block that ends the members.
-_END_BLOCK = tarfile.NUL * tarfile.BLOCKSIZE
 
 # What a header is read with in place of the data after it, of which tarfile reads a pax sparse file's map alone.
 _NO_SPARSE_MAP = b"0\n".ljust(tarfile.BLOCKSIZE, tarfile.NUL)
@@ -162,7 +160,7 @@ async def _without_taken(
     # The global pax headers read so far: each stands for every member after it.
     shared = b""
     first = await source.exactly(tarfile.BLOCKSIZE)
-    while first != _END_BLOCK:
+    while first != END_BLOCK:
         # One chunk holds many members: the loop's other work runs between two.
         await asyncio.sleep(0)
         if _read_header(first).type == tarfile.XGLTYPE:
