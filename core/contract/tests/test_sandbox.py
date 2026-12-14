@@ -569,6 +569,36 @@ def test_exec_timeout_carries_lengths_never_content():
     assert "4 bytes" in str(err)
 
 
+# -- Capabilities --------------------------------------------------------------
+
+
+def test_a_provider_that_declares_nothing_offers_nothing():
+    from tai42_contract.sandbox import ProviderCapabilities
+
+    capabilities = ProviderCapabilities()
+    assert capabilities.tiers == frozenset()
+    assert capabilities.isolation == frozenset()
+    assert capabilities.environment is None
+    assert not any((capabilities.egress_allow_list, capabilities.caps, capabilities.create_env))
+
+
+def test_an_environment_capability_names_its_form_and_offers_no_more_unsaid():
+    from tai42_contract.sandbox import SandboxEnvironmentCapability
+
+    capability = SandboxEnvironmentCapability(form="image")
+    assert (capability.apt, capability.custom_image) == (False, False)
+    with pytest.raises(ValidationError):
+        SandboxEnvironmentCapability.model_validate({"apt": True})
+
+
+@pytest.mark.parametrize("facet", [{"tiers": ["lan"]}, {"isolation": ["jail"]}, {"home_disk": True}])
+def test_a_capability_outside_the_contracts_words_is_refused(facet: dict[str, Any]):
+    from tai42_contract.sandbox import ProviderCapabilities
+
+    with pytest.raises(ValidationError):
+        ProviderCapabilities.model_validate(facet)
+
+
 # -- ABCs ----------------------------------------------------------------------
 
 
@@ -597,8 +627,7 @@ def test_sandbox_abstract_methods_pinned_by_name():
             "prepare_environment",
             "list_prepared_environments",
             "remove_expired_prepared_environments",
-            "network_tiers",
-            "enforces_egress_allow_list",
+            "capabilities",
             "exec_default_timeout_seconds",
             "reap_interval_seconds",
         }

@@ -14,6 +14,11 @@ runtime I/O — creating session resources and running ``exec`` / file transfers
 from __future__ import annotations
 
 from tai42_contract.sandbox.base import Sandbox, SandboxExecHandle, SandboxSession, SessionSandbox
+from tai42_contract.sandbox.capabilities import (
+    ProviderCapabilities,
+    SandboxEnvironmentCapability,
+    SandboxEnvironmentForm,
+)
 from tai42_contract.sandbox.errors import (
     SandboxActsFailedError,
     SandboxCreateTakenOverError,
@@ -70,6 +75,7 @@ __all__ = [
     "PreparedEnvironment",
     "PreparedEnvironmentPackages",
     "PreparedEnvironmentRef",
+    "ProviderCapabilities",
     "Sandbox",
     "SandboxActsFailedError",
     "SandboxCreateTakenOverError",
@@ -78,6 +84,8 @@ __all__ = [
     "SandboxDiskLostError",
     "SandboxDurability",
     "SandboxDurabilityChangeError",
+    "SandboxEnvironmentCapability",
+    "SandboxEnvironmentForm",
     "SandboxEnvironmentNotReadyError",
     "SandboxEphemeralSleepError",
     "SandboxError",

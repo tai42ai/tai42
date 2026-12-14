@@ -27,12 +27,12 @@ from collections.abc import AsyncIterator, Sequence
 
 from pydantic import SecretStr
 
+from tai42_contract.sandbox.capabilities import ProviderCapabilities
 from tai42_contract.sandbox.models import (
     ExecResult,
     PreparedEnvironment,
     PreparedEnvironmentRef,
     SandboxDirEntry,
-    SandboxNetwork,
     SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxStreamChunk,
@@ -321,15 +321,9 @@ class Sandbox(ABC):
         A failed act raises :class:`SandboxActsFailedError` after the last item, every act tried.
         """
 
-    @property
     @abstractmethod
-    def network_tiers(self) -> list[SandboxNetwork]:
-        """The network tiers this provider enforces as the contract means them."""
-
-    @property
-    @abstractmethod
-    def enforces_egress_allow_list(self) -> bool:
-        """Whether this provider enforces the deployment's egress allow-list on an ``egress`` session."""
+    async def capabilities(self) -> ProviderCapabilities:
+        """The facets this provider offers as they stand now; a create refuses a spec asking for another."""
 
     @property
     @abstractmethod
