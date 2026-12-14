@@ -352,18 +352,35 @@ class _ValidationMixin(_ConfigServiceBase):
     def _validate_env(
         self, changes: dict[str, str], ownership: DeploymentOwnership, inputs: _ManifestValidationInputs
     ) -> None:
-        """Validate the effective config an env change produces against ``inputs``.
+        """Validate an env change before it persists, against ``inputs``.
 
-        Refuses what :func:`_refuse_stored_env_write` refuses, a half-set admin pair, and a change
-        no recycle can carry, resolves the persisted manifest's ``!ENV`` markers against the
-        post-change env (so a marker that materializes a backend participates,
-        and a dropped reference is caught as dangling), refuses a sign-in fall-back value no
-        credential of its item's connector among the plugins that manifest loads, and evaluates
-        the backend-needs-bus and backend-needs-hooks-store invariants against the post-change
-        bus and hooks-store configuration (so removing either while a backend remains is rejected too), the
-        workers-need-bus and workers-need-shared-stores invariants (so emptying the bus or a store
-        a multi-worker server shares is rejected) and the apply-window invariant against the post-change env.
-        The persisted manifest's combos bind over the served tools of ``inputs``.
+        The change is judged as :meth:`_validate_env_and_manifest` judges a combined write, with the
+        persisted manifest as the manifest the write leaves.
+        """
+        self._validate_env_and_manifest(changes, self._read_preserved_manifest(), ownership, inputs)
+
+    def _validate_env_and_manifest(
+        self,
+        changes: dict[str, str],
+        document: Mapping[str, Any],
+        ownership: DeploymentOwnership,
+        inputs: _ManifestValidationInputs,
+    ) -> None:
+        """Validate an env write and the manifest ``document`` it leaves before either persists, against ``inputs``.
+
+        ``document`` is the manifest the write leaves: the mutated manifest of a combined
+        env-write + manifest-mutate, the persisted manifest of an env change. Refuses what
+        :func:`_refuse_stored_env_write` refuses, a half-set admin pair, and a change no recycle can
+        carry, resolves ``document``'s ``!ENV`` markers against the post-change effective env (so a
+        marker the mutator just wrote resolves against the value the env write supplies, a marker
+        that materializes a backend participates, and a dropped reference is caught as dangling),
+        validates the resolved projection, refuses a sign-in fall-back value no credential of its
+        item's connector among the plugins ``document`` loads, and evaluates the backend-needs-bus
+        and backend-needs-hooks-store invariants against the post-change bus and hooks-store
+        configuration (so removing either while a backend remains is rejected too), the
+        workers-need-bus and workers-need-shared-stores invariants (so emptying the bus or a store a
+        multi-worker server shares is rejected) and the apply-window invariant against the
+        post-change env. The combos bind over the served tools of ``inputs``.
         """
         stored = self._read_stored_env()
         _refuse_stored_env_write(changes, stored, _stored_after(stored, changes), ownership, source="an env write")
@@ -371,9 +388,8 @@ class _ValidationMixin(_ConfigServiceBase):
         refuse_incomplete_admin_pair(effective)
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
-            preserved = self._read_preserved_manifest()
-            refuse_dangling_env_markers(preserved, effective)
-            manifest = self._validated_env_write_manifest(preserved, inputs, written=changes, stored=stored)
+            refuse_dangling_env_markers(document, effective)
+            manifest = self._validated_env_write_manifest(document, inputs, written=changes, stored=stored)
             # Resolve the bus through its settings against the effective env (a fresh
             # read, NOT the cached singleton) so a bus configured only via
             # ``TAI_DEFAULT_REDIS_URL`` — not ``TAI_BUS_REDIS_URL`` — is still seen as
@@ -386,40 +402,6 @@ class _ValidationMixin(_ConfigServiceBase):
             _check_store_invariants(backend_module=manifest.backend_module, workers=workers)
         _check_apply_window(effective, stored_env_file=self._stored_env_file())
         # Last, so a change the bus invariants refuse is named by their rule.
-        _refuse_unrecyclable_merge(stored, changes, ownership)
-
-    def _validate_env_and_manifest(
-        self,
-        changes: dict[str, str],
-        document: Mapping[str, Any],
-        ownership: DeploymentOwnership,
-        inputs: _ManifestValidationInputs,
-    ) -> None:
-        """Validate a combined env-write + manifest-mutate before it persists, against ``inputs``.
-
-        Refuses what :func:`_refuse_stored_env_write` refuses, a half-set admin pair, and a change
-        no recycle can carry, resolves the MUTATED manifest's ``!ENV`` markers against the
-        post-change effective env (so the marker the mutator
-        just wrote resolves against the value the env write supplies, and a dropped
-        reference is caught as dangling), validates the resolved projection, refuses a sign-in
-        fall-back value no credential of its item's connector among the plugins the MUTATED
-        manifest loads, and evaluates backend-needs-bus, backend-needs-hooks-store, workers-need-bus,
-        workers-need-shared-stores and the apply-window invariant against the post-change env.
-        The combos bind over the served tools of ``inputs``.
-        """
-        stored = self._read_stored_env()
-        _refuse_stored_env_write(changes, stored, _stored_after(stored, changes), ownership, source="an env write")
-        effective = self.effective_env(changes, ownership)
-        refuse_incomplete_admin_pair(effective)
-        workers = serve_workers()
-        with _environ(effective, stored_env_file=self._stored_env_file()):
-            refuse_dangling_env_markers(document, effective)
-            manifest = self._validated_env_write_manifest(document, inputs, written=changes, stored=stored)
-            _check_bus_invariants(
-                backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
-            )
-            _check_store_invariants(backend_module=manifest.backend_module, workers=workers)
-        _check_apply_window(effective, stored_env_file=self._stored_env_file())
         _refuse_unrecyclable_merge(stored, changes, ownership)
 
     async def _hold_named_stored_files(
