@@ -25,7 +25,8 @@ block never executes on a plain package import, so it would leave no trace in
 
 The engine's sources, ``claude_code/engine/*.py``, are a graph of their own: they
 run inside the sandbox session, where the server's packages are not installed. The
-static walk holds them to the standard library and ``claude_agent_sdk``. Their
+static walk holds them to the standard library and ``claude_agent_sdk``, and to
+their own directory, which a relative import must not leave. Their
 directory has no ``__init__.py``, so the runtime walk imports an engine module only
 where a server module does.
 """
@@ -123,6 +124,9 @@ ALLOWED_THIRD_PARTY = frozenset(
 # The engine's code, and the one third-party root the sandbox session installs for it.
 ENGINE_DIRECTORY = Path("claude_code", "engine")
 ENGINE_ALLOWED_THIRD_PARTY = frozenset({"claude_agent_sdk"})
+
+# The root a relative import out of the walked package is mapped to.
+OUT_OF_PACKAGE = "<out of the package>"
 
 # Interpreter, compiler, and virtual-env roots that land in ``sys.modules`` as
 # ambient side effects of importing compiled extensions or running under a
@@ -265,28 +269,31 @@ def _sources() -> tuple[list[Path], list[Path]]:
     return [path for path in paths if engine not in path.parents], [path for path in paths if engine in path.parents]
 
 
-def _static_import_roots(paths: list[Path]) -> dict[str, set[str]]:
-    """Map each import root in ``paths`` to the files that import it.
+def _static_import_roots(paths: list[Path], package: Path) -> dict[str, set[str]]:
+    """Map each import root in ``paths``, the files of ``package``, to the files that import it.
 
     Walks the full AST of every source file, so an import nested inside a
     function body, a class body, or a conditional block is collected exactly
-    like a module-level one. Relative imports address the files' own package
-    and carry no root to check.
+    like a module-level one. A relative import within ``package`` carries no root
+    to check; one that leaves it is its own root, ``OUT_OF_PACKAGE``.
     """
     roots: dict[str, set[str]] = {}
-    source_root = _source_root()
-    assert paths, f"no source files to read under {source_root}"
+    assert paths, f"no source files to read under {package}"
     for path in paths:
+        within = path.relative_to(package)
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
-                names = [node.module] if node.level == 0 and node.module else []
+                if node.level > len(within.parts):
+                    names = [OUT_OF_PACKAGE]
+                else:
+                    names = [node.module] if node.level == 0 and node.module else []
             else:
                 continue
             for name in names:
-                roots.setdefault(name.partition(".")[0], set()).add(str(path.relative_to(source_root)))
+                roots.setdefault(name.partition(".")[0], set()).add(str(within))
     return roots
 
 
@@ -307,12 +314,23 @@ def test_shipped_package_imports_only_allowlisted_roots() -> None:
 
 def test_server_sources_name_only_allowlisted_roots() -> None:
     server, _ = _sources()
-    offenders = {root: sorted(files) for root, files in _static_import_roots(server).items() if not _allowed(root)}
+    offenders = {
+        root: sorted(files)
+        for root, files in _static_import_roots(server, _source_root()).items()
+        if not _allowed(root)
+    }
     assert offenders == {}, f"non-allowlisted import roots in the tai42_agents server sources: {offenders}"
 
 
 def test_engine_sources_name_only_what_the_session_installs() -> None:
     _, engine = _sources()
-    roots = _static_import_roots(engine)
+    roots = _static_import_roots(engine, _source_root() / ENGINE_DIRECTORY)
     offenders = {root: sorted(files) for root, files in roots.items() if not _allowed_in_engine(root)}
     assert offenders == {}, f"import roots of the engine's sources that the sandbox session does not hold: {offenders}"
+
+
+def test_the_static_walk_sees_a_relative_import_that_leaves_the_package(tmp_path: Path) -> None:
+    (tmp_path / "inner").mkdir()
+    (tmp_path / "top.py").write_text("from .inner import leaf\n\n\ndef late():\n    from ..outside import name\n")
+    (tmp_path / "inner" / "leaf.py").write_text("from ..top import late\n")
+    assert _static_import_roots(sorted(tmp_path.rglob("*.py")), tmp_path) == {OUT_OF_PACKAGE: {"top.py"}}

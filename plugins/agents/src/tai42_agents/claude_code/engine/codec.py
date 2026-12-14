@@ -2,8 +2,10 @@ r"""A frame's bytes: how each side writes a frame, and reads one back against th
 
 A frame is a JSON object preceded by its byte length in decimal and a newline, ``<length>\n<json>``.
 
-An up frame's body is bounded: one whose body would pass the bound has its one payload member written
-whole to a workspace file, ``spilled`` naming it in the member's place. A down frame has no bound.
+The reader refuses an up frame whose body passes the bound. The writer keeps an ``event``, a ``call`` and
+an ``ask`` under it by writing the payload, the one member that grows, whole to a workspace file, which
+``spilled`` names in the member's place. Every other up frame, and one of these three still over the bound
+without its payload, is written as it is, and so refused. A down frame has no bound.
 
 This module runs in the worker and, with no ``tai42_agents`` installed, in the session: it imports the
 protocol and the standard library alone.
@@ -25,7 +27,7 @@ from .protocol import ABSENT, PROTOCOL_VERSION, Absent, AskFrame, CallFrame, Dow
 class ProtocolFault(Exception):  # noqa: N818 - the protocol's own word for what a side cannot read
     """What one side read is no frame of this protocol; the text names the fault and what was read.
 
-    ``read`` is what was read, as it came.
+    ``read`` is what was read, as it came; of a spilled file that could not be fetched, the fetch's error.
     """
 
     def __init__(self, fault: str, read: bytes) -> None:
@@ -193,8 +195,10 @@ async def _restore(raw: dict[str, Any], member: str, body: bytes, fetch: Callabl
     except _MemberRefusedError as refusal:
         raise ProtocolFault(f"a malformed frame, {refusal}", body) from refusal
     place, name = _payload_place(raw, member)
-    if spilled.member != member or not isinstance(place, dict) or name in place:
+    if spilled.member != member:
         raise ProtocolFault(f"a malformed frame, it spills {spilled.member} where {member} belongs", body)
+    if not isinstance(place, dict) or name in place:
+        raise ProtocolFault(f"a malformed frame, it has no empty place for its spilled {member}", body)
     try:
         payload = await fetch(spilled.path)
     except Exception as error:

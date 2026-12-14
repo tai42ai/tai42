@@ -114,8 +114,8 @@ tai42_agents = [
     "docs/*",
     "docs/images/*",
     # The Claude Code engine, written into the sandbox session and run there: a
-    # directory with no ``__init__.py``, so package discovery finds none of it and a
-    # server that imports every module of this package imports none of it either.
+    # directory with no ``__init__.py``, so package discovery finds none of it, and a
+    # server imports a module of it only where one of its own modules does.
     "claude_code/engine/*.py",
 ]
 

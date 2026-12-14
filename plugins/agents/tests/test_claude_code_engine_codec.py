@@ -132,7 +132,6 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
         TurnFrame(
             id="d1",
             turn=3,
-            input_id="i",
             input=TurnInput(
                 text="hé \ud83d", attachments=[Attachment(path="p.png", media_type="image/png", kind="image")]
             ),
@@ -141,7 +140,6 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
         {
             "id": "d1",
             "turn": 3,
-            "input_id": "i",
             "input": {
                 "text": "hé \ud83d",
                 "attachments": [{"path": "p.png", "media_type": "image/png", "kind": "image"}],
@@ -150,8 +148,8 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
         },
     ),
     (
-        TurnFrame(id="d1", turn=3, input_id="i", input=TurnInput(text=None, attachments=[]), reach=[]),
-        {"id": "d1", "turn": 3, "input_id": "i", "input": {"text": None, "attachments": []}, "reach": []},
+        TurnFrame(id="d1", turn=3, input=TurnInput(text=None, attachments=[]), reach=[]),
+        {"id": "d1", "turn": 3, "input": {"text": None, "attachments": []}, "reach": []},
     ),
     (InterruptFrame(id="d2", turn=3), {"id": "d2", "turn": 3}),
     (
@@ -197,10 +195,7 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
         {"id": "d4", "signin": {"setting": "KEY"}, "secret": [], "options": {"model": None}},
     ),
     (TurnOpenedFrame(seq=4, turn=5), {"seq": 4, "turn": 5}),
-    (
-        TurnOpenedFrame(seq=4, error=FrameError(code="refused", message="no")),
-        {"seq": 4, "error": {"code": "refused", "message": "no"}},
-    ),
+    (TurnOpenedFrame(seq=4, error="turn 3 ended"), {"seq": 4, "error": "turn 3 ended"}),
     (RewindFrame(id="d5", turn=2), {"id": "d5", "turn": 2}),
     (ShutdownFrame(id="d6"), {"id": "d6"}),
 ]
@@ -555,10 +550,10 @@ def test_a_file_that_is_not_the_payload_is_the_fault(content: bytes, fault: str)
         ({**SPILLED_CALL, "spilled": None}, "spilled is not Spilled"),
         ({**SPILLED_CALL, "spilled": {"member": "arguments", "path": "p"}}, "spilled lacks bytes"),
         ({**SPILLED_CALL, "spilled": {**SPILLED, "member": "name"}}, "it spills name where arguments belongs"),
-        ({**SPILLED_CALL, "arguments": {}, "spilled": SPILLED}, "it spills arguments where arguments belongs"),
+        ({**SPILLED_CALL, "arguments": {}, "spilled": SPILLED}, "it has no empty place for its spilled arguments"),
         (
             {"type": "event", "seq": 9, "turn": 3, "event": "x", "spilled": {**SPILLED, "member": "event.data"}},
-            "it spills event.data where event.data belongs",
+            "it has no empty place for its spilled event.data",
         ),
         ({"type": "fatal", "message": "x", "spilled": SPILLED}, "fatal has no member spilled"),
     ],
@@ -590,6 +585,7 @@ def test_a_malformed_spill_is_the_fault(members: dict[str, Any], fault: str) -> 
         (b"2\n[]", "a frame's body is not a JSON object: []"),
         (b"2\n{}", "a frame of version None, not 2: {}"),
         (b'7\n{"v":1}', 'a frame of version 1, not 2: {"v":1}'),
+        (b'9\n{"v":2.0}', 'a frame of version 2.0, not 2: {"v":2.0}'),
         (b'9\n{"v":"2"}', 'a frame of version \'2\', not 2: {"v":"2"}'),
         (b'7\n{"v":2}', 'a frame of unknown type None: {"v":2}'),
         (b'19\n{"v":2,"type":"no"}', 'a frame of unknown type \'no\': {"v":2,"type":"no"}'),
@@ -688,6 +684,7 @@ def test_a_down_frame_the_table_refuses_is_the_fault(members: dict[str, Any], fa
         ({"type": "rewind_result", "id": "d"}, "a rewind_result carries files_restored or an error"),
         ({"type": "shutdown_result", "id": "d"}, "a shutdown_result carries ok or errors"),
         ({"type": "shutdown_result", "id": "d", "ok": False}, "shutdown_result.ok is not typing.Literal[True]"),
+        ({"type": "shutdown_result", "id": "d", "ok": 1}, "shutdown_result.ok is not typing.Literal[True]"),
         ({"type": "shutdown_result", "id": "d", "errors": []}, "a shutdown_result's errors name at least one"),
         (
             {"type": "figures", "seq": 1, "turn": 1, "input_tokens": 1, "output_tokens": 1, "cost_usd": True},

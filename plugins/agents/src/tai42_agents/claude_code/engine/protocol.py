@@ -2,7 +2,8 @@
 
 A frame is an object of the protocol's version ``v`` and its ``type``; its other members are the fields
 of the type's class below. A member that is ``ABSENT`` is one the frame does not carry, which ``None`` is
-not: it is carried as ``null``.
+not: it is carried as ``null``. An ``event``, a ``call`` or an ``ask`` too large for the bound travels
+without its payload, and with ``spilled``, which names the file that holds it.
 
 This module runs in the worker and, with no ``tai42_agents`` installed, in the session: it imports the
 standard library alone.
@@ -144,7 +145,6 @@ class TurnFrame(KeptDownFrame):
     type: ClassVar[str] = "turn"
 
     turn: int
-    input_id: str
     input: TurnInput
     reach: list[ReachTool]
 
@@ -265,13 +265,13 @@ class CredentialsFrame(KeptDownFrame):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class TurnOpenedFrame:
-    """The number of the turn an ``engine_turn`` runs under, or the open's refusal, and that frame's acknowledgement."""
+    """The number of the turn an ``engine_turn`` runs under, or the refusal's text, and that frame's acknowledgement."""
 
     type: ClassVar[str] = "turn_opened"
 
     seq: int
     turn: int | Absent = ABSENT
-    error: FrameError | Absent = ABSENT
+    error: str | Absent = ABSENT
 
     def __post_init__(self) -> None:
         """Hold the frame to one outcome."""
@@ -319,7 +319,8 @@ class KeptUpFrame:
     """An up frame the daemon keeps, and presents again on a new relay, until its acknowledgement.
 
     ``seq`` is the daemon's own number, rising over the engine's life. The holder reads kept frames in
-    ``seq`` order and acknowledges an ``event`` only once the log holds it.
+    ``seq`` order and acknowledges an ``event`` only once the log holds it or, for one no log keeps, once it
+    is handed on.
     """
 
     seq: int
