@@ -1,0 +1,90 @@
+"""The kind's report that the engine up under its holder has ended, and the one rule's decision after it.
+
+The report makes the holder's fact that the engine is up false. Inside a turn it is kept on the turn, nothing written at
+the call; between turns the loss and the session's one ``error`` are written at the report, in one fenced write. A
+report during the kind's ``start`` is refused; one during or after the holder's ``shutdown``, a second report of one
+end and one on a session that failed change nothing. Once no turn runs, the engine is brought up again with
+``keep_running``, or ``kind.shutdown`` is called where no work is open and no turn is about to run.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from tai42_skeleton.sessions.actor.endings import shutdown_engine_between_turns
+from tai42_skeleton.sessions.actor.engine import start_engine
+from tai42_skeleton.sessions.actor.failure import close_open_work, nothing_more
+from tai42_skeleton.sessions.ended import has_ended
+from tai42_skeleton.sessions.writes import SessionWrite
+
+if TYPE_CHECKING:
+    from tai42_skeleton.sessions.actor.held import HeldSession
+    from tai42_skeleton.sessions.actor.holder import Holder
+
+#: The code of the session's one ``error`` of an engine's end.
+ENGINE_GONE = "engine_gone"
+
+#: The refusal of a report made while the kind's ``start`` runs.
+REPORTED_DURING_START = "engine_gone during start: an engine that ends before start returns is the start's failure"
+
+
+async def write_engine_loss(held: HeldSession, write: SessionWrite, message: str) -> None:
+    """Write in ``write`` the loss of an engine's end, ``message`` the session's ``error`` of it.
+
+    Each open work is closed as lost ``engine gone``, then ``error {code: "engine_gone", message}`` is written at
+    turn ``0``.
+    """
+    await close_open_work(held, write, "engine gone")
+    await write.append(held.session_id, 0, "error", {"code": ENGINE_GONE, "message": message})
+
+
+async def report_engine_gone(held: HeldSession, message: str) -> None:
+    """Take the kind's report that its engine ended, ``message`` the cause a person reads.
+
+    Refused, raising and writing nothing, once the hold has ended, and while the kind's ``start`` runs. A report of an
+    engine the holder does not hold up, or made during its ``shutdown``, changes nothing.
+    """
+    held.require_hold()
+    if held.engine_call == "start":
+        raise RuntimeError(REPORTED_DURING_START)
+    if held.engine_call == "shutdown" or not held.engine_up:
+        return
+    held.engine_up = False
+    held.engine_found_gone = True
+    turn = held.turn
+    if turn is not None:
+        turn.engine_gone = message
+        return
+    async with held.fenced() as write:
+        record = await held.reread(write)
+        if record.state != "failed":
+            await write_engine_loss(held, write, message)
+
+
+async def decide_engine_after_report(holder: Holder, *, turn_due: bool) -> None:
+    """The one rule after a report of the engine's end, once no turn runs.
+
+    The record is read in a fenced write, so the decision follows the report's own write. On a session that has not
+    ended whose compute is up: the engine started again with ``keep_running``; else, with no work open and no turn
+    about to run (``turn_due``), ``kind.shutdown`` called, its result read by the one predicate.
+    """
+    held = holder.held
+    held.engine_found_gone = False
+    async with held.fenced() as write:
+        record = await held.reread(write)
+    if held.sandbox is None or record.state == "failed" or has_ended(record, datetime.now(UTC)):
+        return
+    if record.keep_running:
+        await start_engine(held, holder.runtime, nothing_more)
+    elif not record.open_work and not turn_due:
+        await shutdown_engine_between_turns(holder, nothing_more)
+
+
+__all__ = [
+    "ENGINE_GONE",
+    "REPORTED_DURING_START",
+    "decide_engine_after_report",
+    "report_engine_gone",
+    "write_engine_loss",
+]

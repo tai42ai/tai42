@@ -1,7 +1,8 @@
 """What a holder keeps of the session it holds: its token, the kind, the pinned template, the engine's state.
 
 Nothing here is the only copy of a fact: the record, the log and the commands are Postgres, the
-compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kind.attach`` at a take.
+compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kind.attach`` at a take and made false
+by the kind's report of its engine's end.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.agent_kinds import AgentKind, AskOutcome, WithdrawCause
 from tai42_contract.monitoring import TokenUsage
@@ -23,6 +24,10 @@ from tai42_skeleton.sessions.writes import SessionWrite, fenced_write
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.bridge import InFlightCall
+
+
+#: A kind member that brings the engine up or down, in flight under the holder.
+EngineCall = Literal["start", "shutdown"]
 
 
 class HoldEndedError(RuntimeError):
@@ -70,7 +75,8 @@ class RunningTurn:
     what the turn's run or end raised, for either; ``ended`` is set at the end's settlement either way.
     ``stop_cause`` is why a stop withdraws the turn's pending asks, and ``ended_cause`` the cause its ``turn.ended``
     names, where one does. ``address`` is the address the turn answers to, ``None`` for none; ``answered`` whether a
-    final of its own was sent there.
+    final of its own was sent there. ``engine_gone`` is the message of the kind's report of its engine's end during
+    the turn, the turn's end writing it.
     """
 
     number: int
@@ -90,6 +96,7 @@ class RunningTurn:
     failure: BaseException | None = None
     address: TurnAddress | None = None
     answered: bool = False
+    engine_gone: str | None = None
 
     async def until_ended(self) -> None:
         """Return once the turn is settled; raise its ``failure``."""
@@ -162,7 +169,9 @@ class HeldSession:
     the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end`` is set
     by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
     drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
-    waited on through, until the ask's end is handed to it.
+    waited on through, until the ask's end is handed to it. ``engine_call`` is the kind's ``start`` or ``shutdown`` in
+    flight. ``engine_found_gone`` is set by the kind's report of its engine's end and cleared once the one rule decided
+    the engine after it; any start or end of the engine clears it.
     """
 
     session_id: str
@@ -183,6 +192,8 @@ class HeldSession:
     turn_binds: dict[int, TurnBind] = field(default_factory=dict)
     compute_to_end: bool = False
     ask_waiters: dict[str, asyncio.Future[AskOutcome]] = field(default_factory=dict)
+    engine_call: EngineCall | None = None
+    engine_found_gone: bool = False
 
     @property
     def token(self) -> str:
@@ -199,6 +210,7 @@ class HeldSession:
         if up != self._engine_up:
             self.engine_epoch += 1
         self._engine_up = up
+        self.engine_found_gone = False
 
     def compute_woken(self) -> None:
         """Mark that this holder brought the compute up: an engine event written before belongs to no engine now."""
@@ -318,6 +330,7 @@ async def read_held_record(session_id: str) -> SessionRecord:
 
 
 __all__ = [
+    "EngineCall",
     "HeldSession",
     "Hold",
     "HoldEndedError",

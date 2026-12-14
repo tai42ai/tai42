@@ -3,7 +3,8 @@
 On a session that has not ended, a start or a placement that raises fails the session, ``start_failed``
 or ``placement_failed``, with the step's ending; one the kind fails on its own terms is its ``rt.fail``,
 written through the holder with the same ending. While the engine stays up between turns, the credentials
-are resolved and placed again before the first connection's token expires.
+are resolved and placed again before the first connection's token expires. The kind's ``start`` and ``shutdown`` are
+marked in flight on the held session while they run.
 """
 
 from __future__ import annotations
@@ -62,7 +63,12 @@ async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Endin
     """Bring the engine up where it is down; ``False`` where its start failed and the session is ``failed``."""
     if held.engine_up:
         return True
-    if not await kind_step(held, ending, held.kind.start(runtime), fails_under(held, "start_failed", ending)):
+    held.engine_call = "start"
+    try:
+        started = await kind_step(held, ending, held.kind.start(runtime), fails_under(held, "start_failed", ending))
+    finally:
+        held.engine_call = None
+    if not started:
         return False
     held.engine_up = True
     return True
@@ -161,11 +167,14 @@ async def shutdown_engine(held: HeldSession, runtime: SessionRuntime) -> str | N
     held.require_hold()
     if held.sandbox is None:
         return None
+    held.engine_call = "shutdown"
     try:
         result = await held.kind.shutdown(runtime)
         failure = result.failure
     except Exception as exc:
         failure = str(exc) or type(exc).__name__
+    finally:
+        held.engine_call = None
     held.engine_up = False
     return failure
 

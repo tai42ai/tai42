@@ -1,6 +1,6 @@
 """The ``SessionRuntime`` a holder hands its kind: the unbound runtime, and the two bound to a work and to a turn.
 
-The unbound runtime's acts outside a turn are ``open_turn`` and ``fail``; a ``bridge`` call or an
+The unbound runtime's acts outside a turn are ``open_turn``, ``fail`` and ``engine_gone``; a ``bridge`` call or an
 ``ask`` there names no open work and is refused. A bound runtime's acts are attributed to its turn,
 and an act through one whose work or turn has ended is refused. Every ``ask`` is raised as the session's:
 of the running turn, of the bound work (stamped with the turn that started it) or of the bound turn.
@@ -60,6 +60,10 @@ class HolderActs(Protocol):
 
     async def fail_from_kind(self, code: str, message: str) -> None:
         """Write the kind's failure outside a turn as a ``fail`` command for the holder to execute."""
+        ...
+
+    async def report_engine_gone(self, message: str) -> None:
+        """Take the kind's report that the engine up under the holder has ended."""
         ...
 
     def work_is_open(self, work_id: str) -> bool:
@@ -186,6 +190,10 @@ class HolderRuntime:
     async def fail(self, code: str, message: str) -> None:
         """The kind's failure outside a turn: a ``fail`` command on the session's queue, executed by the holder."""
         await self._acts.fail_from_kind(code, message)
+
+    async def engine_gone(self, message: str) -> None:
+        """The kind's report that the engine up under this holder has ended, ``message`` the cause a person reads."""
+        await self._acts.report_engine_gone(message)
 
 
 class _WorkRuntime:

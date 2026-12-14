@@ -5,10 +5,11 @@ engine turn wait for the running turn's end and run in the order they were writt
 stop, an answer, a withdraw, an expire and a close are executed when read, a failed close left to the next hold. Before
 every command but the open and the expire the deadline is read, and a passed one has the holder write and execute the
 ``expire`` first, the command then read again: one that expire ended is not run. The holder releases when the queue is
-empty, no work is open, no bridge call runs and the engine is not up under it, and ends its hold when the session is
-removed; between its acts it ends the compute of a failure this hold wrote, once, its disks kept, and brings the engine
-down where it is up, no turn runs and nothing wants it, and while the engine stays up between turns it resolves and
-places the credentials again before a token expires. Each pass of the drain makes one act at most. A fence that changes
+empty, no work is open, no bridge call runs, the engine is not up under it and no report of its end awaits the one
+rule, and ends its hold when the session is removed; between its acts it ends the compute of a failure this hold wrote,
+once, its disks kept, decides the engine after the kind reported its end, and brings the engine down where it is up, no
+turn runs and nothing wants it, and while the engine stays up between turns it resolves and places the credentials
+again before a token expires. Each pass of the drain makes one act at most. A fence that changes
 no row stops it at once, dropping the exec handle and writing nothing more but one line to its own log, and so does a
 failure met once the lease is no longer this holder's, the lease read once as the hold ends; the worker's stop, read
 where the holder reads the queue — the drain's head, each kind call's exit, the write that would start a turn —, ends
@@ -34,7 +35,7 @@ from typing import Any
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
 
 from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.sessions.actor import ask_ends, endings, engine_turns, forking, moves, opening, turns
+from tai42_skeleton.sessions.actor import ask_ends, endings, engine_gone, engine_turns, forking, moves, opening, turns
 from tai42_skeleton.sessions.actor.address_replies import finish_answered
 from tai42_skeleton.sessions.actor.asks import AskSite, CallAsker, raise_session_ask
 from tai42_skeleton.sessions.actor.bridge import end_calls_with_the_hold
@@ -348,7 +349,8 @@ class Holder:
 
         Once no turn runs the kind's first ``fail`` comes first: a fact about the engine the other commands run under.
         Then, before any other command, what nothing wants up is ended: the compute of a failure this hold wrote, once,
-        its disks kept; else the one rule's between-turn act, so no command runs on a compute or an engine going down.
+        its disks kept; else the one rule's act after the kind reported its engine's end, or its between-turn act, so
+        no command runs on a compute or an engine going down.
         """
         answered = self._answered(commands)
         if answered is not None:
@@ -358,6 +360,9 @@ class Holder:
             return failing[0].id, self._execute(failing[0])
         if self.held.compute_to_end:
             return None, self._end_failed_compute()
+        if self.held.engine_found_gone and not self._turn_running():
+            turn_due = any(command.kind == "input" for command in commands)
+            return None, engine_gone.decide_engine_after_report(self, turn_due=turn_due)
         if self._engine_unwanted():
             return None, endings.shutdown_engine_between_turns(self, nothing_more)
         command = self._next(commands)
@@ -442,6 +447,7 @@ class Holder:
             not self.held.hold.stop_told
             and not self._turn_running()
             and not self.held.bridge_calls
+            and not self.held.engine_found_gone
             and not (self.held.engine_up and engine_wanted_between_turns(self.held))
         )
 
@@ -531,6 +537,11 @@ class Holder:
         """
         async with self.held.fenced() as write:
             await write.write_command(self.held.session_id, "fail", {"code": code, "message": message})
+        self.poke()
+
+    async def report_engine_gone(self, message: str) -> None:
+        """Take the kind's report that its engine ended and wake the drain for the one rule after it."""
+        await engine_gone.report_engine_gone(self.held, message)
         self.poke()
 
     async def raise_kind_ask(
