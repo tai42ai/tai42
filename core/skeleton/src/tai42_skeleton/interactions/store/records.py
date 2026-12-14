@@ -19,6 +19,8 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, CallerAskLanding
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 
+from tai42_skeleton.utils.finite_json import finite_json
+
 
 def decode_chain_keys(fields: dict[str, str]) -> list[str]:
     """The ``chain_keys`` (JSON) a state hash or a due / kill-due record carries; empty when the field is absent.
@@ -410,7 +412,7 @@ def _outcome_mapping(
     mapping = {
         "completion_id": completion_id,
         "status": status,
-        "result": json.dumps(result),
+        "result": finite_json(result, f"the outcome of run {completion_id!r}"),
         "subjects": json.dumps(subjects),
         "created_at_ms": str(created_at_ms),
         "interaction_id": interaction_id,

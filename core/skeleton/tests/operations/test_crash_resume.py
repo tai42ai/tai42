@@ -8,6 +8,7 @@ dies; every un-flagged run is marked a quiet ``lost``, byte-for-byte.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from tai42_skeleton.operations.tool_runs import ToolRunStore, _reconcile_lost_wi
 from tai42_skeleton.operations.tool_runs import reconcile as reconcile_mod
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from .._fakes.tool_runs_redis import FakeRedis
 
@@ -360,3 +362,32 @@ async def test_a_crash_resume_spawned_inside_a_bounded_run_starts_as_a_root_that
 
     assert seen == [None]
     assert task not in supervisor._SUPERVISORS
+
+
+@pytest.mark.parametrize(
+    ("arguments", "extras", "subject"),
+    [
+        ({"x": float("nan")}, {}, "the arguments of tool 'alpha'"),
+        ({"x": 1}, {"warm": float("inf")}, "the extras of tool 'alpha'"),
+    ],
+)
+async def test_create_run_refuses_a_non_finite_float_in_what_a_crash_resume_stores(
+    wired, arguments, extras, subject
+) -> None:
+    store, fake, settings = wired
+    with pytest.raises(NonFiniteNumberError, match=f"^{re.escape(subject)} holds a number JSON cannot carry"):
+        await store.create_run(
+            fake,
+            "r-nan",
+            "alpha",
+            "2026-01-01T00:00:00",
+            1.0,
+            result_ttl_seconds=settings.result_ttl_seconds,
+            liveness_ttl_seconds=settings.liveness_ttl_seconds,
+            recent_runs_limit=settings.recent_runs_limit,
+            principal="u1",
+            arguments=arguments,
+            extras=extras,
+            state_context=_STATE_CONTEXT,
+            crash_resume=True,
+        )

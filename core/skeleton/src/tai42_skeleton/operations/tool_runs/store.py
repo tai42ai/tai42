@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.doors import MissingDoorContextError
 
+from tai42_skeleton.utils.finite_json import finite_json
+
 from .models import _RUNNING
 
 if TYPE_CHECKING:
@@ -123,8 +125,8 @@ class ToolRunStore:
         # run the nodes its author filled.
         if crash_resume:
             record["crash_resume"] = "1"
-            record["arguments"] = json.dumps(arguments or {})
-            record["extras"] = json.dumps(dict(extras or {}))
+            record["arguments"] = finite_json(arguments or {}, f"the arguments of tool {tool_name!r}")
+            record["extras"] = finite_json(dict(extras or {}), f"the extras of tool {tool_name!r}")
             if state_context is None:
                 raise MissingDoorContextError(f"a crash-resume tool run of {tool_name!r}")
             record["state_context"] = json.dumps(state_context.model_dump(mode="json"))
