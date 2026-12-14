@@ -53,12 +53,15 @@ class BridgeCallResult(BaseModel):
 
 
 class EngineOrigin(BaseModel):
-    """An engine-originated turn's origin: ``kind`` is the vendor's own word for the event, opaque to the platform."""
+    """An engine-originated turn's origin: ``kind`` is the vendor's own word for the event, opaque to the platform.
+
+    ``kind`` is ``None`` where the engine has not named the event's kind by the frame that opens the turn.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     source: Literal["engine"] = "engine"
-    kind: str = Field(min_length=1)
+    kind: str | None = Field(min_length=1)
 
 
 class ToolBridge(Protocol):
@@ -129,8 +132,12 @@ class TurnRuntime(Asker, Protocol):
         """Write one of the turn's events to the log."""
         ...
 
-    async def end(self) -> None:
-        """End the turn's events, after its ``usage``."""
+    async def end(self, origin_kind: str | None = None) -> None:
+        """End the turn's events, after its ``usage``.
+
+        ``origin_kind`` is the event's kind the engine named by the turn's end, for a turn opened with
+        none; for a turn whose origin names its kind it is read into nothing.
+        """
         ...
 
 
@@ -176,7 +183,19 @@ class SessionRuntime(Asker, Protocol):
         ...
 
     async def fail(self, code: str, message: str) -> None:
-        """Record a failure of the kind's outside a turn; the session enters ``failed``."""
+        """Record the kind's own failure outside a turn; the session enters ``failed``.
+
+        Never the end of an engine that was up, which is ``engine_gone``.
+        """
+        ...
+
+    async def engine_gone(self, message: str) -> None:
+        """Report that the engine up under this holder has ended, ``message`` the cause a person reads.
+
+        Called inside a turn or between turns; the compute is kept. A call during ``start`` is refused,
+        raising; one during ``shutdown``, after the holder's shutdown, or a second report of one end
+        changes nothing. A report during ``attach`` makes its answer ``gone``.
+        """
         ...
 
 

@@ -20,6 +20,7 @@ from tai42_contract.agent_kinds import (
     ResolvedAttachment,
     ResolvedInput,
     ToolResultEvent,
+    TurnUsage,
     UsageEvent,
     kind_event_refusal,
 )
@@ -74,6 +75,37 @@ def test_an_error_from_no_frame_carries_none() -> None:
     assert kind_event_refusal("neutral", ErrorEvent(data=FailureText(code="transport", message="gone"))) is None
 
 
+def test_a_usage_with_every_figure_null_and_no_frame_is_accepted() -> None:
+    usage = UsageEvent(data=TurnUsage(input_tokens=None, output_tokens=None, cost_usd=None))
+    assert kind_event_refusal("neutral", usage) is None
+
+
+@pytest.mark.parametrize(
+    "figures",
+    [
+        {"input_tokens": 3, "output_tokens": None, "cost_usd": None},
+        {"input_tokens": None, "output_tokens": 0, "cost_usd": None},
+        {"input_tokens": None, "output_tokens": None, "cost_usd": 0.01},
+    ],
+)
+def test_a_usage_with_a_figure_and_no_frame_is_refused(figures: dict[str, float | None]) -> None:
+    usage = UsageEvent(data=TurnUsage.model_validate(figures))
+    assert kind_event_refusal("neutral", usage) == "kind neutral emitted usage with no frame_id"
+
+
+def test_a_usage_of_a_frame_carries_each_figure_or_null() -> None:
+    usage = UsageEvent(frame_id="f-2", data=TurnUsage(input_tokens=5, output_tokens=None, cost_usd=None))
+    assert kind_event_refusal("neutral", usage) is None
+    assert usage.data.model_dump() == {"input_tokens": 5, "output_tokens": None, "cost_usd": None}
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens", "cost_usd"])
+def test_a_negative_usage_figure_is_refused(field: str) -> None:
+    figures: dict[str, float | None] = {"input_tokens": None, "output_tokens": None, "cost_usd": None, field: -1}
+    with pytest.raises(ValidationError, match=field):
+        TurnUsage.model_validate(figures)
+
+
 def test_a_value_outside_the_vocabulary_is_refused_by_its_name() -> None:
     class _Thought:
         event = "thought"
@@ -99,6 +131,7 @@ def test_an_ask_outcome_is_read_by_its_outcome() -> None:
     assert isinstance(outcomes.validate_python({"outcome": "expired"}), AskExpired)
     withdrawn = outcomes.validate_python({"outcome": "withdrawn", "cause": "worker lost"})
     assert isinstance(withdrawn, AskWithdrawn)
+    assert AskWithdrawn(cause="engine gone").cause == "engine gone"
     with pytest.raises(ValidationError):
         outcomes.validate_python({"outcome": "withdrawn", "cause": "bored"})
 

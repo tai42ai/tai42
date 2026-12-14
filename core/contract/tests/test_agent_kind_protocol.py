@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field
 
 import pytest
@@ -62,7 +63,7 @@ def test_the_kind_declares_every_member_the_plug_point_names() -> None:
     }
 
 
-def test_the_unbound_runtime_offers_open_turn_and_fail_and_no_emit() -> None:
+def test_the_unbound_runtime_offers_open_turn_fail_and_engine_gone_and_no_emit() -> None:
     members = protocol_members(SessionRuntime)
     assert members == {
         "session",
@@ -75,13 +76,21 @@ def test_the_unbound_runtime_offers_open_turn_and_fail_and_no_emit() -> None:
         "work",
         "open_turn",
         "fail",
+        "engine_gone",
     }
     assert "emit" not in members
+    assert list(inspect.signature(SessionRuntime.engine_gone).parameters) == ["self", "message"]
 
 
 def test_the_bound_runtimes_emit_and_the_turn_one_ends() -> None:
     assert protocol_members(WorkRuntime) == {"bridge", "ask", "emit"}
     assert protocol_members(TurnRuntime) == {"turn", "bridge", "ask", "emit", "end"}
+
+
+def test_the_turn_ends_with_the_origin_kind_the_engine_named_or_none() -> None:
+    origin_kind = inspect.signature(TurnRuntime.end).parameters["origin_kind"]
+    assert origin_kind.default is None
+    assert origin_kind.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
 
 
 def test_a_sound_declaration_registers() -> None:
