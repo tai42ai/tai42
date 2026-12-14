@@ -1317,6 +1317,35 @@ def _resolve_alias_checked(cur, pg, norm, params):
     }
 
 
+@_exact(
+    "SELECT canonical_kind AS kind, canonical_key AS key FROM state_subject_aliases "
+    "WHERE target_kind = %(tk)s AND target_name = %(tn)s AND alias_kind = %(kind)s AND alias_key = %(key)s "
+    "UNION SELECT a.alias_kind, a.alias_key FROM state_subject_aliases a "
+    "WHERE a.target_kind = %(tk)s AND a.target_name = %(tn)s "
+    "AND ((a.canonical_kind = %(kind)s AND a.canonical_key = %(key)s) "
+    "OR EXISTS (SELECT 1 FROM state_subject_aliases b WHERE b.state = a.state "
+    "AND b.target_kind = a.target_kind AND b.target_name = a.target_name "
+    "AND b.alias_kind = %(kind)s AND b.alias_key = %(key)s "
+    "AND b.canonical_kind = a.canonical_kind AND b.canonical_key = a.canonical_key))"
+)
+def _subjects_cleared_with(cur, pg, norm, params):
+    tk, tn, kind, key = params["tk"], params["tn"], params["kind"], params["key"]
+    in_target = [a for a in pg.aliases.values() if a["target_kind"] == tk and a["target_name"] == tn]
+    canonicals = {
+        (a["state"], a["canonical_kind"], a["canonical_key"])
+        for a in in_target
+        if (a["alias_kind"], a["alias_key"]) == (kind, key)
+    }
+    named = {(ck, ckey) for _state, ck, ckey in canonicals}
+    named |= {
+        (a["alias_kind"], a["alias_key"])
+        for a in in_target
+        if (a["canonical_kind"], a["canonical_key"]) == (kind, key)
+        or (a["state"], a["canonical_kind"], a["canonical_key"]) in canonicals
+    }
+    cur._all = [{"kind": k, "key": v} for k, v in sorted(named)]
+
+
 def _insert_outbox(pg, params, *, status: str):
     record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, subjects, calls, turn_id = (
         params
@@ -1622,6 +1651,20 @@ def _outbox_outstanding_on_subjects(cur, pg, norm, params):
         {"id": o["id"], "status": o["status"], "subject_keys": list(o["subject_keys"])}
         for _i, o in sorted(pg.outbox.items())
         if _outstanding(o) and not _held_for(o, turn) and _overlaps(o["subject_keys"], keys)
+    ]
+
+
+@_exact(
+    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "  # noqa: S608 a fake-store match pattern, never executed
+    f"AND ({outstanding_for('%s::text')} OR {status_in('parked')}) ORDER BY id"
+)
+def _outbox_outstanding_or_parked_on_subjects(cur, pg, norm, params):
+    keys, turn = params
+    cur._all = [
+        {"id": o["id"], "status": o["status"], "subject_keys": list(o["subject_keys"])}
+        for _i, o in sorted(pg.outbox.items())
+        if ((_outstanding(o) and not _held_for(o, turn)) or o["status"] == "parked")
+        and _overlaps(o["subject_keys"], keys)
     ]
 
 

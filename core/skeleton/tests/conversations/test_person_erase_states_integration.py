@@ -245,7 +245,7 @@ async def test_a_pending_save_on_a_person_with_no_row_is_still_refused_at_its_re
     )
     await lua_env.redis.delete(lua_env.store.settings.keyspace.person_key(_PERSON))
 
-    unsettled = await svc.drain_target_saves("agent", "echo")
+    unsettled = await svc.drain_saves_for_erase("agent", "echo", [("person", _PERSON)])
 
     assert len(unsettled) == 1
     assert "names no person in the identity store" in caplog.text

@@ -79,18 +79,19 @@ async def _clear_subjects(targets: list[tuple[str, str]], subjects: list[tuple[s
     """Erase ``subjects`` across ``targets`` through the states service; the records erased.
 
     The forget's state half, reached ONLY through the states service seam — conversations never
-    touches ``state_records`` directly. Every target's pending state saves are DRAINED first:
-    a write-before-reply save still unapplied in the outbox has not landed a row yet, so
-    ``clear_subject`` (which discovers states from landed rows and aliases) would miss it and the
-    conversation would later ``remember`` what the reset forgot. Draining lands them first, so the
-    erase then sees and forgets them. A save that cannot be drained (held behind or itself a failed
-    save) is surfaced LOUDLY as a retriable error rather than silently left to resurface — the
-    thread/person is already forgotten, its stuck state remains, and a retry (idempotent) finishes
-    it once the save settles.
+    touches ``state_records`` directly. Under every target, the pending state saves on the erased
+    subjects are DRAINED first: a write-before-reply save still unapplied in the outbox has not
+    landed a row yet, so ``clear_subject`` (which discovers states from landed rows and aliases)
+    would miss it and the conversation would later ``remember`` what the reset forgot. Draining
+    lands them first, so the erase then sees and forgets them; a save on any other subject is not
+    the erase's and holds nothing up. A save that cannot be drained (parked, held behind or itself
+    a failed save) is surfaced LOUDLY as a retriable error rather than silently left to resurface —
+    the thread/person is already forgotten, its stuck state remains, and a retry (idempotent)
+    finishes it once the save settles.
     """
     unsettled: list[str] = []
     for target_kind, target_name in targets:
-        unsettled += await instance.app.states.drain_target_saves(target_kind, target_name)
+        unsettled += await instance.app.states.drain_saves_for_erase(target_kind, target_name, subjects)
     if unsettled:
         raise UnavailableError(
             "conversation reset cannot forget declared state while pending saves are unsettled; "

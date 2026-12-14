@@ -458,6 +458,16 @@ class _OutboxStore(_StoreBase):
             )
             return [(int(r["id"]), r["status"], list(r["subject_keys"])) for r in await cur.fetchall()]
 
+    async def outbox_outstanding_or_parked_on_subjects(self, keys: Sequence[str]) -> list[tuple[int, str, list[str]]]:
+        """``(id, status, subject_keys)`` of every outstanding or parked row on any of ``keys``, in id order."""
+        async with self._read_cursor(None) as cur:
+            await cur.execute(
+                "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
+                f"AND ({_outstanding_for('%s::text')} OR {_status_in('parked')}) ORDER BY id",
+                (list(keys), _own_turn()),
+            )
+            return [(int(r["id"]), r["status"], list(r["subject_keys"])) for r in await cur.fetchall()]
+
     async def outbox_outstanding_on_targets(
         self, targets: Sequence[str]
     ) -> list[tuple[int, str, list[str], list[str]]]:

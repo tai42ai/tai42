@@ -3,8 +3,8 @@
 Read side: a record read or write that meets an unapplied save on its subject applies it first
 (help-along) and runs again; a failed save raises :class:`StatePendingSaveFailedError`, never a
 timeout. A save awaiting its reply's outcome is waited for until the outcome releases it, bounded
-by the drain's deadline. The whole-state scans raise on, skip or count the held saves, and the conversation
-reset's forget drains a target. Run side: every run entry waits for the outstanding saves of its door's candidate
+by the drain's deadline. The whole-state scans raise on, skip or count the held saves, and an erase
+drains the subjects it clears. Run side: every run entry waits for the outstanding saves of its door's candidate
 subjects — their records AND their deferred calls — unless the same task already drained them;
 inside a deferred call a drain skips exactly the saves whose calls wait on that call's save.
 """
@@ -23,6 +23,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
+from tai42_contract.states.models import StateSubject
 from tai42_contract.states.pending import HeldPendingSave
 
 from tai42_skeleton.states import db as states_db
@@ -30,7 +31,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.db import states_settings
 
 from .apply import apply_row
-from .keys import subject_keys_of, target_key
+from .keys import subject_key_of, subject_keys_of
 from .metrics import outbox_metrics
 from .models import OutboxPending, OutboxRow, RowApply
 from .target_lines import save_under_target_line
@@ -443,22 +444,37 @@ async def _poll_unblocked(service: _StatesServiceBase, row_id: int, key: str, de
     return False
 
 
-async def drain_target(service: _StatesServiceBase, target_kind: str, target_name: str, deadline: float) -> list[str]:
-    """Finish every save not yet finished under one conversation target; the lines naming those that cannot finish.
+async def drain_for_erase(
+    service: _StatesServiceBase,
+    target_kind: str,
+    target_name: str,
+    subjects: Sequence[tuple[str, str]],
+    deadline: float,
+) -> list[str]:
+    """Finish every save not yet finished on the ``(kind, key)`` subjects an erase under one target clears.
 
-    A pending save is applied, once released when it or a save it is held behind awaits its
-    reply's outcome; a failed one, or one held behind a failed one, is named; a save still awaiting
-    its outcome or running its deferred calls is waited for until the deadline, then named. A parked
-    save waits on a later execution of its turn, so it is named at once.
+    The lines naming those that cannot finish. The subjects reach as far as the erase does: each
+    one, and every subject the store's ``subjects_cleared_with`` names as cleared with it. A
+    pending save is applied, once released when it or a save it is held behind awaits its reply's
+    outcome; a failed one, or one held behind a failed one, is named; a save still awaiting its
+    outcome or running its deferred calls is waited for until the deadline, then named. A parked
+    save waits on a later execution of its turn, so it is named at once. A save on no cleared
+    subject holds nothing up.
     """
     applying = await _live_scope(service, _applying_save.get())
-    target = target_key(target_kind, target_name)
+    keys: set[str] = set()
+    for kind, key in subjects:
+        named = StateSubject.model_validate(
+            {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key}
+        )
+        keys.update(subject_key_of(cleared) for cleared in await service._store.subjects_cleared_with(named))
     where = f"target {target_kind}/{target_name}"
     lines: list[str] = []
-    for row_id, status, row_keys, _targets in await service._store.outbox_outstanding_on_targets([target]):
+    for row_id, status, row_keys in await service._store.outbox_outstanding_or_parked_on_subjects(sorted(keys)):
         if applying is not None and (row_id == applying.save_id or _waits_on(applying, row_id, row_keys)):
             continue
-        line = await _finish_under_target(service, row_id, status, row_keys[0] if row_keys else target, where, deadline)
+        key = next(k for k in row_keys if k in keys)
+        line = await _finish_under_target(service, row_id, status, key, where, deadline)
         if line is not None:
             lines.append(line)
     # A failed save and the saves held behind it name the same holder once.

@@ -134,6 +134,35 @@ class _RecordReadStore(_StoreBase):
                 "folded_from": folded,
             }
 
+    async def subjects_cleared_with(self, subject: StateSubject) -> list[StateSubject]:
+        """``subject`` and every subject whose record or alias :meth:`clear_subject` erases with it, by kind and key.
+
+        Under each state: the canonical ``subject`` is folded into, and every alias of the canonical
+        it resolves to (itself where it is no alias).
+        """
+        async with (
+            _pool(_settings()) as pool,
+            read_connection(pool) as conn,
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute(
+                "SELECT canonical_kind AS kind, canonical_key AS key FROM state_subject_aliases "
+                "WHERE target_kind = %(tk)s AND target_name = %(tn)s AND alias_kind = %(kind)s AND alias_key = %(key)s "
+                "UNION SELECT a.alias_kind, a.alias_key FROM state_subject_aliases a "
+                "WHERE a.target_kind = %(tk)s AND a.target_name = %(tn)s "
+                "AND ((a.canonical_kind = %(kind)s AND a.canonical_key = %(key)s) "
+                "OR EXISTS (SELECT 1 FROM state_subject_aliases b WHERE b.state = a.state "
+                "AND b.target_kind = a.target_kind AND b.target_name = a.target_name "
+                "AND b.alias_kind = %(kind)s AND b.alias_key = %(key)s "
+                "AND b.canonical_kind = a.canonical_kind AND b.canonical_key = a.canonical_key))",
+                {"tk": subject.target_kind, "tn": subject.target_name, "kind": subject.kind, "key": subject.key},
+            )
+            named = {(subject.kind, subject.key)} | {(r["kind"], r["key"]) for r in await cur.fetchall()}
+        return [
+            StateSubject(target_kind=subject.target_kind, target_name=subject.target_name, kind=kind, key=key)
+            for kind, key in sorted(named)
+        ]
+
     async def export_records(self, state: str) -> list[dict[str, Any]]:
         """Every record of a state as export rows ``{target_kind, target_name, subject_kind, subject_key, data}``.
 

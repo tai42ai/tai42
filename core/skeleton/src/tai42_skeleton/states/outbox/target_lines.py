@@ -1,6 +1,6 @@
 """The line naming a pending save that holds writes under a conversation target.
 
-A target drain names the saves it cannot finish, and the tool-rename referee the saves that hold
+An erase's drain names the saves it cannot finish, and the tool-rename referee the saves that hold
 a tool's target, in these words.
 """
 
