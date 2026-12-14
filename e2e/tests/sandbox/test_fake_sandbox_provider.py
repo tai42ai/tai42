@@ -22,7 +22,6 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
-    SandboxDiskLostError,
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxRefusedError,
@@ -30,14 +29,15 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox import (
     ComputeHolder,
-    LabelledObject,
+    ComputeMarkers,
+    ListedCompute,
+    ListedEnvironment,
     SandboxConformanceConfig,
     permissive_policy,
-    read_standing_computes,
     run_sandbox_conformance,
     write_compute_record,
 )
-from tai42_kit.sandbox.conformance_harness import conformance_spec, held_runtime, moved_clock, overridden_settings
+from tai42_kit.sandbox.conformance_harness import conformance_spec, moved_clock, overridden_settings, runtime_of
 
 from tai42_e2e import wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
@@ -48,7 +48,7 @@ from tai42_e2e_fixtures.sandbox_switches import (
     release_held,
 )
 
-from .conftest import fixture_module
+from .conftest import fake_spec, fixture_module
 
 if TYPE_CHECKING:
     from tai42_e2e_fixtures.sandbox_provider import FakeSandboxSession
@@ -67,9 +67,9 @@ _SUPPORTS = ProviderCapabilities(
 )
 
 
-def _fake_runtime(session: Any) -> FakeSandboxSession:
+async def _fake_runtime(session: Any) -> FakeSandboxSession:
     """The fake's runtime session behind ``session``."""
-    runtime = held_runtime(session)
+    runtime = await runtime_of(session)
     if not isinstance(runtime, fixture_module().FakeSandboxSession):
         raise AssertionError(f"the runtime behind {session.id} is no fake session")
     return cast("FakeSandboxSession", runtime)
@@ -102,11 +102,9 @@ async def test_the_conformance_suite_is_green_on_the_fake(fake_sandbox: Any) -> 
 # ---- the disks and the computes, as the host names them -------------------
 
 
-async def test_a_persistent_spec_naming_a_home_path_gets_two_disks_named_from_its_key(fake_sandbox: Any) -> None:
+async def test_a_persistent_session_gets_two_disks_named_from_its_key(fake_sandbox: Any) -> None:
     key = "disks-two"
-    session = await fake_sandbox.create_session(
-        conformance_spec(_config(fake_sandbox), workspace_key=key, durability="persistent", home_path=_HOME)
-    )
+    session = await fake_sandbox.create_session(fake_spec(key, "persistent"))
     try:
         assert session.workspace_path == os.path.realpath(os.path.join(fake_sandbox.root, f"tai-sbx-{key}"))
         home = os.path.realpath(os.path.join(fake_sandbox.root, f"tai-sbx-{key}.home"))
@@ -120,48 +118,35 @@ async def test_a_persistent_spec_naming_a_home_path_gets_two_disks_named_from_it
     assert not os.path.exists(home)
 
 
-async def test_a_persistent_spec_naming_no_home_path_gets_its_one_disk(fake_sandbox: Any) -> None:
-    key = "disks-one"
-    session = await fake_sandbox.create_session(
-        conformance_spec(_config(fake_sandbox), workspace_key=key, durability="persistent")
-    )
-    try:
-        assert session.workspace_path == os.path.realpath(os.path.join(fake_sandbox.root, f"tai-sbx-{key}"))
-        assert not os.path.exists(os.path.join(fake_sandbox.root, f"tai-sbx-{key}.home"))
-        shown = await session.exec(["sh", "-c", 'printf %s "${HOME-unset}"'], timeout_seconds=30)
-        assert shown.stdout == "unset", shown
-    finally:
-        await session.destroy()
-
-
 async def test_every_session_s_compute_is_listed_and_the_destroy_of_one_ends_its_processes(fake_sandbox: Any) -> None:
     key = "object-eph"
-    kept = await fake_sandbox.create_session(
-        conformance_spec(_config(fake_sandbox), workspace_key="object-kept", durability="persistent")
-    )
-    session = await fake_sandbox.create_session(conformance_spec(_config(fake_sandbox), workspace_key=key))
+    kept = await fake_sandbox.create_session(fake_spec("object-kept", "persistent"))
+    session = await fake_sandbox.create_session(fake_spec(key))
     try:
         [compute_dir] = fake_sandbox.compute_dirs(key)
         [kept_compute_dir] = fake_sandbox.compute_dirs("object-kept")
         assert os.path.dirname(session.workspace_path) == os.path.realpath(compute_dir)
         assert os.path.isfile(os.path.join(compute_dir, "compute.json"))
-        assert sorted(await fake_sandbox._list_labelled_objects(), key=lambda obj: obj.workspace_key) == [
-            LabelledObject(workspace_key=key, durability="ephemeral", descriptor=compute_dir),
-            LabelledObject(workspace_key="object-kept", durability="persistent", descriptor=kept_compute_dir),
-        ]
-        standing = await read_standing_computes(
-            [Path(compute_dir), Path(kept_compute_dir)], end_holder=fake_sandbox._end_held_compute
-        )
-        assert [compute.record.session_id for compute in standing] == [session.id, kept.id]
-        assert [held_runtime(live).id for live in (session, kept)] == [compute_dir, kept_compute_dir]
-        runtime = _fake_runtime(session)
+        listed = {obj.workspace_key: obj for obj in await fake_sandbox._list_objects()}
+        kept_row = await fake_sandbox.read_session(kept.id)
+        row = await fake_sandbox.read_session(session.id)
+        assert listed == {
+            key: ListedCompute(
+                workspace_key=key, durability="ephemeral", row_id=session.id, provider_ref=row.provider_ref
+            ),
+            "object-kept": ListedCompute(
+                workspace_key="object-kept", durability="persistent", row_id=kept.id, provider_ref=kept_row.provider_ref
+            ),
+        }
+        assert [row.provider_ref["dir"], kept_row.provider_ref["dir"]] == [compute_dir, kept_compute_dir]
+        assert [(await runtime_of(live)).id for live in (session, kept)] == [compute_dir, kept_compute_dir]
+        runtime = await _fake_runtime(session)
         await session.exec_start(["sleep", "60"], timeout_seconds=120)
         assert runtime.command_lines() == ["sleep 60"]
-        [listed] = [obj for obj in await fake_sandbox._list_labelled_objects() if obj.workspace_key == key]
-        assert await fake_sandbox._destroy_labelled_object(listed) is True
+        assert await fake_sandbox._destroy_compute(row.provider_ref) is True
         assert runtime.command_lines() == []
         assert not os.path.exists(compute_dir)
-        assert await fake_sandbox._destroy_labelled_object(listed) is False
+        assert await fake_sandbox._destroy_compute(row.provider_ref) is False
     finally:
         await session.destroy()
         await kept.destroy()
@@ -173,18 +158,19 @@ async def test_a_compute_whose_holder_is_gone_lists_nothing_and_its_directory_is
     holder.wait(timeout=10)
     leftover = os.path.join(fake_sandbox.root, ".compute", "crashed.0123")
     os.makedirs(leftover)
-    await write_compute_record(
-        Path(leftover), workspace_key="crashed", session_id="sbx-crashed", durability="persistent", holder=identity
+    markers = ComputeMarkers.of_session(
+        workspace_key="crashed", row_id="sbx-crashed", spec=fake_spec("crashed", "persistent")
     )
+    await write_compute_record(Path(leftover), markers=markers, holder=identity)
 
-    assert await fake_sandbox._list_labelled_objects() == []
+    assert await fake_sandbox._list_objects() == []
     assert not os.path.exists(leftover)
 
 
 async def test_an_ephemeral_re_create_on_one_key_lands_on_a_fresh_workspace_inside_a_fresh_compute(
     fake_sandbox: Any,
 ) -> None:
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="object-again")
+    spec = fake_spec("object-again")
     first = await fake_sandbox.create_session(spec)
     first_path = first.workspace_path
     await first.destroy()
@@ -199,24 +185,15 @@ async def test_an_ephemeral_re_create_on_one_key_lands_on_a_fresh_workspace_insi
 
 async def test_a_sleep_ends_the_processes_keeps_the_disks_and_the_wake_runs_the_new_spec(fake_sandbox: Any) -> None:
     key = "sleep-wake"
-    config = _config(fake_sandbox)
-    first = await fake_sandbox.create_session(
-        conformance_spec(
-            config, workspace_key=key, durability="persistent", home_path=_HOME, env={"TURN": SecretStr("one")}
-        )
-    )
-    runtime = _fake_runtime(first)
+    first = await fake_sandbox.create_session(fake_spec(key, "persistent", env={"TURN": SecretStr("one")}))
+    runtime = await _fake_runtime(first)
     await first.put_file("kept.txt", b"kept")
     await first.exec(["sh", "-c", 'printf home > "$HOME/kept"'], timeout_seconds=30)
     await first.exec_start(["sleep", "60"], timeout_seconds=120)
     await fake_sandbox.sleep_session(first.id)
     assert runtime.command_lines() == []
     assert os.path.isdir(first.workspace_path)
-    woken = await fake_sandbox.create_session(
-        conformance_spec(
-            config, workspace_key=key, durability="persistent", home_path=_HOME, env={"TURN": SecretStr("two")}
-        )
-    )
+    woken = await fake_sandbox.create_session(fake_spec(key, "persistent", env={"TURN": SecretStr("two")}))
     try:
         assert woken.id == first.id
         assert await woken.get_file("kept.txt") == b"kept"
@@ -228,13 +205,12 @@ async def test_a_sleep_ends_the_processes_keeps_the_disks_and_the_wake_runs_the_
 
 async def _woken_by_a_peer(sandbox: Any, key: str) -> tuple[Any, Any, str]:
     """This worker's held session on ``key``, a peer's woken session of its row, and the woken compute directory."""
-    config = _config(sandbox)
-    session = await sandbox.create_session(conformance_spec(config, workspace_key=key, durability="persistent"))
+    session = await sandbox.create_session(fake_spec(key, "persistent"))
     await session.put_file("kept.txt", b"kept")
     peer = sandbox.peer()
     peer.bind_policy(permissive_policy())
     await peer.sleep_session(session.id)
-    woken = await peer.create_session(conformance_spec(config, workspace_key=key, durability="persistent"))
+    woken = await peer.create_session(fake_spec(key, "persistent"))
     assert woken.id == session.id
     [woken_compute] = sandbox.compute_dirs(key)
     return session, woken, woken_compute
@@ -270,9 +246,7 @@ async def test_a_sleep_through_a_handle_a_peer_slept_and_woke_stops_the_woken_co
 
 async def test_remove_workspace_removes_both_disks_of_a_key_no_row_holds(fake_sandbox: Any) -> None:
     key = "remove-both"
-    session = await fake_sandbox.create_session(
-        conformance_spec(_config(fake_sandbox), workspace_key=key, durability="persistent", home_path=_HOME)
-    )
+    session = await fake_sandbox.create_session(fake_spec(key, "persistent"))
     await session.destroy(remove_workspace=False)
     disks = [os.path.join(fake_sandbox.root, f"tai-sbx-{key}"), os.path.join(fake_sandbox.root, f"tai-sbx-{key}.home")]
     assert all(os.path.isdir(disk) for disk in disks)
@@ -291,9 +265,8 @@ async def test_a_prepare_materialises_its_directory_seeds_the_home_and_the_reten
     prepared = os.path.join(fake_sandbox.root, ".prepared", environment.cache_key.replace(":", "-"))
     assert ref.ref == prepared
     assert os.path.isdir(prepared)
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="prepared-home", durability="persistent").model_copy(
-        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
-    )
+    assert await fake_sandbox._list_objects() == [ListedEnvironment(cache_key=environment.cache_key)]
+    spec = fake_spec("prepared-home", "persistent", prepared=ref)
     session = await fake_sandbox.create_session(spec)
     try:
         shown = await session.exec(["sh", "-c", 'cat "$HOME/.prepared-environment"'], timeout_seconds=30)
@@ -319,9 +292,7 @@ async def test_an_image_switch_refuses_or_fails_the_prepare_by_its_name(fake_san
 async def test_an_image_switch_lets_its_counted_creates_through_then_ends_the_next(fake_sandbox: Any) -> None:
     environment = PreparedEnvironment(image="fake-switch/create-refused-after-1:one", home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-create", durability="persistent").model_copy(
-        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
-    )
+    spec = fake_spec("switch-create", "persistent", prepared=ref)
     session = await fake_sandbox.create_session(spec)
     await session.destroy()
     with pytest.raises(SandboxRefusedError, match=r"^the fake provider refuses to create fake-switch/"):
@@ -333,9 +304,7 @@ async def test_an_image_switch_holds_the_create_after_its_counted_ones_until_the
 ) -> None:
     environment = PreparedEnvironment(image="fake-switch/create-held-after-1:held-one", home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-held", durability="persistent").model_copy(
-        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
-    )
+    spec = fake_spec("switch-held", "persistent", prepared=ref)
     first = await fake_sandbox.create_session(spec)
     await first.destroy(remove_workspace=False)
     assert not act_held(fake_sandbox.root, "held-one")
@@ -353,26 +322,10 @@ async def test_an_image_switch_holds_the_create_after_its_counted_ones_until_the
     await session.destroy()
 
 
-async def test_an_image_switch_finds_the_workspace_of_its_counted_creates_lost_at_the_next(fake_sandbox: Any) -> None:
-    environment = PreparedEnvironment(image="fake-switch/create-lost-after-1:one", home_path=_HOME)
-    ref = await fake_sandbox.prepare_environment(environment)
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-lost", durability="persistent").model_copy(
-        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
-    )
-    session = await fake_sandbox.create_session(spec)
-    await session.destroy(remove_workspace=False)
-    with pytest.raises(SandboxDiskLostError, match=r"^workspace lost: no marker$") as raised:
-        await fake_sandbox.create_session(spec)
-    assert (raised.value.disk, raised.value.marker_id) == ("workspace", None)
-    await fake_sandbox.remove_workspace("switch-lost")
-
-
 async def test_an_image_switch_fails_the_sleep_of_a_session_over_its_environment(fake_sandbox: Any) -> None:
     environment = PreparedEnvironment(image="fake-switch/sleep-failed:one", home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-sleep", durability="persistent").model_copy(
-        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
-    )
+    spec = fake_spec("switch-sleep", "persistent", prepared=ref)
     session = await fake_sandbox.create_session(spec)
     try:
         with pytest.raises(SandboxError, match="the fake provider failed to sleep fake-switch/sleep-failed:one"):
@@ -385,9 +338,7 @@ async def test_an_image_switch_fails_the_sleep_of_a_session_over_its_environment
 async def test_an_image_switch_fails_its_counted_sleeps_then_lets_the_next_through(fake_sandbox: Any) -> None:
     environment = PreparedEnvironment(image="fake-switch/sleep-failed-for-2:one", home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)
-    spec = conformance_spec(
-        _config(fake_sandbox), workspace_key="switch-sleep-for", durability="persistent"
-    ).model_copy(update={"image": None, "prepared_environment": ref, "home_path": _HOME})
+    spec = fake_spec("switch-sleep-for", "persistent", prepared=ref)
     session = await fake_sandbox.create_session(spec)
     try:
         for _ in range(2):
@@ -403,9 +354,7 @@ async def test_an_image_switch_fails_its_counted_sleeps_then_lets_the_next_throu
 async def test_an_image_switch_holds_a_read_of_its_one_file_open_and_serves_it(fake_sandbox: Any) -> None:
     environment = PreparedEnvironment(image="fake-switch/get-held:one", home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="switch-get", durability="persistent").model_copy(
-        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
-    )
+    spec = fake_spec("switch-get", "persistent", prepared=ref)
     session = await fake_sandbox.create_session(spec)
     try:
         await session.put_file(HELD_TRANSFER_FILE, b"held")
@@ -423,9 +372,7 @@ async def test_an_image_switch_holds_a_read_of_its_one_file_open_and_serves_it(f
 async def _released_read_session(fake_sandbox: Any, tag: str) -> Any:
     environment = PreparedEnvironment(image=f"fake-switch/get-held-to-release:{tag}", home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)
-    spec = conformance_spec(_config(fake_sandbox), workspace_key=f"switch-{tag}", durability="persistent").model_copy(
-        update={"image": None, "prepared_environment": ref, "home_path": _HOME}
-    )
+    spec = fake_spec(f"switch-{tag}", "persistent", prepared=ref)
     session = await fake_sandbox.create_session(spec)
     await session.put_file(HELD_TRANSFER_FILE, b"held")
     return session
@@ -470,7 +417,7 @@ async def test_a_held_read_whose_compute_ended_meanwhile_fails(fake_sandbox: Any
 
 
 async def test_cpu_and_memory_report_null_with_the_reason(fake_sandbox: Any) -> None:
-    session = await fake_sandbox.create_session(conformance_spec(_config(fake_sandbox), workspace_key="readings"))
+    session = await fake_sandbox.create_session(fake_spec("readings"))
     try:
         info = await session.info()
         assert (info.cpu.value, info.cpu.reason) == (None, "a host process is uncapped")
@@ -479,17 +426,27 @@ async def test_cpu_and_memory_report_null_with_the_reason(fake_sandbox: Any) -> 
         await session.destroy()
 
 
-async def test_the_internal_tier_a_host_process_cannot_confine_is_refused_naming_it(fake_sandbox: Any) -> None:
-    assert fake_sandbox.network_tiers == []
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="tier-internal").model_copy(
-        update={"network": "internal"}
-    )
-    with pytest.raises(SandboxSpecRejectedError, match="network 'internal'"):
-        await fake_sandbox.create_session(spec)
+@pytest.mark.parametrize(
+    ("facet", "refusal"),
+    [
+        ({"network": "internal"}, "this provider does not enforce the network tier internal"),
+        ({"isolation": "container"}, "this provider does not reach the isolation container"),
+        ({"cpu": 1.0}, "this provider does not enforce the resource caps cpu"),
+        ({"memory_mb": 64}, "this provider does not enforce the resource caps memory_mb"),
+    ],
+)
+async def test_a_facet_a_host_process_cannot_honour_is_refused_and_nothing_is_made(
+    fake_sandbox: Any, facet: dict[str, Any], refusal: str
+) -> None:
+    with pytest.raises(SandboxSpecRejectedError) as refused:
+        await fake_sandbox.create_session(fake_spec("facet", "persistent").model_copy(update=facet))
+    assert str(refused.value) == refusal
+    assert (fake_sandbox.compute_dirs("facet"), await fake_sandbox.list_sessions()) == ([], [])
+    assert not os.path.exists(fake_sandbox.workspace_disk("facet"))
 
 
 async def test_a_none_spec_is_taken(fake_sandbox: Any) -> None:
-    spec = conformance_spec(_config(fake_sandbox), workspace_key="tier-none").model_copy(update={"network": "none"})
+    spec = fake_spec("tier-none", network="none")
     session = await fake_sandbox.create_session(spec)
     try:
         assert (await session.info()).state == "running"
@@ -502,13 +459,11 @@ async def test_an_egress_spec_is_refused_while_the_allow_list_is_set(fake_sandbo
         overridden_settings(fake_sandbox, egress_allow=["allowed.example.com"]),
         pytest.raises(SandboxSpecRejectedError, match=r"^this provider cannot enforce an egress allow-list$"),
     ):
-        await fake_sandbox.create_session(conformance_spec(_config(fake_sandbox), workspace_key="allow-list"))
+        await fake_sandbox.create_session(fake_spec("allow-list"))
 
 
 async def test_a_session_with_no_ttl_is_never_reaped(fake_sandbox: Any) -> None:
-    session = await fake_sandbox.create_session(
-        conformance_spec(_config(fake_sandbox), workspace_key="no-ttl", ttl_seconds=None)
-    )
+    session = await fake_sandbox.create_session(fake_spec("no-ttl", ttl_seconds=None))
     try:
         with moved_clock(fake_sandbox, fake_sandbox._now() + timedelta(days=365)):
             assert session.id not in await fake_sandbox.reap()

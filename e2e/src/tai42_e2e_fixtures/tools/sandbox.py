@@ -24,6 +24,9 @@ from tai42_e2e_fixtures.tools.basic import _push_marker
 # providers, but the model demands a digest, never a bare tag).
 _PROBE_IMAGE = "img@sha256:" + "0" * 64
 
+# The home every session and environment the probe asks for names unless the caller names another.
+_PROBE_HOME = "/home/agent"
+
 
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_sandbox_probe(
@@ -34,13 +37,14 @@ async def e2e_sandbox_probe(
     durability: str = "ephemeral",
     network: str = "egress",
     image: str = _PROBE_IMAGE,
-    home_path: str | None = None,
+    home_path: str = _PROBE_HOME,
     prepared_environment: dict[str, str] | None = None,
     argv: list[str] | None = None,
     path: str | None = None,
     data: str | None = None,
     ttl_seconds: int | None = 300,
     timeout_seconds: float = 30,
+    remove_workspace: bool = True,
     record_key: str | None = None,
 ) -> dict:
     """Drive one sandbox lifecycle step through the ONE acquisition chokepoint.
@@ -53,7 +57,8 @@ async def e2e_sandbox_probe(
     ``recover`` / ``sleep`` / ``remove_workspace`` / ``end_compute`` (the compute of the session
     ``session_id`` ended behind the ledger's back, its row left ``running``, through the
     conformance suite's seam); on the session ``session_id`` names ``exec`` /
-    ``put`` / ``get`` / ``list_dir`` / ``touch`` / ``info`` / ``destroy``. The outcome is returned
+    ``put`` / ``get`` / ``list_dir`` / ``touch`` / ``info`` / ``destroy`` (its disks kept with
+    ``remove_workspace`` false). The outcome is returned
     AND, when ``record_key`` is set, RPUSHed onto ``e2e:rec:{record_key}`` so a spec reads it
     back through ``stack.records``.
     """
@@ -71,7 +76,7 @@ async def e2e_sandbox_probe(
             ttl_seconds=ttl_seconds,
         )
     elif op == "prepare":
-        environment = PreparedEnvironment(image=image, home_path=_require(home_path, "home_path"))
+        environment = PreparedEnvironment(image=image, home_path=home_path)
         ref = await sandbox.prepare_environment(environment)
         outcome = {"cache_key": ref.cache_key, "ref": ref.ref}
     elif op == "list":
@@ -97,7 +102,15 @@ async def e2e_sandbox_probe(
         outcome = {"ended": ended}
     else:
         session = await sandbox.get_session(_require(session_id, "session_id"))
-        outcome = await _run_session_op(session, op, argv=argv, path=path, data=data, timeout_seconds=timeout_seconds)
+        outcome = await _run_session_op(
+            session,
+            op,
+            argv=argv,
+            path=path,
+            data=data,
+            timeout_seconds=timeout_seconds,
+            remove_workspace=remove_workspace,
+        )
 
     if record_key is not None:
         await _push_marker(record_key, outcome)
@@ -111,7 +124,7 @@ async def _create(
     durability: str,
     network: str,
     image: str,
-    home_path: str | None,
+    home_path: str,
     prepared_environment: dict[str, str] | None,
     ttl_seconds: int | None,
 ) -> dict:
@@ -138,6 +151,7 @@ async def _run_session_op(
     path: str | None,
     data: str | None,
     timeout_seconds: float,
+    remove_workspace: bool,
 ) -> dict:
     """Run one op against the session the chokepoint returned for its id, returning its outcome."""
     if op == "exec":
@@ -158,7 +172,7 @@ async def _run_session_op(
     if op == "info":
         return _info_outcome(await session.info())
     if op == "destroy":
-        await session.destroy()
+        await session.destroy(remove_workspace=remove_workspace)
         return {"destroyed": True}
     raise ValueError(f"unknown sandbox probe op {op!r}")
 

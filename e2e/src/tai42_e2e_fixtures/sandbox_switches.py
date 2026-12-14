@@ -3,8 +3,7 @@
 An image named ``fake-switch/<act>-<outcome>[-after-<n>|-for-<n>]:<tag>`` makes the provider's ``<act>`` (``prepare``,
 ``create``, or ``sleep`` — a session's sleep over the environment) end as ``<outcome>``: ``refused`` raises a
 :class:`~tai42_contract.sandbox.SandboxRefusedError`, ``failed`` a :class:`~tai42_contract.sandbox.SandboxError` of no
-refusal's kind, ``lost`` (a create's alone) the :class:`~tai42_contract.sandbox.SandboxDiskLostError` of a workspace
-with no marker, and ``held`` (a create's alone) holds the create until the test releases its tag, every later create
+refusal's kind, and ``held`` (a create's alone) holds the create until the test releases its tag, every later create
 over the environment going through. ``after-<n>`` (a create's alone) lets the first ``n`` creates over the environment
 through, so a wake, a fork's open or a version move meets the switch after the open did not; ``for-<n>`` (a sleep's
 alone) ends the first ``n`` sleeps and lets every later one through, as a provider that was down and came back. Both
@@ -23,20 +22,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from tai42_contract.sandbox import SandboxDiskLostError, SandboxError, SandboxRefusedError
+from tai42_contract.sandbox import SandboxError, SandboxRefusedError
 
 #: An act a switch ends.
 SwitchAct = Literal["prepare", "create", "sleep"]
 
 #: How a switch ends its act.
-SwitchOutcome = Literal["refused", "failed", "lost", "held"]
+SwitchOutcome = Literal["refused", "failed", "held"]
 
 _ACTS: dict[str, SwitchAct] = {"prepare": "prepare", "create": "create", "sleep": "sleep"}
 
-_OUTCOMES: dict[str, SwitchOutcome] = {"refused": "refused", "failed": "failed", "lost": "lost", "held": "held"}
+_OUTCOMES: dict[str, SwitchOutcome] = {"refused": "refused", "failed": "failed", "held": "held"}
 
 _SWITCH = re.compile(
-    r"^fake-switch/(?P<act>prepare|create|sleep)-(?P<outcome>refused|failed|lost|held)"
+    r"^fake-switch/(?P<act>prepare|create|sleep)-(?P<outcome>refused|failed|held)"
     r"(?:-after-(?P<after>\d+)|-for-(?P<ends>\d+))?:"
 )
 
@@ -72,8 +71,6 @@ class ImageSwitch:
 
     def end(self, image: str) -> None:
         """Raise the outcome of the act on ``image``."""
-        if self.outcome == "lost":
-            raise SandboxDiskLostError("workspace", None)
         if self.outcome == "refused":
             raise SandboxRefusedError(f"the fake provider refuses to {self.act} {image}")
         raise SandboxError(f"the fake provider failed to {self.act} {image}")
@@ -91,8 +88,6 @@ def image_switch(image: str | None) -> ImageSwitch | None:
         )
     if ends is not None and matched["act"] != "sleep":
         raise SandboxError(f"the image {image} counts a {matched['act']}: only a sleep is ended a count of times")
-    if matched["outcome"] == "lost" and matched["act"] != "create":
-        raise SandboxError(f"the image {image} loses a {matched['act']}: only a create finds its workspace lost")
     if matched["outcome"] == "held" and matched["act"] != "create":
         raise SandboxError(f"the image {image} holds a {matched['act']}: only a create is held")
     return ImageSwitch(

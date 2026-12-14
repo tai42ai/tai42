@@ -206,6 +206,8 @@ def _base_env(res: StackResources, variants: Variants) -> dict[str, str]:
     # The process-based fake sandbox's disks, on a per-stack dir every worker of the stack
     # shares, as its workers share the stack's sandbox ledger.
     env[ROOT_SETTING] = os.path.join(res.storage_root, "sandbox-fake")
+    # The process-based providers reach no isolation, so the operator floor sits at the one they offer.
+    env["TAI_MCP_SANDBOX_ISOLATION"] = "none"
     # Every skeleton store (versioning, tool_meta, connectors, marketplace, access
     # control) binds to the ``default`` named database, which points at this stack's
     # isolated PG clone. Declaring the default database configures them all — a store

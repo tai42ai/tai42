@@ -53,8 +53,7 @@ def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
     Bare core plus the fake ``sandbox_module`` and, in ``tools``, the ``e2e_sandbox_probe`` pack
     and the ``sandbox_exec`` base tool — the two consumer doors the sandbox-kind / sessions /
     ``sandbox_exec`` / policy suites drive. No agents entry: the sandbox surface is
-    backend-invariant, so this is the single-worker home the probe needs: a session's runtime
-    acts run on the worker that created it, and every probe call lands in that server process."""
+    backend-invariant, so a single worker serves every probe call."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -82,12 +81,11 @@ def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
 
 def _sandbox_local_env(res: StackResources, variants: Variants) -> dict[str, str]:
     """The base env for a ``sandbox-local`` stack: the direct provider's host workspace ROOT on
-    a per-stack dir, and the operator policy pinned at the floor the host provider can satisfy —
-    isolation ``none`` and egress ``egress``. A tighter floor makes the provider reject every
-    create (the isolation/egress rejection legs assert exactly that)."""
+    a per-stack dir, and the egress ceiling at ``egress``, the one tier the host provider offers,
+    beside the base env's isolation floor ``none``. A tighter policy makes every create refused
+    (the isolation/egress rejection legs assert exactly that)."""
     env = _base_env(res, variants)
     env["SANDBOX_LOCAL_ROOT"] = os.path.join(res.storage_root, "sandbox-local")
-    env["TAI_MCP_SANDBOX_ISOLATION"] = "none"
     env["TAI_MCP_SANDBOX_EGRESS"] = "egress"
     return env
 

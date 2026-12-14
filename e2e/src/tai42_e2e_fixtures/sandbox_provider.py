@@ -1,34 +1,34 @@
 """A process-based FAKE sandbox provider the deterministic e2e sandbox suites ride.
 
 Built on :class:`~tai42_kit.sandbox.ManagedSandbox` / :class:`ManagedSandboxSession` exactly as a
-real provider is: it implements only the provider primitives and a session subclass, so the
-ledger, the claims, the verbs, the recovery and the session-create POLICY CHOKEPOINT all run the
-SHIPPED kit, and the importable kit conformance suite green-lights it unchanged. Each exec is a
-REAL host subprocess (no docker, no vendor SDK), so a consumer's ``exec`` / ``exec_start`` / file
-transfer travels the genuine spawn + stream + teardown path a container provider would.
+real provider is: it implements only the primitives of the kit's provider seam and a session
+subclass, so the ledger, the claims, the verbs, the recovery and the session-create POLICY
+CHOKEPOINT all run the SHIPPED kit. Each exec is a REAL host subprocess (no docker, no vendor SDK),
+so a consumer's ``exec`` / ``exec_start`` / file transfer travels the genuine spawn + stream +
+teardown path a container provider would.
 
 Every directory lives under the provider's root (``SANDBOX_FAKE_ROOT``), which the workers of one
 stack share as they share the ledger:
 
-* a persistent key's disks are ``tai-sbx-<key>`` (the workspace) and, where the spec names a
-  ``home_path``, ``tai-sbx-<key>.home`` — kept across sleep and reap until ``remove_workspace``
-  or a destroy that removes the workspace;
+* a persistent key's disks are ``tai-sbx-<key>`` (the workspace) and ``tai-sbx-<key>.home``, made
+  by the key's first create and kept until their removal;
 * every session's compute, persistent or ephemeral, is a compute directory
   ``.compute/<key>.<suffix>``, the suffix minted per compute, holding the kit's host-process
-  compute record with this worker's process as the holder and the spec's ``engine_hosts`` and
-  ``way_hosts`` as its provider fields; an ephemeral session's workspace is a
-  fresh directory made inside it and its home (where the spec names a ``home_path``) ``home``
-  inside it, all dying with the compute; the listing is the kit's reading of those records, never
-  a kept disk;
-* a prepared environment is ``.prepared/<cache key>``, whose ``home`` seeds a new home disk.
+  compute record with the creating worker's process as the holder and the spec's ``engine_hosts`` and
+  ``way_hosts`` as its provider fields, and the session's facts
+  (:mod:`~tai42_e2e_fixtures.sandbox_session_facts`), from which any worker builds the runtime
+  session; an ephemeral session's workspace is a fresh directory made inside it and its home
+  ``home`` inside it, both dying with the compute;
+* a prepared environment is a directory of its own (:mod:`~tai42_e2e_fixtures.sandbox_environments`),
+  whose home seeds a new home.
 
-A host process mounts nothing, so the home disk reaches an exec as its ``HOME``. A host process is
-uncapped and unconfined: a cpu/memory cap and the ``internal`` tier are refused at create; a ``none``
-spec is taken, its process left on the host network (a session's tier the e2e sets open on, never
-confined), and the provider declares no tier. An image's name may order a prepare, a create, a session's sleep
-to be refused or to fail, a create to find its workspace lost or to be held until the test releases it, or a session's
-read of one file to be held open, for a time or until the test releases it, a read whose compute ended meanwhile failing
-(``sandbox_switches``).
+A host process mounts nothing, so the home reaches an exec as its ``HOME``, the home's directory on
+the host. A host process is uncapped and unconfined, so the capabilities offer no cap, no isolation
+and no ``internal`` tier; a ``none`` spec is taken, its process left on the host network (a tier the
+e2e sets open sessions on, never confined). An image's name may order a prepare, a create or a
+session's sleep to be refused or to fail, a create to be held until the test releases it, or a
+session's read of one file to be held open, for a time or until the test releases it, a read whose
+compute ended meanwhile failing (``sandbox_switches``).
 
 REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton binds the
 operator-resolved policy onto the instance), so a manifest activates it by naming this module in
@@ -36,16 +36,17 @@ the scalar ``sandbox_module`` slot.
 
 SECURITY INVARIANTS (mirroring the real host provider): a subprocess is spawned with a CLEAN env
 (a fixed ``PATH`` base, the home, the session's ``spec.env`` and any per-exec overlay, never the
-host ``os.environ``); a ``SecretStr`` value is unwrapped ONLY at the spawn call; every kill goes
-through the kit's :class:`HostProcess`, which signals a group only while its own anchor holds it.
+host ``os.environ``); a ``SecretStr`` value is unwrapped ONLY at the spawn call and in the session's
+facts; every kill goes through the kit's :class:`HostProcess`, which signals a group only while its
+own anchor holds it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import os
-import shutil
 import tarfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -57,41 +58,57 @@ from tai42_contract.sandbox import (
     ExecResult,
     PreparedEnvironment,
     PreparedEnvironmentRef,
+    ProviderCapabilities,
     SandboxDirEntry,
     SandboxDirEntryKind,
-    SandboxDurability,
+    SandboxEnvironmentCapability,
     SandboxError,
     SandboxExecHandle,
     SandboxFileNotFoundError,
     SandboxResourceReading,
-    SandboxSession,
     SandboxSessionSpec,
-    SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
+    ComputeMarkers,
     ExecDeadline,
     HostExecHandle,
     HostProcess,
-    LabelledObject,
+    ListedCompute,
+    ListedEnvironment,
     ManagedSandbox,
     ManagedSandboxSession,
+    ProviderObject,
+    ProviderRef,
+    SandboxDiskGoneError,
     SandboxDispatchSettings,
     SandboxSettings,
     StandingCompute,
-    destroy_compute_object,
+    compute_directory_of,
+    destroy_recorded_compute,
     list_compute_objects,
     make_compute_directory,
     remove_compute_directory,
     run_host_process,
 )
+from tai42_kit.sandbox.host_compute_record import RECORD_NAME
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.session_marker import marker_refusing_filter
 
 from tai42_e2e_fixtures.sandbox_computes import compute_directories, compute_parent
-from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, make_dir, remove_tree, workspace_disk
+from tai42_e2e_fixtures.sandbox_environments import (
+    make_home,
+    make_prepared,
+    prepared_cache_keys,
+    prepared_dir,
+    prepared_image,
+    remove_prepared,
+)
+from tai42_e2e_fixtures.sandbox_processes import ComputeProcesses
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
+from tai42_e2e_fixtures.sandbox_session_facts import SessionFacts, read_session_facts, write_session_facts
 from tai42_e2e_fixtures.sandbox_switches import (
     HELD_TRANSFER_SECONDS,
     check_create,
@@ -104,31 +121,24 @@ from tai42_e2e_fixtures.sandbox_switches import (
     read_hold,
 )
 
+logger = logging.getLogger(__name__)
+
 # A fixed PATH base so a spawned subprocess never inherits the host environment; the home, the
 # session's ``spec.env`` and any per-exec overlay are layered on top of it.
 _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 
-# When truthy the provider is single-tier: a ``persistent`` request is REJECTED loudly, so a
-# suite can drive the spec-reject / policy-refusal persistent path against a provider that
-# genuinely cannot honor durability.
-_EPHEMERAL_ONLY_ENV = "SANDBOX_FAKE_EPHEMERAL_ONLY"
-
-# The prepared environments' control subdirectory under the root; the workspace-key charset
-# forbids a leading dot, so no disk is ever named like it.
-_PREPARED_SUBDIR = ".prepared"
-
-# What a prepared environment's directory holds: its definition, and the home a new home disk is
-# seeded from, which names the environment it came from.
-_PREPARED_DEFINITION = "definition.json"
-_PREPARED_HOME = "home"
-_PREPARED_HOME_MARK = ".prepared-environment"
+# The home of an ephemeral session, inside its compute directory.
+_EPHEMERAL_HOME = "home"
 
 # Why the provider reports no cpu and no memory reading.
 _UNCAPPED_REASON = "a host process is uncapped"
 
-
-def _truthy(value: str | None) -> bool:
-    return value is not None and value.strip().lower() in {"1", "true", "yes", "on"}
+_CAPABILITIES = ProviderCapabilities(
+    tiers=frozenset({"none", "egress"}),
+    isolation=frozenset({"none"}),
+    create_env=True,
+    environment=SandboxEnvironmentCapability(form="directory"),
+)
 
 
 def _root_from_env() -> str:
@@ -136,23 +146,6 @@ def _root_from_env() -> str:
     if not root:
         raise SandboxError(f"{ROOT_SETTING} is unset: the fake sandbox provider has no directory for its disks")
     return root
-
-
-def _remove_tree(path: str) -> None:
-    """Remove a directory tree; a missing one is the idempotent no-op, any other failure raises typed."""
-    try:
-        shutil.rmtree(path)
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        raise SandboxError(f"sandbox teardown failed to remove {path!r}: {exc}") from exc
-
-
-def _make_dir(path: str) -> None:
-    try:
-        os.makedirs(path, exist_ok=True)
-    except OSError as exc:
-        raise SandboxError(f"sandbox could not make the directory {path!r}: {exc}") from exc
 
 
 def _entry_kind(entry: os.DirEntry[str]) -> SandboxDirEntryKind:
@@ -171,7 +164,7 @@ def _unpack_tar(tar_stream: bytes, path: str, *, root: str) -> None:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
                 refuse(member, path)
-            _make_dir(path)
+            make_dir(path)
             archive.extractall(path, filter=refuse)  # noqa: S202 — the kit's filter is tarfile's data filter and more
     except (tarfile.TarError, OSError) as exc:
         raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
@@ -188,72 +181,42 @@ def _pack_tar(path: str) -> bytes:
 
 
 class FakeSandboxSession(ManagedSandboxSession):
-    """One session's runtime I/O as host subprocesses over its workspace directory.
+    """One session's runtime I/O as host subprocesses over its workspace directory, built anew at every act.
 
-    Its ``id`` is its compute directory: its record, and an ephemeral session's workspace and home.
-
-    Paths of the file verbs and every ``cwd`` arrive absolute and resolved by the kit session, every link on
-    them followed and contained in the workspace. Every process an exec spawns is held until it ends or the
-    session's processes are ended.
+    Its ``id`` is its compute directory. Paths of the file verbs and every ``cwd`` arrive absolute and resolved by the
+    kit session, every link on them followed and contained in the workspace. Every process an exec spawns is held in
+    the compute's ``processes`` until it ends or the compute does.
     """
 
     def __init__(
-        self,
-        *,
-        sandbox: FakeSandbox,
-        session_id: str,
-        workspace_key: str,
-        durability: SandboxDurability,
-        workspace_path: str,
-        home_dir: str | None,
-        spec_env: dict[str, SecretStr],
-        image: str | None,
+        self, *, sandbox: FakeSandbox, session_id: str, facts: SessionFacts, processes: ComputeProcesses
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
         self._provider = sandbox
-        self._image = image
-        self._workspace_key = workspace_key
-        self._durability: SandboxDurability = durability
-        self._workspace_path = workspace_path
-        self._home_dir = home_dir
-        self._spec_env = dict(spec_env)
-        self._handles: list[HostExecHandle] = []
-        # Each process an exec spawned that may still run, with its command line.
-        self._processes: dict[HostProcess, str] = {}
+        self._facts = facts
+        self._image = facts.image
+        self._held = processes
 
     @property
     def workspace_path(self) -> str:
-        return self._workspace_path
+        return self._facts.workspace_path
 
     @property
-    def workspace_key(self) -> str:
-        """The workspace key the session's disks and object are named from."""
-        return self._workspace_key
-
-    @property
-    def durability(self) -> SandboxDurability:
-        """The session's durability tier, as its spec named it."""
-        return self._durability
-
-    @property
-    def image(self) -> str | None:
-        """The image of the environment the session was created over, ``None`` for none."""
-        return self._image
+    def home_path(self) -> str:
+        return self._facts.home_path
 
     def command_lines(self) -> list[str]:
-        """The command line of every process of the session still running."""
-        return [line for process, line in self._processes.items() if process.running]
+        """The command line of every process of the compute this worker started that is still running."""
+        return self._held.command_lines()
 
     # -- env --------------------------------------------------------------------------------
 
     def _build_env(self, env: dict[str, SecretStr] | None, extra: dict[str, str]) -> dict[str, str]:
-        """The CLEAN subprocess env: ``PATH``, the home disk as ``HOME``, ``spec.env``, the per-exec
+        """The CLEAN subprocess env: ``PATH``, the home as ``HOME``, ``spec.env``, the per-exec
         ``env`` (per-exec keys win) and the runner seam's ``extra``. ``SecretStr`` values are
         unwrapped ONLY here, never logged."""
-        merged: dict[str, str] = {"PATH": _BASE_PATH}
-        if self._home_dir is not None:
-            merged["HOME"] = self._home_dir
-        for key, value in self._spec_env.items():
+        merged: dict[str, str] = {"PATH": _BASE_PATH, "HOME": self._facts.home_path}
+        for key, value in self._facts.env.items():
             merged[key] = value.get_secret_value()
         for key, value in (env or {}).items():
             merged[key] = value.get_secret_value()
@@ -268,6 +231,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         A spawn failure (a missing binary, an unwritable cwd, an env the host cannot hold)
         raises a typed error NAMING the binary, never any env value.
         """
+        self._held.check_standing()
         launch, extra = resolve_launch(argv)
         if not launch:
             raise SandboxError("sandbox exec requires a non-empty argv")
@@ -276,8 +240,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             process = await HostProcess.spawn(launch, cwd=cwd, env=child_env, stdin=stdin)
         except (OSError, ValueError) as exc:
             raise SandboxError(f"sandbox exec could not spawn {launch[0]!r}: {exc}") from exc
-        self._processes = {held: line for held, line in self._processes.items() if held.running}
-        self._processes[process] = " ".join(argv)
+        await self._held.hold(process, argv)
         return process
 
     # -- exec -------------------------------------------------------------------------------
@@ -298,7 +261,7 @@ class FakeSandboxSession(ManagedSandboxSession):
                 process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
             )
         finally:
-            self._processes.pop(process, None)
+            self._held.drop(process)
 
     async def exec_start(
         self,
@@ -311,7 +274,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         deadline = ExecDeadline.from_now(timeout_seconds)
         process = await self._spawn(argv, cwd=cwd, env=env, stdin=True)
         handle = HostExecHandle(process, deadline=deadline)
-        self._handles.append(handle)
+        self._held.hold_handle(handle)
         return handle
 
     # -- files ------------------------------------------------------------------------------
@@ -358,35 +321,21 @@ class FakeSandboxSession(ManagedSandboxSession):
         of it) or that lands at the platform's marker fails the put: refused before anything lands where
         the workspace as it stands shows it, as it is reached where a link an earlier entry made does.
         """
-        await asyncio.to_thread(_unpack_tar, tar_stream, path, root=self._workspace_path)
+        await asyncio.to_thread(_unpack_tar, tar_stream, path, root=self.workspace_path)
 
     async def get_directory(self, path: str) -> bytes:
         """The directory ``path`` as a tar stream rooted at its content."""
         return await asyncio.to_thread(_pack_tar, path)
 
-    # -- teardown ---------------------------------------------------------------------------
-
-    async def end_processes(self) -> None:
-        """Kill every process the session's execs started, and whatever each left in its process group.
-
-        Idempotent on a process already ended.
-        """
-        handles, self._handles = self._handles, []
-        processes, self._processes = self._processes, {}
-        for handle in handles:
-            await handle.kill()
-        for process in processes:
-            await process.kill()
-
 
 class FakeSandbox(ManagedSandbox):
     """Process-based fake provider registered into the scalar sandbox slot.
 
-    It meets every verb over the directories of its root (the module's layout). ``root`` replaces
-    ``SANDBOX_FAKE_ROOT``; ``ledger_client`` and ``settings`` replace the kit's pooled ledger client
-    and ``TAI_SANDBOX_`` settings. Two instances on one root and one ledger are two workers over
-    one hosting layer. The processes a
-    worker's sessions run are that worker's: it ends them, and no other worker reaches them.
+    It implements the seam's primitives over the directories of its root (the module's layout). ``root`` replaces
+    ``SANDBOX_FAKE_ROOT``; ``ledger_client`` and ``settings`` replace the kit's pooled ledger client and
+    ``TAI_SANDBOX_`` settings. Two instances on one root and one ledger are two workers over one hosting layer. The
+    processes a worker's execs run are that worker's: it ends them, and no other worker reaches them, so a compute
+    another worker ended leaves them running until this worker's next listing.
     """
 
     def __init__(
@@ -400,15 +349,12 @@ class FakeSandbox(ManagedSandbox):
         self._given_ledger_client = ledger_client
         self._given_settings = settings
         self._root = os.path.realpath(root if root is not None else _root_from_env())
-        # Read once at construction (recycle re-imports this module and rebuilds the provider on
-        # a settings flip).
-        self._ephemeral_only = _truthy(os.environ.get(_EPHEMERAL_ONLY_ENV))
-        # This worker's runtime session on each key it runs one on.
-        self._runtimes: dict[str, FakeSandboxSession] = {}
+        # This worker's processes in each compute, by compute directory, until the compute ends here.
+        self._processes: dict[Path, ComputeProcesses] = {}
 
     @property
     def root(self) -> str:
-        """The directory every disk, object and prepared environment lives under."""
+        """The directory every disk, compute and prepared environment lives under."""
         return self._root
 
     def peer(self) -> FakeSandbox:
@@ -419,10 +365,9 @@ class FakeSandbox(ManagedSandbox):
         """The kit-declared dispatch defaults."""
         return SandboxDispatchSettings()
 
-    @property
-    def mounts_home_disk(self) -> bool:
-        """A spec naming a ``home_path`` gets its home disk."""
-        return True
+    async def capabilities(self) -> ProviderCapabilities:
+        """The two tiers a host process runs under unconfined, a session's env, and an environment as a directory."""
+        return _CAPABILITIES
 
     # -- the layout -------------------------------------------------------------------------
 
@@ -438,186 +383,175 @@ class FakeSandbox(ManagedSandbox):
         """The compute directories of ``workspace_key`` there now."""
         return [str(directory) for directory in compute_directories(self._root, workspace_key)]
 
-    def _compute_parent(self) -> Path:
-        """The control directory the compute directories lie in."""
-        return compute_parent(self._root)
-
     def prepared_dir(self, cache_key: str) -> str:
         """The directory a prepared environment of ``cache_key`` is materialised in."""
-        return os.path.join(self._root, _PREPARED_SUBDIR, cache_key.replace(":", "-"))
+        return prepared_dir(self._root, cache_key)
 
-    # -- create -----------------------------------------------------------------------------
+    # -- the durable disks ------------------------------------------------------------------
 
-    def _reject_unenforceable(self, spec: SandboxSessionSpec) -> None:
-        """REJECT loudly every spec facet a host process cannot honor; never a silent downgrade."""
-        if spec.network == "internal":
-            raise SandboxSpecRejectedError(
-                f"provider cannot enforce: network {spec.network!r} — the process-based fake runs on the "
-                "host network and cannot confine a host process to internal"
-            )
-        if spec.cpu is not None or spec.memory_mb is not None:
-            raise SandboxSpecRejectedError(
-                "provider cannot enforce: a cpu/memory_mb cap — the process-based fake has no "
-                "cgroup/rlimit machinery and never runs a capped request uncapped"
-            )
-        if self._ephemeral_only and spec.durability == "persistent":
-            raise SandboxSpecRejectedError(
-                "provider cannot enforce: a persistent workspace — this fake is env-configured "
-                f"single-tier ({_EPHEMERAL_ONLY_ENV}) and never downgrades a durable request to scratch"
-            )
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        # A create its switch ends leaves no disk of a first create behind.
+        await self._meet_create_switch(spec)
+        workspace, home = self.workspace_disk(workspace_key), self.home_disk(workspace_key)
+        missing = [disk for disk in (workspace, home) if not os.path.isdir(disk)]
+        try:
+            make_dir(workspace)
+            make_home(self._root, home, spec.prepared_environment)
+        except Exception as failed:
+            for disk in missing:
+                try:
+                    remove_tree(disk)
+                except SandboxError as left:
+                    failed.add_note(str(left))
+            raise
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        self._reject_unenforceable(spec)
-        prepared = spec.prepared_environment
-        image = None if prepared is None else self._prepared_image(prepared.cache_key)
-        if prepared is not None:
-            hold = create_hold(image, self.prepared_dir(prepared.cache_key))
-            if hold is not None:
-                await hold_until_released(self._root, hold)
-            check_create(image, self.prepared_dir(prepared.cache_key))
-        key = str(spec.workspace_key)
+    async def _remove_disks(self, workspace_key: str) -> None:
+        remove_tree(self.workspace_disk(workspace_key))
+        remove_tree(self.home_disk(workspace_key))
+
+    # -- the compute ------------------------------------------------------------------------
+
+    async def _meet_create_switch(self, spec: SandboxSessionSpec) -> str | None:
+        """Hold or end a create as its environment's image orders; return that image, ``None`` with no environment."""
+        if spec.prepared_environment is None:
+            return None
+        cache_key = spec.prepared_environment.cache_key
+        image = prepared_image(self._root, cache_key)
+        hold = create_hold(image, self.prepared_dir(cache_key))
+        if hold is not None:
+            await hold_until_released(self._root, hold)
+        check_create(image, self.prepared_dir(cache_key))
+        return image
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        image = await self._meet_create_switch(spec)
+        key = row.workspace_key
         if spec.durability == "persistent":
-            _make_dir(self.workspace_disk(key))
+            if not os.path.isdir(self.workspace_disk(key)):
+                raise SandboxDiskGoneError("workspace")
+            if not os.path.isdir(self.home_disk(key)):
+                raise SandboxDiskGoneError("home")
+        await self._remove_leftovers(key)
         made = await make_compute_directory(
-            self._compute_parent(),
-            spec,
+            compute_parent(self._root),
+            ComputeMarkers.of_session(workspace_key=key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)),
             end_holder=self._end_held_compute,
             fields={"engine_hosts": list(spec.engine_hosts), "way_hosts": list(spec.way_hosts)},
         )
-        compute_dir = str(made.directory)
-        if made.scratch is None:
-            workspace = self.workspace_disk(key)
-            home = None if spec.home_path is None else self.home_disk(key)
-        else:
-            workspace = str(made.scratch)
-            home = None if spec.home_path is None else os.path.join(compute_dir, "home")
-        if home is not None:
-            self._make_home(home, spec.prepared_environment)
-        runtime = FakeSandboxSession(
+        try:
+            if made.scratch is None:
+                workspace, home = self.workspace_disk(key), self.home_disk(key)
+            else:
+                workspace, home = str(made.scratch), str(made.directory / _EPHEMERAL_HOME)
+                make_home(self._root, home, spec.prepared_environment)
+            facts = SessionFacts(
+                workspace_path=os.path.realpath(workspace),
+                home_path=os.path.realpath(home),
+                env=dict(spec.env),
+                image=image,
+            )
+            write_session_facts(made.directory, facts)
+            if spec.prepared_environment is not None:
+                count_create(self.prepared_dir(spec.prepared_environment.cache_key))
+        except Exception as failed:
+            try:
+                await remove_compute_directory(made.directory, end_holder=self._end_held_compute)
+            except SandboxError as left:
+                failed.add_note(str(left))
+            raise
+        return made.provider_ref
+
+    async def _remove_leftovers(self, workspace_key: str) -> None:
+        """Remove every compute standing on ``workspace_key``: what a creator that stopped left behind."""
+        for directory in compute_directories(self._root, workspace_key):
+            if await remove_compute_directory(directory, end_holder=self._end_held_compute):
+                logger.warning("removed the compute %s left on workspace %s", directory, workspace_key)
+
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> FakeSandboxSession:
+        directory = compute_directory_of(provider_ref)
+        facts = read_session_facts(directory)
+        return FakeSandboxSession(
             sandbox=self,
-            session_id=compute_dir,
-            workspace_key=key,
-            durability=spec.durability,
-            workspace_path=os.path.realpath(workspace),
-            home_dir=None if home is None else os.path.realpath(home),
-            spec_env=dict(spec.env),
-            image=image,
+            session_id=str(directory),
+            facts=facts,
+            processes=self._processes.setdefault(directory, ComputeProcesses(str(directory))),
         )
-        self._runtimes[key] = runtime
-        if prepared is not None:
-            count_create(self.prepared_dir(prepared.cache_key))
-        return runtime
 
-    def _prepared_image(self, cache_key: str) -> str | None:
-        """The image the environment prepared under ``cache_key`` was prepared from."""
-        definition = Path(self.prepared_dir(cache_key), _PREPARED_DEFINITION)
-        try:
-            return PreparedEnvironment.model_validate_json(definition.read_text(encoding="utf-8")).image
-        except OSError as exc:
-            raise SandboxError(f"the prepared environment {cache_key} has no definition: {exc}") from exc
+    async def _describe_compute(
+        self, provider_ref: ProviderRef
+    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        return SandboxResourceReading(reason=_UNCAPPED_REASON), SandboxResourceReading(reason=_UNCAPPED_REASON)
 
-    def _make_home(self, home: str, prepared: PreparedEnvironmentRef | None) -> None:
-        """Keep an existing home disk (a wake); make a new one from the prepared environment's home, or empty."""
-        if os.path.isdir(home):
+    async def sleep_session(self, session_id: str) -> None:
+        """Sleep the session, or end its sleep as its environment's image orders.
+
+        The order is read here: the primitive that ends a compute serves a sleep and a destroy alike.
+        """
+        row = await self.session_ledger.read_row(session_id)
+        if row is not None and row.state == "running" and row.cache_key is not None:
+            check_sleep(prepared_image(self._root, row.cache_key), self.prepared_dir(row.cache_key))
+        await super().sleep_session(session_id)
+
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        # A compute another worker already removed still has this worker's processes to end.
+        await self._end_processes(compute_directory_of(provider_ref))
+        return await destroy_recorded_compute(provider_ref, end_holder=self._end_held_compute)
+
+    async def _end_held_compute(self, compute: StandingCompute) -> None:
+        """The end of a held compute this worker can make: its own processes in it."""
+        await self._end_processes(compute.directory)
+
+    async def _end_processes(self, directory: Path) -> None:
+        """End this worker's processes in the compute ``directory``; a kill that fails leaves them held here."""
+        processes = self._processes.get(directory)
+        if processes is None:
             return
-        if prepared is None:
-            _make_dir(home)
-            return
-        source = os.path.join(self.prepared_dir(prepared.cache_key), _PREPARED_HOME)
-        if not os.path.isdir(source):
-            raise SandboxError(f"the prepared environment {prepared.cache_key} has no home at {source!r}")
-        try:
-            shutil.copytree(source, home)
-        except OSError as exc:
-            raise SandboxError(f"sandbox could not seed the home {home!r} from {source!r}: {exc}") from exc
-
-    # -- teardown ---------------------------------------------------------------------------
-
-    def _as_fake(self, session: ManagedSandboxSession) -> FakeSandboxSession:
-        if not isinstance(session, FakeSandboxSession):
-            raise SandboxError("sandbox teardown received a foreign session type")
-        return session
-
-    async def _end_runtime(self, runtime: FakeSandboxSession) -> None:
-        await runtime.end_processes()
-        if self._runtimes.get(runtime.workspace_key) is runtime:
-            del self._runtimes[runtime.workspace_key]
-
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        runtime = self._as_fake(session)
-        await self._end_runtime(runtime)
-        await remove_compute_directory(Path(runtime.id), end_holder=self._end_held_compute)
-        if remove_workspace and runtime.durability == "persistent":
-            await self._remove_workspace_disks(runtime.workspace_key)
-
-    async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
-        """Stop the row's compute, its disks kept: this worker's runtime of it, else its key's listed computes."""
-        if row.cache_key is not None:
-            check_sleep(self._prepared_image(row.cache_key), self.prepared_dir(row.cache_key))
-        await self._end_compute(row, runtime, remove_workspace=False)
-
-    async def _remove_workspace_disks(self, workspace_key: str) -> None:
-        _remove_tree(self.workspace_disk(workspace_key))
-        _remove_tree(self.home_disk(workspace_key))
+        await processes.end()
+        self._processes.pop(directory, None)
 
     # -- the listing ------------------------------------------------------------------------
 
-    async def _list_labelled_objects(self) -> list[LabelledObject]:
-        return await list_compute_objects(self._compute_parent(), end_holder=self._end_held_compute)
+    async def _list_objects(self) -> list[ProviderObject]:
+        """The computes that stand, as the kit's records read, and every environment's directory.
 
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
-        return await destroy_compute_object(obj, end_holder=self._end_held_compute)
-
-    async def _end_held_compute(self, compute: StandingCompute) -> None:
-        """End the processes this worker runs in a held compute, where this worker holds it."""
-        runtime = self._runtimes.get(compute.record.workspace_key)
-        if runtime is not None and runtime.id == str(compute.directory):
-            await self._end_runtime(runtime)
-
-    async def describe_session_objects(self, session: SandboxSession) -> str:
-        """The host's account of ``session``'s objects: its directories and the command lines of its processes.
-
-        Raises :class:`SandboxError` where no directory of the session's key is there.
+        This worker's processes in a compute that is gone are ended.
         """
-        key = (await session.info()).workspace_key
-        places = [
-            path
-            for path in (*self.compute_dirs(key), self.workspace_disk(key), self.home_disk(key))
-            if os.path.isdir(path)
-        ]
-        if not places:
-            raise SandboxError(f"the host shows no directory for workspace {key}")
-        listing = [str(path) for place in places for path in [Path(place), *sorted(Path(place).rglob("*"))]]
-        runtime = self._runtimes.get(key)
-        processes = [] if runtime is None else runtime.command_lines()
-        return "\n".join([*listing, *processes])
+        # Read first: a compute that comes up during the listing is not one that is gone.
+        held = list(self._processes)
+        computes = await list_compute_objects(compute_parent(self._root), end_holder=self._end_held_compute)
+        standing = {compute_directory_of(obj.provider_ref) for obj in computes if isinstance(obj, ListedCompute)}
+        for directory in held:
+            if directory not in standing:
+                await self._end_processes(directory)
+        return [*computes, *(ListedEnvironment(cache_key=key) for key in prepared_cache_keys(self._root))]
+
+    async def describe(self, row: SessionRow) -> str:
+        """The host's account of the compute ``row`` records: its record, its files and its processes' command lines.
+
+        Raises :class:`SandboxError` where the host shows no such compute.
+        """
+        if row.provider_ref is None:
+            raise SandboxError(f"the row {row.id} records no compute")
+        directory = compute_directory_of(row.provider_ref)
+        try:
+            record = (directory / RECORD_NAME).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise SandboxError(f"the host shows no compute for the row {row.id}: {exc}") from exc
+        places = [directory, Path(self.workspace_disk(row.workspace_key)), Path(self.home_disk(row.workspace_key))]
+        files = [str(path) for place in places if place.is_dir() for path in [place, *sorted(place.rglob("*"))]]
+        processes = self._processes.get(directory)
+        return "\n".join([record, *files, *([] if processes is None else processes.command_lines())])
 
     # -- prepared environments --------------------------------------------------------------
 
-    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Materialise ``environment`` as its directory: its definition, and a home naming it."""
-        check_prepare(environment.image)
-        target = self.prepared_dir(environment.cache_key)
-        home = os.path.join(target, _PREPARED_HOME)
-        _make_dir(home)
-        try:
-            # The definition's own fields: its cache key is derived from them, never read back.
-            definition = environment.model_dump_json(exclude={"cache_key"})
-            Path(target, _PREPARED_DEFINITION).write_text(definition, encoding="utf-8")
-            Path(home, _PREPARED_HOME_MARK).write_text(environment.cache_key, encoding="utf-8")
-        except OSError as exc:
-            raise SandboxError(f"sandbox could not prepare {environment.cache_key} in {target!r}: {exc}") from exc
-        return PreparedEnvironmentRef(cache_key=environment.cache_key, ref=target)
+    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
+        check_prepare(definition.image)
+        return make_prepared(self._root, definition, cache_key)
 
-    async def _remove_prepared_environment(self, ref: PreparedEnvironmentRef) -> None:
-        _remove_tree(self.prepared_dir(ref.cache_key))
-
-    # -- readings ---------------------------------------------------------------------------
-
-    async def _report_resources(
-        self, row: SessionRow, runtime: ManagedSandboxSession | None
-    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
-        return SandboxResourceReading(reason=_UNCAPPED_REASON), SandboxResourceReading(reason=_UNCAPPED_REASON)
+    async def _remove_environment(self, cache_key: str) -> None:
+        remove_prepared(self._root, cache_key)
 
 
 # Plain call (not a decorator) so ``FakeSandbox`` keeps its concrete class type; the skeleton
