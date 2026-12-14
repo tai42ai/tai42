@@ -15,7 +15,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import (
     Acknowledged,
     BackgroundFinishedEvent,
@@ -25,6 +24,7 @@ from tai42_contract.agent_kinds import (
     MessageFinalEvent,
     ResolvedInput,
     SessionRuntime,
+    SessionRuntimeRefusedError,
     TurnRuntime,
     TurnUsage,
     UsageEvent,
@@ -346,7 +346,7 @@ async def test_an_engine_turn_whose_end_fails_ends_the_hold_and_the_next_holder_
     assert "shutdown" not in world.kind.calls
     assert holder.held.engine_up is True
     assert not holder.held.hold.ended
-    with pytest.raises(ToolError, match=rf"^turn {number} ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^turn {number} ended$"):
         await holder.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
 

@@ -16,8 +16,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
+from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime, SessionRuntimeRefusedError
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
@@ -196,7 +195,7 @@ async def test_an_engine_turn_whose_fenced_write_holds_the_row_as_the_release_ru
     assert refused.data == {"code": "engine_turn_refused", "message": "engine ended before the turn opened"}
     await world.released(session_id)
     (write,) = writing
-    with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine ended before the turn opened$"):
         await write
     assert released[0] is False
     assert await commands_taken_by(session_id, "engine_turn") == tokens

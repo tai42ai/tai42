@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
-from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
+from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome, SessionRuntimeRefusedError
 from tai42_contract.conversations import door_channel
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
@@ -161,7 +161,7 @@ async def raise_session_ask(
     """
     held = holder.held
     if site.work_id is not None and site.on_expiry == "kill":
-        raise ToolError(OPEN_WORK_KILL_REFUSAL)
+        raise SessionRuntimeRefusedError(OPEN_WORK_KILL_REFUSAL)
     expires = expiry_at or datetime.now(UTC) + timedelta(seconds=sessions_settings().ask_expiry_seconds)
     bind = await turn_bind(holder, site.turn)
     identity = await session_identity(held.record)

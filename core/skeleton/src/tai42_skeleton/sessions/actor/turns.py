@@ -126,15 +126,7 @@ async def execute_input(holder: Holder, command: Command) -> None:
         answer_started(command.id, None)
         return
     answer_started(command.id, turn.number)
-    try:
-        resolved = await resolve_attachments(
-            held, turn.number, SessionInput(text=row.text, attachments=row.attachments)
-        )
-    except Exception as exc:
-        await write_error(held, turn.number, "turn_failed", str(exc) or type(exc).__name__)
-        await end_turn(holder, turn, usage=None, failed=True)
-        return
-    await launch_turn(holder, turn, resolved)
+    await launch_input_turn(holder, turn, row)
 
 
 async def _step_to_turn(holder: Holder, command: Command, row: InputRecord, step: TurnStep) -> RunningTurn | None:
@@ -258,6 +250,19 @@ async def _start_turn(
     held.turn_binds[number] = TurnBind(door=row.door, identity=identity, reach=reach)
     held.turn = turn
     return turn
+
+
+async def launch_input_turn(holder: Holder, turn: RunningTurn, row: InputRecord) -> None:
+    """Run the input's turn on the kind, its attachments resolved into the inbox first; their failure fails it."""
+    try:
+        resolved = await resolve_attachments(
+            holder.held, turn.number, SessionInput(text=row.text, attachments=row.attachments)
+        )
+    except Exception as exc:
+        await write_error(holder.held, turn.number, "turn_failed", str(exc) or type(exc).__name__)
+        await end_turn(holder, turn, usage=None, failed=True)
+        return
+    await launch_turn(holder, turn, resolved)
 
 
 async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput) -> None:
@@ -445,10 +450,11 @@ def _turn_end(
     )
 
 
-async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
+async def hold_input_turn(holder: Holder, number: int) -> InputRecord:
     """Hold the input's turn a lost holder left open, before the compute is read: the input its launch runs.
 
-    Each final the turn wrote is sent again at the hold, whether the turn then goes on or ends.
+    Each final the turn wrote is sent again at the hold, whether the turn then goes on or ends. A turn gone on with is
+    handed the input as the turn's start handed it, its attachments resolved again into the inbox at its launch.
     """
     held = holder.held
     row = await input_of_turn(held.session_id, number)
@@ -468,7 +474,7 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
-    return ResolvedInput(turn=number, text=row.text if row.text is not None else "")
+    return row
 
 
 async def _taken_command_of(session_id: str, input_id: str) -> int:
@@ -601,6 +607,7 @@ __all__ = [
     "execute_stop",
     "fail_turn",
     "hold_input_turn",
+    "launch_input_turn",
     "launch_turn",
     "logged_bridge_result",
     "next_turn_number",

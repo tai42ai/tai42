@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.sessions import SessionRecord
 
-from tai42_skeleton.authz.execution import rebuild_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.inputs import input_of_turn
@@ -26,9 +26,20 @@ class TurnUnboundError(Exception):
     """The identity a turn's acts run under can no longer be bound."""
 
 
+async def bound_session_identity(record: SessionRecord) -> Any:
+    """The session's own identity: its ``key`` rebuilt, else its owner's account.
+
+    Raises :class:`IdentityBindError` for the ``engine`` door, naming the cause, where it cannot be rebuilt.
+    """
+    return await rebuild_door_identity(record.key or record.owner, door=ENGINE_DOOR.name)
+
+
 async def session_identity(record: SessionRecord) -> Any:
-    """The session's own identity: its ``key`` rebuilt, else its owner's account; ``None`` where neither binds."""
-    return await rebuild_execution_identity(record.key or record.owner)
+    """The session's own identity, as :func:`bound_session_identity` rebuilds it; ``None`` where it cannot be."""
+    try:
+        return await bound_session_identity(record)
+    except IdentityBindError:
+        return None
 
 
 async def bind_turn(holder: Holder, number: int, *, door: str, identity: Any) -> TurnBind:
@@ -55,4 +66,4 @@ async def turn_bind(holder: Holder, number: int) -> TurnBind:
     return await bind_turn(holder, number, door=door, identity=identity)
 
 
-__all__ = ["TurnBind", "TurnUnboundError", "bind_turn", "session_identity", "turn_bind"]
+__all__ = ["TurnBind", "TurnUnboundError", "bind_turn", "bound_session_identity", "session_identity", "turn_bind"]

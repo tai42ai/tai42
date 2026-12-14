@@ -12,7 +12,6 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Protocol
 
-from fastmcp.exceptions import ToolError
 from pydantic import SecretStr
 from tai42_contract.agent_kinds import (
     AskExpiryAction,
@@ -22,6 +21,7 @@ from tai42_contract.agent_kinds import (
     ConnectionEntry,
     EngineOrigin,
     KindEvent,
+    SessionRuntimeRefusedError,
     ToolBridge,
     TurnRuntime,
     WorkRuntime,
@@ -101,16 +101,16 @@ class _RefusingBridge:
         self._message = message
 
     async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
-        raise ToolError(self._message)
+        raise SessionRuntimeRefusedError(self._message)
 
     async def list(self) -> Sequence[BridgeTool]:
-        raise ToolError(self._message)
+        raise SessionRuntimeRefusedError(self._message)
 
     async def describe(self, name: str) -> BridgeToolDefinition:
-        raise ToolError(self._message)
+        raise SessionRuntimeRefusedError(self._message)
 
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
-        raise ToolError(self._message)
+        raise SessionRuntimeRefusedError(self._message)
 
 
 class HolderRuntime:
@@ -176,7 +176,7 @@ class HolderRuntime:
         """Raise an ask of the running turn; its id."""
         turn = self._held.turn
         if turn is None:
-            raise ToolError("ask outside a turn names no open work")
+            raise SessionRuntimeRefusedError("ask outside a turn names no open work")
         site = AskSite(turn=turn.number, frame_id=frame_id, on_expiry=on_expiry)
         return await self._acts.raise_kind_ask(
             site, question, answer_format, options=options, schema=schema, expiry_at=expiry_at
@@ -185,7 +185,7 @@ class HolderRuntime:
     def work(self, work_id: str) -> WorkRuntime:
         """This runtime bound to the open work ``work_id``."""
         if not self._acts.work_is_open(work_id):
-            raise ToolError(f"work {work_id} is not open")
+            raise SessionRuntimeRefusedError(f"work {work_id} is not open")
         return _WorkRuntime(work_id, self._acts)
 
     async def open_turn(self, origin: EngineOrigin, frame_id: str) -> TurnRuntime:
@@ -212,7 +212,7 @@ class _WorkRuntime:
 
     def _refuse_closed(self) -> None:
         if not self._acts.work_is_open(self._work_id):
-            raise ToolError(f"work {self._work_id} is not open")
+            raise SessionRuntimeRefusedError(f"work {self._work_id} is not open")
 
     @property
     def bridge(self) -> ToolBridge:
@@ -288,7 +288,7 @@ class _TurnRuntime:
     ) -> str:
         """Raise an ask of the bound turn; its id."""
         if not self._acts.turn_is_running(self._turn):
-            raise ToolError(f"turn {self._turn} ended")
+            raise SessionRuntimeRefusedError(f"turn {self._turn} ended")
         site = AskSite(turn=self._turn, frame_id=frame_id, on_expiry=on_expiry)
         return await self._acts.raise_kind_ask(
             site, question, answer_format, options=options, schema=schema, expiry_at=expiry_at

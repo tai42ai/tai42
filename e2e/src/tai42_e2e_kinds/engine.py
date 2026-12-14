@@ -68,6 +68,7 @@ from tai42_contract.agent_kinds import (
     ResolvedInput,
     RewindResult,
     SessionRuntime,
+    SessionRuntimeRefusedError,
     ShutdownResult,
     ToolCallEvent,
     ToolResultEvent,
@@ -993,13 +994,13 @@ def _usage_of_an_ended_engine() -> KindEvent:
 
 
 async def _raised_by(acts: dict[str, Callable[[], Awaitable[object]]]) -> dict[str, str | None]:
-    """Run each act in order; the text each raised, ``None`` where it returned."""
+    """Run each act in order; the text of each one's refusal, ``None`` where it returned."""
     raised: dict[str, str | None] = {}
     for name, act in acts.items():
         try:
             await act()
-        except Exception as exc:
-            raised[name] = str(exc)
+        except SessionRuntimeRefusedError as refused:
+            raised[name] = str(refused)
         else:
             raised[name] = None
     return raised

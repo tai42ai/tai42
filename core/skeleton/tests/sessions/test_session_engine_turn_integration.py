@@ -9,7 +9,6 @@ import asyncio
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import (
     Acknowledged,
     EngineState,
@@ -18,6 +17,7 @@ from tai42_contract.agent_kinds import (
     MessageFinalEvent,
     MessageText,
     SessionRuntime,
+    SessionRuntimeRefusedError,
     TurnRuntime,
     TurnUsage,
     UsageEvent,
@@ -64,7 +64,7 @@ async def test_an_engine_event_opens_a_turn_bound_as_the_session_under_the_engin
     names = [event.event for event in events]
     assert names[names.index("turn.started") :] == ["turn.started", "message.final", "usage", "turn.ended"]
     assert (await get_session(session_id))["usage"]["cost_usd"] == 0.5
-    with pytest.raises(ToolError, match=r"^turn 1 ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^turn 1 ended$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
     await turn.emit(MessageFinalEvent(frame_id="fe4", data=FinalMessage(text="late")))
     (ended,) = await world.events_named(session_id, "error")
@@ -88,7 +88,7 @@ async def test_an_engine_event_with_no_engine_up_under_the_holder_is_refused_at_
         return command_id
 
     monkeypatch.setattr(writes.SessionWrite, "write_command", the_engine_ends_once_written)
-    with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine ended before the turn opened$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe9")
     (refused,) = await world.until_event(session_id, "error")
     assert refused.data == {"code": "engine_turn_refused", "message": "engine ended before the turn opened"}
@@ -134,7 +134,7 @@ async def test_an_engine_turn_s_delta_through_a_hold_ended_with_its_turn_on_it_i
 async def test_an_engine_event_during_a_turn_is_refused_at_the_call(world: SessionWorld) -> None:
     session_id = await world.opened(keep_running=True)
     await world.turn_held(session_id, "long")
-    with pytest.raises(ToolError, match=r"^a turn is running$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^a turn is running$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe5")
     world.kind.hold_turn.set()
     await world.until_event(session_id, "turn.ended")
@@ -179,7 +179,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
     turn = opened.pop().result()
     assert turn.turn == 1
     await turn.end()
-    with pytest.raises(ToolError, match=r"^turn 1 ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^turn 1 ended$"):
         await asyncio.wait_for(waiting.pop(), timeout=WAIT_TIMEOUT_S)
     events = await world.events(session_id)
     assert [event.event for event in events].count("turn.started") == 1
@@ -243,8 +243,8 @@ async def test_an_engine_turn_call_whose_holder_stops_before_its_write_is_refuse
     session_id = await world.opened(keep_running=True)
     reading = asyncio.Event()
     read_released = asyncio.Event()
-    held_identity = call_held_between(reading, read_released, engine_turns.session_identity)
-    monkeypatch.setattr(engine_turns, "session_identity", held_identity)
+    held_identity = call_held_between(reading, read_released, engine_turns.bound_session_identity)
+    monkeypatch.setattr(engine_turns, "bound_session_identity", held_identity)
     opener = asyncio.create_task(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"))
     await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     await stop_holders()
@@ -265,7 +265,7 @@ async def test_an_engine_turn_the_kind_takes_up_inside_its_reattach_goes_on_unde
         assert acknowledged.turn.frame_id == "fe1"
         try:
             taken_up.set_result(await rt.open_turn(ENGINE_ORIGIN, "fe1"))
-        except ToolError as refused:
+        except SessionRuntimeRefusedError as refused:
             taken_up.set_exception(refused)
         return "mid_turn"
 
@@ -293,7 +293,7 @@ async def test_a_new_frame_the_kind_presents_during_its_reattach_opens_its_turn_
     async def present(rt: SessionRuntime) -> None:
         try:
             turn = await rt.open_turn(ENGINE_ORIGIN, "fe7")
-        except ToolError as refused:
+        except SessionRuntimeRefusedError as refused:
             presented.set_exception(refused)
             return
         answered_after_attach.set_result(attach_returned)
@@ -334,5 +334,5 @@ async def test_an_engine_turn_whose_engine_reattaches_idle_ends_worker_lost(worl
     (ended,) = await world.until_event(session_id, "turn.ended")
     assert ended.data == {"stopped": True, "cause": "worker lost", "duration_ms": 0}
     assert holder.held.turn is None
-    with pytest.raises(ToolError, match=r"^turn 1 ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^turn 1 ended$"):
         await holder.runtime.open_turn(ENGINE_ORIGIN, "fe1")

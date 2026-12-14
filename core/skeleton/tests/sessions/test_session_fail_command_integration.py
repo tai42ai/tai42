@@ -9,8 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions import writes
@@ -103,7 +102,7 @@ async def test_a_kind_s_failure_its_listener_writes_while_the_placement_before_a
     session_id = await world.opened(keep_running=True)
     runtime = world.runtime
     _failing_where_the_credentials_are_placed(world, monkeypatch)
-    with pytest.raises(ToolError, match=r"^session failed \(engine_lost\)$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^session failed \(engine_lost\)$"):
         await runtime.open_turn(ENGINE_ORIGIN, "fe1")
     await world.released(session_id)
     names = await _failed_once(world, session_id)
@@ -119,7 +118,7 @@ async def test_a_kind_s_failure_landing_before_an_engine_turn_starts_is_executed
     session_id = await world.opened(keep_running=True)
     runtime = world.runtime
     _failing_where_the_reach_is_computed(world, monkeypatch, engine_turns)
-    with pytest.raises(ToolError, match=r"^session failed \(engine_lost\)$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^session failed \(engine_lost\)$"):
         await runtime.open_turn(ENGINE_ORIGIN, "fe1")
     await world.released(session_id)
     names = await _failed_once(world, session_id)
@@ -192,7 +191,7 @@ async def test_a_kind_s_failure_whose_ending_raises_in_an_engine_turn_s_write_ra
     runtime = world.runtime
     _failing_where_the_reach_is_computed(world, monkeypatch, engine_turns)
     _ending_raising(monkeypatch, engine_turns, "_refused_by_failure", RuntimeError("the ending's write failed"))
-    with pytest.raises(ToolError, match=r"^engine turn fe1 was lost with its worker$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine turn fe1 was lost with its worker$"):
         await runtime.open_turn(ENGINE_ORIGIN, "fe1")
     await _left_pending_with_no_turn(world, caplog, session_id)
     assert "error" not in await world.event_names(session_id)

@@ -371,22 +371,39 @@ async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
 
     With access control off the deployment's own identity is rebuilt, whatever key is given.
     """
-    settings = access_control_settings()
-    if not settings.enable:
+    if not access_control_settings().enable:
         return DEPLOYMENT_IDENTITY
-    enforcer = policy_enforcer(settings)
+    try:
+        return await build_execution_identity(key, bound_fingerprint=await _live_fingerprint(key))
+    except PermissionDeniedError:
+        return None
+
+
+async def rebuild_door_identity(key: str, *, door: str) -> CallerIdentity:
+    """Rebuild ``door``'s identity for ``key`` from its current live grants, as :func:`rebuild_execution_identity`.
+
+    Raises :class:`IdentityBindError` for ``door``, its cause the defect's, where they no longer carry authority.
+    """
+    if not access_control_settings().enable:
+        return DEPLOYMENT_IDENTITY
+    fingerprint = await _live_fingerprint(key)
+    try:
+        return await build_execution_identity(key, bound_fingerprint=fingerprint)
+    except IdentityAuthorityError as refusal:
+        raise IdentityBindError(
+            door=door, cause=_bind_refusal_cause(key, refusal, bound_fingerprint=fingerprint)
+        ) from refusal
+
+
+async def _live_fingerprint(key: str) -> str:
+    enforcer = policy_enforcer(access_control_settings())
     version = await enforcer.current_policy_version()
     policy = await enforcer.get_policy_at(key, version)
     fingerprint = policy.policy_data.get(KEY_FINGERPRINT_CLAIM)
-    if not isinstance(fingerprint, str):
-        # Rebuilt against the seam-wide fingerprint-less spelling: a policy carrying no
-        # fingerprint binds as an account principal, one carrying a non-string value
-        # matches nothing and is refused as a fingerprint mismatch.
-        fingerprint = ""
-    try:
-        return await build_execution_identity(key, bound_fingerprint=fingerprint)
-    except PermissionDeniedError:
-        return None
+    # Rebuilt against the seam-wide fingerprint-less spelling: a policy carrying no
+    # fingerprint binds as an account principal, one carrying a non-string value
+    # matches nothing and is refused as a fingerprint mismatch.
+    return fingerprint if isinstance(fingerprint, str) else ""
 
 
 #: The write rule's refusal of a key the record's owner does not hold.

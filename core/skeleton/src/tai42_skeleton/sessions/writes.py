@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Final, LiteralString
 
+from tai42_contract.agent_kinds import SessionRuntimeRefusedError
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.impl.postgres import Json
 
@@ -55,7 +56,7 @@ _NOW_SQL: Final = "SELECT now()"
 _TOOL_REACH_SQL: Final = "SELECT tool_reach FROM sessions WHERE id = %s"
 
 
-class LeaseLostError(Exception):
+class LeaseLostError(SessionRuntimeRefusedError):
     """The holder's lease on a session is another's or lapsed: the holder stops and writes nothing more."""
 
     def __init__(self, session_id: str) -> None:

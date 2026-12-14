@@ -2,7 +2,8 @@
 
 The unbound runtime serves calls outside a turn; ``work(work_id)`` binds it to one open work and
 ``open_turn`` returns the runtime bound to an engine-originated turn. A bound runtime's acts are
-attributed to its turn; an act through one whose work or turn has ended is refused.
+attributed to its turn; an act through one whose work or turn has ended is refused. Every refusal of a call
+raises :class:`~tai42_contract.agent_kinds.errors.SessionRuntimeRefusedError` with the refusal's text.
 """
 
 from __future__ import annotations
@@ -205,9 +206,9 @@ class SessionRuntime(Asker, Protocol):
     async def engine_gone(self, message: str) -> None:
         """Report that the engine up under this holder has ended, ``message`` the cause a person reads.
 
-        Called inside a turn or between turns; the compute is kept. A call during ``start`` is refused,
-        raising; one during ``shutdown``, after the holder's shutdown, or a second report of one end
-        changes nothing. A report during ``attach`` makes its answer ``gone``.
+        Called inside a turn or between turns; the compute is kept. A call during ``start`` is refused; one during
+        ``shutdown``, after the holder's shutdown, or a second report of one end changes nothing. A report during
+        ``attach`` makes its answer ``gone``.
         """
         ...
 
