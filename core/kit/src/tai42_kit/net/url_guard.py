@@ -110,10 +110,12 @@ def _is_blocked_address(ip_text: str, allow_nets: list[IPv4Network | IPv6Network
 async def resolve_addresses(host: str) -> list[str]:
     """Return every address one lookup of ``host`` answers, in its order, judged by no policy.
 
-    A failed lookup raises :class:`socket.gaierror`; a string the host-name encoding refuses
-    raises :class:`UnicodeError` before any lookup.
+    A failed lookup raises :class:`socket.gaierror`, a name the host-name encoding refuses included.
     """
-    infos = await asyncio.get_running_loop().getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except UnicodeError as exc:
+        raise socket.gaierror(socket.EAI_NONAME, str(exc)) from exc
     return [str(info[4][0]) for info in infos]
 
 

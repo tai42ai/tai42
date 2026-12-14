@@ -198,7 +198,7 @@ async def _resolve(host: str) -> list[str]:
     """Every address of ``host``; empty where it does not resolve, as a string that is no host name does not."""
     try:
         return await resolve_addresses(host)
-    except (socket.gaierror, UnicodeError):
+    except socket.gaierror:
         return []
 
 

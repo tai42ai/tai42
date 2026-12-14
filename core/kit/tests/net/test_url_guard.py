@@ -110,6 +110,16 @@ async def test_resolve_addresses_raises_the_failed_lookup(monkeypatch: pytest.Mo
         await url_guard.resolve_addresses("nope.invalid")
 
 
+@pytest.mark.parametrize("host", ["a..b", "x" * 64 + ".test"])
+async def test_a_name_that_cannot_be_encoded_is_a_failed_lookup(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    enable_url_guard(monkeypatch)
+    with pytest.raises(socket.gaierror) as failed:
+        await url_guard.resolve_addresses(host)
+    assert isinstance(failed.value.__cause__, UnicodeError)
+    with pytest.raises(UrlGuardError, match="cannot resolve host"):
+        await url_guard.resolve_and_validate(host)
+
+
 async def test_resolve_addresses_ends_when_it_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
     started = threading.Event()
     release = threading.Event()

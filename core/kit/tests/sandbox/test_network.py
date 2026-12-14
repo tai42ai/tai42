@@ -261,10 +261,15 @@ async def test_an_engine_host_that_does_not_resolve_leaves_the_others_built(name
     assert policy.engine_host_addresses == _networks("93.184.216.34/32")
 
 
-@pytest.mark.parametrize("host", ["", "a..b", "x" * 64 + ".example.com", "10.0.0.0/8"])
+@pytest.mark.parametrize("host", ["", "a..b", "x" * 64 + ".example.com", "not a host"])
 async def test_a_string_that_is_no_host_name_is_a_name_that_does_not_resolve(host: str) -> None:
-    policy = await build_reach_policy([], {"one": _kind([host])})
-    assert policy.engine_hosts[0].error == f"engine hosts: {host} does not resolve"
+    policy = await build_reach_policy([host], {"one": _kind([host])})
+    assert [entry.error for entry in policy.entries] == [
+        f"TAI_SANDBOX_EGRESS_ALLOW: {host} does not resolve",
+        f"engine hosts: {host} does not resolve",
+    ]
+    (way_host,) = await resolve_way_hosts([host])
+    assert way_host.error == f"way hosts: {host} does not resolve"
 
 
 async def test_a_lookup_that_answers_no_address_is_a_name_that_does_not_resolve(names: dict[str, list[str]]) -> None:
