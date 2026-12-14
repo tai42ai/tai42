@@ -25,6 +25,7 @@ from tai42_e2e.engine_code import bridge_names, protocol
 from tai42_e2e.engine_home_files import engine_home_in
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.real_claude_code import CLAUDE_CODE
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
@@ -38,9 +39,6 @@ from tai42_e2e.session_driving import (
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
-
-#: The kind's name, and its sign-in connector's id.
-CLAUDE_CODE = "claude_code"
 
 #: The deadline of every command the kind runs in a session, where a case waits it out.
 EXEC_DEADLINE_SECONDS = 5
