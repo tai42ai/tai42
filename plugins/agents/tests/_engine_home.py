@@ -207,9 +207,9 @@ class EngineHome:
             wait_until(self.lock_is_free)
 
 
-def start_daemon(home: EngineHome) -> None:
+def start_daemon(home: EngineHome, stdin: bytes | None = None) -> None:
     """Start the engine's own daemon on ``home``, the working directory."""
-    assert home.start() == (0, "")
+    assert home.start(stdin) == (0, "")
     # The socket's peer is the process that listens: the daemon, which the home ends with the test.
     with socket.socket(socket.AF_UNIX) as peer:
         peer.connect("engine.sock")
@@ -229,6 +229,14 @@ def kill(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         return
+
+
+def runs(pid: int) -> bool:
+    """Whether the process runs; one that ended and waits to be reaped does not."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
 
 
 def wait_until(condition: Any) -> None:

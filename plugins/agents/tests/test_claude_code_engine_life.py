@@ -29,7 +29,17 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 from tai42_agents.claude_code.engine.shutdown import settle
 
-from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, kill, start_frame, wait_until
+from ._engine_home import (
+    DEADLINE_SECONDS,
+    ENGINE_ID,
+    SDK_VERSION,
+    EngineHome,
+    ended,
+    kill,
+    runs,
+    start_frame,
+    wait_until,
+)
 from ._fetch_nothing import fetch_nothing
 
 ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[]))
@@ -182,24 +192,16 @@ def test_a_daemon_whose_start_was_killed_goes_on_to_listen_and_the_next_start_jo
     assert home.log() == ""
 
 
-def _runs(pid: int) -> bool:
-    """Whether the process runs; one that ended and waits to be reaped does not."""
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
-
-
 @pytest.mark.parametrize("child", ["ends", "stays"])
 def test_a_killed_daemons_processes_end_before_its_home_is_free(home: EngineHome, child: str) -> None:
     home.start(child=child)
     daemon, left = home.pids()
-    assert _runs(left)
+    assert runs(left)
 
     kill(daemon)
 
     wait_until(home.lock_is_free)
-    assert not _runs(left)
+    assert not runs(left)
     assert (home.path / "told").exists()
     assert home.log() == ""
 

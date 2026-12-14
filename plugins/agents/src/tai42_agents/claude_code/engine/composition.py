@@ -7,30 +7,41 @@ import logging
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from functools import partial
-from importlib import resources
 from pathlib import Path
 from typing import Any, Final
 from uuid import uuid4
 
 import claude_agent_sdk
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, Message
 
 from .asks import Asks
 from .background_work import EngineTasks
 from .bridge_names import BRIDGE_TOOL_PREFIX
 from .bridge_server import BridgeServer
+from .claude_binary import bundled_claude_path
 from .conversation import ClientFactory, ConnectPoint, Conversation, ResumeRefused
-from .credentials import read_placement
+from .credentials import Placement, read_placement
 from .delivery import Acknowledged, Delivery
 from .engine_log import with_last_lines
 from .engine_socket import EngineSocket
 from .error_codes import ErrorCode
 from .life import live
+from .login import (
+    LoginReadError,
+    LoginState,
+    SignInError,
+    login_failed_stands,
+    mark_login_failed,
+    read_login_state,
+    sign_in,
+)
 from .options import build_options
+from .owner_terminal import refused_for_signin, start_owner_terminal
 from .permission_callback import PermissionCallback
 from .platform_waits import PlatformWaits
 from .protocol import (
     AnswerFrame,
+    AskFrame,
     AskRaisedFrame,
     CallResultFrame,
     CredentialsFrame,
@@ -84,6 +95,9 @@ class Engine:
         self._make_client = make_client
         self._start_options = start_frame.options
         self._is_redacting = start_frame.scrub_transcript
+        self._exec_timeout_seconds = start_frame.exec_timeout_seconds
+        self._log_tail_lines = start_frame.log_tail_lines
+        self._owner_terminal_name = start_frame.remote_control
         turns = TurnsLedger(engine_home)
         rewind_record = RewindRecord(engine_home)
         self._conversation = Conversation(
@@ -104,7 +118,7 @@ class Engine:
             ledger=turns,
             work=self._tasks,
             lineage=lineage,
-            on_message=self._conversation.read_message,
+            on_message=self._read_message,
             connect_for_turn=lambda reach: self._subprocess.connect_for_turn(reach),
             on_interrupted=lambda: self._bridge.stop_turn(),
             on_quieter=self._restart_where_due,
@@ -129,7 +143,7 @@ class Engine:
             connect=self._connect,
             disconnect=self._disconnect,
             read_activity=self._read_activity,
-            login_failed=lambda: False,
+            login_failed=lambda: login_failed_stands(engine_home),
         )
         self._shutdown = Shutdown(
             engine_home=engine_home,
@@ -241,7 +255,7 @@ class Engine:
                 workspace=self._workspace,
                 home=Path.home(),
                 credentials=environment,
-                cli_path=str(resources.files("claude_agent_sdk") / "_bundled" / "claude"),
+                cli_path=bundled_claude_path(),
                 write_log_line=_write_log_line,
                 resume=point.resume,
                 resume_session_at=point.resume_session_at,
@@ -255,6 +269,8 @@ class Engine:
         return make_client
 
     async def _connect(self, start: SubprocessStart, *, in_turn: bool) -> bool:
+        if start.placement.runs_on_login and not await self._have_login(in_turn=in_turn):
+            return False
         make_client = self._client_factory(
             start.placement.options, start.placement.environment, reach=start.reach if in_turn else None
         )
@@ -266,6 +282,11 @@ class Engine:
             except ResumeRefused as refused:
                 self._report_refused_resume(refused.error)
                 return False
+        try:
+            await self._start_owner_terminal(connected.client, start.placement)
+        except BaseException:
+            await connected.client.disconnect()
+            raise
         self._drive.use_subprocess(connected.client, connected.point.transcript.entries)
         self._client = connected.client
         self._reading = asyncio.create_task(self._read_messages())
@@ -275,10 +296,24 @@ class Engine:
     def _report_refused_resume(self, error: FrameError) -> None:
         self._report(ErrorCode.RESUME_FAILED, error.message)
 
+    async def _start_owner_terminal(self, client: ClaudeSDKClient, placement: Placement) -> None:
+        if self._owner_terminal_name is None:
+            return
+        if placement.runs_on_login:
+            refusal = await start_owner_terminal(client, self._owner_terminal_name, self._exec_timeout_seconds)
+        else:
+            refusal = refused_for_signin(placement.signin)
+        if refusal is not None:
+            self._drive.report_error(ErrorCode.REMOTE_CONTROL_REFUSED, refusal)
+
     async def _read_messages(self) -> None:
         await self._drive.read_messages()
         # An exit with no error is the end of the messages alone.
         raise RuntimeError("Claude Code ended by itself")
+
+    def _read_message(self, message: Message) -> None:
+        self._conversation.read_message(message)
+        self._note_login_failure(message)
 
     async def _disconnect(self) -> None:
         # First: a turn that began in a message read after the disconnect would have no end.
@@ -310,6 +345,47 @@ class Engine:
             else:
                 result = RewindResultFrame(id=frame.id, files_restored=files_restored)
         self.delivery.reply(result)
+
+    # --- The Claude sign-in -----------------------------------------------------------------
+
+    async def _have_login(self, *, in_turn: bool) -> bool:
+        """Whether Claude Code has a login to run on; in a turn, the person is asked for the one it lacks."""
+        binary = bundled_claude_path()
+        bounds = (self._exec_timeout_seconds, self._log_tail_lines)
+        try:
+            if await read_login_state(self._engine_home, binary, *bounds) is LoginState.PRESENT:
+                return True
+            if not in_turn:
+                return False
+            await sign_in(self._engine_home, binary, self._ask_for_code, *bounds)
+        except (LoginReadError, SignInError) as error:
+            if in_turn:
+                self._drive.report_error(ErrorCode.LOGIN_FAILED, str(error))
+            else:
+                # Nothing is lost: the next turn's connect reads the login again, and says what it finds.
+                _logger.warning("no Claude Code is connected between turns: %s", error)
+            return False
+        return True
+
+    async def _ask_for_code(self, question: str, answer_format: str) -> AnswerFrame:
+        turn = await self._drive.turn_in_flight()
+        end = await self._asks.ask(
+            lambda seq: AskFrame(seq=seq, turn=turn, question=question, answer_format=answer_format)
+        )
+        if isinstance(end, AnswerFrame):
+            return end
+        raise SignInError(end.error)
+
+    def _note_login_failure(self, message: Message) -> None:
+        """Record that the login Claude Code runs on was refused: the next connect asks for another."""
+        started = self._subprocess.started
+        if (
+            isinstance(message, AssistantMessage)
+            and message.error == "authentication_failed"
+            and started is not None
+            and started.placement.runs_on_login
+        ):
+            mark_login_failed(self._engine_home)
 
     # --- What the engine runs ---------------------------------------------------------------
 
