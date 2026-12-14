@@ -226,6 +226,8 @@ need a worker without a label.
 - The worker runs every job — enqueued, or fired by the scheduler — under its own
   `RQ_TASK_TIMEOUT`, whatever timeout the job was stored with, so a change converges
   through a worker recycle.
+- A running worker keeps the Redis connection it built at boot, so a change to
+  `RQ_REDIS_URL` converges through a worker recycle.
 
 ## See also
 

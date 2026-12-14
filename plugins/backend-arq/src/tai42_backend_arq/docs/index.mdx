@@ -199,6 +199,8 @@ binds; the row carries the later of the two failures.
   server stop agreeing. `ARQ_MANIFEST_KEY` and `ARQ_TOOL_NAME_ARG` pin wiring
   built at boot, so a change to either converges through a process recycle
   rather than in place.
+- A running worker keeps the Redis connection it built at boot, so a change to
+  `ARQ_REDIS_URL` converges through a process recycle too.
 - arq cannot honour a relative interval: a schedule with `relative: true` is
   refused on create, update and import.
 - arq keeps no per-worker record: `backend_ping_worker`, `backend_list_active_workers`,
