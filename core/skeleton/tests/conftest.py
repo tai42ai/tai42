@@ -928,13 +928,14 @@ def _identity_probe_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     probe's own tests re-patch it to drive the failure branches."""
     import tai42_identity_redis.redis_api_key_provider as redis_provider
 
-    monkeypatch.setattr(redis_provider, "client_ctx", client_ctx_yielding(_ProbeRedis()))
+    probe_client_ctx = client_ctx_yielding(_ProbeRedis())
+    monkeypatch.setattr(redis_provider, "client_ctx", probe_client_ctx)
     # The setup-token fix (``ensure_setup_token``) runs on the same AC-enabled boot and
     # opens the AC Redis through its OWN ``client_ctx`` for the SET NX; point that seam at
     # the same fake so an offline boot fixes the token without a real Redis.
     import tai42_skeleton.access_control.setup_gate as setup_gate
 
-    monkeypatch.setattr(setup_gate, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(setup_gate, "client_ctx", probe_client_ctx)
 
 
 @pytest.fixture
