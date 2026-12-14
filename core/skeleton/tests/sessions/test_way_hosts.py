@@ -326,27 +326,22 @@ async def test_a_sign_in_credential_sealed_under_another_key_fails_the_create_re
     monkeypatch.setattr(resolver, "token_store", lambda: _OneSealedRow(blob=blob))
     assert await _refused_create(monkeypatch) == (
         "create_refused",
-        "no key of the CONNECTORS_KEK ring opens this blob: a wrong CONNECTORS_KEK or a corrupted blob",
+        "no key of the CONNECTORS_KEK ring opens this blob: "
+        "a wrong CONNECTORS_KEK, a corrupted blob or a blob sealed for another record",
         [],
     )
     reset_all_settings()
 
 
-@pytest.mark.parametrize(
-    ("failure", "text"),
-    [
-        (crypto.ConnectorEncryptionConfigError("CONNECTORS_KEK is not set"), "CONNECTORS_KEK is not set"),
-    ],
-)
-async def test_a_sign_in_credential_that_cannot_be_decrypted_fails_the_create_refused(
-    ledger_redis: object, monkeypatch: pytest.MonkeyPatch, failure: Exception, text: str
+async def test_a_sign_in_credential_read_without_a_kek_fails_the_create_refused(
+    ledger_redis: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def decrypt(blob: bytes, *, aad: str) -> bytes:
-        raise failure
+        raise crypto.ConnectorEncryptionConfigError("CONNECTORS_KEK is not set")
 
     monkeypatch.setattr(resolver, "token_store", lambda: _OneSealedRow())
     monkeypatch.setattr(crypto, "decrypt", decrypt)
-    assert await _refused_create(monkeypatch) == ("create_refused", text, [])
+    assert await _refused_create(monkeypatch) == ("create_refused", "CONNECTORS_KEK is not set", [])
 
 
 async def test_a_store_error_reading_the_sign_in_credential_fails_the_create_refused(

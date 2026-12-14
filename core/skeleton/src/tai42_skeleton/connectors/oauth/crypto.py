@@ -92,7 +92,8 @@ def _decrypt_with_ring(blob: bytes, *, aad: str, ring: list[bytes]) -> tuple[byt
         except InvalidTag:
             continue
     raise ConnectorBlobUnreadableError(
-        "no key of the CONNECTORS_KEK ring opens this blob: a wrong CONNECTORS_KEK or a corrupted blob"
+        "no key of the CONNECTORS_KEK ring opens this blob: "
+        "a wrong CONNECTORS_KEK, a corrupted blob or a blob sealed for another record"
     )
 
 

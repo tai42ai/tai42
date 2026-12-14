@@ -113,9 +113,9 @@ def test_decrypt_fails_when_no_ring_key_matches(monkeypatch):
     reset_all_settings()
     with pytest.raises(ConnectorBlobUnreadableError) as raised:
         crypto.decrypt(blob, aad=CID)
-    assert (
-        str(raised.value)
-        == "no key of the CONNECTORS_KEK ring opens this blob: a wrong CONNECTORS_KEK or a corrupted blob"
+    assert str(raised.value) == (
+        "no key of the CONNECTORS_KEK ring opens this blob: "
+        "a wrong CONNECTORS_KEK, a corrupted blob or a blob sealed for another record"
     )
 
 
