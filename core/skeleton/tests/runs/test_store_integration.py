@@ -406,3 +406,33 @@ async def test_a_run_s_row_is_read_by_its_id(store: tuple[PostgresRunIndexStore,
     assert row is not None
     assert (row.run_id, row.principal, row.key, row.preset_name) == (f"{token}-a", "alice", "k-alice", token)
     assert await s.get(f"{token}-unknown") is None
+
+
+async def test_a_session_s_usage_is_null_per_figure_where_no_turn_row_holds_one(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    assert await s.session_usage(token, key=None) == (0, None, None, None)
+    await _start(s, token, f"{token}-t1", kind="turn", session_id=token)
+    await s.update_outcome(f"{token}-t1", "success", _iso(1))
+    assert await s.session_usage(token, key=None) == (1, None, None, None)
+    await _start(s, token, f"{token}-t2", kind="turn", session_id=token)
+    await s.update_outcome(f"{token}-t2", "success", _iso(2), usage=TokenUsage(input_tokens=3))
+    assert await s.session_usage(token, key=None) == (2, 3, None, None)
+
+
+async def test_a_session_s_usage_sums_the_values_its_turn_rows_hold(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    await _start(s, token, f"{token}-t1", kind="turn", session_id=token, key="k-a")
+    await s.update_outcome(f"{token}-t1", "success", _iso(1))
+    await _start(s, token, f"{token}-t2", kind="turn", session_id=token, key="k-b")
+    await s.update_outcome(
+        f"{token}-t2", "success", _iso(2), usage=TokenUsage(input_tokens=3, output_tokens=5, cost_usd=0.25)
+    )
+    await _start(s, token, f"{token}-t3", kind="turn", session_id=token, key="k-b")
+    await s.update_outcome(
+        f"{token}-t3", "success", _iso(3), usage=TokenUsage(input_tokens=1, output_tokens=2, cost_usd=0.5)
+    )
+    assert await s.session_usage(token, key=None) == (3, 4, 7, 0.75)
+    assert await s.session_usage(token, key="k-a") == (1, None, None, None)
+    assert await s.session_usage(token, key="k-b") == (2, 4, 7, 0.75)

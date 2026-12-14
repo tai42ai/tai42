@@ -81,7 +81,7 @@ async def test_an_open_creates_builds_and_opens_on_the_holder(world: SessionWorl
     assert world.kind.calls[0] == "build 1 after None"
     detail = await get_session(session_id)
     assert detail["compute"] == "running"
-    assert detail["usage"] == {"turns": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+    assert detail["usage"] == {"turns": 0, "input_tokens": None, "output_tokens": None, "cost_usd": None}
     listing = await list_sessions()
     assert session_id in [item["id"] for item in listing["items"]]
 

@@ -18978,19 +18978,40 @@
         "type": "object"
       },
       "SessionUsage": {
-        "description": "A session's usage summed from its turn rows: the reader's own rows for a restricted key.",
+        "description": "A session's usage summed from its turn rows: the reader's own rows for a restricted key.\n\nEach figure is null where no turn row holds a value of it.",
         "properties": {
           "cost_usd": {
-            "title": "Cost Usd",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
           },
           "input_tokens": {
-            "title": "Input Tokens",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
           },
           "output_tokens": {
-            "title": "Output Tokens",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
           },
           "turns": {
             "title": "Turns",

@@ -13,12 +13,15 @@ SessionCompute = Literal["creating", "running", "asleep", "none"]
 
 
 class SessionUsage(BaseModel):
-    """A session's usage summed from its turn rows: the reader's own rows for a restricted key."""
+    """A session's usage summed from its turn rows: the reader's own rows for a restricted key.
+
+    Each figure is null where no turn row holds a value of it.
+    """
 
     turns: int
-    input_tokens: int
-    output_tokens: int
-    cost_usd: float
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_usd: float | None
 
 
 class SessionView(SessionRecord):

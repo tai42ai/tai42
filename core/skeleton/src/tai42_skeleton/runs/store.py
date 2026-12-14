@@ -205,17 +205,26 @@ class PostgresRunIndexStore:
             ),
         )
 
-    async def session_usage(self, session_id: str, *, key: str | None) -> tuple[int, int, int, float]:
-        """A session's turns and their summed tokens and cost; with ``key`` the turn rows that key acted as alone."""
+    async def session_usage(
+        self, session_id: str, *, key: str | None
+    ) -> tuple[int, int | None, int | None, float | None]:
+        """A session's turns and their summed tokens and cost; with ``key`` the turn rows that key acted as alone.
+
+        Each figure is ``None`` where no row holds a value of it, never ``0``.
+        """
         async with self._cursor() as cur:
             await cur.execute(
-                "SELECT count(*), COALESCE(sum(input_tokens), 0), COALESCE(sum(output_tokens), 0), "
-                "COALESCE(sum(cost_usd), 0) FROM run_index WHERE session_id = %s AND kind = 'turn' "
-                "AND (%s::text IS NULL OR key = %s)",
+                "SELECT count(*), sum(input_tokens), sum(output_tokens), sum(cost_usd) FROM run_index "
+                "WHERE session_id = %s AND kind = 'turn' AND (%s::text IS NULL OR key = %s)",
                 (session_id, key, key),
             )
             turns, input_tokens, output_tokens, cost = await cur.fetchone()
-        return int(turns), int(input_tokens), int(output_tokens), float(cost)
+        return (
+            int(turns),
+            None if input_tokens is None else int(input_tokens),
+            None if output_tokens is None else int(output_tokens),
+            None if cost is None else float(cost),
+        )
 
     async def session_turns_of_key(self, session_id: str, key: str) -> set[int]:
         """The numbers of a session's turns whose row the key ``key`` acted as."""
