@@ -11,7 +11,7 @@ from datetime import timedelta
 import pytest
 from tai42_contract.sandbox import SandboxSessionNotFoundError
 
-from tai42_kit.sandbox.conformance_harness import held_runtime, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import runtime_of, with_permissive_policy
 
 from .fakes import FakeSandbox, session_spec
 
@@ -19,11 +19,8 @@ from .fakes import FakeSandbox, session_spec
 async def test_id_is_the_ledger_id_never_the_provider_s_object_id() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(session_spec())
-    held = sandbox.held_sessions._held.get(session.id)
-    assert held is not None
-    assert held is session
     assert session.id.startswith("sbx-")
-    assert held_runtime(held).id.startswith("sess-")
+    assert (await runtime_of(session)).id.startswith("sess-")
 
 
 async def test_info_is_built_from_the_ledger_and_round_trips_workspace_path() -> None:
@@ -54,10 +51,10 @@ async def test_touch_extends_expires_at_through_the_ledger() -> None:
 async def test_destroy_delegates_through_the_owning_sandbox() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(session_spec())
-    runtime_id = held_runtime(session).id
+    runtime_id = (await runtime_of(session)).id
 
     await session.destroy()
 
-    assert (runtime_id, True) in sandbox.destroyed
+    assert [act for act in sandbox.acts if act[0] == "destroy compute"] == [("destroy compute", runtime_id)]
     with pytest.raises(SandboxSessionNotFoundError):
         await sandbox.get_session(session.id)

@@ -1,0 +1,411 @@
+"""The session create: what it refuses, the order of its acts on each way its key is found, and the disk markers."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+
+import pytest
+from pydantic import SecretStr
+from tai42_contract import ErrorKind, error_kind
+from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
+    ExecResult,
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    ProviderCapabilities,
+    SandboxDiskLostError,
+    SandboxDurabilityChangeError,
+    SandboxEnvironmentNotReadyError,
+    SandboxError,
+    SandboxSessionSpec,
+    SandboxSpecRejectedError,
+    SandboxWorkspaceHeldError,
+)
+
+from tai42_kit.sandbox import SandboxDiskGoneError
+from tai42_kit.sandbox.claims import Claim
+from tai42_kit.sandbox.conformance_harness import (
+    overridden_settings,
+    raising,
+    with_permissive_policy,
+    wrapped_primitive,
+)
+from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
+from tai42_kit.sandbox.ledger import CreateOutcome
+
+from .fakes import FakeSandbox, FakeSandboxSession, session_spec
+from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
+
+_PATHS = disk_marker_paths(workspace_path=f"/ws/{KEY}", home_path="/home/user")
+_OVER_KEPT_DISKS = [CreateOutcome.ADOPTION, CreateOutcome.WAKE]
+_UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
+_EVERY_FACET = ProviderCapabilities(
+    tiers=frozenset({"none", "internal", "egress"}),
+    isolation=frozenset({"none", "container", "vm"}),
+    egress_allow_list=True,
+    caps=True,
+    create_env=True,
+)
+
+
+class _OfferingSandbox(FakeSandbox):
+    """The fake offering ``offered``."""
+
+    offered = _EVERY_FACET
+
+    async def capabilities(self) -> ProviderCapabilities:
+        return self.offered
+
+
+# -- the facets ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("lacking", "facet", "refusal"),
+    [
+        (
+            {"tiers": frozenset({"egress"})},
+            {"network": "internal"},
+            "this provider does not enforce the network tier internal",
+        ),
+        ({"egress_allow_list": False}, {"network": "egress"}, "this provider cannot enforce an egress allow-list"),
+        (
+            {"isolation": frozenset({"container"})},
+            {"isolation": "vm"},
+            "this provider does not reach the isolation vm",
+        ),
+        ({"caps": False}, {"cpu": 1.0}, "this provider does not enforce the resource caps cpu"),
+        (
+            {"caps": False},
+            {"cpu": 1.0, "memory_mb": 64},
+            "this provider does not enforce the resource caps cpu, memory_mb",
+        ),
+        ({"create_env": False}, {"env": {"A": SecretStr("b")}}, "this provider does not carry a session's env"),
+        (
+            {},
+            {"image": None, "prepared_environment": _UNPREPARED},
+            "provider cannot honor prepared_environment: it prepares no environment",
+        ),
+    ],
+    ids=["tier", "allow-list", "isolation", "one-cap", "both-caps", "env", "environment"],
+)
+async def test_a_facet_the_provider_does_not_offer_is_refused_before_anything_is_written(
+    lacking: dict[str, object], facet: dict[str, object], refusal: str
+) -> None:
+    sandbox = with_permissive_policy(_OfferingSandbox())
+    sandbox.offered = _EVERY_FACET.model_copy(update=lacking)
+    with overridden_settings(sandbox, egress_allow=["example.com"]), pytest.raises(SandboxSpecRejectedError) as refused:
+        await sandbox.create_session(persistent_spec(**facet))
+    assert str(refused.value) == refusal
+    assert sandbox.acts == []
+    assert await sandbox.session_ledger.list_rows() == []
+
+
+async def test_an_egress_session_needs_no_allow_list_offered_where_none_is_set() -> None:
+    sandbox = with_permissive_policy(_OfferingSandbox())
+    sandbox.offered = _EVERY_FACET.model_copy(update={"egress_allow_list": False})
+    session = await sandbox.create_session(persistent_spec(network="egress"))
+    assert (await session.info()).state == "running"
+
+
+# -- the take -----------------------------------------------------------------------------------
+
+
+async def test_a_create_over_a_running_session_is_refused_at_once_and_makes_nothing() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(persistent_spec())
+    sandbox.acts.clear()
+    with pytest.raises(SandboxWorkspaceHeldError, match=f"^a session is up on workspace {KEY}$"):
+        await sandbox.create_session(persistent_spec())
+    assert sandbox.acts == []
+
+
+async def test_of_two_creates_of_one_key_one_is_refused_while_the_other_comes_up() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    peer = with_permissive_policy(sandbox.peer())
+    done = await asyncio.gather(
+        sandbox.create_session(persistent_spec()), peer.create_session(persistent_spec()), return_exceptions=True
+    )
+    assert sorted(type(one).__name__ for one in done) == ["KitSandboxSession", "SandboxWorkspaceHeldError"]
+    assert len(sandbox.objects_of(KEY)) == 1
+
+
+@pytest.mark.parametrize("way", _OVER_KEPT_DISKS)
+async def test_an_ephemeral_create_over_kept_disks_is_refused_and_leaves_the_key_as_it_was(way: CreateOutcome) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    with pytest.raises(SandboxDurabilityChangeError) as refused:
+        await sandbox.create_session(session_spec(workspace_key=KEY))
+    assert str(refused.value) == f"workspace {KEY} has durable disks: a wake cannot change durability"
+    assert sandbox.acts == []
+    assert await row_of(sandbox) == found
+
+
+# -- the acts of each way -----------------------------------------------------------------------
+
+
+async def test_a_first_persistent_create_makes_its_disks_then_its_compute_and_marks_the_disks_first() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(persistent_spec())
+    [compute] = sandbox.objects_of(KEY)
+    compute_id = compute.provider_ref["id"]
+    assert sandbox.acts == [
+        ("ensure disks", KEY),
+        ("create compute", compute_id),
+        ("exec", marker_write_command(KEY, _PATHS)),
+        ("materialise", compute_id),
+    ]
+    workspace, home = sandbox.disks_of(KEY)
+    assert (workspace[_PATHS[0]], home[SESSION_MARKER_NAME]) == (b"the-key\n", b"the-key\n")
+
+
+@pytest.mark.parametrize("way", _OVER_KEPT_DISKS)
+async def test_a_create_over_kept_disks_makes_none_and_reads_their_markers_first(way: CreateOutcome) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await arrange(sandbox, way)
+    session = await sandbox.create_session(persistent_spec())
+    [compute] = sandbox.objects_of(KEY)
+    compute_id = compute.provider_ref["id"]
+    assert sandbox.acts == [
+        ("create compute", compute_id),
+        ("exec", marker_read_command(_PATHS)),
+        ("materialise", compute_id),
+    ]
+    assert await session.get_file(KEPT_FILE) == b"kept"
+
+
+async def test_an_ephemeral_create_makes_no_disk_and_runs_no_marker_command() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(session_spec(workspace_key=KEY))
+    assert [name for name, _ in sandbox.acts] == ["create compute", "materialise"]
+
+
+async def test_a_wake_finds_the_home_s_marker_where_its_new_spec_mounts_the_home() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, CreateOutcome.WAKE)
+    assert found is not None
+    woken = await sandbox.create_session(persistent_spec(home_path="/root"))
+    assert woken.id == found.id
+
+
+# -- the row ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("way", [CreateOutcome.FIRST, *_OVER_KEPT_DISKS])
+async def test_the_row_is_creating_while_the_compute_is_made_and_running_once_it_serves(way: CreateOutcome) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    session = await sandbox.create_session(persistent_spec(image="img:2", labels={"team": "x"}, ttl_seconds=60))
+    [creating] = sandbox.created_rows
+    [compute] = sandbox.objects_of(KEY)
+    row = await row_of(sandbox)
+    assert row is not None
+    assert (creating.state, creating.id, compute.row_id) == ("creating", session.id, session.id)
+    assert (row.id, row.state, row.state_cause, row.state_detail) == (session.id, "running", None, None)
+    assert row.provider_ref == compute.provider_ref
+    assert (row.image, row.labels, row.workspace_path) == ("img:2", {"team": "x"}, f"/ws/{KEY}")
+    assert row.expires_at_datetime() == sandbox.clock + timedelta(seconds=60)
+    assert not await kept_disks_recorded(sandbox)
+    if way is CreateOutcome.WAKE:
+        assert found is not None
+        assert (row.id, row.created_at) == (found.id, found.created_at)
+
+
+async def test_a_session_with_no_ttl_has_no_expiry() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(persistent_spec(ttl_seconds=None))
+    assert (await session.info()).expires_at is None
+
+
+async def test_a_session_s_env_is_in_no_field_of_its_row() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(persistent_spec(env={"TOKEN": SecretStr("a-secret-value")}))
+    row = await row_of(sandbox)
+    assert "a-secret-value" not in repr(row)
+
+
+async def test_the_recorded_kept_disks_stand_from_the_disks_making_to_the_running_write() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    recorded: list[bool] = []
+    original = sandbox._create_compute
+
+    async def _create_compute(*args: object) -> object:
+        recorded.append(await kept_disks_recorded(sandbox))
+        return await original(*args)  # pyright: ignore[reportArgumentType]
+
+    with wrapped_primitive(sandbox, "_create_compute", lambda _original: _create_compute):
+        await sandbox.create_session(persistent_spec())
+    assert recorded == [True]
+    assert not await kept_disks_recorded(sandbox)
+
+
+# -- the disk markers ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("way", _OVER_KEPT_DISKS)
+@pytest.mark.parametrize(
+    ("disk", "line", "cause"),
+    [
+        ("workspace", None, "workspace lost: no marker"),
+        ("workspace", b"", "workspace lost: no marker"),
+        ("workspace", b"other\n", "workspace lost: marker of other"),
+        ("home", None, "home lost: no marker"),
+        ("home", b"", "home lost: no marker"),
+        ("home", b"other\n", "home lost: marker of other"),
+    ],
+)
+async def test_a_disk_that_is_not_the_session_s_own_refuses_the_create_each_time_and_the_disks_stay(
+    way: CreateOutcome, disk: str, line: bytes | None, cause: str
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    workspace, home = sandbox.disks_of(KEY)
+    files, path = (workspace, _PATHS[0]) if disk == "workspace" else (home, SESSION_MARKER_NAME)
+    if line is None:
+        del files[path]
+    else:
+        files[path] = line
+    for _ in range(2):
+        with pytest.raises(SandboxDiskLostError) as refused:
+            await sandbox.create_session(persistent_spec())
+        assert str(refused.value) == cause
+        assert sandbox.objects_of(KEY) == []
+        assert await row_of(sandbox) == found
+        assert await kept_disks_recorded(sandbox) is (way is CreateOutcome.ADOPTION)
+        assert workspace[f"/ws/{KEY}/{KEPT_FILE}"] == b"kept"
+        assert "materialise" not in {name for name, _ in sandbox.acts}
+
+
+@pytest.mark.parametrize("way", _OVER_KEPT_DISKS)
+@pytest.mark.parametrize("disk", ["workspace", "home"])
+async def test_a_kept_disk_that_does_not_stand_is_lost_with_no_marker(way: CreateOutcome, disk: str) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    del (sandbox._persistent if disk == "workspace" else sandbox.homes)[KEY]
+    with pytest.raises(SandboxDiskLostError) as refused:
+        await sandbox.create_session(persistent_spec())
+    assert str(refused.value) == f"{disk} lost: no marker"
+    assert isinstance(refused.value.__cause__, SandboxDiskGoneError)
+    assert sandbox.objects_of(KEY) == []
+    assert await row_of(sandbox) == found
+
+
+async def test_a_disk_gone_under_a_first_create_is_a_failure_and_no_lost_disk() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    with (
+        wrapped_primitive(sandbox, "_create_compute", raising(SandboxDiskGoneError("home"))),
+        pytest.raises(SandboxDiskGoneError),
+    ):
+        await sandbox.create_session(persistent_spec())
+
+
+@pytest.mark.parametrize(
+    ("way", "verb"), [(CreateOutcome.FIRST, "write"), (CreateOutcome.ADOPTION, "read"), (CreateOutcome.WAKE, "read")]
+)
+async def test_a_marker_command_that_exits_non_zero_fails_the_create_and_is_no_lost_disk(
+    way: CreateOutcome, verb: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await arrange(sandbox, way)
+
+    async def _failing(_session: object, _argv: object, **_kwargs: object) -> ExecResult:
+        return ExecResult(exit_code=1, stdout="", stderr="no space left")
+
+    monkeypatch.setattr(FakeSandboxSession, "exec", _failing)
+    with pytest.raises(
+        SandboxError, match=f"^the disk marker {verb} of sandbox session sbx-.* failed with exit code 1: no space left$"
+    ) as failed:
+        await sandbox.create_session(persistent_spec())
+    assert type(failed.value) is SandboxError
+    assert error_kind(failed.value) is ErrorKind.UPSTREAM_ERROR
+
+
+async def test_a_create_that_stopped_before_its_markers_leaves_disks_no_later_create_accepts() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    with (
+        wrapped_primitive(sandbox, "_create_compute", raising(SandboxError("engine refused"))),
+        pytest.raises(SandboxError, match="engine refused"),
+    ):
+        await sandbox.create_session(persistent_spec())
+    with pytest.raises(SandboxDiskLostError, match=r"^workspace lost: no marker$"):
+        await sandbox.create_session(persistent_spec())
+
+
+async def test_a_create_that_stopped_before_its_disks_were_made_is_followed_by_a_first_create() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    with (
+        wrapped_primitive(sandbox, "_ensure_disks", raising(SandboxError("no disk"))),
+        pytest.raises(SandboxError, match="no disk"),
+    ):
+        await sandbox.create_session(persistent_spec())
+    assert not await kept_disks_recorded(sandbox)
+    await sandbox.create_session(persistent_spec())
+    assert ("exec", marker_write_command(KEY, _PATHS)) in sandbox.acts
+
+
+# -- the prepared environment -------------------------------------------------------------------
+
+
+def _prepared_spec(cache_key: str) -> SandboxSessionSpec:
+    return persistent_spec(
+        image=None, prepared_environment=PreparedEnvironmentRef(cache_key=cache_key, ref="prepared:abc")
+    )
+
+
+async def _ready_environment(sandbox: FakeSandbox) -> str:
+    """Write a ready environment's row; return its cache key."""
+    cache_key = PreparedEnvironment(image="img:1", home_path="/home/user").cache_key
+    claim = Claim.new(60)
+    assert await sandbox.environment_ledger.take_free(cache_key, claim)
+    assert await sandbox.environment_ledger.write_ready(cache_key, claim, ref="prepared:abc")
+    return cache_key
+
+
+@pytest.mark.parametrize("way", [CreateOutcome.FIRST, *_OVER_KEPT_DISKS])
+@pytest.mark.parametrize("claimed", [False, True], ids=["no-row", "preparing"])
+async def test_an_environment_that_is_not_ready_refuses_the_create_at_once_and_nothing_is_made(
+    way: CreateOutcome, claimed: bool
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    if claimed:
+        assert await sandbox.environment_ledger.take_free("sha256:abc", Claim.new(60))
+    with pytest.raises(SandboxEnvironmentNotReadyError) as refused:
+        await sandbox.create_session(_prepared_spec("sha256:abc"))
+    assert str(refused.value) == "prepared environment sha256:abc is not ready"
+    assert sandbox.acts == []
+    assert await row_of(sandbox) == found
+
+
+async def test_a_create_moves_its_environment_s_last_use_and_its_row_names_it() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    cache_key = await _ready_environment(sandbox)
+    sandbox.clock += timedelta(days=1)
+    await sandbox.create_session(_prepared_spec(cache_key))
+    [environment] = await sandbox.environment_ledger.list_rows()
+    row = await row_of(sandbox)
+    assert row is not None
+    assert row.cache_key == cache_key
+    [spec] = sandbox.created_specs
+    assert spec.prepared_environment is not None
+    assert spec.prepared_environment.cache_key == cache_key
+    assert environment.last_used_at == sandbox.clock.isoformat()
+
+
+# -- the handle ---------------------------------------------------------------------------------
+
+
+async def test_a_handle_works_alike_on_another_worker_and_after_a_wake() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(persistent_spec())
+    peer = with_permissive_policy(sandbox.peer())
+    theirs = await peer.get_session(session.id)
+    await theirs.put_file("note.txt", b"note")
+    assert await session.get_file("note.txt") == b"note"
+    assert (await theirs.exec(["pwd"], timeout_seconds=5)).stdout == f"/ws/{KEY}\n"
+
+    await put_asleep(sandbox, session.id)
+    await peer.create_session(persistent_spec())
+
+    assert await session.get_file("note.txt") == b"note"

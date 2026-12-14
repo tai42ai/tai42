@@ -1,5 +1,5 @@
-"""The conformance harness: a config refuses a refused verb the suite does not know, a reader's
-handle has no runtime to hand a case, a refusal is asserted to be one, naming the provider, a
+"""The conformance harness: a config refuses a refused verb the suite does not know, a session's
+runtime is its compute's on every worker, a refusal is asserted to be one, naming the provider, a
 kept file is asserted to come back as it was put, and the ledger is kept on a given client for a
 block and on the one before it after; a tar holds each entry as given and refuses a value its kind
 does not take."""
@@ -17,8 +17,8 @@ from tai42_kit.sandbox.conformance_harness import (
     conformance_spec,
     expect_file_as_put,
     expect_refused,
-    held_runtime,
     ledger_on,
+    runtime_of,
     tar_of,
     with_permissive_policy,
 )
@@ -31,6 +31,7 @@ from .fakes import (
     FakeSandbox,
     ReadFailingSandbox,
     fake_config,
+    session_spec,
 )
 
 _CLAUSE = "a kept file did not come back as it was put"
@@ -50,15 +51,11 @@ def test_a_config_naming_a_refused_verb_the_suite_does_not_know_is_refused() -> 
         fake_config(sandbox, refused_verbs=frozenset({"sleep_session", "teleport"}))
 
 
-async def test_a_reader_s_handle_has_no_runtime_to_hand_a_case() -> None:
+async def test_a_session_s_runtime_is_the_one_of_its_compute_on_every_worker() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    session = await sandbox.create_session(conformance_spec(FAKE_CONFORMANCE_CONFIG))
-    try:
-        reader = await with_permissive_policy(sandbox.peer()).get_session(session.id)
-        with pytest.raises(AssertionError, match="the creating worker does not hold the session it created"):
-            held_runtime(reader)
-    finally:
-        await session.destroy()
+    session = await sandbox.create_session(session_spec())
+    theirs = await with_permissive_policy(sandbox.peer()).get_session(session.id)
+    assert await runtime_of(theirs) is await runtime_of(session)
 
 
 async def test_a_refusal_naming_the_provider_passes() -> None:

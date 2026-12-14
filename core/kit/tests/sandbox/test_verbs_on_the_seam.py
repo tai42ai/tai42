@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 from tai42_contract.sandbox import (
+    SandboxDurability,
     SandboxEphemeralSleepError,
     SandboxResourceReading,
     SandboxVerbNotSupportedError,
@@ -16,7 +17,7 @@ from tai42_kit.sandbox import ListedEnvironment, ManagedSandbox, ProviderRef
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionLedger, SessionRow
 
-from .ledger_cases import _running
+from .ledger_cases import _asleep, _running
 from .seam_provider import BareSandbox, DeclaringSandbox, listed
 
 
@@ -65,7 +66,7 @@ async def test_a_sleep_whose_compute_does_not_end_leaves_the_row_running(failure
     with pytest.raises(type(failure)):
         await sandbox.sleep_session(row.id)
 
-    assert await sandbox.session_ledger.read_key("ws-1") == (row, None)
+    assert await sandbox.session_ledger.read_workspace_row("ws-1") == row
 
 
 async def test_a_destroy_ends_the_compute_then_removes_the_disks() -> None:
@@ -79,7 +80,9 @@ async def test_a_destroy_ends_the_compute_then_removes_the_disks() -> None:
 
 
 @pytest.mark.parametrize(("durability", "remove_workspace"), [("persistent", False), ("ephemeral", True)])
-async def test_a_destroy_with_no_disk_to_remove_ends_the_compute_alone(durability: str, remove_workspace: bool) -> None:
+async def test_a_destroy_with_no_disk_to_remove_ends_the_compute_alone(
+    durability: SandboxDurability, remove_workspace: bool
+) -> None:
     sandbox = BareSandbox([listed("own")])
     row = await _running(_ledger(sandbox), "ws-1", durability=durability)
 
@@ -97,7 +100,7 @@ async def test_a_destroy_with_disks_a_provider_cannot_remove_is_refused_before_a
         await sandbox.destroy_session(row.id)
 
     assert sandbox.acts == []
-    assert await sandbox.session_ledger.read_key("ws-1") == (row, None)
+    assert await sandbox.session_ledger.read_workspace_row("ws-1") == row
 
 
 async def test_the_removal_of_a_workspace_a_row_holds_names_the_row() -> None:
@@ -124,7 +127,7 @@ async def test_a_session_s_info_reports_its_own_compute_s_caps() -> None:
         async def _describe_compute(
             self, provider_ref: ProviderRef
         ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
-            assert provider_ref == {"id": "own"}
+            assert provider_ref == row.provider_ref
             return SandboxResourceReading(value=2), SandboxResourceReading(value=512)
 
     sandbox = _Describing()
@@ -139,7 +142,7 @@ async def test_a_session_s_info_reports_its_own_compute_s_caps() -> None:
 
 async def test_a_session_with_no_compute_standing_reports_why_it_has_no_caps() -> None:
     sandbox = DeclaringSandbox([listed("leftover")])
-    row = await _running(_ledger(sandbox), "ws-1")
+    row = await _asleep(_ledger(sandbox), "ws-1")
 
     info = await sandbox.session_info(row.id)
 

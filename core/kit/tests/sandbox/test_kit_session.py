@@ -1,4 +1,4 @@
-"""The kit session: the bounds, the path walk, the containment and the marker it holds, and its reader's refusals."""
+"""The kit session: the bounds, the path walk, the containment and the marker it holds on every worker."""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import asyncio
 import io
 import tarfile
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 import pytest
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
-    ExecResult,
     SandboxError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
@@ -20,23 +20,27 @@ from tai42_contract.sandbox import (
     SandboxPutFileBoundError,
     SandboxRefusedError,
     SandboxSession,
-    SandboxSessionNotHeldError,
+    SandboxSessionNotFoundError,
     SandboxVerbNotSupportedError,
 )
 
 from tai42_kit.sandbox import KitSandboxSession, kit_session, permissive_policy
+from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
-    held_runtime,
     overridden_settings,
+    raising,
+    runtime_of,
     tar_of,
     with_permissive_policy,
     wrapped_primitive,
 )
 from tai42_kit.sandbox.session import PathEntry
-from tai42_kit.time_testing import in_virtual_time, poll_until, wait_reached
+from tai42_kit.time_testing import in_virtual_time, poll_until
 
 from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
+from .ledger_cases import a_creating_row
+from .session_ways import persistent_spec, put_asleep
 
 
 async def _session(key: str) -> tuple[FakeSandbox, KitSandboxSession]:
@@ -45,7 +49,7 @@ async def _session(key: str) -> tuple[FakeSandbox, KitSandboxSession]:
 
 
 async def _plant_marker(session: KitSandboxSession) -> None:
-    runtime = held_runtime(session)
+    runtime = await runtime_of(session)
     await runtime.put_file(
         f"{session.workspace_path}/{SESSION_MARKER_NAME}", b"the-key\n", existing_directory=session.workspace_path
     )
@@ -200,7 +204,7 @@ async def test_a_verb_the_provider_lacks_is_refused_before_its_path_is_walked(
     sandbox = with_permissive_policy(VerbLackingSandbox())
     session = await sandbox.create_session(session_spec(workspace_key="lacking"))
     await session.put_file("afile", b"x")
-    runtime = held_runtime(session)
+    runtime = await runtime_of(session)
     asked: list[str] = []
     answered = runtime.stat_path
 
@@ -233,7 +237,7 @@ async def test_a_put_and_a_get_at_a_looping_link_are_refused_as_following_too_ma
 
 async def test_a_file_verb_at_another_kind_than_a_regular_file_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     _, session = await _session("another-kind")
-    runtime = held_runtime(session)
+    runtime = await runtime_of(session)
     pipe = f"{session.workspace_path}/pipe"
     answered = runtime.stat_path
 
@@ -271,94 +275,68 @@ async def test_a_relative_cwd_through_a_link_out_of_the_workspace_is_refused_on_
             await call()
 
 
-async def test_a_reader_s_handle_refuses_every_runtime_act_and_touch() -> None:
-    sandbox, session = await _session("reader")
-    reader = await with_permissive_policy(sandbox.peer()).get_session(session.id)
-    refused: list[Callable[[SandboxSession], Awaitable[object]]] = [
-        lambda handle: handle.exec(["true"], timeout_seconds=5),
-        lambda handle: handle.exec_start(["cat"], timeout_seconds=5),
-        lambda handle: handle.put_file("x", b"x"),
-        lambda handle: handle.get_file("x"),
-        lambda handle: handle.list_dir("."),
-        lambda handle: handle.touch(),
-    ]
-    for act in refused:
-        with pytest.raises(
-            SandboxSessionNotHeldError, match=f"^sandbox session {session.id} is not held by this worker$"
-        ):
-            await act(reader)
-    assert (await reader.info()).state == "running"
+_RUNTIME_ACTS: dict[str, Callable[[SandboxSession], Awaitable[object]]] = {
+    "exec": lambda handle: handle.exec(["true"], timeout_seconds=5),
+    "exec_start": lambda handle: handle.exec_start(["cat"], timeout_seconds=5),
+    "put_file": lambda handle: handle.put_file("x", b"x"),
+    "get_file": lambda handle: handle.get_file("x"),
+    "list_dir": lambda handle: handle.list_dir("."),
+}
+
+
+async def test_every_runtime_act_runs_on_a_worker_that_did_not_create_the_session() -> None:
+    sandbox, session = await _session("another-worker")
+    await session.put_file("x", b"x")
+    theirs = await with_permissive_policy(sandbox.peer()).get_session(session.id)
+    for act in _RUNTIME_ACTS.values():
+        await act(theirs)
+
+
+@pytest.mark.parametrize("act", list(_RUNTIME_ACTS.values()), ids=list(_RUNTIME_ACTS))
+async def test_a_runtime_act_on_an_asleep_session_is_refused(
+    act: Callable[[SandboxSession], Awaitable[object]],
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(persistent_spec())
+    await put_asleep(sandbox, session.id)
+    with pytest.raises(SandboxRefusedError, match=f"^session {session.id} is asleep: its compute is not up$"):
+        await act(session)
+
+
+async def test_a_runtime_act_on_a_session_that_is_gone_is_refused_as_not_found() -> None:
+    sandbox, session = await _session("gone")
+    row = await sandbox.read_session(session.id)
+    await sandbox.session_ledger.remove_ended(row, disks_removed=True)
+    with pytest.raises(SandboxSessionNotFoundError, match=session.id):
+        await session.exec(["true"], timeout_seconds=5)
+
+
+async def test_a_running_row_whose_compute_cannot_be_reached_fails_the_handle_and_its_acts() -> None:
+    sandbox, session = await _session("unreachable")
+    with wrapped_primitive(sandbox, "_session", raising(OSError("no such compute"))):
+        for call in (sandbox.get_session(session.id), session.exec(["true"], timeout_seconds=5)):
+            with pytest.raises(
+                SandboxError,
+                match=f"^the compute the row {session.id} records could not be reached: no such compute$",
+            ) as failed:
+                await call
+            assert type(failed.value) is SandboxError
+
+
+async def test_a_running_row_that_records_no_compute_fails_the_handle() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    claim = Claim.new(60)
+    row = a_creating_row("no-ref")
+    await sandbox.session_ledger.take_for_create(row, claim)
+    await sandbox.session_ledger.write_running(replace(row, state="running"), claim)
+    with pytest.raises(SandboxError, match=f"^the running row {row.id} records no compute$"):
+        await sandbox.get_session(row.id)
 
 
 async def test_the_session_carries_the_policy_it_runs_under() -> None:
     sandbox, session = await _session("policy")
     assert session.policy == permissive_policy()
     assert (await with_permissive_policy(sandbox.peer()).get_session(session.id)).policy == permissive_policy()
-
-
-async def test_a_destroy_kills_every_exec_the_handle_started_and_not_the_ones_its_caller_killed() -> None:
-    sandbox, session = await _session("execs")
-    running = await session.exec_start(["cat"], timeout_seconds=60)
-    stopped = await session.exec_start(["cat"], timeout_seconds=60)
-    await stopped.kill()
-
-    await session.destroy()
-
-    items = [item async for item in running.output]
-    assert items[-1].exit_code == 0  # pyright: ignore[reportAttributeAccessIssue]
-    assert sandbox.held_sessions._held.get(session.id) is None
-
-
-async def test_a_one_shot_exec_its_session_s_destroy_ends_raises_a_sandbox_error_to_its_caller(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sandbox, session = await _session("ended-exec")
-    started = asyncio.Event()
-
-    async def running_until_ended(*_args: object, **_kwargs: object) -> ExecResult:
-        started.set()
-        await asyncio.Event().wait()
-        raise AssertionError("the exec was never ended")
-
-    monkeypatch.setattr(held_runtime(session), "exec", running_until_ended)
-    caller = asyncio.create_task(session.exec(["true"], timeout_seconds=60))
-    await wait_reached(started, "the exec's start")
-
-    await sandbox.destroy_session(session.id)
-
-    with pytest.raises(SandboxError, match=f"^sandbox session {session.id} ended while its exec ran$"):
-        await caller
-    assert not caller.cancelled()
-
-
-@in_virtual_time
-async def test_an_end_cancelled_while_a_one_shot_is_slow_to_die_ends_cancelled_and_the_one_shot_still_ends(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _sandbox, session = await _session("slow-to-die")
-    started = asyncio.Event()
-
-    async def slow_to_die(*_args: object, **_kwargs: object) -> ExecResult:
-        started.set()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            await asyncio.sleep(0.3)
-            raise
-        raise AssertionError("the exec was never ended")
-
-    monkeypatch.setattr(held_runtime(session), "exec", slow_to_die)
-    caller = asyncio.create_task(session.exec(["true"], timeout_seconds=60))
-    await started.wait()
-    ender = asyncio.create_task(session.kill_execs())
-    await asyncio.sleep(0.1)
-    ender.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await ender
-    assert ender.cancelled()
-    with pytest.raises(SandboxError, match=f"^sandbox session {session.id} ended while its exec ran$"):
-        await caller
 
 
 @pytest.mark.parametrize("body", [b"not a tar stream", b""], ids=["garbage", "empty"])
@@ -371,19 +349,18 @@ async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runti
     async def _unpack_anything(path: str, tar_stream: bytes) -> None:
         unpacked.append(path)
 
-    monkeypatch.setattr(held_runtime(session), "put_directory", _unpack_anything)
+    monkeypatch.setattr((await runtime_of(session)), "put_directory", _unpack_anything)
     with pytest.raises(SandboxNotATarStreamError, match=r"^the directory transfer is not a tar stream: ") as refused:
         await session.put_file("dir", body, directory=True)
     assert isinstance(refused.value.__cause__, tarfile.TarError)
     assert unpacked == []
-    await session.destroy()
 
 
 @in_virtual_time
 async def test_a_file_transfer_past_its_timeout_fails_naming_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox, session = await _session("slow-transfer")
     await session.put_file("note.txt", b"note")
-    runtime = held_runtime(session)
+    runtime = await runtime_of(session)
 
     async def slow_get_file(path: str) -> bytes:
         await asyncio.sleep(5)
@@ -395,20 +372,30 @@ async def test_a_file_transfer_past_its_timeout_fails_naming_the_bound(monkeypat
         pytest.raises(SandboxError, match=r"get_file of 'note\.txt' exceeded the 0\.05s transfer timeout"),
     ):
         await session.get_file("note.txt")
-    await session.destroy()
 
 
-async def test_a_reader_s_handle_reads_the_row_s_durability_and_workspace_path() -> None:
+@in_virtual_time
+@pytest.mark.parametrize("verb", ["put_file", "get_file", "list_dir"])
+async def test_a_file_verb_whose_compute_does_not_answer_fails_at_the_transfer_timeout(verb: str) -> None:
+    sandbox, session = await _session("slow-compute")
+    with (
+        wrapped_primitive(sandbox, "_session", delayed(5)),
+        overridden_settings(sandbox, file_transfer_timeout_seconds=0.05),
+        pytest.raises(SandboxError, match=rf"{verb} of '.*' exceeded the 0\.05s transfer timeout"),
+    ):
+        await _RUNTIME_ACTS[verb](session)
+
+
+async def test_another_worker_s_handle_reads_the_row_s_durability_and_workspace_path() -> None:
     sandbox, session = await _session("reader-row")
     reader = await with_permissive_policy(sandbox.peer()).get_session(session.id)
 
     assert (reader.durability, reader.workspace_path) == ("ephemeral", session.workspace_path)
-    await session.destroy()
 
 
-async def test_a_reader_s_handle_on_a_creating_row_has_no_workspace_path() -> None:
+async def test_a_handle_on_a_creating_row_has_no_workspace_path() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    with wrapped_primitive(sandbox, "_create_session_resources", delayed(0.5)):
+    with wrapped_primitive(sandbox, "_create_compute", delayed(0.5)):
         create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key="creating")))
 
         async def listed() -> bool:
@@ -421,5 +408,4 @@ async def test_a_reader_s_handle_on_a_creating_row_has_no_workspace_path() -> No
             SandboxError, match=f"sandbox session {rows[0].id} has no workspace path while it is creating"
         ):
             _ = reader.workspace_path
-        session = await create
-    await session.destroy()
+        await create

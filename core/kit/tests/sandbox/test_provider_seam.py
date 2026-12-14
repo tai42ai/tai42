@@ -10,15 +10,19 @@ from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
     SandboxEnvironmentCapability,
+    SandboxError,
     SandboxSpecRejectedError,
     SandboxVerbNotSupportedError,
 )
 
-from tai42_kit.sandbox import ManagedSandbox, SandboxDiskGoneError, SandboxSettings
+from tai42_kit.sandbox import ManagedSandbox, SandboxDiskGoneError, SandboxSettings, permissive_policy
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.create_checks import check_offered, resolve_spec
 
 from .seam_provider import BareSandbox, DeclaringSandbox, prepared_spec, seam_spec
 
+# The tiers and the isolation a permissive policy's egress session needs.
+_SERVING = ProviderCapabilities(tiers=frozenset({"egress"}), isolation=frozenset({"none"}))
 _DEFINITION = PreparedEnvironment(image="img:1", home_path="/home/user")
 
 
@@ -90,13 +94,16 @@ async def _refusal_of(sandbox: ManagedSandbox, spec: object) -> str:
 
 
 async def test_a_prepared_environment_is_refused_where_the_provider_declares_none() -> None:
-    assert await _refusal_of(DeclaringSandbox(), prepared_spec()) == (
+    sandbox = DeclaringSandbox()
+    sandbox.declared = _SERVING
+    assert await _refusal_of(sandbox, prepared_spec()) == (
         "provider cannot honor prepared_environment: it prepares no environment"
     )
 
 
 async def test_an_egress_session_is_refused_under_an_allow_list_the_provider_does_not_declare() -> None:
     sandbox = DeclaringSandbox()
+    sandbox.declared = _SERVING
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["example.com"])
 
     assert (
@@ -104,16 +111,14 @@ async def test_an_egress_session_is_refused_under_an_allow_list_the_provider_doe
     )
 
 
-async def test_the_facets_a_provider_declares_pass_its_create_s_checks() -> None:
-    sandbox = DeclaringSandbox()
-    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["example.com"])
-    sandbox.declared = ProviderCapabilities(
-        egress_allow_list=True, environment=SandboxEnvironmentCapability(form="directory")
+def test_the_facets_a_provider_declares_pass_its_create_s_checks() -> None:
+    declared = _SERVING.model_copy(
+        update={"egress_allow_list": True, "environment": SandboxEnvironmentCapability(form="directory")}
     )
     spec = prepared_spec()
-    policy = with_permissive_policy(sandbox)._require_policy()
 
-    resolved = sandbox._enforce_policy(spec, policy, await sandbox.capabilities())
+    resolved = resolve_spec(spec, permissive_policy())
+    check_offered(resolved, declared, egress_allow_list=True)
 
     assert (resolved.prepared_environment, resolved.network) == (spec.prepared_environment, "egress")
 
@@ -125,6 +130,7 @@ async def test_capabilities_that_cannot_be_read_fail_the_create_before_the_ledge
 
     sandbox = with_permissive_policy(_Unreadable())
 
-    with pytest.raises(OSError, match="the runtime does not answer"):
+    with pytest.raises(SandboxError, match=r"^the runtime does not answer$") as raised:
         await sandbox.create_session(seam_spec())
+    assert isinstance(raised.value.__cause__, OSError)
     assert await sandbox.session_ledger.list_rows() == []

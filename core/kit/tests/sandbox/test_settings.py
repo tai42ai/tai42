@@ -122,6 +122,11 @@ def test_the_ledger_s_address_alone_takes_a_respawn() -> None:
     assert set(classes.values()) == {"hot"}
 
 
+def test_the_ledger_s_keys_are_under_the_sandbox_s_own_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_SANDBOX_KEY_PREFIX", raising=False)
+    assert SandboxSettings().key_prefix == "tai42:sandbox:"
+
+
 def test_the_ledger_s_address_falls_back_to_the_shared_one(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_SANDBOX_REDIS_URL", raising=False)
     monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://shared:6379/0")

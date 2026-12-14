@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.sandbox import (
-    PreparedEnvironment,
     PreparedEnvironmentRef,
     SandboxError,
     SandboxSessionSpec,
@@ -19,7 +18,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import image_of, workspace_key_of
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 
-from .fakes import FakeSandbox, VerbLackingSandbox, session_spec
+from .fakes import VerbLackingSandbox, session_spec
 
 _HOME = "/home/user"
 _UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
@@ -45,7 +44,7 @@ def test_the_image_of_a_spec_naming_one_is_its_image() -> None:
 
 def test_a_spec_reaching_a_provider_with_no_image_is_a_wiring_fault() -> None:
     spec = SandboxSessionSpec(
-        prepared_environment=_UNPREPARED, workspace_key="ws", durability="ephemeral", ttl_seconds=300
+        prepared_environment=_UNPREPARED, workspace_key="ws", durability="ephemeral", ttl_seconds=300, home_path=_HOME
     )
     with pytest.raises(SandboxError, match=r"^a sandbox spec reached the provider with no image$"):
         image_of(spec)
@@ -58,15 +57,6 @@ async def test_a_provider_preparing_no_environment_creates_a_spec_naming_its_ima
     sandbox = with_permissive_policy(VerbLackingSandbox())
     await sandbox.create_session(session_spec(image="img:1"))
     assert sandbox.created_specs[-1].image == "img:1"
-
-
-async def test_a_provider_preparing_environments_creates_a_spec_naming_one() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    ref = await sandbox.prepare_environment(PreparedEnvironment(image="img:1", home_path=_HOME))
-    await sandbox.create_session(
-        SandboxSessionSpec(prepared_environment=ref, workspace_key="w", durability="ephemeral", ttl_seconds=300)
-    )
-    assert sandbox.created_specs[-1].prepared_environment == ref
 
 
 async def test_the_prepared_environment_refusal_reads_the_spec_s_prepared_environment_field() -> None:
