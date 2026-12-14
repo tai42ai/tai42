@@ -119,9 +119,10 @@ class EngineHome:
         self._execs: list[subprocess.Popen[bytes]] = []
         code = path / "engine"
         code.mkdir()
+        # Links, so that what these processes run is measured as the sources it is.
         for module in files("tai42_agents.claude_code").joinpath("engine").iterdir():
             if module.name.endswith(".py"):
-                (code / module.name).write_bytes(module.read_bytes())
+                (code / module.name).symlink_to(str(module))
         (path / "engine_probe.py").write_text(_ENTRY)
 
     def run(self, command: str, *, output_bytes: int | str = OUTPUT_BYTES) -> subprocess.Popen[bytes]:

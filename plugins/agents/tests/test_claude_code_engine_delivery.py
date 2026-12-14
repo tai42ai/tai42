@@ -30,7 +30,6 @@ from tai42_agents.claude_code.engine.protocol import (
     EventFrame,
     FailFrame,
     FiguresFrame,
-    FrameError,
     HelloFrame,
     InterruptFrame,
     KeptDownFrame,
@@ -139,7 +138,7 @@ def fail(seq: int) -> FailFrame:
 
 
 def turn_frame(id_: str) -> TurnFrame:
-    return TurnFrame(id=id_, turn=2, input_id="i-2", input=TurnInput(text="go", attachments=[]), reach=[])
+    return TurnFrame(id=id_, turn=2, input=TurnInput(text="go", attachments=[]), reach=[])
 
 
 # --- Sending --------------------------------------------------------------------------------
@@ -255,7 +254,7 @@ def test_a_reply_the_connection_refuses_is_given_where_its_frame_is_sent_again(
         (ask, AskRaisedFrame(seq=1, ask_id="a-1")),
         (ask, AskRaisedFrame(seq=1, error="work w is not open")),
         (engine_turn, TurnOpenedFrame(seq=1, turn=4)),
-        (engine_turn, TurnOpenedFrame(seq=1, error=FrameError(code="engine_turn_refused", message="turn 3 ran"))),
+        (engine_turn, TurnOpenedFrame(seq=1, error="turn 3 ran")),
     ],
 )
 def test_each_frame_is_kept_until_its_own_acknowledgement(

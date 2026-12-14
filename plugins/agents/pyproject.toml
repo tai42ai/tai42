@@ -187,8 +187,12 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["tai42_agents"]
+source = ["src/tai42_agents"]
 branch = true
+# The tests run the engine in processes of its own, whose package is ``engine``: they are measured by
+# the sources' path, not by a module name. ``fork`` stays out: it starts the measurement anew in the
+# child, which loses the rest of every function that was running at the fork.
+patch = ["subprocess", "_exit"]
 
 [tool.coverage.report]
 # fail_under is compared to the total rounded to `precision` decimals.

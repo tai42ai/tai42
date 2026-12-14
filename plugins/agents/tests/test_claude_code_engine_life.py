@@ -162,6 +162,10 @@ def test_a_daemon_whose_start_was_killed_goes_on_to_listen_and_the_next_start_jo
 
     assert home.start() == (0, "")
     assert len(home.pids()) == 1
+    # Ended as an engine ends, the daemon has met the start's end without a failure.
+    assert converse(ATTACH, write_down_frame(ShutdownFrame(id="d-1")))[0] == HELLO
+    wait_until(home.lock_is_free)
+    assert home.log() == ""
 
 
 def test_a_start_after_a_daemon_was_killed_starts_another_over_its_socket_file(home: EngineHome) -> None:
