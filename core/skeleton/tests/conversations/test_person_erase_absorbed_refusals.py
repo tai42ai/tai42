@@ -297,16 +297,16 @@ async def test_an_unsettled_save_after_the_persons_own_teardown_keeps_the_mark_a
     ids, pending, _lease = await _p_absorbed_q_and_r(world, scheduled)
     await _answered(world, scheduled)
     service = instance.app._states_service
-    real_drain = service.drain_target_saves
+    real_drain = service.drain_saves_for_erase
     drains: list[str] = []
 
-    async def _unsettled_once(target_kind, target_name):
+    async def _unsettled_once(target_kind, target_name, subjects):
         drains.append(target_name)
         if len(drains) == 1:
             return ["a pending save of 'assistant_memory' is unsettled"]
-        return await real_drain(target_kind, target_name)
+        return await real_drain(target_kind, target_name, subjects)
 
-    monkeypatch.setattr(service, "drain_target_saves", _unsettled_once)
+    monkeypatch.setattr(service, "drain_saves_for_erase", _unsettled_once)
 
     with pytest.raises(UnavailableError, match="pending saves are unsettled"):
         await ops.delete_conversation_person(_P)

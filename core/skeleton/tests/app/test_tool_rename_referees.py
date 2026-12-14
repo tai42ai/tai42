@@ -534,10 +534,10 @@ async def test_states_referee_names_each_outstanding_save_and_applies_none(monke
     _counts(monkeypatch, {})
 
     async def _no_drain(*_args: object) -> None:
-        raise AssertionError("a referee never drains a target")
+        raise AssertionError("a referee never drains pending saves")
 
     monkeypatch.setattr(
-        instance, "app", SimpleNamespace(states=SimpleNamespace(drain_target_saves=_no_drain)), raising=False
+        instance, "app", SimpleNamespace(states=SimpleNamespace(drain_saves_for_erase=_no_drain)), raising=False
     )
     holders = await _ask(tool_rename_referees._states_referee, "echo")
     assert [(holder.kind, holder.name, holder.locator) for holder in holders] == [

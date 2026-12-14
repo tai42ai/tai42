@@ -40,10 +40,10 @@ from tai42_contract.states.validation import RecordCheckItem, RecordValidation
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import (
     HeldMode,
+    drain_for_erase,
     drain_records,
     drain_state,
     drain_state_rows,
-    drain_target,
     drained,
 )
 from tai42_skeleton.states.outbox.keys import record_key
@@ -591,10 +591,15 @@ class _RecordMixin(_StatesServiceBase):
         self._ensure_available()
         return await drain_state(self, state, _deadline(), held=held, scan=scan)
 
-    async def drain_target_saves(self, target_kind: str, target_name: str) -> list[str]:
-        """Finish the pending saves under one conversation target; the lines naming those that cannot finish."""
+    async def drain_saves_for_erase(
+        self, target_kind: str, target_name: str, subjects: Sequence[tuple[str, str]]
+    ) -> list[str]:
+        """Finish the pending saves on the ``(kind, key)`` subjects an erase under one target clears.
+
+        The lines naming the saves that cannot finish.
+        """
         self._ensure_available()
-        return await drain_target(self, target_kind, target_name, _deadline())
+        return await drain_for_erase(self, target_kind, target_name, subjects, _deadline())
 
     async def restore_aliases(self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin) -> None:
         """Restore subject-alias rows for ``state`` verbatim (identity, not a write).

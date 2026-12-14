@@ -257,7 +257,7 @@ async def test_a_parked_row_is_finished_unmade(marks: OutboxBed) -> None:
 # -- under a conversation target ------------------------------------------------------------------
 
 
-async def test_a_parked_row_is_a_save_under_its_target_that_a_target_drain_names(marks: OutboxBed) -> None:
+async def test_a_parked_row_is_a_save_under_its_target_that_an_erase_drain_names(marks: OutboxBed) -> None:
     target = f"T{marks.state}"
     turn = new_turn()
     write = mark_write(marks).model_copy(update={"subject": marks.subject(target_kind="tool", target_name=target)})
@@ -268,7 +268,7 @@ async def test_a_parked_row_is_a_save_under_its_target_that_a_target_drain_names
 
     rows = await marks.svc._store.outbox_outstanding_on_targets([target_key("tool", target)])
     assert [(row[0], row[1]) for row in rows] == [(row_id, "parked")]
-    assert await marks.svc.drain_target_saves("tool", target) == [
+    assert await marks.svc.drain_saves_for_erase("tool", target, [("thread", "t1")]) == [
         f"pending state save {row_id} under target tool/{target} holds writes of a parked turn until the "
         "turn sends its reply; an operator may discard it"
     ]

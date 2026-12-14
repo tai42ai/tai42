@@ -51,9 +51,9 @@ async def test_the_record_counts_under_targets_name_only_the_asked_targets_holdi
     for target, key in ((two, "s1"), (two, "s2"), (one, "s3"), (f"D{bed.state}", "s4")):
         await bed.enqueue(bed.write(bed.subject(key, target_kind="tool", target_name=target), _set(1)))
     await bed.enqueue(bed.write(bed.subject("s5", target_kind="agent", target_name=one), _set(1)))
-    for target in (two, one, f"D{bed.state}"):
-        assert await bed.svc.drain_target_saves("tool", target) == []
-    assert await bed.svc.drain_target_saves("agent", one) == []
+    for target, key in ((two, "s1"), (two, "s2"), (one, "s3"), (f"D{bed.state}", "s4")):
+        assert await bed.svc.drain_saves_for_erase("tool", target, [("thread", key)]) == []
+    assert await bed.svc.drain_saves_for_erase("agent", one, [("thread", "s5")]) == []
 
     counts = await bed.svc._store.count_records_for_targets("tool", [two, one, empty])
 
