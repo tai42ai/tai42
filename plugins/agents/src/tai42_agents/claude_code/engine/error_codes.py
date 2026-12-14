@@ -1,4 +1,4 @@
-"""The index of the error codes on a Claude Code session's log."""
+"""The index of the kind's error codes."""
 
 from __future__ import annotations
 

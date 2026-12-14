@@ -163,10 +163,10 @@ inspecting `sys.modules`, and once by parsing every shipped source file, so an
 import nested in a function body, a class body, or a `TYPE_CHECKING` block is
 caught too.
 
-The sources under `claude_code/engine` ship as data and run inside the sandbox
-session, where none of those packages is installed. They import the standard
-library, `claude_agent_sdk` and each other, by relative imports that stay in
-their directory; the parsing half of the test holds them to that, and the
+The sources under `claude_code/engine` run inside the sandbox session, where
+`tai42_agents` is not installed. They import the standard library,
+`claude_agent_sdk` and each other, by relative imports that stay in their
+directory; the parsing half of the test holds them to that, and the
 importing half reaches one only where a server module imports it.
 
 ## Development

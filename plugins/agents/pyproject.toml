@@ -113,10 +113,6 @@ tai42_agents = [
     "tai-plugin.yml",
     "docs/*",
     "docs/images/*",
-    # The Claude Code engine, written into the sandbox session and run there: a
-    # directory with no ``__init__.py``, so package discovery finds none of it, and a
-    # server imports a module of it only where one of its own modules does.
-    "claude_code/engine/*.py",
 ]
 
 [tool.uv]

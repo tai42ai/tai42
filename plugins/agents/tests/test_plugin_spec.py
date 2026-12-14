@@ -60,13 +60,7 @@ def test_docs_are_declared_in_package_data():
     )
 
 
-def test_engine_code_is_declared_in_package_data():
-    package_data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"][
-        "package-data"
-    ]
+def test_engine_directory_is_no_package_the_servers_module_walk_enters():
     engine = _REPO_ROOT / "src" / "tai42_agents" / "claude_code" / "engine"
-    assert not (engine / "__init__.py").exists(), "the engine's directory is no package of the server's"
-    assert "claude_code/engine/*.py" in package_data["tai42_agents"], (
-        "claude_code/engine/*.py must be declared in package-data: package discovery finds no directory without an "
-        f"__init__.py, so the wheel ships the engine's code by this entry alone; got {package_data['tai42_agents']!r}"
-    )
+    assert (engine / "codec.py").is_file()
+    assert not (engine / "__init__.py").exists()
