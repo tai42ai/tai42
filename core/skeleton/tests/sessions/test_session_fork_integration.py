@@ -343,7 +343,7 @@ async def test_a_kind_s_failure_at_the_fork_s_start_whose_destroy_fails_is_one_f
     assert isinstance(failure, SandboxError)
     assert str(failure) == DESTROY_FAILURE
     assert world.sandbox.failing_destroys == 0
-    assert forked not in [key for key, _ in world.sandbox.destroyed]
+    assert forked not in world.sandbox.destroyed
     forked_events = await world.events(forked)
     assert [event.data for event in forked_events if event.event == "session.failed"] == [
         {"code": "engine_auth", "message": "x"}
@@ -464,7 +464,8 @@ async def test_a_kind_s_failure_written_on_the_new_session_after_its_fork_call_i
     await world.until_event(source, "session.forked")
     await world.until_destroyed(forked)
     await world.released(forked)
-    assert world.sandbox.destroyed.count((forked, False)) == 1
+    assert world.sandbox.destroyed.count(forked) == 1
+    assert forked not in world.sandbox.removed
     assert "error" not in await world.event_names(source)
 
 

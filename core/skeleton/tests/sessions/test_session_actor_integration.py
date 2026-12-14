@@ -20,7 +20,7 @@ from tai42_contract.agent_kinds import (
     WorkFinished,
 )
 from tai42_contract.sessions import SessionRecord
-from tai42_kit.sandbox import ManagedSandboxSession
+from tai42_kit.sandbox import ProviderRef
 from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -202,7 +202,8 @@ async def test_a_close_removes_the_disks_runs_the_kind_remove_and_refuses_later_
     assert closed.data == {"by": view["owner"], "forced": False}
     assert await world.state(session_id) == "closed"
     assert world.kind.removed == [session_id]
-    assert (session_id, True) in world.sandbox.destroyed
+    assert session_id in world.sandbox.destroyed
+    assert session_id in world.sandbox.removed
     with pytest.raises(ConflictError, match=f"session {session_id} is closed"):
         await world.send(session_id, "late")
 
@@ -351,13 +352,13 @@ async def test_a_kind_that_fails_its_rewind_and_then_raises_is_one_failure_and_n
 def _log_at_each_destroy(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, session_id: str) -> list[list[str]]:
     """The session's logged event names as each destroy of its compute begins, one list per destroy."""
     seen: list[list[str]] = []
-    destroy = world.sandbox._destroy_session_resources
+    destroy = world.sandbox._destroy_compute
 
-    async def destroy_after_reading(session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
+    async def destroy_after_reading(provider_ref: ProviderRef) -> bool:
         seen.append(await world.event_names(session_id))
-        await destroy(session, remove_workspace=remove_workspace)
+        return await destroy(provider_ref)
 
-    monkeypatch.setattr(world.sandbox, "_destroy_session_resources", destroy_after_reading)
+    monkeypatch.setattr(world.sandbox, "_destroy_compute", destroy_after_reading)
     return seen
 
 
@@ -382,7 +383,7 @@ async def test_a_kind_s_failure_at_its_start_is_on_the_record_before_its_compute
     await world.released(session_id)
     assert seen == [(0, 0)]
     assert [names.count("session.failed") for names in at_destroy] == [1]
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
 
 
 async def test_a_kind_s_failure_with_no_step_in_flight_ends_the_compute_once_and_the_hold_releases(
@@ -397,7 +398,7 @@ async def test_a_kind_s_failure_with_no_step_in_flight_ends_the_compute_once_and
     (failed,) = await world.until_event(session_id, "session.failed")
     assert failed.data == LISTENER_LOST
     await world.released(session_id)
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert holder.held.compute_to_end is False
     assert await world.state(session_id) == "failed"
 
@@ -442,7 +443,7 @@ async def test_a_kind_s_failure_written_while_the_hold_releases_keeps_the_hold_a
     names = await world.event_names(session_id)
     assert names[-2:] == ["turn.ended", "session.failed"]
     assert await world.state(session_id) == "failed"
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert await pending_fails(session_id) == []
 
 
@@ -470,7 +471,7 @@ async def test_a_kind_s_failure_written_while_a_release_keeps_the_hold_is_execut
     second = [event.event for event in events].index("session.failed")
     assert [event.turn for event in events[second:] if event.event == "turn.started"] == [2]
     assert await world.state(session_id) == "idle"
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
 
 
 async def test_a_kind_s_failure_written_while_the_compute_of_its_first_is_ended_is_executed_before_the_release(
@@ -480,16 +481,16 @@ async def test_a_kind_s_failure_written_while_the_compute_of_its_first_is_ended_
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
     runtime = world.runtime
-    destroy = world.sandbox._destroy_session_resources
+    destroy = world.sandbox._destroy_compute
     destroys: list[str] = []
 
-    async def destroy_seen_by_the_listener(session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
+    async def destroy_seen_by_the_listener(provider_ref: ProviderRef) -> bool:
         if not destroys:
             destroys.append(session_id)
             await runtime.fail("engine_lost", "the engine died under the destroy")
-        await destroy(session, remove_workspace=remove_workspace)
+        return await destroy(provider_ref)
 
-    monkeypatch.setattr(world.sandbox, "_destroy_session_resources", destroy_seen_by_the_listener)
+    monkeypatch.setattr(world.sandbox, "_destroy_compute", destroy_seen_by_the_listener)
     await asyncio.create_task(runtime.fail("engine_lost", "first"))
     await world.released(session_id)
     assert [event.data for event in await world.events_named(session_id, "session.failed")] == [
@@ -497,7 +498,7 @@ async def test_a_kind_s_failure_written_while_the_compute_of_its_first_is_ended_
         {"code": "engine_lost", "message": "the engine died under the destroy"},
     ]
     assert await world.state(session_id) == "failed"
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert await pending_fails(session_id) == []
 
 
@@ -537,7 +538,7 @@ async def _failed_once_with_its_input_dropped_and_no_turn(world: SessionWorld, s
     assert [event.data["cause"] for event in events if event.event == "input.dropped"] == ["failed"]
     assert "turn.started" not in [event.event for event in events]
     assert not [call for call in world.kind.calls if call.startswith("turn ")]
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert await world.state(session_id) == "failed"
 
 
@@ -591,7 +592,7 @@ async def test_a_kind_s_failure_written_while_a_turn_runs_is_executed_after_the_
         "turn.ended",
         "session.failed",
     ]
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     (destroyed_after,) = at_destroy
     assert destroyed_after[-2:] == ["turn.ended", "session.failed"]
     assert await world.state(session_id) == "failed"

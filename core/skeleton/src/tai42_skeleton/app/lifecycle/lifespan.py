@@ -160,10 +160,11 @@ class LifespanMixin(LifecycleState):
             # The connectors' credential refreshes run as tasks owned by this loop, so a
             # caller that stops waiting (a budget, a cancelled request) never cuts one.
             refresh_owner.bind_to_running_loop()
-            # Establish the boot generation's loop-affine background loops ON this
-            # serving loop, registered with the boot epoch so they retire with it. Boot
-            # raises loudly on a failed establisher (never a healthy-looking half-start).
-            # A reload re-establishes them post-swap through the build+swap primitive.
+            # Run the boot generation's post-swap handlers ON this serving loop: the
+            # registered sandbox provider's recovery, before its reaper starts, and the
+            # loop-affine background loops, registered with the boot epoch so they retire
+            # with it. Boot raises loudly on a failed one (never a healthy-looking
+            # half-start). A reload runs them again through the build+swap primitive.
             await self._run_post_swap_handlers(raise_on_error=True)
             # Join the worker bus: open the single long-lived subscription on the one bus
             # the boot manifest read built. The subscription registers presence and
@@ -179,9 +180,6 @@ class LifespanMixin(LifecycleState):
             # stored on its strength, failing the start loudly where it cannot; a directory beneath
             # the root the home refuses is refused at the act, nothing stored.
             await prove_stored_file_records_home()
-            # Reconcile the registered sandbox provider's ledger with its objects before its
-            # reaper starts; a failed recovery fails the start loudly.
-            await self._recover_sandbox_orphans()
             # Start the sandbox session reap loop, but only when a provider backs the
             # slot — the reaper is a no-op door otherwise, so it is never spawned
             # without a provider to reap through.
@@ -381,14 +379,6 @@ class LifespanMixin(LifecycleState):
         """
         task, self._interactions_reaper_task = self._interactions_reaper_task, None
         await self._cancel_perpetual_task(task)
-
-    async def _recover_sandbox_orphans(self) -> None:
-        """Run the registered sandbox provider's recovery, the first sandbox act of the start; a no-op with none."""
-        sandbox = self._sandbox_holder.sandbox
-        if sandbox is None:
-            return
-        for act in await sandbox.recover_orphans():
-            logger.info("sandbox recovery at start: %s", act)
 
     def _spawn_sandbox_reaper(self) -> None:
         """Start the sandbox session reap loop on the serving loop, but ONLY when a provider is registered.

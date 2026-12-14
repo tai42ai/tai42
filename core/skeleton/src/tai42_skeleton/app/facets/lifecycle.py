@@ -39,10 +39,11 @@ class LifecycleFacet(_Facet):
         return self._app._on_reload(func)
 
     def on_post_swap(self, func: Callable[[], Any]) -> Callable[[], Any]:
-        """Register an establisher for a loop-affine background loop.
+        """Register ``func`` to run on the serving loop once its generation serves.
 
-        Run on the serving loop at boot and after every epoch swap — never by the
-        per-epoch handlers, which run while the generation is still being built.
+        At boot and after every epoch swap — never with the per-epoch handlers, which run
+        while the generation is still being built. A background loop it starts attaches to
+        the serving loop.
         """
         return self._app._on_post_swap(func)
 

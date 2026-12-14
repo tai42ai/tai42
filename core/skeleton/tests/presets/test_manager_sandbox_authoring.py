@@ -41,14 +41,14 @@ _SANDBOX_INPUT_SCHEMA = {
     "required": ["msg"],
     "additionalProperties": False,
 }
-_SANDBOX_FIXED_KWARGS = {"argv": ["echo"], "image": "img@sha256:" + "0" * 64}
+_SANDBOX_FIXED_KWARGS = {"argv": ["echo"], "image": "img@sha256:" + "0" * 64, "home_path": "/home/user"}
 
 
 def test_plain_preset_over_sandbox_exec_authors(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_sandbox_manifest()):
             mgr = app.preset_manager
-            # A plain preset bakes the required ``argv``/``image`` as fixed constants. Authoring
+            # A plain preset bakes the required ``argv``/``image``/``home_path`` as fixed constants. Authoring
             # must SUCCEED with ``ExecResult`` resolved in scope.
             await mgr.register("sbx_plain", "sandbox_exec", _SANDBOX_FIXED_KWARGS, [], "run a fixed command")
             assert "sbx_plain" in await app.tools.get_tools()

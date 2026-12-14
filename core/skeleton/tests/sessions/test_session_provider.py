@@ -38,6 +38,7 @@ async def test_bring_compute_up_creates_the_session_on_the_suite_s_provider(
     sandbox_session_id = await bring_compute_up(held, failure_code="wake_failed")
 
     assert sandbox.created_keys == ["s-1"]
-    assert sandbox.objects["s-1"].durability == "persistent"
+    (compute_object,) = sandbox.objects.values()
+    assert (compute_object.workspace_key, compute_object.durability) == ("s-1", "persistent")
     assert held.sandbox is not None
     assert held.sandbox.id == sandbox_session_id

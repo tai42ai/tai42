@@ -401,7 +401,7 @@ async def test_an_expiry_whose_hold_ends_during_the_shutdown_sleeps_no_compute_a
     await _expire_in(session_id, -1)
     await walked(session_id)
     await _hold_lost_during_the_shutdown(world, session_id, shutdowns)
-    assert world.sandbox.slept == []
+    assert world.sandbox.destroyed == []
     names = await world.event_names(session_id)
     assert "session.expired" not in names
     assert "error" not in names
@@ -419,7 +419,7 @@ async def test_a_sleep_whose_hold_ends_during_the_shutdown_sleeps_no_compute_and
     await moment_past(session_id, "idle")
     await walked(session_id)
     await _hold_lost_during_the_shutdown(world, session_id, shutdowns)
-    assert world.sandbox.slept == []
+    assert world.sandbox.destroyed == []
     names = await world.event_names(session_id)
     assert "session.asleep" not in names
     assert "error" not in names
@@ -436,7 +436,7 @@ async def test_a_close_whose_hold_ends_during_the_shutdown_destroys_no_compute_a
     world.kind.hold_shutdown.clear()
     await close_session(session_id)
     await _hold_lost_during_the_shutdown(world, session_id, shutdowns)
-    assert session_id not in [key for key, _ in world.sandbox.destroyed]
+    assert session_id not in world.sandbox.destroyed
     names = await world.event_names(session_id)
     assert "session.closed" not in names
     assert "error" not in names

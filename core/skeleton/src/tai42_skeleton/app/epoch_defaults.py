@@ -76,14 +76,13 @@ async def default_build_serving_app(epoch: Epoch) -> ASGIApp:
 
 
 async def default_establish_background_loops() -> None:
-    """Re-establish the swapped-in generation's loop-affine background loops on the serving loop.
+    """Run the swapped-in generation's post-swap handlers on the serving loop.
 
-    Covers the advisories poll and the conversations delivery sweep, registering
-    each with the now-current epoch so it retires with the generation. The
-    per-epoch handlers run while the generation is still being built, before the
-    retire cancels the previous generation's loops, so these are (re)started here
-    instead. Loud but
-    non-fatal on a single establisher's failure — the fresh epoch already serves.
+    They (re)start the loop-affine background loops, each registered with the now-current
+    epoch so it retires with the generation, and run the registered sandbox provider's
+    recovery. The per-epoch handlers run while the generation is still being built, before
+    the retire cancels the previous generation's loops, so these run here instead. Loud but
+    non-fatal on a single handler's failure — the fresh epoch already serves.
     """
     from tai42_skeleton.app import instance
 

@@ -44,7 +44,7 @@ class _FakeSandbox(ManagedSandbox):
     ) -> ProviderRef:
         raise NotImplementedError
 
-    async def _session(self, provider_ref: ProviderRef) -> ManagedSandboxSession:
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         raise NotImplementedError
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:

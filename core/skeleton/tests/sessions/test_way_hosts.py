@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,7 +18,8 @@ from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.store import LiveConnection
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
-from tai42_kit.sandbox import ManagedSandboxSession
+from tai42_kit.sandbox import ProviderRef
+from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
@@ -234,9 +235,11 @@ class _RecordingSandbox(PreparingSandbox):
         super().__init__()
         self.specs: list[SandboxSessionSpec] = []
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
         self.specs.append(spec)
-        return await super()._create_session_resources(spec)
+        return await super()._create_compute(row, spec, way_host_addresses)
 
 
 def _held(monkeypatch: pytest.MonkeyPatch, kind: ScriptedKind) -> tuple[HeldSession, _RecordingSandbox]:

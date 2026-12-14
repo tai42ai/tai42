@@ -9,14 +9,29 @@ session-create chokepoint, since the kit cannot read ``CoreSettings``. Acquisiti
 raising ``require`` chokepoint; the nullable ``sandbox`` read is status-only and never
 gates execution. Unlike the backend holder there is NO ``launch`` verb — a sandbox is not
 launched at boot, its sessions are created on demand by consumers.
+
+A registration runs as the provider module is imported, where nothing can be awaited: its async
+half, the provider's recovery, is :func:`recover_registered_sandbox`, run once the generation the
+provider registered into serves.
 """
 
 from __future__ import annotations
 
+from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import Sandbox, SandboxUnavailableError
 from tai42_kit.sandbox import ManagedSandbox
 
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
+
+
+async def recover_registered_sandbox() -> None:
+    """Reconcile the registered provider's ledger with its objects; nothing with no provider registered.
+
+    A recovery that fails raises: the boot fails on it.
+    """
+    sandbox = tai42_app.sandboxes.sandbox
+    if sandbox is not None:
+        await sandbox.recover_orphans()
 
 
 class SandboxHolder:

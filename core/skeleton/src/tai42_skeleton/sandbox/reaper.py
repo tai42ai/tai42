@@ -1,7 +1,8 @@
 """The periodic sandbox reap loop.
 
 Spawned at app start only when a sandbox provider is registered, it ticks at the bound
-provider's own ``reap_interval_seconds``. It takes no lock: every act holds the key it acts on.
+provider's own ``reap_interval_seconds``. It takes no lock: every act writes only a row it holds
+the claim of or one that still stands as the act read it.
 """
 
 from __future__ import annotations
@@ -27,19 +28,18 @@ async def run_sandbox_reap_loop() -> None:
         sandbox = tai42_app.sandboxes.sandbox
         if sandbox is None:
             continue
-        await _run_act("reap", sandbox.reap, "reaped expired session %s")
-        await _run_act("retention", sandbox.remove_expired_prepared_environments, "removed prepared environment %s")
-        await _run_act("recovery", sandbox.recover_orphans, "recovery act: %s")
+        for session_id in await _run_act("reap", sandbox.reap):
+            logger.info("sandbox reaper: reaped expired session %s", session_id)
+        # The recovery logs each of its acts itself.
+        await _run_act("recovery", sandbox.recover_orphans)
+        for cache_key in await _run_act("retention", sandbox.remove_expired_prepared_environments):
+            logger.info("sandbox reaper: removed prepared environment %s", cache_key)
 
 
-async def _run_act(name: str, act: Callable[[], Awaitable[list[str]]], message: str) -> None:
-    """Run one interval act, logging what it did; a failure is logged loudly and the tick goes on."""
+async def _run_act(name: str, act: Callable[[], Awaitable[list[str]]]) -> list[str]:
+    """Run one interval act and return what it did; a failure is logged loudly and the tick goes on."""
     try:
-        done = await act()
-    except asyncio.CancelledError:
-        raise
+        return await act()
     except Exception:
         logger.error("sandbox reaper: the %s act failed; continuing", name, exc_info=True)
-        return
-    for item in done:
-        logger.info("sandbox reaper: " + message, item)
+        return []

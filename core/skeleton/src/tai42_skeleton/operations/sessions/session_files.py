@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Awaitable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -54,7 +54,8 @@ from tai42_skeleton.sessions.writes import session_write
 _WAKE_FAILURE_CODES = frozenset({"wake_failed", "prepare_refused", "create_refused"})
 
 #: The door's answer to a refusal of the sandbox contract by the kind its class carries; the outside-the-workspace,
-#: platform-path, put-bound and not-found refusals are answered with the door's own texts in ``_transfer`` before it.
+#: platform-path, put-bound and not-found refusals are answered with the door's own texts in ``_provider_answered``
+#: before it.
 _REFUSAL_ANSWERS: dict[ErrorKind, type[OperationError]] = {
     ErrorKind.BAD_INPUT: BadRequestError,
     ErrorKind.NOT_FOUND: NotFoundError,
@@ -114,7 +115,7 @@ async def _wake(record: SessionRecord, after: int) -> None:
     raise ConflictError(f"session {session_id} failed to wake: {ended.data.get('message')}")
 
 
-async def _served_handle(session_id: str, *, put: bool) -> tuple[SessionRecord, SandboxSession]:
+async def _served_handle(session_id: str, path: str, *, put: bool) -> tuple[SessionRecord, SandboxSession]:
     """The session's sandbox handle once the state and the compute let the act be served."""
     await reached_session(session_id)
     after = await newest_event_seq(session_id)
@@ -130,13 +131,16 @@ async def _served_handle(session_id: str, *, put: bool) -> tuple[SessionRecord, 
     # taken before it slept the compute this read then sees.
     if not await mark_files_act(session_id):
         raise not_yours(session_id)
-    if await compute_state(record.sandbox_session_id) != "running":
+    with _provider_answered(path):
+        state = await compute_state(record.sandbox_session_id)
+    if state != "running":
         await _wake(record, after)
         record = await _reread(session_id)
     _refuse_by_state(record, put=put)
     if record.sandbox_session_id is None:
         raise UnavailableError(f"the transfer was interrupted: session {session_id} has no compute")
-    return record, await tai42_app.sandboxes.require_sandbox().get_session(record.sandbox_session_id)
+    with _provider_answered(path):
+        return record, await tai42_app.sandboxes.require_sandbox().get_session(record.sandbox_session_id)
 
 
 @asynccontextmanager
@@ -163,32 +167,39 @@ def transfer_over_bound(limit: int) -> str:
     return f"the transfer exceeds TAI_SANDBOX_PUT_FILE_MAX_BYTES ({limit})"
 
 
-async def _transfer[T](record: SessionRecord, path: str, work: Awaitable[T]) -> T:
-    """Run one transfer under the files clock: a refusal of the provider is answered by its class.
+@contextmanager
+def _provider_answered(path: str) -> Iterator[None]:
+    """Answer what the provider raises in an act on ``path``: a refusal by its class, a failure as the interruption.
 
     The outside-the-workspace, platform-path, put-bound and not-found refusals answer with the door's own texts; every
     other refusal answers with its own text under the status of its kind; a failure is the interrupted transfer.
     """
+    try:
+        yield
+    except SandboxPathOutsideWorkspaceError as exc:
+        raise BadRequestError("path leaves the workspace") from exc
+    except SandboxPlatformPathError as exc:
+        raise BadRequestError(f"path {path} is the platform's") from exc
+    except SandboxPutFileBoundError as exc:
+        raise PayloadTooLargeError(transfer_over_bound(exc.limit)) from exc
+    except SandboxFileNotFoundError as exc:
+        raise NotFoundError(f"{path} is not in the workspace") from exc
+    except SandboxRefusedError as exc:
+        raise _REFUSAL_ANSWERS[error_kind(exc)](str(exc)) from exc
+    except SandboxError as exc:
+        raise UnavailableError(f"the transfer was interrupted: {exc}") from exc
+
+
+async def _transfer[T](record: SessionRecord, path: str, work: Awaitable[T]) -> T:
+    """Run one transfer under the files clock, what the provider raises answered (:func:`_provider_answered`)."""
     async with _files_clock(record):
-        try:
+        with _provider_answered(path):
             return await work
-        except SandboxPathOutsideWorkspaceError as exc:
-            raise BadRequestError("path leaves the workspace") from exc
-        except SandboxPlatformPathError as exc:
-            raise BadRequestError(f"path {path} is the platform's") from exc
-        except SandboxPutFileBoundError as exc:
-            raise PayloadTooLargeError(transfer_over_bound(exc.limit)) from exc
-        except SandboxFileNotFoundError as exc:
-            raise NotFoundError(f"{path} is not in the workspace") from exc
-        except SandboxRefusedError as exc:
-            raise _REFUSAL_ANSWERS[error_kind(exc)](str(exc)) from exc
-        except SandboxError as exc:
-            raise UnavailableError(f"the transfer was interrupted: {exc}") from exc
 
 
 async def put_session_file(session_id: str, path: str, data: bytes, *, directory: bool) -> dict[str, Any]:
     """Write ``data`` at the workspace ``path`` — with ``directory``, a tar unpacked there — and answer its size."""
-    record, handle = await _served_handle(session_id, put=True)
+    record, handle = await _served_handle(session_id, path, put=True)
     await _transfer(record, path, handle.put_file(path, data, directory=directory))
     return {"path": path, "bytes": len(data)}
 
@@ -210,13 +221,13 @@ async def _read_path(handle: SandboxSession, path: str) -> WorkspaceRead:
 
 async def get_session_file(session_id: str, path: str) -> WorkspaceRead:
     """The workspace ``path``: a file's bytes, or a directory as a tar rooted at its content."""
-    record, handle = await _served_handle(session_id, put=False)
+    record, handle = await _served_handle(session_id, path, put=False)
     return await _transfer(record, path, _read_path(handle, path))
 
 
 async def list_session_files(session_id: str, path: str) -> list[SandboxDirEntry]:
     """The entries of the workspace directory ``path``."""
-    record, handle = await _served_handle(session_id, put=False)
+    record, handle = await _served_handle(session_id, path, put=False)
     return await _transfer(record, path, handle.list_dir(path))
 
 

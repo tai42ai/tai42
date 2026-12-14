@@ -18,21 +18,27 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, LiteralString, cast
+from typing import Any, ClassVar, LiteralString, cast
 
 import pytest
 from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer
-from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError, SandboxSessionSpec
+from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    ProviderCapabilities,
+    SandboxEnvironmentCapability,
+    SandboxError,
+)
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.sandbox import ManagedSandboxSession
-from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox import ProviderRef
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tests._process_app import bind_app_with_empty_manifest
@@ -116,47 +122,41 @@ DESTROY_FAILURE = "the provider failed the destroy after its compute ended"
 
 
 class PreparingSandbox(InMemorySandbox):
-    """The in-memory provider with prepared environments, a sleep that keeps the disks recorded in ``slept``, their
-    removal, and destroys that fail after the compute ended where a test sets them."""
+    """The in-memory provider with prepared environments, directory verbs, and destroys that fail after the compute
+    ended where a test sets them."""
+
+    session_cls: ClassVar[type[InMemorySession]] = TarringSession
 
     def __init__(self) -> None:
         super().__init__()
         self.prepared: list[str] = []
         self.failing_destroys = 0
-        self.slept: list[str] = []
 
-    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        self.prepared.append(environment.cache_key)
-        return PreparedEnvironmentRef(cache_key=environment.cache_key, ref=f"prepared-{environment.cache_key}")
+    async def capabilities(self) -> ProviderCapabilities:
+        environment = SandboxEnvironmentCapability(form="directory")
+        return (await super().capabilities()).model_copy(update={"environment": environment})
 
-    async def _remove_prepared_environment(self, prepared: PreparedEnvironmentRef) -> None:
+    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
+        self.prepared.append(cache_key)
+        return PreparedEnvironmentRef(cache_key=cache_key, ref=f"prepared-{cache_key}")
+
+    async def _remove_environment(self, cache_key: str) -> None:
         return None
 
-    async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
-        self.slept.append(row.workspace_key)
-        self.objects.pop(row.workspace_key, None)
-
-    async def _remove_workspace_disks(self, workspace_key: str) -> None:
-        self.disks.pop(workspace_key, None)
-
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        """Destroy the session; while ``failing_destroys`` counts down, end its compute and then raise, disks kept."""
-        assert isinstance(session, InMemorySession)
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        """End the compute; while ``failing_destroys`` counts down, end it and then raise."""
         if self.failing_destroys > 0:
             self.failing_destroys -= 1
-            self.objects.pop(session.workspace_key, None)
+            self.objects.pop(str(provider_ref["id"]), None)
             raise SandboxError(DESTROY_FAILURE)
-        await super()._destroy_session_resources(session, remove_workspace=remove_workspace)
-
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        made = await super()._create_session_resources(spec)
-        assert isinstance(made, InMemorySession)
-        return TarringSession(sandbox=self, session_id=made.id, workspace_key=made.workspace_key, files=made.files)
+        return await super()._destroy_compute(provider_ref)
 
     def workspace_files(self, session_id: str) -> dict[str, bytes]:
-        """The files of ``session_id``'s workspace disk, by their path in the workspace."""
+        """The files of ``session_id``'s workspace disk but the platform's marker, by their path in the workspace."""
         prefix = f"/ws/{session_id}/"
-        return {name[len(prefix) :]: data for name, data in self.disks.get(session_id, {}).items()}
+        files = {name[len(prefix) :]: data for name, data in self.disks.get(session_id, {}).items()}
+        files.pop(SESSION_MARKER_NAME, None)
+        return files
 
 
 #: The door every input of these tests enters through.
@@ -232,10 +232,10 @@ class SessionWorld:
         await poll_until(idle)
 
     async def until_destroyed(self, session_id: str) -> None:
-        """Wait for ``session_id``'s sandbox to be destroyed with its workspace not kept."""
+        """Wait for the compute of ``session_id``'s sandbox to be destroyed."""
 
         async def destroyed() -> bool:
-            return (session_id, False) in self.sandbox.destroyed
+            return session_id in self.sandbox.destroyed
 
         await poll_until(destroyed)
 

@@ -2,38 +2,70 @@
 
 Its runtime session interprets a few argv: ``cat`` echoes stdin, ``write <name> <text>`` and
 ``read <name>`` move a workspace file, ``loud <n>`` prints ``n`` bytes. A persistent key's files
-outlive its sessions until its disks are removed; an ephemeral session's die with it.
+outlive its sessions until its disks are removed; an ephemeral session's die with it. The marker
+commands of a persistent session's two disks are run over both its file maps.
 """
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Sequence
+from typing import ClassVar
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
+    ProviderCapabilities,
+    SandboxError,
     SandboxExecHandle,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
     SandboxSessionSpec,
 )
-from tai42_kit.sandbox import LabelledObject, ManagedSandbox, ManagedSandboxSession, SandboxDispatchSettings
+from tai42_kit.sandbox import (
+    ListedCompute,
+    ManagedSandbox,
+    ManagedSandboxSession,
+    ProviderObject,
+    ProviderRef,
+    SandboxDiskGoneError,
+    SandboxDispatchSettings,
+)
+from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
+from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.session import PathEntry
 
 
 class InMemorySession(ManagedSandboxSession):
-    """A runtime session whose workspace is an in-memory file map."""
+    """A runtime session whose workspace and home are in-memory file maps.
+
+    ``files`` maps the workspace's paths; ``home`` the home's, relative to its mount.
+    """
 
     def __init__(
-        self, *, sandbox: ManagedSandbox, session_id: str, workspace_key: str, files: dict[str, bytes]
+        self,
+        *,
+        sandbox: ManagedSandbox,
+        session_id: str,
+        workspace_key: str,
+        home_path: str,
+        files: dict[str, bytes],
+        home: dict[str, bytes],
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
         self.workspace_key = workspace_key
         self.files = files
+        self.home = home
+        self.ended = False
+        self._home_path = home_path
 
     @property
     def workspace_path(self) -> str:
         return f"/ws/{self.workspace_key}"
+
+    @property
+    def home_path(self) -> str:
+        return self._home_path
 
     async def exec(
         self,
@@ -45,6 +77,11 @@ class InMemorySession(ManagedSandboxSession):
         timeout_seconds: float,
         output_max_bytes: int,
     ) -> ExecResult:
+        if self.ended:
+            raise SandboxError("no compute of this session stands")
+        marked = self._run_marker_command(list(argv))
+        if marked is not None:
+            return marked
         result = self._run(list(argv), stdin)
         dropped = len(result.stdout.encode()) - output_max_bytes
         if dropped <= 0:
@@ -52,6 +89,19 @@ class InMemorySession(ManagedSandboxSession):
         # Held to the bound as a killed exec is: the first bytes kept, the rest counted dropped.
         kept = result.stdout.encode()[:output_max_bytes].decode(errors="ignore")
         return result.model_copy(update={"stdout": kept, "output_truncated": True, "output_bytes_dropped": dropped})
+
+    def _run_marker_command(self, cmd: list[str]) -> ExecResult | None:
+        """The result of a disk marker command over this session's two disks; ``None`` for any other."""
+        paths = disk_marker_paths(workspace_path=self.workspace_path, home_path=self.home_path)
+        disks = ((self.files, paths[0]), (self.home, posixpath.relpath(paths[1], self.home_path)))
+        if cmd == marker_write_command(self.workspace_key, paths):
+            for disk, path in disks:
+                disk[path] = f"{self.workspace_key}\n".encode()
+            return ExecResult(exit_code=0, stdout="", stderr="")
+        if cmd == marker_read_command(paths):
+            lines = [disk.get(path, b"").decode().split("\n", 1)[0] for disk, path in disks]
+            return ExecResult(exit_code=0, stdout="".join(f"{line}\n" for line in lines), stderr="")
+        return None
 
     def _run(self, cmd: list[str], stdin: bytes | None) -> ExecResult:
         if cmd[0] == "cat":
@@ -96,39 +146,74 @@ class InMemorySession(ManagedSandboxSession):
 
 
 class InMemorySandbox(ManagedSandbox):
-    """The in-memory provider; ``created_keys`` and ``destroyed`` record what it was asked."""
+    """The in-memory provider, every facet but the caps, a create's env and an environment offered.
+
+    A session's compute is its entry in ``objects``, by the id its ref names, and its runtime session
+    its entry in ``sessions``. A persistent key's disks are its file maps in ``disks`` and ``homes``.
+    ``created_keys``, ``destroyed`` and ``removed`` record what the provider was asked: the workspace
+    key of each compute made, of each destroy of a compute that succeeded, and of each removal of disks.
+    """
+
+    session_cls: ClassVar[type[InMemorySession]] = InMemorySession
 
     def __init__(self) -> None:
         super().__init__()
         self.created_keys: list[str] = []
-        self.destroyed: list[tuple[str, bool]] = []
+        self.destroyed: list[str] = []
+        self.removed: list[str] = []
         self.disks: dict[str, dict[str, bytes]] = {}
-        self.objects: dict[str, LabelledObject] = {}
+        self.homes: dict[str, dict[str, bytes]] = {}
+        self.objects: dict[str, ListedCompute] = {}
+        self.sessions: dict[str, InMemorySession] = {}
 
     def dispatch_settings(self) -> SandboxDispatchSettings:
         return SandboxDispatchSettings()
 
-    @property
-    def mounts_home_disk(self) -> bool:
-        """A spec's ``home_path`` is a path on the workspace's one in-memory disk, kept as that disk is."""
-        return True
+    async def capabilities(self) -> ProviderCapabilities:
+        return ProviderCapabilities(
+            tiers=frozenset({"none", "internal", "egress"}), isolation=frozenset({"none", "container", "vm"})
+        )
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        key = str(spec.workspace_key)
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        self.disks.setdefault(workspace_key, {})
+        self.homes.setdefault(workspace_key, {})
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        key = row.workspace_key
+        files: dict[str, bytes] = {}
+        home: dict[str, bytes] = {}
+        if spec.durability == "persistent":
+            if key not in self.disks:
+                raise SandboxDiskGoneError("workspace")
+            files, home = self.disks[key], self.homes[key]
+        compute_id = f"compute-{len(self.created_keys) + 1}"
         self.created_keys.append(key)
-        files = self.disks.setdefault(key, {}) if spec.durability == "persistent" else {}
-        self.objects[key] = LabelledObject(workspace_key=key, durability=spec.durability, descriptor=key)
-        return InMemorySession(sandbox=self, session_id=key, workspace_key=key, files=files)
+        ref: ProviderRef = {"id": compute_id}
+        self.objects[compute_id] = ListedCompute(
+            workspace_key=key, durability=spec.durability, row_id=row.id, provider_ref=ref
+        )
+        self.sessions[compute_id] = self.session_cls(
+            sandbox=self, session_id=compute_id, workspace_key=key, home_path=spec.home_path, files=files, home=home
+        )
+        return ref
 
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        assert isinstance(session, InMemorySession)
-        self.destroyed.append((session.workspace_key, remove_workspace))
-        self.objects.pop(session.workspace_key, None)
-        if remove_workspace:
-            self.disks.pop(session.workspace_key, None)
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
+        return self.sessions[str(provider_ref["id"])]
 
-    async def _list_labelled_objects(self) -> list[LabelledObject]:
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        compute_id = str(provider_ref["id"])
+        ended = self.objects.pop(compute_id, None)
+        runtime = self.sessions[compute_id]
+        runtime.ended = True
+        self.destroyed.append(runtime.workspace_key)
+        return ended is not None
+
+    async def _remove_disks(self, workspace_key: str) -> None:
+        self.removed.append(workspace_key)
+        self.disks.pop(workspace_key, None)
+        self.homes.pop(workspace_key, None)
+
+    async def _list_objects(self) -> list[ProviderObject]:
         return list(self.objects.values())
-
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
-        return self.objects.pop(obj.workspace_key, None) is not None

@@ -76,7 +76,7 @@ async def test_a_kind_s_failure_its_listener_writes_during_another_member_call_i
     assert [event.data["cause"] for event in await world.events_named(session_id, "input.dropped")] == ["failed"]
     assert world.kind.calls.count("place") == 1
     assert not [call for call in world.kind.calls if call.startswith("turn ")]
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert await world.state(session_id) == "failed"
 
 
@@ -94,7 +94,7 @@ async def test_a_kind_s_failure_landing_before_an_input_s_turn_starts_is_execute
     assert "turn.started" not in names
     assert [event.data["cause"] for event in await world.events_named(session_id, "input.dropped")] == ["failed"]
     assert not [call for call in world.kind.calls if call.startswith("turn ")]
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert await world.state(session_id) == "failed"
 
 
@@ -111,7 +111,7 @@ async def test_a_kind_s_failure_its_listener_writes_while_the_placement_before_a
     assert "turn.started" not in names
     errors = [event.data for event in await world.events_named(session_id, "error")]
     assert errors == [{"code": "engine_turn_refused", "message": "session failed (engine_lost)"}]
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
 
 
 async def test_a_kind_s_failure_landing_before_an_engine_turn_starts_is_executed_in_the_write_of_its_turn_started(
@@ -127,7 +127,7 @@ async def test_a_kind_s_failure_landing_before_an_engine_turn_starts_is_executed
     assert "turn.started" not in names
     errors = [event.data for event in await world.events_named(session_id, "error")]
     assert errors == [{"code": "engine_turn_refused", "message": "session failed (engine_lost)"}]
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert await world.state(session_id) == "failed"
 
 
