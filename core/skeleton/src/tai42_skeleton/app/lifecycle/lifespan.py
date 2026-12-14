@@ -10,7 +10,6 @@ from typing import Any
 
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.compute import stop_compute_pool
-from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.boot_rules import (
@@ -27,7 +26,6 @@ from tai42_skeleton.app.boot_rules import (
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import remove_ready_sentinel
 from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.storage.ownership import choose_stored_file_store, prove_stored_file_records_home
@@ -183,7 +181,8 @@ class LifespanMixin(LifecycleState):
             # Start the sessions' walk. Spawned unconditionally (a no-op each tick absent a
             # provider or the skeleton store), so a reload that brings either starts its walks.
             self._spawn_sessions_reaper()
-            # Start the ownership completer where the skeleton store holds the acts' records.
+            # Start the ownership completer. Spawned unconditionally (a no-op each tick absent the
+            # skeleton store), so a reload that configures the store starts its passes.
             self._spawn_ownership_completer()
             # Start the inbound-media retention reaper so an abandoned pending upload and
             # an expired bound blob are reclaimed on a fixed cadence. Spawned
@@ -425,9 +424,11 @@ class LifespanMixin(LifecycleState):
         await self._cancel_perpetual_task(task)
 
     def _spawn_ownership_completer(self) -> None:
-        """Start the ownership completer, but ONLY where the skeleton store holds the ownership acts' records."""
-        if not component_store_configured(SKELETON_COMPONENT):
-            return
+        """Start the ownership completer on the serving loop.
+
+        Owned by ``app_context``; runs until cancelled at shutdown. A no-op each tick while the
+        skeleton store, which holds the ownership acts' records, is unconfigured.
+        """
         from tai42_skeleton.ownership.completer import run_ownership_complete_loop
 
         self._ownership_completer_task = asyncio.create_task(

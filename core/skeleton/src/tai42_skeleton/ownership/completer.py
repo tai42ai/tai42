@@ -1,6 +1,7 @@
 """The ownership completer: once per interval, every act owed a step or a tell, completed from its record.
 
-One loop runs at a time (a Redis ``SET NX PX`` of the interval's length). It takes every transfer
+A tick passes only while the skeleton store, which holds the acts' records, is configured, read at the
+tick. One loop runs at a time (a Redis ``SET NX PX`` of the interval's length). It takes every transfer
 not yet told and every ended principal's record owed a step or a tell whose hold has lapsed, holds
 each, and completes it from where it stopped: a transfer's former owner told, an end's steps run
 and its readers told. A failure on one act is that act's, logged, its hold lapsing with the lease so
@@ -17,8 +18,10 @@ from typing import Final
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.ownership.end_rows import take_owed_ends
 from tai42_skeleton.ownership.end_steps import complete_end
 from tai42_skeleton.ownership.holds import new_holder_token
@@ -37,7 +40,9 @@ async def _complete_lock(interval: int) -> bool:
 
 
 async def complete_once() -> None:
-    """One pass over the acts owed, where this worker took the completer's lock."""
+    """One pass over the acts owed, where the skeleton store is configured and this worker took the completer's lock."""
+    if not component_store_configured(SKELETON_COMPONENT):
+        return
     if not await _complete_lock(ownership_complete_settings().interval_seconds):
         return
     holder = new_holder_token()

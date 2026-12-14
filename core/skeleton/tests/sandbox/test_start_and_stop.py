@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -13,10 +12,9 @@ from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_kit.sandbox import ManagedSandbox, recovery
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._process_app import run_in_app_context
-from tests.app._stored_config import stub_stored_config
+from tests.app._interval_loop import run_reload
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.sandbox import recover_registered_sandbox
 
 from .in_memory_provider import InMemorySandbox
@@ -74,12 +72,6 @@ async def _refuse(_sandbox: ManagedSandbox) -> list[str]:
     raise RuntimeError("recovery refused")
 
 
-async def _reload(monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any] = _MANIFEST) -> None:
-    """Run a real reload on ``manifest``."""
-    stub_stored_config(monkeypatch, manifest=dict(manifest), env={"ACCESS_CONTROL_ENABLE": "false"})
-    await reload_gate.run(app.admin.reload_config, reimports=True)
-
-
 def _the_running_loop() -> asyncio.Task[None]:
     """The process's reap loop, running."""
     task = app._sandbox_reaper_task
@@ -96,7 +88,7 @@ def test_the_boot_and_each_reload_recover_the_provider_their_generation_register
         booted = app.sandboxes.sandbox
         assert recoveries == [(booted, False)]
         assert app._sandbox_reaper_task is not None
-        await _reload(monkeypatch)
+        await run_reload(monkeypatch, _MANIFEST)
         reloaded = app.sandboxes.sandbox
         assert reloaded is not booted
         assert [sandbox for sandbox, _ in recoveries] == [booted, reloaded]
@@ -124,7 +116,7 @@ def test_a_recovery_that_fails_after_a_reload_is_logged_at_error_and_the_new_gen
         booted = app.sandboxes.sandbox
         monkeypatch.setattr(recovery, "recover_orphans", _refuse)
         with caplog.at_level(logging.ERROR):
-            await _reload(monkeypatch)
+            await run_reload(monkeypatch, _MANIFEST)
         assert app.sandboxes.sandbox is not booted
         _the_running_loop()
         assert any(
@@ -182,7 +174,7 @@ def reaps(monkeypatch: pytest.MonkeyPatch, recoveries: list[tuple[ManagedSandbox
 def test_a_provider_that_first_arrives_by_a_reload_is_reaped(monkeypatch: pytest.MonkeyPatch, reaps: _Reaps) -> None:
     async def body() -> None:
         assert app._sandbox_reaper_task is None
-        await _reload(monkeypatch)
+        await run_reload(monkeypatch, _MANIFEST)
         _the_running_loop()
         await reaps.reached(lambda: app.sandboxes.sandbox in reaps.ran)
 
@@ -194,7 +186,7 @@ def test_a_provider_that_first_arrives_by_a_reload_is_reaped(monkeypatch: pytest
 def test_a_reload_that_leaves_no_provider_ends_the_reap_loop(monkeypatch: pytest.MonkeyPatch, reaps: _Reaps) -> None:
     async def body() -> None:
         booted = _the_running_loop()
-        await _reload(monkeypatch, _NO_PROVIDER)
+        await run_reload(monkeypatch, _NO_PROVIDER)
         assert booted.cancelled()
         assert app._sandbox_reaper_task is None
         assert app.dead_perpetual_task() is None
@@ -208,7 +200,7 @@ def test_a_reload_that_replaces_the_provider_reaps_the_new_one_alone(
 ) -> None:
     async def body() -> None:
         booted_loop = _the_running_loop()
-        await _reload(monkeypatch, _OTHER_PROVIDER)
+        await run_reload(monkeypatch, _OTHER_PROVIDER)
         assert booted_loop.cancelled()
         _the_running_loop()
         replacing = app.sandboxes.sandbox
@@ -228,7 +220,7 @@ def test_a_reload_s_reap_interval_is_the_one_the_loop_ticks_at(monkeypatch: pyte
         # The booted loop's first step reads its interval.
         await asyncio.sleep(0)
         monkeypatch.setattr(ManagedSandbox, "reap_interval_seconds", _TICKS_FAST)
-        await _reload(monkeypatch)
+        await run_reload(monkeypatch, _MANIFEST)
         await reaps.reached(lambda: app.sandboxes.sandbox in reaps.ran)
 
     run_in_app_context(_MANIFEST, body)
@@ -243,7 +235,7 @@ def test_a_reload_while_an_act_runs_cancels_it_and_the_new_generation_s_loop_rea
     async def body() -> None:
         booted_loop = _the_running_loop()
         await asyncio.wait_for(reaps.holding.wait(), timeout=WAIT_TIMEOUT_S)
-        await _reload(monkeypatch)
+        await run_reload(monkeypatch, _MANIFEST)
         assert reaps.cancelled
         assert booted_loop.cancelled()
         assert _the_running_loop() is not booted_loop
@@ -259,7 +251,7 @@ def test_the_shutdown_ends_the_loop_a_reload_started_while_its_act_runs(
     started: list[asyncio.Task[None]] = []
 
     async def body() -> None:
-        await _reload(monkeypatch)
+        await run_reload(monkeypatch, _MANIFEST)
         started.append(_the_running_loop())
         reaps.hold_next = True
         await asyncio.wait_for(reaps.holding.wait(), timeout=WAIT_TIMEOUT_S)
