@@ -63,7 +63,8 @@ class Delivery:
     """One engine life's frames in flight, over whichever connection is there.
 
     A connection is the callable that writes to it: it takes a frame's bytes whole and at once, so frames
-    reach the holder in the order they are sent. What it raises is the caller's, the frame kept.
+    reach the holder in the order they are sent, or raises having taken none of them. One whose other end is
+    gone raises nothing: its reader sees the end.
     """
 
     def __init__(self, *, engine_id: str, max_body_bytes: int, workspace: Path) -> None:
@@ -75,6 +76,8 @@ class Delivery:
         self._last_seq = 0
         # In ``seq`` order, the order they are presented in.
         self._kept: dict[int, NumberedFrame] = {}
+        # Each kept frame's bytes, by its ``seq``: what could be written once needs no second encoding.
+        self._bytes: dict[int, bytes] = {}
         self._none_kept = asyncio.Event()
         # The workspace-relative paths of the payloads spilled for kept frames.
         self._spilled: set[str] = set()
@@ -109,11 +112,18 @@ class Delivery:
         return [acknowledged for acknowledged in ended if acknowledged is not None]
 
     def present(self, hello: HelloFrame, write: Callable[[bytes], None]) -> None:
-        """Open the connection with ``hello`` and every kept frame, and write to it from here on."""
+        """Open the connection with ``hello`` and every kept frame, and write to it from here on.
+
+        What this raises leaves every frame kept and the holder without one it is owed: the engine's end.
+        """
         self._write = write
-        self._transmit(hello)
-        for frame in self._kept.values():
-            self._transmit(frame)
+        write(self.bytes_of(hello))
+        for seq, frame in self._kept.items():
+            path = _spill_path(frame)
+            if path is not None and path in self._spilled and not (self._workspace / path).exists():
+                # The session's own tools reach the workspace, and the holder reads the file once more.
+                self.bytes_of(frame)
+            write(self._bytes[seq])
 
     def disconnect(self) -> None:
         """Write to the connection no more; what is sent meanwhile is kept for the next one."""
@@ -122,12 +132,23 @@ class Delivery:
     # --- Up frames --------------------------------------------------------------------------
 
     def send[F: NumberedFrame](self, build: Callable[[int], F]) -> F:
-        """Send the frame ``build`` makes of its ``seq``, and keep it until its acknowledgement."""
+        """Send the frame ``build`` makes of its ``seq``, and keep it until its acknowledgement.
+
+        Once this returns, the holder reads the frame, on this connection or a later one. Where it raises,
+        the holder never does: nothing of the frame is left.
+        """
         frame = build(self._last_seq + 1)
+        try:
+            data = self.bytes_of(frame)
+            if self._write is not None:
+                self._write(data)
+        except Exception:
+            self._remove_spill(frame)
+            raise
         self._last_seq = frame.seq
         self._kept[frame.seq] = frame
+        self._bytes[frame.seq] = data
         self._none_kept.clear()
-        self._transmit(frame)
         return frame
 
     def acknowledge(self, frame: Acknowledgement) -> Acknowledged | None:
@@ -136,6 +157,11 @@ class Delivery:
         A ``turn_done`` takes its turn's ``figures`` with it.
         """
         return self._end(frame, read=frame)
+
+    def drop_engine_turn(self) -> None:
+        """Keep the unanswered ``engine_turn``, where there is one, no more: its turn is never opened by that frame."""
+        for frame in [kept for kept in self._kept.values() if isinstance(kept, EngineTurnFrame)]:
+            self._drop(frame)
 
     async def wait_until_acknowledged(self) -> None:
         """Return once no up frame is kept."""
@@ -153,18 +179,17 @@ class Delivery:
         if frame.id in self._replies:
             reply = self._replies[frame.id]
             if reply is not None:
-                self._transmit(reply)
+                self._write_reply(reply)
             return False
         self._replies[frame.id] = None
         if isinstance(frame, TurnFrame):
-            for crossed in [kept for kept in self._kept.values() if isinstance(kept, EngineTurnFrame)]:
-                self._drop(crossed)
+            self.drop_engine_turn()
         return True
 
     def reply(self, reply: Reply) -> None:
         """Answer the taken frame of the reply's ``id``, now and each time it is sent again."""
         self._replies[reply.id] = reply
-        self._transmit(reply)
+        self._write_reply(reply)
 
     # --- The frames kept --------------------------------------------------------------------
 
@@ -201,23 +226,35 @@ class Delivery:
 
     def _drop(self, frame: NumberedFrame) -> None:
         del self._kept[frame.seq]
+        del self._bytes[frame.seq]
         if not self._kept:
             self._none_kept.set()
-        if isinstance(frame, EventFrame | AskFrame | CallFrame):
-            path = spill_path(frame.turn, frame.seq)
-            if path in self._spilled:
-                self._spilled.remove(path)
-                # The session's own tools reach the workspace: the file may be gone already.
-                (self._workspace / path).unlink(missing_ok=True)
+        self._remove_spill(frame)
+
+    def _remove_spill(self, frame: NumberedFrame) -> None:
+        path = _spill_path(frame)
+        if path is not None and path in self._spilled:
+            self._spilled.remove(path)
+            # The session's own tools reach the workspace: the file may be gone already.
+            (self._workspace / path).unlink(missing_ok=True)
 
     # --- Writing ----------------------------------------------------------------------------
 
-    def _transmit(self, frame: UpFrame) -> None:
+    def bytes_of(self, frame: UpFrame) -> bytes:
+        """The frame's bytes as this engine life writes them, its payload spilled where it passes the bound."""
+        return write_up_frame(frame, max_body_bytes=self._max_body_bytes, store=self._store_spill)
+
+    def _write_reply(self, reply: Reply) -> None:
         if self._write is not None:
-            self._write(write_up_frame(frame, max_body_bytes=self._max_body_bytes, store=self._store_spill))
+            self._write(self.bytes_of(reply))
 
     def _store_spill(self, path: str, payload: bytes) -> None:
-        self._spilled.add(path)
         file = self._workspace / path
         file.parent.mkdir(parents=True, exist_ok=True)
+        self._spilled.add(path)
         file.write_bytes(payload)
+
+
+def _spill_path(frame: NumberedFrame) -> str | None:
+    """Where the frame's payload is, where it is spilled; ``None`` for a frame that has none."""
+    return spill_path(frame.turn, frame.seq) if isinstance(frame, EventFrame | AskFrame | CallFrame) else None

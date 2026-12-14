@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -177,20 +180,63 @@ def test_a_frame_that_cannot_be_built_takes_no_seq(delivery: Delivery, tmp_path:
     assert delivery.send(event()).seq == 1
 
 
-def test_a_connection_that_raises_raises_to_the_sender_and_the_frame_stays_kept(
-    delivery: Delivery, tmp_path: Path
-) -> None:
-    def broken(data: bytes) -> None:
-        raise ConnectionResetError("the relay is gone")
+def refuse_to_write(data: bytes) -> None:
+    raise RuntimeError("the connection takes nothing")
 
-    with pytest.raises(ConnectionResetError, match=r"^the relay is gone$"):
-        delivery.present(HELLO, broken)
-    with pytest.raises(ConnectionResetError, match=r"^the relay is gone$"):
-        delivery.send(event("one"))
-    with pytest.raises(ConnectionResetError, match=r"^the relay is gone$"):
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_a_frame_that_is_no_json_raises_to_its_sender_and_is_never_presented(
+    delivery: Delivery, tmp_path: Path, connected: bool
+) -> None:
+    connection = Connection(tmp_path)
+    if connected:
+        delivery.present(HELLO, connection.write)
+
+    with pytest.raises(ValueError, match=r"^Out of range float values are not JSON compliant: nan$"):
+        delivery.send(
+            lambda seq: CallFrame(seq=seq, turn=1, call_id="c-1", name="lookup", arguments={"n": float("nan")})
+        )
+
+    assert connection.frames() == ([HELLO] if connected else [])
+    sent = delivery.send(event())
+    assert sent.seq == 1
+    assert presented(delivery, tmp_path) == [sent]
+
+
+def test_a_frame_the_connection_refuses_raises_to_its_sender_and_is_never_presented(
+    delivery: Delivery, connection: Connection, tmp_path: Path
+) -> None:
+    with pytest.raises(RuntimeError, match=r"^the connection takes nothing$"):
+        delivery.present(HELLO, refuse_to_write)
+    with pytest.raises(RuntimeError, match=r"^the connection takes nothing$"):
+        delivery.send(call("c-1", "y" * BOUND))
+
+    assert not (tmp_path / ".outbox/1/frames/1").exists()
+    assert presented(delivery, tmp_path) == []
+
+
+def test_a_kept_frame_stands_where_its_presenting_raises(delivery: Delivery, tmp_path: Path) -> None:
+    sent = delivery.send(call("c-1"))
+
+    with pytest.raises(RuntimeError, match=r"^the connection takes nothing$"):
+        delivery.present(HELLO, refuse_to_write)
+
+    assert presented(delivery, tmp_path) == [sent]
+
+
+def test_a_reply_the_connection_refuses_is_given_where_its_frame_is_sent_again(
+    delivery: Delivery, connection: Connection
+) -> None:
+    interrupt = InterruptFrame(id="d-1", turn=1)
+    delivery.take(interrupt)
+    with pytest.raises(RuntimeError, match=r"^the connection takes nothing$"):
+        delivery.present(HELLO, refuse_to_write)
+    with pytest.raises(RuntimeError, match=r"^the connection takes nothing$"):
         delivery.reply(TakenFrame(id="d-1"))
 
-    assert [frame.seq for frame in presented(delivery, tmp_path) if isinstance(frame, EventFrame)] == [1]
+    delivery.present(HELLO, connection.write)
+    assert delivery.take(interrupt) is False
+    assert connection.frames() == [HELLO, TakenFrame(id="d-1")]
 
 
 # --- Acknowledging --------------------------------------------------------------------------
@@ -289,6 +335,19 @@ def test_the_wait_ends_once_no_frame_is_kept(delivery: Delivery) -> None:
         await asyncio.wait_for(waiting, timeout=5)
 
     asyncio.run(scenario())
+
+
+def test_a_dropped_engine_turn_is_neither_presented_nor_waited_for(delivery: Delivery, tmp_path: Path) -> None:
+    delivery.drop_engine_turn()
+    delivery.send(engine_turn)
+    kept = delivery.send(turn_done(1))
+
+    delivery.drop_engine_turn()
+
+    assert presented(delivery, tmp_path) == [kept]
+    delivery.acknowledge(AckFrame(seq=kept.seq))
+    asyncio.run(asyncio.wait_for(delivery.wait_until_acknowledged(), timeout=5))
+    assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
 
 
 # --- A new connection -----------------------------------------------------------------------
@@ -435,17 +494,51 @@ def test_a_spilled_file_the_session_removed_is_written_again_with_its_frame(
     assert delivery.acknowledge(AckFrame(seq=1)) == Acknowledged(frame=sent, by=AckFrame(seq=1))
 
 
-def test_a_spill_that_cannot_be_written_raises_and_the_frame_stays_kept(
-    delivery: Delivery, connection: Connection, tmp_path: Path
+@pytest.mark.parametrize("connected", [True, False])
+def test_a_frame_whose_spill_the_disk_refuses_raises_to_its_sender_and_is_never_presented(
+    delivery: Delivery, tmp_path: Path, connected: bool
 ) -> None:
+    if connected:
+        delivery.present(HELLO, Connection(tmp_path).write)
     (tmp_path / ".outbox").write_text("in the way")
 
     with pytest.raises(NotADirectoryError):
-        delivery.send(event("x" * BOUND))
+        delivery.send(call("c-1", "y" * BOUND))
 
-    assert connection.frames() == []
     (tmp_path / ".outbox").unlink()
-    assert [frame.seq for frame in presented(delivery, tmp_path) if isinstance(frame, EventFrame)] == [1]
+    assert presented(delivery, tmp_path) == []
+
+
+def test_a_spill_the_disk_refuses_midway_leaves_no_file(
+    delivery: Delivery, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fill_the_disk(file: Path, data: bytes) -> int:
+        with file.open("wb") as opened:
+            opened.write(data[:10])
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(Path, "write_bytes", fill_the_disk)
+
+    with pytest.raises(OSError, match="No space left on device"):
+        delivery.send(call("c-1", "y" * BOUND))
+
+    assert not (tmp_path / ".outbox/1/frames/1").exists()
+
+
+def test_presenting_a_spilled_frame_writes_its_file_only_where_it_is_gone(delivery: Delivery, tmp_path: Path) -> None:
+    sent = delivery.send(call("c-1", "y" * BOUND))
+    file = tmp_path / ".outbox/1/frames/1"
+    file.chmod(0o400)
+    assert presented(delivery, tmp_path) == [sent]
+
+    # Gone with its directory, and no place to write it again: whoever presents it meets the failure.
+    shutil.rmtree(tmp_path / ".outbox")
+    (tmp_path / ".outbox").write_text("in the way")
+    with pytest.raises(NotADirectoryError):
+        delivery.present(HELLO, Connection(tmp_path).write)
+
+    (tmp_path / ".outbox").unlink()
+    assert presented(delivery, tmp_path) == [sent]
 
 
 def test_a_spilled_file_that_cannot_be_removed_raises(
