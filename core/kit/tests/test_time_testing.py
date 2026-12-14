@@ -16,6 +16,7 @@ from tai42_kit.time_testing import (
     VirtualClockEventLoop,
     condition_holds_within_bound,
     condition_holds_within_bound_blocking,
+    host_time_break_lines,
     host_time_breaks,
     in_virtual_time,
     park_until,
@@ -270,6 +271,12 @@ def test_the_sites_name_each_file_under_the_root_and_its_line(tmp_path: Path) ->
     (tmp_path / "pkg" / "first.py").write_text("def a(f):\n    f.result(1)\n")
     (tmp_path / "second.py").write_text("\n\ndef b(t):\n    t.join(1)\n")
     assert host_time_breaks(tmp_path) == ["pkg/first.py:2", "second.py:4"]
+
+
+def test_a_file_s_break_lines_are_its_sites_lines_once_each_in_order(tmp_path: Path) -> None:
+    case = tmp_path / "case.py"
+    case.write_text("def a(f, t):\n    t.join(1)\n    f.result(1)\n    f.result(2); t.join(3)\n")
+    assert host_time_break_lines(case) == [2, 3, 4]
 
 
 @pytest.mark.parametrize(
