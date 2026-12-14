@@ -4,6 +4,7 @@ none where the order reaches no credential, and the create's spec carrying them 
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -11,7 +12,6 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from pydantic import SecretStr
 from tai42_contract.connectors import ConnectionRefusedByResolverError, ConnectorDescriptor, InstalledConnector
 from tai42_contract.connectors.models import ConnectionRecord
@@ -19,6 +19,7 @@ from tai42_contract.connectors.store import LiveConnection
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
 from tai42_kit.sandbox import ManagedSandboxSession
+from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.providers import registry
@@ -288,8 +289,9 @@ async def test_an_unread_credential_fails_the_create_refused_with_nothing_create
 class _OneSealedRow:
     """A store holding one sealed row of the owner's, or failing its read with ``failure``."""
 
-    def __init__(self, failure: Exception | None = None) -> None:
+    def __init__(self, failure: Exception | None = None, blob: bytes = b"sealed") -> None:
         self.failure = failure
+        self.blob = blob
 
     async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
         if self.failure is not None:
@@ -300,7 +302,7 @@ class _OneSealedRow:
                 owner=_OWNER,
                 visibility="private",
                 single=True,
-                blob=b"sealed",
+                blob=self.blob,
             )
         ]
 
@@ -312,10 +314,27 @@ async def _refused_create(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, li
     return failed.value.code, failed.value.message, sandbox.specs
 
 
+async def test_a_sign_in_credential_sealed_under_another_key_fails_the_create_refused_with_its_text(
+    ledger_redis: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONNECTORS_KEK", base64.b64encode(bytes(range(32))).decode("ascii"))
+    monkeypatch.delenv("CONNECTORS_KEK_PREVIOUS", raising=False)
+    reset_all_settings()
+    blob = crypto.encrypt(b"{}", aad="11111111-1111-4111-8111-111111111111")
+    monkeypatch.setenv("CONNECTORS_KEK", base64.b64encode(bytes(range(32, 64))).decode("ascii"))
+    reset_all_settings()
+    monkeypatch.setattr(resolver, "token_store", lambda: _OneSealedRow(blob=blob))
+    assert await _refused_create(monkeypatch) == (
+        "create_refused",
+        "no key of the CONNECTORS_KEK ring opens this blob: a wrong CONNECTORS_KEK or a corrupted blob",
+        [],
+    )
+    reset_all_settings()
+
+
 @pytest.mark.parametrize(
     ("failure", "text"),
     [
-        (InvalidTag(), "InvalidTag"),
         (crypto.ConnectorEncryptionConfigError("CONNECTORS_KEK is not set"), "CONNECTORS_KEK is not set"),
     ],
 )

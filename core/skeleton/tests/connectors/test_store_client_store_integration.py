@@ -14,7 +14,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from psycopg.errors import CheckViolation, UniqueViolation
 from tai42_kit.db import apply_migrations
 from tai42_kit.loop_bound import release_loop_bound_resources
@@ -22,6 +21,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.connectors.oauth import crypto
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
 from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.store.backup import export_connector_oauth_clients, import_connector_oauth_clients
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, client_aad, open_row
@@ -170,7 +170,7 @@ async def test_a_blob_moved_to_another_row_fails_to_decrypt(connector: str) -> N
         "UPDATE connector_oauth_clients SET encrypted_blob = %s WHERE client_row_id = %s",
         (first_row.encrypted_blob, uuid.UUID(second.client_row_id)),
     )
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         await store.get(connector, ISSUER, "two")
 
 

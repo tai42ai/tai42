@@ -14,7 +14,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from psycopg.errors import UniqueViolation
 from tai42_contract.backup import BackupSectionReport
 from tai42_kit.clients.impl.postgres import PostgresClient
@@ -25,6 +24,7 @@ from tai42_kit.settings import reset_all_settings
 import tai42_skeleton.connectors.store.backup as store_backup
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.oauth import crypto
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
 from tai42_skeleton.connectors.store.backup import (
     export_connector_categories,
     export_connector_connections,
@@ -351,7 +351,7 @@ async def test_connections_round_trip_blob_identical(pg):
 
 async def test_restored_blob_undecryptable_under_wrong_kek_raises(pg, monkeypatch):
     """A restore under a DIFFERENT CONNECTORS_KEK yields intact-but-dead
-    ciphertext: decrypt fails LOUDLY (InvalidTag), never a silent skip."""
+    ciphertext: decrypt fails LOUDLY (an unreadable blob), never a silent skip."""
     blob = crypto.encrypt(b"secret-token", aad=CID)
     pg.connections[CID] = _conn(blob, None)
 
@@ -367,7 +367,7 @@ async def test_restored_blob_undecryptable_under_wrong_kek_raises(pg, monkeypatc
     other_kek = base64.b64encode(bytes(range(100, 132))).decode("ascii")
     monkeypatch.setenv("CONNECTORS_KEK", other_kek)
     reset_all_settings()
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         crypto.decrypt(restored, aad=CID)
 
 

@@ -30,6 +30,10 @@ class ConnectorEncryptionConfigError(ConnectorError):
     """Raised when CONNECTORS_KEK is missing or malformed at use time."""
 
 
+class ConnectorBlobUnreadableError(ConnectorError):
+    """Raised when no key of the decrypt ring opens a sealed blob."""
+
+
 def ensure_kek() -> bytes:
     """Return the current KEK used to encrypt blobs, or raise a config error."""
     try:
@@ -67,8 +71,8 @@ def _decrypt_with_ring(blob: bytes, *, aad: str, ring: list[bytes]) -> tuple[byt
     """Trial-decrypt ``blob`` against ``ring``, returning ``(plaintext, ring_index)`` for the first opener.
 
     ``ring`` is ordered current key first, then each previous key.
-    A blob no ring key can open is unreadable: the ``InvalidTag`` propagates loudly
-    rather than returning a silently-undecrypted blob. The shape/version guards run
+    A blob no ring key can open raises :class:`ConnectorBlobUnreadableError` rather than
+    returning a silently-undecrypted blob. The shape/version guards run
     before any key is tried, so a wrong format fails as a ``ValueError`` (not a tag
     mismatch).
     """
@@ -87,7 +91,9 @@ def _decrypt_with_ring(blob: bytes, *, aad: str, ring: list[bytes]) -> tuple[byt
             return AESGCM(key).decrypt(nonce, ct, associated), index
         except InvalidTag:
             continue
-    raise InvalidTag
+    raise ConnectorBlobUnreadableError(
+        "no key of the CONNECTORS_KEK ring opens this blob: a wrong CONNECTORS_KEK or a corrupted blob"
+    )
 
 
 def decrypt(blob: bytes, *, aad: str) -> bytes:

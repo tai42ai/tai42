@@ -7,7 +7,6 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from pydantic import ValidationError
 from tai42_contract.connectors.errors import MalformedConnectionIdError
 from tai42_contract.connectors.models import ConnectionRecord
@@ -15,7 +14,7 @@ from tai42_contract.connectors.store import LiveConnection
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
-from tai42_skeleton.connectors.oauth.crypto import ConnectorEncryptionConfigError
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError, ConnectorEncryptionConfigError
 from tai42_skeleton.connectors.store import persistence
 from tai42_skeleton.connectors.store.persistence import (
     ConnectionNotFoundError,
@@ -183,12 +182,12 @@ async def test_load_record_expired_missing_by_default_but_loadable_for_cleanup(i
 
 async def test_load_record_decrypt_failure_reraises(install_store, caplog):
     # A valid 0x01 format version, then a garbage nonce+ciphertext: past the
-    # length guard, a real tag mismatch — surfaced loudly as InvalidTag, and recorded
+    # length guard, a real tag mismatch — surfaced loudly as an unreadable blob, and recorded
     # server-side first: one ERROR naming the connection, with the traceback attached, so
     # a wrong CONNECTORS_KEK or a corrupted blob is an operator-visible incident and not
     # only an exception in the caller's face.
     install_store(b"\x01" + b"\x00" * 39)
-    with caplog.at_level(logging.ERROR, logger=persistence.logger.name), pytest.raises(InvalidTag):
+    with caplog.at_level(logging.ERROR, logger=persistence.logger.name), pytest.raises(ConnectorBlobUnreadableError):
         await load_record(CID)
     # The log call uses %r, so the record carries the id's repr.
     assert_one_error_logged(caplog, persistence.logger.name, repr(CID))

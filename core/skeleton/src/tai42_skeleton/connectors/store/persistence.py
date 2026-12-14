@@ -94,7 +94,7 @@ def open_record(connection_id: str, blob: bytes) -> ConnectionRecord:
         raise
     except Exception:
         logger.error(
-            "connectors: connection blob %r failed to decrypt — wrong CONNECTORS_KEK for this blob or a corrupted blob",
+            "connectors: connection blob %r failed to decrypt",
             connection_id,
             exc_info=True,
         )
