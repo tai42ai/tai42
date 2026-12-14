@@ -59,7 +59,7 @@ async def report_engine_gone(held: HeldSession, message: str) -> None:
     held.engine_up = False
     held.engine_found_gone = True
     turn = held.turn
-    if turn is not None:
+    if turn is not None and not turn.end_writing:
         turn.engine_gone = message
         return
     async with held.fenced() as write:

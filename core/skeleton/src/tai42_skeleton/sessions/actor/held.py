@@ -76,7 +76,8 @@ class RunningTurn:
     ``stop_cause`` is why a stop withdraws the turn's pending asks, and ``ended_cause`` the cause its ``turn.ended``
     names, where one does. ``address`` is the address the turn answers to, ``None`` for none; ``answered`` whether a
     final of its own was sent there. ``engine_gone`` is the message of the kind's report of its engine's end during
-    the turn, the turn's end writing it.
+    the turn, the turn's end writing it; ``end_writing`` is set once that end write has read it, a later report being
+    one between turns.
     """
 
     number: int
@@ -97,6 +98,7 @@ class RunningTurn:
     address: TurnAddress | None = None
     answered: bool = False
     engine_gone: str | None = None
+    end_writing: bool = False
 
     async def until_ended(self) -> None:
         """Return once the turn is settled; raise its ``failure``."""

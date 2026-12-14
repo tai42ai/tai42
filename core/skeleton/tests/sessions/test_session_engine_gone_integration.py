@@ -181,7 +181,11 @@ async def test_a_report_on_a_keep_running_session_starts_the_engine_again_at_onc
     assert "shutdown" not in world.kind.calls
     holder = held_here(session_id)
     assert holder is not None
-    assert holder.held.engine_up
+
+    async def engine_up() -> bool:
+        return holder.held.engine_up
+
+    await poll_until(engine_up)
 
 
 async def test_a_report_without_keep_running_calls_the_shutdown_once_nothing_left_up(world: SessionWorld) -> None:

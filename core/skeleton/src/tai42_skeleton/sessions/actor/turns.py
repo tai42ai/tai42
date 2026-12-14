@@ -45,6 +45,7 @@ from tai42_skeleton.sessions.actor.bridge import (
 from tai42_skeleton.sessions.actor.compute import StepFailedError, wake_compute
 from tai42_skeleton.sessions.actor.engine import place_credentials, resolve_credentials
 from tai42_skeleton.sessions.actor.engine import start_engine as start_engine_rule
+from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     command_done,
@@ -56,12 +57,12 @@ from tai42_skeleton.sessions.actor.failure import (
     nothing_more,
     write_error,
 )
-from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
+from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnBind
 from tai42_skeleton.sessions.actor.inbox import resolve_attachments
 from tai42_skeleton.sessions.actor.started_turns import answer_started
 from tai42_skeleton.sessions.actor.turn_binds import turn_bind
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, reported_usage, write_turn_end
-from tai42_skeleton.sessions.actor.turn_stop import stop_turn
+from tai42_skeleton.sessions.actor.turn_stop import stop_turn, stopped_at_engine_end
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import has_ended, state_read
 from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input
@@ -344,9 +345,12 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
 
     A turn that answers to an address has its command done once what it owes the address is sent
     (``finish_answered``). The turn is settled whether its end succeeds or raises; what it raised fails the turn
-    (``fail_turn``) and is raised.
+    (``fail_turn``) and is raised. A turn the kind reported its engine's end during ends stopped for it, unless a
+    door stopped it, and the loss of that end is written in its end write (``_write_reported_loss``).
     """
     held = holder.held
+    if turn.engine_gone is not None:
+        stopped_at_engine_end(turn)
     duration_ms = int((_now() - turn.started_at).total_seconds() * 1000)
     try:
         await write_turn_end(
@@ -362,6 +366,7 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
                 connections=list(held.credential_record),
                 done=turn.address is None,
             ),
+            also=lambda write: _write_reported_loss(held, turn, write),
         )
         if turn.address is not None:
             await finish_answered(holder, turn.command_id, finals_sent=turn.answered)
@@ -372,6 +377,16 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
         held.turn = None
         turn.ended.set()
     holder.poke()
+
+
+async def _write_reported_loss(held: HeldSession, turn: RunningTurn, write: SessionWrite) -> None:
+    """Write in ``turn``'s end write the loss of the engine's end the kind reported during it, if it did.
+
+    From this read on a report is one between turns.
+    """
+    turn.end_writing = True
+    if turn.engine_gone is not None:
+        await write_engine_loss(held, write, turn.engine_gone)
 
 
 async def resume_turn(holder: Holder, number: int) -> None:
