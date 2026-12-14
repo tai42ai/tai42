@@ -1,4 +1,4 @@
-"""The ledger's cases, the recovery's and the claims' lapse against a real Redis: its Lua, its clock, its expiry.
+"""The ledger's cases and the recovery's against a real Redis: its Lua and its clock.
 
 Selected by the ``integration`` marker and run by the kit's integration leg, which names the
 server in ``TAI42_KIT_REAL_REDIS_URL``; a run of this set with the URL unset fails, never skips.
@@ -14,9 +14,10 @@ import pytest
 from tai42_contract.sandbox import SandboxSessionSpec
 
 from tai42_kit.sandbox.conformance_harness import ledger_on, with_permissive_policy
-from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
+from tai42_kit.sandbox.ledger import LedgerStore
 from tai42_kit.sandbox.settings import SandboxSettings
 
+from .environment_ledger_cases import ENVIRONMENT_LEDGER_CASES
 from .fakes import FakeSandbox
 from .ledger_cases import LEDGER_CASES
 
@@ -46,16 +47,24 @@ async def real_settings() -> AsyncIterator[SandboxSettings]:
 
 
 @pytest.mark.parametrize("case", LEDGER_CASES, ids=lambda case: case.__name__)
-async def test_the_ledger(real_settings: SandboxSettings, case: Callable[[SessionLedger], Awaitable[None]]) -> None:
-    await case(SessionLedger(LedgerStore(settings=lambda: real_settings)))
+async def test_the_ledger(real_settings: SandboxSettings, case: Callable[[LedgerStore], Awaitable[None]]) -> None:
+    await case(LedgerStore(settings=lambda: real_settings))
+
+
+@pytest.mark.parametrize("case", ENVIRONMENT_LEDGER_CASES, ids=lambda case: case.__name__)
+async def test_the_environment_ledger(
+    real_settings: SandboxSettings, case: Callable[[LedgerStore], Awaitable[None]]
+) -> None:
+    await case(LedgerStore(settings=lambda: real_settings))
 
 
 async def test_a_walk_recovers_a_running_row_whose_object_is_gone(real_settings: SandboxSettings) -> None:
     sandbox = with_permissive_policy(FakeSandbox(settings=real_settings))
     session = await sandbox.create_session(
-        SandboxSessionSpec(image="img", workspace_key="real-lost", durability="persistent", ttl_seconds=60)
+        SandboxSessionSpec(
+            image="img", workspace_key="real-lost", durability="persistent", ttl_seconds=60, home_path="/home/user"
+        )
     )
-    await sandbox.held_sessions.end(session.id)
     sandbox.objects.clear()
 
     acts = await sandbox.recover_orphans()

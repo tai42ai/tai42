@@ -1,294 +1,558 @@
-"""The ledger's cases, each driven against a :class:`SessionLedger` on whichever Redis the caller binds.
+"""The session ledger's cases, each driven against a :class:`LedgerStore` on whichever Redis the caller binds.
 
-Every change of a key is a server-side script fenced by the hold's token: a create's take on a
-free key, the wake of a persistent ``asleep`` row and the refusal of every other held key; an
-act's take conditional on the row it read, its create id among it; the release's three forms; the
-abort that hands the key back as the take found it; the refresh conditional on the row's state
-and create id; and the lapse of a hold nobody renews.
+One case per outcome of each script: the create's take on a free key, over kept disks, as the wake,
+and its refusals; the take of a lapsed claim; every write of a claimant, its own and a stranger's;
+the writes of a session with no claim, conditional on the row's state; and the kept-disks entry at
+each of its writers and clearers.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any, cast
 
-from tai42_kit.sandbox.claims import Hold, HoldKind, new_token
-from tai42_kit.sandbox.ledger import SessionLedger, SessionRow, TakeOutcome
+from tai42_contract.sandbox import SandboxDurability
 
-_TIMEOUT_MS = 60_000
+from tai42_kit.sandbox.claims import Claim
+from tai42_kit.sandbox.ledger import (
+    ActOutcome,
+    CreateOutcome,
+    LapsedTakeOutcome,
+    LedgerStore,
+    SessionLedger,
+    SessionRow,
+)
+
+# The silence bound of a claim a case leaves to lapse, and a wait past it.
+_SHORT_SECONDS = 0.05
+_PAST_SHORT_SECONDS = 0.15
 
 
-def _row(key: str, *, holder: str, durability: str = "persistent") -> SessionRow:
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _ledger(store: LedgerStore) -> SessionLedger:
+    return SessionLedger(store, now=_now)
+
+
+def _claim() -> Claim:
+    return Claim.new(60)
+
+
+def _short_claim() -> Claim:
+    return Claim.new(_SHORT_SECONDS)
+
+
+def a_creating_row(key: str, *, durability: SandboxDurability = "persistent") -> SessionRow:
+    """A create's new row of ``key``, every field of its spec set."""
     return SessionRow(
-        id=f"sbx-{new_token()}",
+        id=Claim.new(1).token,
         workspace_key=key,
         state="creating",
-        durability=durability,  # pyright: ignore[reportArgumentType]
+        durability=durability,
         state_cause=None,
         state_detail=None,
         image="img",
         cache_key=None,
-        spec_digest="",
+        spec_digest="sha256:0",
+        network="internal",
+        isolation="container",
+        cpu=1.5,
+        memory_mb=512,
+        home_path="/home/user",
         ttl_seconds=60,
         expires_at=None,
         created_at="2020-01-01T00:00:00+00:00",
         workspace_path=None,
-        home_path=None,
-        holder=holder,
-        create_id="",
-        object_descriptor="",
+        provider_ref=None,
         labels={"team": "x"},
     )
 
 
-def _key(stem: str) -> str:
-    return f"{stem}-{new_token()[:12]}"
-
-
-async def _running(ledger: SessionLedger, key: str, *, durability: str = "persistent") -> SessionRow:
-    claim = Hold(HoldKind.CREATE, new_token())
-    row = _row(key, holder=claim.token, durability=durability)
-    taken = await ledger.take_for_create(row, claim, timeout_ms=_TIMEOUT_MS, may_wake=False)
-    assert (taken.outcome, taken.found, taken.row_id) == (TakeOutcome.TAKEN, "new", row.id)
-    assert await ledger.release(
-        key,
-        claim,
-        row_id=row.id,
-        mode="write",
-        fields={"state": "running", "holder": None, "workspace_path": "/w", "create_id": claim.token},
+def _as_running(row: SessionRow) -> SessionRow:
+    return replace(
+        row,
+        state="running",
+        workspace_path="/workspace",
+        expires_at="2020-01-01T00:01:00+00:00",
+        provider_ref={"name": "compute-1", "parts": ["a", 1, None]},
     )
-    running = await ledger.read_row(row.id)
-    assert running is not None
-    return running
 
 
-async def a_create_on_a_free_key_writes_its_creating_row_and_its_claim(ledger: SessionLedger) -> None:
-    key = _key("free")
-    claim = Hold(HoldKind.CREATE, new_token())
-    row = _row(key, holder=claim.token)
-    taken = await ledger.take_for_create(row, claim, timeout_ms=_TIMEOUT_MS, may_wake=False)
-    assert taken.outcome is TakeOutcome.TAKEN
-    read, hold = await ledger.read_key(key)
-    assert read == row
-    assert hold == claim
+async def _kept(store: LedgerStore, key: str) -> bool:
+    async with store.client() as redis:
+        return bool(await cast("Any", redis.exists(store.key("kept", key))))
 
 
-async def a_create_s_running_write_reads_back_as_the_row_it_wrote(ledger: SessionLedger) -> None:
-    key = _key("whole")
-    claim = Hold(HoldKind.CREATE, new_token())
-    row = _row(key, holder=claim.token)
-    await ledger.take_for_create(row, claim, timeout_ms=_TIMEOUT_MS, may_wake=False)
-    running = SessionRow(
-        **{
-            **row.__dict__,
-            "state": "running",
-            "holder": "",
-            "workspace_path": "/w",
-            "expires_at": "2020-01-01T00:01:00+00:00",
-            "create_id": claim.token,
-            "object_descriptor": f"obj-{new_token()}",
-        }
+async def _indexed_ids(store: LedgerStore) -> set[str]:
+    async with store.client() as redis:
+        return await cast("Any", redis.smembers(store.key("sessions")))
+
+
+async def _read(ledger: SessionLedger, row_id: str) -> SessionRow:
+    row = await ledger.read_row(row_id)
+    assert row is not None
+    return row
+
+
+async def _creating(
+    ledger: SessionLedger, key: str, claim: Claim, *, durability: SandboxDurability = "persistent"
+) -> SessionRow:
+    row = a_creating_row(key, durability=durability)
+    assert (await ledger.take_for_create(row, claim)).outcome is CreateOutcome.FIRST
+    return row
+
+
+async def _running(ledger: SessionLedger, key: str, *, durability: SandboxDurability = "persistent") -> SessionRow:
+    claim = _claim()
+    row = await _creating(ledger, key, claim, durability=durability)
+    assert await ledger.write_running(_as_running(row), claim)
+    return await _read(ledger, row.id)
+
+
+async def _asleep(ledger: SessionLedger, key: str) -> SessionRow:
+    running = await _running(ledger, key)
+    written = await ledger.write_asleep(running.id, cause="recovered", detail="no compute")
+    assert written is ActOutcome.WRITTEN
+    return await _read(ledger, running.id)
+
+
+async def _waking(ledger: SessionLedger, key: str, claim: Claim) -> SessionRow:
+    """The ``asleep`` row of ``key`` as a wake took it under ``claim``."""
+    asleep = await _asleep(ledger, key)
+    taken = await ledger.take_for_create(a_creating_row(key), claim)
+    assert (taken.outcome, taken.row) == (CreateOutcome.WAKE, asleep)
+    return asleep
+
+
+# -- the create's take ---------------------------------------------------------
+
+
+async def a_create_on_a_free_key_writes_its_creating_row_its_index_entry_and_its_claim(store: LedgerStore) -> None:
+    ledger, claim, row = _ledger(store), _claim(), a_creating_row("free")
+    before = _now()
+    taken = await ledger.take_for_create(row, claim)
+
+    assert (taken.outcome, taken.row) == (CreateOutcome.FIRST, row)
+    read = await _read(ledger, row.id)
+    assert read == replace(row, updated_at=read.updated_at, claim=claim.token, claim_until=read.claim_until)
+    assert read.updated_at is not None
+    assert datetime.fromisoformat(read.updated_at) >= before
+    assert read.claim_until is not None
+    assert abs(read.claim_until / 1000 - (before.timestamp() + 60)) < 30
+    assert await ledger.read_workspace_row("free") == read
+    assert await ledger.list_rows() == [read]
+    assert not await _kept(store, "free")
+
+
+async def two_creates_on_one_free_key_leave_one_row(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    taken = await asyncio.gather(*(ledger.take_for_create(a_creating_row("race"), _claim()) for _ in range(2)))
+    assert sorted(take.outcome for take in taken) == [CreateOutcome.FIRST, CreateOutcome.HELD]
+    assert len(await ledger.list_rows()) == 1
+
+
+async def a_create_over_a_creating_row_is_held_whether_its_claim_is_live_or_lapsed(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    for key, claim in (("live", _claim()), ("lapsed", _short_claim())):
+        row = await _creating(ledger, key, claim)
+        await asyncio.sleep(_PAST_SHORT_SECONDS)
+        before = await _read(ledger, row.id)
+        for durability in ("persistent", "ephemeral"):
+            taken = await ledger.take_for_create(a_creating_row(key, durability=durability), _claim())
+            assert (taken.outcome, taken.row) == (CreateOutcome.HELD, None)
+        assert await _read(ledger, row.id) == before
+
+
+async def a_create_over_a_running_row_is_held_and_changes_nothing(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    running = await _running(ledger, "up")
+    for durability in ("persistent", "ephemeral"):
+        taken = await ledger.take_for_create(a_creating_row("up", durability=durability), _claim())
+        assert (taken.outcome, taken.row) == (CreateOutcome.HELD, None)
+    assert await ledger.list_rows() == [running]
+
+
+async def a_persistent_create_over_kept_disks_adopts_them_and_leaves_their_entry(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    assert await ledger.remove_ended(await _running(ledger, "kept"), disks_removed=False) is ActOutcome.WRITTEN
+    row = a_creating_row("kept")
+    taken = await ledger.take_for_create(row, _claim())
+    assert (taken.outcome, taken.row) == (CreateOutcome.ADOPTION, row)
+    assert (await _read(ledger, row.id)).state == "creating"
+    assert await _kept(store, "kept")
+
+
+async def an_ephemeral_create_over_kept_disks_is_refused_and_writes_nothing(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    await ledger.remove_ended(await _running(ledger, "kept"), disks_removed=False)
+    taken = await ledger.take_for_create(a_creating_row("kept", durability="ephemeral"), _claim())
+    assert (taken.outcome, taken.row) == (CreateOutcome.DURABLE_DISKS, None)
+    assert await ledger.read_workspace_row("kept") is None
+    assert await ledger.list_rows() == []
+    assert await _kept(store, "kept")
+
+
+# -- the wake ------------------------------------------------------------------
+
+
+async def a_wake_takes_the_asleep_row_keeps_its_spec_and_records_its_disks_kept(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    asleep = await _waking(ledger, "wake", claim)
+    waking = await _read(ledger, asleep.id)
+    assert waking == replace(
+        asleep,
+        state="creating",
+        state_cause=None,
+        state_detail=None,
+        updated_at=waking.updated_at,
+        claim=claim.token,
+        claim_until=waking.claim_until,
     )
-    assert await ledger.release(key, claim, row_id=row.id, mode="write", fields=running.to_hash())
-    assert await ledger.read_row(row.id) == running
+    assert waking.provider_ref == {"name": "compute-1", "parts": ["a", 1, None]}
+    assert waking.updated_at != asleep.updated_at
+    assert await ledger.list_rows() == [waking]
+    assert await _kept(store, "wake")
 
 
-async def two_creates_on_one_free_key_leave_one_row(ledger: SessionLedger) -> None:
-    key = _key("race")
-    claims = [Hold(HoldKind.CREATE, new_token()) for _ in range(2)]
-    results = await asyncio.gather(
-        *(
-            ledger.take_for_create(_row(key, holder=claim.token), claim, timeout_ms=_TIMEOUT_MS, may_wake=False)
-            for claim in claims
-        )
+async def an_ephemeral_create_over_an_asleep_row_is_refused_before_the_take(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    asleep = await _asleep(ledger, "wake")
+    taken = await ledger.take_for_create(a_creating_row("wake", durability="ephemeral"), _claim())
+    assert (taken.outcome, taken.row) == (CreateOutcome.DURABLE_DISKS, None)
+    assert await _read(ledger, asleep.id) == asleep
+    assert not await _kept(store, "wake")
+
+
+async def two_wakes_of_one_asleep_row_take_it_once(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    asleep = await _asleep(ledger, "wakers")
+    claims = [_claim(), _claim()]
+    taken = await asyncio.gather(*(ledger.take_for_create(a_creating_row("wakers"), claim) for claim in claims))
+    assert sorted(take.outcome for take in taken) == [CreateOutcome.HELD, CreateOutcome.WAKE]
+    winner = next(claim for claim, take in zip(claims, taken, strict=True) if take.outcome is CreateOutcome.WAKE)
+    assert (await _read(ledger, asleep.id)).claim == winner.token
+
+
+# -- a claimant's writes -------------------------------------------------------
+
+
+async def a_renewal_moves_the_claim_s_end_and_nothing_else(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    row = await _creating(ledger, "renew", claim)
+    before = await _read(ledger, row.id)
+    await asyncio.sleep(0.02)
+    assert await ledger.renew(row.id, claim)
+    after = await _read(ledger, row.id)
+    assert before.claim_until is not None
+    assert after.claim_until is not None
+    assert after.claim_until > before.claim_until
+    assert after == replace(before, claim_until=after.claim_until)
+
+
+async def a_first_create_records_its_disks_kept_and_renews_its_claim(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    row = await _creating(ledger, "disks", claim)
+    before = await _read(ledger, row.id)
+    await asyncio.sleep(0.02)
+    assert await ledger.record_kept_disks(row, claim)
+    after = await _read(ledger, row.id)
+    assert before.claim_until is not None
+    assert after.claim_until is not None
+    assert after.claim_until > before.claim_until
+    assert await _kept(store, "disks")
+
+
+async def a_running_write_stores_the_row_whole_ends_the_claim_and_clears_the_kept_entry(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    row = await _creating(ledger, "whole", claim)
+    await ledger.record_kept_disks(row, claim)
+    running = _as_running(row)
+    assert await ledger.write_running(running, claim)
+    read = await _read(ledger, row.id)
+    assert read == replace(running, updated_at=read.updated_at)
+    assert (read.claim, read.claim_until) == (None, None)
+    assert not await _kept(store, "whole")
+
+
+async def a_wake_s_running_write_replaces_the_spec_and_clears_the_kept_entry(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    asleep = await _waking(ledger, "respec", claim)
+    woken = replace(
+        asleep,
+        state="running",
+        state_cause=None,
+        state_detail=None,
+        image=None,
+        cache_key="sha256:env",
+        isolation=None,
+        cpu=None,
+        memory_mb=None,
+        ttl_seconds=None,
+        expires_at=None,
+        labels={},
+        provider_ref={"name": "compute-2"},
     )
-    assert sorted(result.outcome for result in results) == [TakeOutcome.HELD, TakeOutcome.TAKEN]
-    held = next(result for result in results if result.outcome is TakeOutcome.HELD)
-    assert Hold.decode(held.replaced).kind is HoldKind.CREATE
-    assert len([row for row in await ledger.list_rows() if row.workspace_key == key]) == 1
+    assert await ledger.write_running(woken, claim)
+    read = await _read(ledger, asleep.id)
+    assert read == replace(woken, updated_at=read.updated_at)
+    assert not await _kept(store, "respec")
 
 
-async def a_create_over_a_running_row_reads_its_state_and_takes_nothing(ledger: SessionLedger) -> None:
-    key = _key("up")
-    running = await _running(ledger, key)
-    claim = Hold(HoldKind.CREATE, new_token())
-    taken = await ledger.take_for_create(_row(key, holder=claim.token), claim, timeout_ms=_TIMEOUT_MS, may_wake=True)
-    assert (taken.outcome, taken.found, taken.row_id) == (TakeOutcome.CHANGED, "running", running.id)
-    assert await ledger.read_hold(key) is None
+async def a_wake_s_limb_puts_the_row_back_asleep_as_it_was_and_clears_the_kept_entry(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    asleep = await _waking(ledger, "back", claim)
+    assert await ledger.put_back_asleep(asleep, claim)
+    read = await _read(ledger, asleep.id)
+    assert read == replace(asleep, updated_at=read.updated_at)
+    assert (read.state, read.state_cause, read.state_detail) == ("asleep", "recovered", "no compute")
+    assert not await _kept(store, "back")
 
 
-async def the_wake_of_a_persistent_asleep_row_clears_its_cause_and_an_abort_writes_it_back(
-    ledger: SessionLedger,
-) -> None:
-    key = _key("wake")
-    running = await _running(ledger, key)
-    act = Hold(HoldKind.ACT, new_token())
-    assert (await ledger.take(key, act, timeout_ms=_TIMEOUT_MS, row=running, over=())).outcome is TakeOutcome.TAKEN
-    fields: dict[str, object] = {"state": "asleep", "state_cause": "recovered", "state_detail": "no object"}
-    assert await ledger.release(key, act, row_id=running.id, mode="write", fields=fields)
+async def a_new_row_s_limb_removes_the_row_and_leaves_the_kept_entry_as_it_stands(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    for key, recorded in (("made", True), ("unmade", False)):
+        claim = _claim()
+        row = await _creating(ledger, key, claim)
+        if recorded:
+            await ledger.record_kept_disks(row, claim)
+        assert await ledger.remove_claimed(row, claim, disks_removed=False)
+        assert await ledger.read_row(row.id) is None
+        assert await ledger.read_workspace_row(key) is None
+        assert await _kept(store, key) is recorded
+    assert await _indexed_ids(store) == set()
 
-    claim = Hold(HoldKind.CREATE, new_token())
-    taken = await ledger.take_for_create(_row(key, holder=claim.token), claim, timeout_ms=_TIMEOUT_MS, may_wake=True)
-    assert (taken.found, taken.row_id) == ("wake", running.id)
-    assert (taken.cleared_cause, taken.cleared_detail) == ("recovered", "no object")
-    woken = await ledger.read_row(running.id)
-    assert woken is not None
-    assert (woken.state, woken.holder, woken.state_cause, woken.state_detail) == ("creating", claim.token, None, None)
 
-    back: dict[str, object] = {
-        "state": "asleep",
-        "holder": "",
-        "state_cause": taken.cleared_cause,
-        "state_detail": taken.cleared_detail,
-    }
-    assert await ledger.abort(key, taken, row_id=running.id, mode="write", fields=back)
-    asleep = await ledger.read_row(running.id)
-    assert asleep is not None
-    assert (asleep.state, asleep.holder, asleep.state_cause, asleep.state_detail) == (
-        "asleep",
-        "",
-        "recovered",
-        "no object",
+async def a_claimant_that_removed_the_disks_clears_the_kept_entry_with_the_row(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    row = await _creating(ledger, "gone", claim)
+    await ledger.record_kept_disks(row, claim)
+    assert await ledger.remove_claimed(row, claim, disks_removed=True)
+    assert await ledger.read_workspace_row("gone") is None
+    assert not await _kept(store, "gone")
+
+
+async def no_write_of_a_stranger_s_claim_changes_anything(store: LedgerStore) -> None:
+    ledger, claim, stranger = _ledger(store), _claim(), _claim()
+    asleep = await _waking(ledger, "fence", claim)
+    before = await _read(ledger, asleep.id)
+    assert not await ledger.renew(asleep.id, stranger)
+    assert not await ledger.write_running(_as_running(asleep), stranger)
+    assert not await ledger.put_back_asleep(asleep, stranger)
+    assert not await ledger.remove_claimed(asleep, stranger, disks_removed=True)
+    assert await _read(ledger, asleep.id) == before
+    assert await _kept(store, "fence")
+
+    row = await _creating(ledger, "fence-new", _claim())
+    assert not await ledger.record_kept_disks(row, stranger)
+    assert not await _kept(store, "fence-new")
+
+
+async def no_write_of_a_claim_that_ended_changes_anything(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    row = await _creating(ledger, "ended", claim)
+    assert await ledger.write_running(_as_running(row), claim)
+    running = await _read(ledger, row.id)
+    assert not await ledger.renew(row.id, claim)
+    assert not await ledger.remove_claimed(row, claim, disks_removed=True)
+    assert await _read(ledger, row.id) == running
+
+    await ledger.remove_ended(running, disks_removed=True)
+    assert not await ledger.renew(row.id, claim)
+    assert not await ledger.write_running(_as_running(row), claim)
+    assert await ledger.read_row(row.id) is None
+
+
+# -- the take of a lapsed claim ------------------------------------------------
+
+
+async def a_lapsed_claim_is_taken_once_and_its_former_holder_writes_nothing(store: LedgerStore) -> None:
+    ledger, former = _ledger(store), _short_claim()
+    row = await _creating(ledger, "lapse", former)
+    await asyncio.sleep(_PAST_SHORT_SECONDS)
+    takers = [_claim(), _claim()]
+    taken = await asyncio.gather(*(ledger.take_lapsed_create(row.id, taker) for taker in takers))
+    assert sorted(taken) == [LapsedTakeOutcome.LIVE, LapsedTakeOutcome.TAKEN]
+    assert not await ledger.renew(row.id, former)
+    assert not await ledger.write_running(_as_running(row), former)
+    winner = takers[taken.index(LapsedTakeOutcome.TAKEN)]
+    read = await _read(ledger, row.id)
+    assert (read.state, read.claim) == ("creating", winner.token)
+    assert await ledger.remove_claimed(row, winner, disks_removed=False)
+
+
+async def a_live_claim_is_not_taken(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    row = await _creating(ledger, "alive", claim)
+    assert await ledger.take_lapsed_create(row.id, _claim()) is LapsedTakeOutcome.LIVE
+    assert (await _read(ledger, row.id)).claim == claim.token
+
+
+async def a_silent_claim_nobody_took_is_still_its_holder_s(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _short_claim()
+    row = await _creating(ledger, "silent", claim)
+    await asyncio.sleep(_PAST_SHORT_SECONDS)
+    assert await ledger.renew(row.id, Claim(token=claim.token, timeout_seconds=60))
+    assert await ledger.take_lapsed_create(row.id, _claim()) is LapsedTakeOutcome.LIVE
+
+
+async def a_row_that_is_gone_or_no_longer_creating_has_no_claim_to_take(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    running = await _running(ledger, "not-creating")
+    for row_id in (running.id, "no-such-row"):
+        assert await ledger.take_lapsed_create(row_id, _claim()) is LapsedTakeOutcome.NOT_CREATING
+    assert await _read(ledger, running.id) == running
+    assert await ledger.read_row("no-such-row") is None
+
+
+# -- the writes of a session with no claim -------------------------------------
+
+
+async def a_touch_writes_the_expiry_alone(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    running = await _running(ledger, "touch")
+    assert await ledger.touch(running.id, expires_at="2030-01-01T00:00:00+00:00")
+    assert await _read(ledger, running.id) == replace(running, expires_at="2030-01-01T00:00:00+00:00")
+
+
+async def a_touch_of_a_gone_row_writes_no_row_back(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    assert not await ledger.touch("no-such-row", expires_at="2030-01-01T00:00:00+00:00")
+    assert await ledger.read_row("no-such-row") is None
+
+
+async def a_sleep_of_a_running_row_writes_its_cause_and_leaves_its_provider_ref(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    running = await _running(ledger, "sleep")
+    assert await ledger.write_asleep(running.id, cause="sleep") is ActOutcome.WRITTEN
+    read = await _read(ledger, running.id)
+    assert read == replace(running, state="asleep", state_cause="sleep", updated_at=read.updated_at)
+    assert read.updated_at != running.updated_at
+    assert not await _kept(store, "sleep")
+
+
+async def a_sleep_s_write_on_a_row_that_is_not_running_names_what_it_found(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    asleep = await _asleep(ledger, "asleep")
+    assert await ledger.write_asleep(asleep.id, cause="sleep") is ActOutcome.ASLEEP
+    assert await _read(ledger, asleep.id) == asleep
+
+    creating = await _creating(ledger, "creating", _claim())
+    assert await ledger.write_asleep(creating.id, cause="sleep") is ActOutcome.CREATING
+    assert (await _read(ledger, creating.id)).state == "creating"
+
+    assert await ledger.write_asleep("no-such-row", cause="sleep") is ActOutcome.GONE
+    assert await ledger.read_row("no-such-row") is None
+
+
+async def an_ended_row_is_removed_and_its_kept_entry_follows_its_disks(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    ends: tuple[tuple[str, SandboxDurability, bool, bool], ...] = (
+        ("persistent-kept", "persistent", False, True),
+        ("persistent-removed", "persistent", True, False),
+        ("ephemeral-kept", "ephemeral", False, False),
+        ("ephemeral-removed", "ephemeral", True, False),
     )
-    assert await ledger.read_hold(key) is None
+    for key, durability, disks_removed, kept in ends:
+        running = await _running(ledger, key, durability=durability)
+        assert await ledger.remove_ended(running, disks_removed=disks_removed) is ActOutcome.WRITTEN
+        assert await ledger.read_row(running.id) is None
+        assert await ledger.read_workspace_row(key) is None
+        assert await _kept(store, key) is kept
+    asleep = await _asleep(ledger, "asleep")
+    assert await ledger.remove_ended(asleep, disks_removed=False) is ActOutcome.WRITTEN
+    assert await _kept(store, "asleep")
+    assert await _indexed_ids(store) == set()
 
 
-async def an_ephemeral_asleep_row_is_never_woken(ledger: SessionLedger) -> None:
-    key = _key("eph")
-    running = await _running(ledger, key, durability="ephemeral")
-    act = Hold(HoldKind.ACT, new_token())
-    await ledger.take(key, act, timeout_ms=_TIMEOUT_MS, row=running, over=())
-    await ledger.release(key, act, row_id=running.id, mode="write", fields={"state": "asleep", "state_cause": "sleep"})
-    claim = Hold(HoldKind.CREATE, new_token())
-    taken = await ledger.take_for_create(_row(key, holder=claim.token), claim, timeout_ms=_TIMEOUT_MS, may_wake=True)
-    assert (taken.outcome, taken.found) == (TakeOutcome.CHANGED, "asleep")
+async def a_destroy_s_write_on_a_creating_or_gone_row_changes_nothing(store: LedgerStore) -> None:
+    ledger, claim = _ledger(store), _claim()
+    asleep = await _waking(ledger, "woken", claim)
+    assert await ledger.remove_ended(asleep, disks_removed=True) is ActOutcome.CREATING
+    assert (await _read(ledger, asleep.id)).claim == claim.token
+    assert await _kept(store, "woken")
+
+    running = await _running(ledger, "twice")
+    await ledger.remove_ended(running, disks_removed=True)
+    successor = await _running(ledger, "twice")
+    assert await ledger.remove_ended(running, disks_removed=False) is ActOutcome.GONE
+    assert await ledger.read_workspace_row("twice") == successor
+    assert not await _kept(store, "twice")
 
 
-async def an_act_s_take_holds_the_key_only_on_the_row_it_read(ledger: SessionLedger) -> None:
-    key = _key("act")
-    running = await _running(ledger, key)
-    first = Hold(HoldKind.ACT, new_token())
-    assert (await ledger.take(key, first, timeout_ms=_TIMEOUT_MS, row=running, over=())).outcome is TakeOutcome.TAKEN
-    second = await ledger.take(key, Hold(HoldKind.ACT, new_token()), timeout_ms=_TIMEOUT_MS, row=running, over=())
-    assert second.outcome is TakeOutcome.HELD
-    assert await ledger.release(key, first, row_id=running.id, mode="keep")
+async def a_write_on_the_row_as_read_passes_a_touch_and_refuses_a_row_brought_up_again(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    read = await _running(ledger, "again")
+    await ledger.write_asleep(read.id, cause="sleep")
+    claim = _claim()
+    await ledger.take_for_create(a_creating_row("again"), claim)
+    await ledger.write_running(read, claim)
+    again = await _read(ledger, read.id)
+    assert await ledger.write_asleep(read.id, cause="recovered", detail="x", as_read=read) is ActOutcome.CHANGED
+    assert await ledger.remove_ended(read, disks_removed=False, as_read=read) is ActOutcome.CHANGED
+    assert await _read(ledger, read.id) == again
 
-    moved = SessionRow(**{**running.__dict__, "state": "asleep"})
-    changed = await ledger.take(key, Hold(HoldKind.ACT, new_token()), timeout_ms=_TIMEOUT_MS, row=moved, over=())
-    assert changed.outcome is TakeOutcome.CHANGED
-    bare = await ledger.take(key, Hold(HoldKind.ACT, new_token()), timeout_ms=_TIMEOUT_MS, row=None, over=())
-    assert (bare.outcome, bare.replaced) == (TakeOutcome.ROW, running.id)
-
-
-async def a_take_and_a_refresh_on_a_row_brought_up_again_since_it_was_read_find_it_changed(
-    ledger: SessionLedger,
-) -> None:
-    key = _key("again")
-    running = await _running(ledger, key)
-    act = Hold(HoldKind.ACT, new_token())
-    assert (await ledger.take(key, act, timeout_ms=_TIMEOUT_MS, row=running, over=())).outcome is TakeOutcome.TAKEN
-    await ledger.release(key, act, row_id=running.id, mode="write", fields={"state": "asleep", "state_cause": "sleep"})
-    claim = Hold(HoldKind.CREATE, new_token())
-    taken = await ledger.take_for_create(_row(key, holder=claim.token), claim, timeout_ms=_TIMEOUT_MS, may_wake=True)
-    assert (taken.found, taken.row_id) == ("wake", running.id)
-    woken: dict[str, object] = {"state": "running", "holder": None, "state_cause": None, "create_id": claim.token}
-    assert await ledger.release(key, claim, row_id=running.id, mode="write", fields=woken)
-    again = await ledger.read_row(running.id)
-    assert again is not None
-    assert (again.state, again.holder, again.created_at) == (running.state, running.holder, running.created_at)
-
-    stale = await ledger.take(key, Hold(HoldKind.ACT, new_token()), timeout_ms=_TIMEOUT_MS, row=running, over=())
-    assert stale.outcome is TakeOutcome.CHANGED
-    assert await ledger.refresh(running, state="running", name="expires_at", value="x") == "gone"
-    assert await ledger.read_hold(key) is None
+    await ledger.touch(again.id, expires_at="2030-01-01T00:00:00+00:00")
+    assert await ledger.write_asleep(again.id, cause="recovered", detail="x", as_read=again) is ActOutcome.WRITTEN
+    asleep = await _read(ledger, again.id)
+    assert (asleep.state_cause, asleep.state_detail) == ("recovered", "x")
+    assert await ledger.remove_ended(asleep, disks_removed=False, as_read=asleep) is ActOutcome.WRITTEN
 
 
-async def a_take_conditional_on_expires_at_fails_where_a_touch_moved_it(ledger: SessionLedger) -> None:
-    key = _key("reap")
-    running = await _running(ledger, key)
-    assert await ledger.refresh(running, state="running", name="expires_at", value="2020-01-02T00:00:00+00:00") == "ok"
-    taken = await ledger.take(
-        key,
-        Hold(HoldKind.ACT, new_token()),
-        timeout_ms=_TIMEOUT_MS,
-        row=running,
-        over=(),
-        expires_at=running.expires_at,
-        check_expires_at=True,
-    )
-    assert taken.outcome is TakeOutcome.CHANGED
+# -- the kept disks' removal ---------------------------------------------------
 
 
-async def a_release_is_fenced_by_the_releaser_s_token(ledger: SessionLedger) -> None:
-    key = _key("fence")
-    running = await _running(ledger, key)
-    act = Hold(HoldKind.ACT, new_token())
-    await ledger.take(key, act, timeout_ms=_TIMEOUT_MS, row=running, over=())
-    stranger = Hold(HoldKind.ACT, new_token())
-    assert not await ledger.release(key, stranger, row_id=running.id, mode="remove")
-    assert await ledger.read_row(running.id) is not None
-    assert await ledger.release(key, act, row_id=running.id, mode="remove")
-    assert await ledger.read_key(key) == (None, None)
-    assert running.id not in {row.id for row in await ledger.list_rows()}
+async def the_kept_entry_is_cleared_where_no_row_holds_the_key(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    await ledger.remove_ended(await _running(ledger, "clear"), disks_removed=False)
+    for _ in range(2):
+        assert await ledger.clear_kept_disks("clear") is None
+        assert not await _kept(store, "clear")
 
 
-async def a_failed_create_s_abort_removes_its_row_and_frees_the_key(ledger: SessionLedger) -> None:
-    key = _key("abort")
-    claim = Hold(HoldKind.CREATE, new_token())
-    row = _row(key, holder=claim.token)
-    taken = await ledger.take_for_create(row, claim, timeout_ms=_TIMEOUT_MS, may_wake=False)
-    assert await ledger.abort(key, taken, row_id=row.id, mode="remove")
-    assert await ledger.read_key(key) == (None, None)
+async def the_kept_entry_stays_where_a_row_holds_the_key_and_the_holder_is_named(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    await ledger.remove_ended(await _running(ledger, "adopted"), disks_removed=False)
+    row = a_creating_row("adopted")
+    await ledger.take_for_create(row, _claim())
+    assert await ledger.clear_kept_disks("adopted") == row.id
+    assert await _kept(store, "adopted")
 
 
-async def an_abort_over_a_taken_claim_puts_the_claim_back_with_its_expiry(ledger: SessionLedger) -> None:
-    key = _key("over")
-    claim = Hold(HoldKind.CREATE, new_token())
-    row = _row(key, holder=claim.token)
-    await ledger.take_for_create(row, claim, timeout_ms=_TIMEOUT_MS, may_wake=False)
-    act = Hold(HoldKind.ACT, new_token())
-    taken = await ledger.take(key, act, timeout_ms=_TIMEOUT_MS, row=row, over=(HoldKind.CREATE,))
-    assert (taken.outcome, taken.replaced) == (TakeOutcome.TAKEN, claim.encode())
-    assert taken.replaced_expire_at_ms > 0
-    assert await ledger.abort(key, taken, row_id=row.id, mode="keep")
-    assert await ledger.read_hold(key) == claim
-
-
-async def a_refresh_writes_a_running_row_waits_on_a_hold_and_refuses_another_state(ledger: SessionLedger) -> None:
-    key = _key("touch")
-    running = await _running(ledger, key)
-    act = Hold(HoldKind.ACT, new_token())
-    await ledger.take(key, act, timeout_ms=_TIMEOUT_MS, row=running, over=())
-    assert await ledger.refresh(running, state="running", name="expires_at", value="x") == "wait"
-    await ledger.release(key, act, row_id=running.id, mode="write", fields={"state": "asleep", "state_cause": "sleep"})
-    assert await ledger.refresh(running, state="running", name="expires_at", value="x") == "gone"
-
-
-async def a_hold_nobody_renews_lapses_and_its_holder_s_renewal_finds_it_lost(ledger: SessionLedger) -> None:
-    key = _key("lapse")
-    running = await _running(ledger, key)
-    act = Hold(HoldKind.ACT, new_token())
-    await ledger.take(key, act, timeout_ms=100, row=running, over=())
-    assert await ledger.renew(key, act, timeout_ms=100) == "held"
-    await asyncio.sleep(0.3)
-    assert await ledger.read_hold(key) is None
-    assert await ledger.renew(key, act, timeout_ms=100) == "lost"
-    assert not await ledger.release(key, act, row_id=running.id, mode="keep")
-
-
-LEDGER_CASES: tuple[Callable[[SessionLedger], Awaitable[None]], ...] = (
-    a_create_on_a_free_key_writes_its_creating_row_and_its_claim,
-    a_create_s_running_write_reads_back_as_the_row_it_wrote,
+LEDGER_CASES: tuple[Callable[[LedgerStore], Awaitable[None]], ...] = (
+    a_create_on_a_free_key_writes_its_creating_row_its_index_entry_and_its_claim,
     two_creates_on_one_free_key_leave_one_row,
-    a_create_over_a_running_row_reads_its_state_and_takes_nothing,
-    the_wake_of_a_persistent_asleep_row_clears_its_cause_and_an_abort_writes_it_back,
-    an_ephemeral_asleep_row_is_never_woken,
-    an_act_s_take_holds_the_key_only_on_the_row_it_read,
-    a_take_and_a_refresh_on_a_row_brought_up_again_since_it_was_read_find_it_changed,
-    a_take_conditional_on_expires_at_fails_where_a_touch_moved_it,
-    a_release_is_fenced_by_the_releaser_s_token,
-    a_failed_create_s_abort_removes_its_row_and_frees_the_key,
-    an_abort_over_a_taken_claim_puts_the_claim_back_with_its_expiry,
-    a_refresh_writes_a_running_row_waits_on_a_hold_and_refuses_another_state,
-    a_hold_nobody_renews_lapses_and_its_holder_s_renewal_finds_it_lost,
+    a_create_over_a_creating_row_is_held_whether_its_claim_is_live_or_lapsed,
+    a_create_over_a_running_row_is_held_and_changes_nothing,
+    a_persistent_create_over_kept_disks_adopts_them_and_leaves_their_entry,
+    an_ephemeral_create_over_kept_disks_is_refused_and_writes_nothing,
+    a_wake_takes_the_asleep_row_keeps_its_spec_and_records_its_disks_kept,
+    an_ephemeral_create_over_an_asleep_row_is_refused_before_the_take,
+    two_wakes_of_one_asleep_row_take_it_once,
+    a_renewal_moves_the_claim_s_end_and_nothing_else,
+    a_first_create_records_its_disks_kept_and_renews_its_claim,
+    a_running_write_stores_the_row_whole_ends_the_claim_and_clears_the_kept_entry,
+    a_wake_s_running_write_replaces_the_spec_and_clears_the_kept_entry,
+    a_wake_s_limb_puts_the_row_back_asleep_as_it_was_and_clears_the_kept_entry,
+    a_new_row_s_limb_removes_the_row_and_leaves_the_kept_entry_as_it_stands,
+    a_claimant_that_removed_the_disks_clears_the_kept_entry_with_the_row,
+    no_write_of_a_stranger_s_claim_changes_anything,
+    no_write_of_a_claim_that_ended_changes_anything,
+    a_lapsed_claim_is_taken_once_and_its_former_holder_writes_nothing,
+    a_live_claim_is_not_taken,
+    a_silent_claim_nobody_took_is_still_its_holder_s,
+    a_row_that_is_gone_or_no_longer_creating_has_no_claim_to_take,
+    a_touch_writes_the_expiry_alone,
+    a_touch_of_a_gone_row_writes_no_row_back,
+    a_sleep_of_a_running_row_writes_its_cause_and_leaves_its_provider_ref,
+    a_sleep_s_write_on_a_row_that_is_not_running_names_what_it_found,
+    an_ended_row_is_removed_and_its_kept_entry_follows_its_disks,
+    a_destroy_s_write_on_a_creating_or_gone_row_changes_nothing,
+    a_write_on_the_row_as_read_passes_a_touch_and_refuses_a_row_brought_up_again,
+    the_kept_entry_is_cleared_where_no_row_holds_the_key,
+    the_kept_entry_stays_where_a_row_holds_the_key_and_the_holder_is_named,
 )

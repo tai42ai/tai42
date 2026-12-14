@@ -1,4 +1,4 @@
-"""The ledger's scripts, driven against an in-process Redis with Lua: every change fenced by the hold."""
+"""The ledger's scripts, the session rows' and the environment rows', driven against an in-process Redis with Lua."""
 
 from __future__ import annotations
 
@@ -7,12 +7,18 @@ from typing import Any
 
 import pytest
 
-from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
+from tai42_kit.sandbox.ledger import LedgerStore
 from tai42_kit.sandbox.settings import sandbox_settings
 
+from .environment_ledger_cases import ENVIRONMENT_LEDGER_CASES
 from .ledger_cases import LEDGER_CASES
 
 
 @pytest.mark.parametrize("case", LEDGER_CASES, ids=lambda case: case.__name__)
-async def test_the_ledger(ledger_redis: Any, case: Callable[[SessionLedger], Awaitable[None]]) -> None:
-    await case(SessionLedger(LedgerStore(settings=sandbox_settings)))
+async def test_the_ledger(ledger_redis: Any, case: Callable[[LedgerStore], Awaitable[None]]) -> None:
+    await case(LedgerStore(settings=sandbox_settings))
+
+
+@pytest.mark.parametrize("case", ENVIRONMENT_LEDGER_CASES, ids=lambda case: case.__name__)
+async def test_the_environment_ledger(ledger_redis: Any, case: Callable[[LedgerStore], Awaitable[None]]) -> None:
+    await case(LedgerStore(settings=sandbox_settings))
