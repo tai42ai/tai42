@@ -18,9 +18,7 @@ from tai42_sandbox_docker.settings import DockerSandboxSettings
 from tai42_sandbox_docker.testing import session_objects_reader
 
 # The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset(
-    {"sleep_session", "remove_workspace", "list_dir", "directory_transfer", "prepare_environment"}
-)
+_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer", "prepare_environment"})
 
 pytestmark = pytest.mark.docker
 
@@ -53,6 +51,7 @@ async def test_docker_sandbox_conformance() -> None:
         durability="ephemeral",
         network="egress",
         isolation="vm",
+        home_path="/home/user",
         ttl_seconds=300,
     )
     config = SandboxConformanceConfig(

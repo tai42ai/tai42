@@ -109,6 +109,11 @@ An output whose stream ends before the command's exit status is known raises
 be running, and a `kill()` still stops it. Reading the output of a command whose container
 is gone raises `SandboxError`. An image without a shell cannot run any command.
 
+A persistent session's image must also provide the `head` command, and its user must be able
+to write to `/workspace` and to the spec's `home_path`: the create writes a marker file into
+both disks. The engine gives a new volume the owner of the image's own directory at that path,
+and root where the image has none there.
+
 ## Configuration
 
 The `SANDBOX_DOCKER_` env group. The mTLS client certificates are read from files,
@@ -143,8 +148,8 @@ cannot express rather than downgrading it.
 - **Per-session containers, hardened.** Every session container is created with
   `no-new-privileges`, all Linux capabilities dropped, never privileged, and no
   host bind mount of any path.
-- **Single-workspace-mount isolation invariant.** A session container mounts ONLY
-  its own workspace volume — never the engine client-certs volume, never a host
+- **Own-volumes isolation invariant.** A session container mounts ONLY its own
+  workspace and home volumes — never the engine client-certs volume, never a host
   path — so a session can never read the mTLS client identity that speaks the
   control API.
 - **Network tiers.** `none` attaches no network beyond loopback; `internal` joins
@@ -166,11 +171,16 @@ cannot express rather than downgrading it.
 ## Durability model
 
 - **Ephemeral** sessions get an anonymous workspace volume that is reaped with the
-  session — scratch that dies with it.
-- **Persistent** sessions bind a named `tai-sbx-<workspace_key>` volume that
-  survives the session and its reap. Only an explicit teardown removes it, and even
-  then unforced, so the engine's own "volume in use" guard blocks removal while
-  another worker still references it.
+  session — scratch that dies with it — and the image's own directory as their home.
+- **Persistent** sessions bind two named volumes, `tai-sbx-<workspace_key>` at
+  `/workspace` and `tai-sbx-<workspace_key>.home` at the spec's `home_path` (any path
+  but `/workspace`), that survive the session, its sleep and its reap. Only an
+  explicit teardown removes them, and even then unforced, so the engine's own "volume
+  in use" guard blocks removal while another worker still references one.
+
+The environment a session is created with is held in the memory of the worker that created
+it, and is in no description of the container. An exec of such a session on another worker,
+or after that worker restarted, raises `SandboxError`.
 
 The persistent store is backed by REAL block storage provisioned at the
 tai-distribution layer (a named docker volume on compose). If

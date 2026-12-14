@@ -28,6 +28,7 @@ import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk
 from tai42_kit.sandbox.conformance_harness import ledger_on, tar_of, with_permissive_policy
+from tai42_kit.sandbox.disk_marker import marker_read_command, marker_write_command
 
 if TYPE_CHECKING:
     from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
@@ -343,6 +344,8 @@ class FakeContainer:
         # frames while the exec runs on, as when the engine connection is lost.
         self.attach_drops = False
         self.execs: list[FakeExec] = []
+        # The content of the volume mounted at each target: what outlives the container where the volume does.
+        self.mounts: dict[str, dict[str, str]] = {}
         self.files: dict[str, bytes | None] = {}
         # Symbolic links: a link's path to its own target text, relative to the link's directory or absolute.
         self.links: dict[str, str] = {}
@@ -462,6 +465,8 @@ class FakeContainer:
                 await asyncio.sleep(self.kill_round_trip)
             # The kill acts once its attach starts it (see attach_exec).
             frames, exit_code = [], 0
+        elif (marked := self._run_marker_command(cmd_list[4:])) is not None:
+            frames, exit_code = marked
         elif self.exec_by_cmd is not None:
             frames, exit_code = self.exec_by_cmd(cmd_list)
         elif cmd_list[4:5] == ["readlink"]:
@@ -541,6 +546,18 @@ class FakeContainer:
                     target.attachment.engine_ends()
                 return (KILL_SIGNALLED_OUTPUT_HELD if held else KILL_SIGNALLED), target._exit_code
         return nothing_running, None
+
+    def _run_marker_command(self, argv: list[str]) -> tuple[list[tuple[int, bytes]], int] | None:
+        """The kit's disk marker write or read over the mounted volumes; ``None`` for any other command."""
+        if len(argv) > 5 and argv == marker_write_command(argv[4], argv[5:]):
+            for path in argv[5:]:
+                target, name = posixpath.split(path)
+                self.mounts[target][name] = argv[4]
+            return [], 0
+        if len(argv) > 4 and argv == marker_read_command(argv[4:]):
+            lines = [self.mounts[posixpath.dirname(path)].get(posixpath.basename(path), "") for path in argv[4:]]
+            return [(1, "".join(f"{line}\n" for line in lines).encode())], 0
+        return None
 
     def _readlink(self, operands: list[str]) -> tuple[list[tuple[int, bytes]], int]:
         """``readlink`` of one path: the link's own target on stdout, or exit 1 where the path is no link."""
@@ -646,9 +663,11 @@ def bare_container() -> FakeContainer:
 
 
 class FakeVolume:
-    def __init__(self, name: str, *, in_use: bool = False) -> None:
+    def __init__(self, name: str, *, labels: dict[str, str] | None = None) -> None:
         self.name = name
-        self.in_use = in_use
+        self.labels = labels or {}
+        self.files: dict[str, str] = {}
+        self.in_use = False
         self.deleted = False
         self.delete_forced: bool | None = None
 
@@ -674,6 +693,8 @@ class _Containers:
         container.exec_by_cmd = self._docker.default_exec_by_cmd
         container.block_reads = self._docker.default_block_reads
         container.delete_error = self._docker.default_delete_error
+        for mount in config["HostConfig"].get("Mounts", []) if "HostConfig" in config else []:
+            container.mounts[mount["Target"]] = self._docker.mounted_volume(mount["Source"]).files
         self._docker.store_containers.append(container)
         return container
 
@@ -707,20 +728,24 @@ class _GoneContainer:
     async def delete(self, *, force: bool = False, v: bool = False) -> None:
         raise _container_not_found(self.id)
 
+    async def exec(self, **_: Any) -> FakeExec:
+        raise _container_not_found(self.id)
+
 
 class _Volumes:
     def __init__(self, docker: FakeDocker) -> None:
         self._docker = docker
 
     async def get(self, name: str) -> FakeVolume:
-        if name in self._docker.store_volumes:
-            return self._docker.store_volumes[name]
-        raise _not_found("volume", name)
+        volume = self._docker.store_volumes.get(name)
+        if volume is None or volume.deleted:
+            raise _not_found("volume", name)
+        return volume
 
     async def create(self, config: dict[str, Any]) -> FakeVolume:
-        if self._docker.volume_create_fails:
+        if config["Name"] in self._docker.volume_create_failures:
             raise DockerError(500, "volume driver unavailable")
-        volume = FakeVolume(config["Name"])
+        volume = FakeVolume(config["Name"], labels=config["Labels"])
         self._docker.store_volumes[config["Name"]] = volume
         return volume
 
@@ -773,7 +798,8 @@ class FakeDocker:
         self.store_networks: set[str] = set()
         self.network_configs: list[dict[str, Any]] = []
         self.pulled: list[str] = []
-        self.volume_create_fails = False
+        # The names of the volumes the engine's driver fails to create.
+        self.volume_create_failures: set[str] = set()
         # Applied to every container this engine creates (sessions and the internal
         # readiness-probe container alike).
         self.default_exec_by_cmd: Callable[[list[str]], tuple[list[tuple[int, bytes]], int]] | None = None
@@ -795,6 +821,15 @@ class FakeDocker:
         """The provider's exec attach, to an exec of any container this engine holds."""
         container = next(c for c in self.store_containers if any(e.id == exec_id for e in c.execs))
         return await container.attach_exec(exec_id)
+
+    def mounted_volume(self, source: str) -> FakeVolume:
+        """The volume a container's mount binds: the named one, made anew where none stands, or an anonymous one."""
+        volume = self.store_volumes.get(source)
+        if volume is None or volume.deleted:
+            volume = FakeVolume(source)
+            if source:
+                self.store_volumes[source] = volume
+        return volume
 
     def seed_image(self, image: str) -> None:
         self.store_images.add(image)
@@ -830,6 +865,7 @@ def session_spec(**fields: Any) -> SandboxSessionSpec:
         "workspace_key": "ws1",
         "durability": "ephemeral",
         "network": "egress",
+        "home_path": "/home/user",
         "ttl_seconds": 300,
     }
     spec.update(fields)
@@ -850,7 +886,6 @@ def container_session(
         sandbox=sandbox,
         session_id=container.id,
         container=container,
-        workspace_key="ws1",
-        durability="ephemeral",
+        home_path="/home/user",
         base_env={},
     )

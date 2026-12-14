@@ -108,6 +108,11 @@ An output whose stream ends before the command's exit status is known raises
 be running, and a `kill()` still stops it. Reading the output of a command whose container
 is gone raises `SandboxError`. An image without a shell cannot run any command.
 
+A persistent session's image must also provide the `head` command, and its user must be able
+to write to `/workspace` and to the spec's `home_path`: the create writes a marker file into
+both disks. The engine gives a new volume the owner of the image's own directory at that path,
+and root where the image has none there.
+
 ## Configuration
 
 The `SANDBOX_DOCKER_` env group. `SANDBOX_DOCKER_HOST` is required (a
@@ -132,8 +137,8 @@ exec-timeout knobs round out the group.
   container.
 - Per-session containers hardened with `no-new-privileges`, all capabilities
   dropped, never privileged, and no host bind mount.
-- Single-workspace-mount isolation invariant: a session mounts ONLY its own
-  workspace volume and can never read the engine's mTLS client identity.
+- Own-volumes isolation invariant: a session mounts ONLY its own workspace and home
+  volumes and can never read the engine's mTLS client identity.
 - Network tiers `none` / `internal` / `egress` map onto the engine's network mode;
   egress default is OPEN, so tool-result data is exfiltratable under open egress
   (the egress firewall is provisioned by the deployment that runs the engine).
@@ -145,9 +150,16 @@ exec-timeout knobs round out the group.
 
 ## Durability model
 
-An ephemeral session's workspace is an anonymous volume reaped with the session; a
-persistent session binds a durable named `tai-sbx-<workspace_key>` volume that
-survives the session and its reap, removed only by an explicit unforced teardown.
+An ephemeral session's workspace is an anonymous volume reaped with the session, its home
+the image's own directory. A persistent session binds two durable named volumes,
+`tai-sbx-<workspace_key>` at `/workspace` and `tai-sbx-<workspace_key>.home` at the spec's
+`home_path` (any path but `/workspace`), that survive the session, its sleep and its reap,
+removed only by an explicit unforced teardown.
+
+The environment a session is created with is held in the memory of the worker that created
+it, and is in no description of the container. An exec of such a session on another worker,
+or after that worker restarted, raises `SandboxError`.
+
 The durable store is provisioned by the deployment that runs the engine.
 
 See `docs/index.mdx` and the tai-docs operate page for the full settings table and

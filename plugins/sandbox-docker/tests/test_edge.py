@@ -10,15 +10,13 @@ from tai42_contract.sandbox import (
     SandboxIsADirectoryError,
     SandboxPathOutsideWorkspaceError,
     SandboxRefusedError,
-    SandboxSpecRejectedError,
 )
-from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, ExecDeadline
+from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_SANDBOX, MARKER_WORKSPACE, ExecDeadline
 from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
 from tai42_sandbox_docker.provider import DockerSandbox, volume_name
-from tai42_sandbox_docker.provider import _network_mode as network_mode
 from tai42_sandbox_docker.readiness import ENGINE_UNREACHABLE_STATUS
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH, DockerSandboxExecHandle, engine_error
 
@@ -55,11 +53,6 @@ def _handle(container: FakeContainer, exec_obj: FakeExec) -> DockerSandboxExecHa
 # -- defensive provider branches -------------------------------------------------
 
 
-def test_network_mode_rejects_unknown_tier() -> None:
-    with pytest.raises(SandboxSpecRejectedError, match="network tier"):
-        network_mode("wormhole")
-
-
 async def test_settings_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import reset_all_settings
 
@@ -92,7 +85,7 @@ async def test_a_walk_over_an_object_already_gone_when_its_destroy_runs_reports_
     orphan = FakeContainer(
         container_id="orphan-eph",
         name=None,  # no Names -> display name falls back to the id
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_DURABILITY: "ephemeral", LABEL_WORKSPACE: "x"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral", MARKER_WORKSPACE: "x"}},
     )
     orphan.delete_error = 404  # already gone when the sweep tries to remove it
     fake_docker.store_containers.append(orphan)

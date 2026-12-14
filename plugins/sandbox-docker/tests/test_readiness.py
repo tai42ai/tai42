@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
-from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE
-from tai42_kit.sandbox.conformance_harness import held_runtime
+from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_SANDBOX, MARKER_WORKSPACE
+from tai42_kit.sandbox.conformance_harness import runtime_of
 
 from tai42_sandbox_docker import readiness
 from tai42_sandbox_docker.engine_endpoint import TcpEndpoint, resolve_engine_endpoint
@@ -157,7 +157,7 @@ async def test_first_create_after_disconnect_reprobes(fake_docker: FakeDocker) -
     fake_docker.default_exec_by_cmd = _probe_responder(deny_exit=1, allow_exit=0)
     sandbox = _sandbox(fake_docker)
 
-    session = held_runtime(await sandbox.create_session(_spec(workspace_key="s1")))
+    session = await runtime_of(await sandbox.create_session(_spec(workspace_key="s1")))
     assert isinstance(session, DockerSandboxSession)
     assert sandbox._engine_verified is True
     assert len(_probes(fake_docker)) == 1
@@ -295,8 +295,8 @@ async def test_probe_container_is_hardened_egress_tier_and_labelled(fake_docker:
     assert host_config["CapDrop"] == ["ALL"]
     assert host_config["Privileged"] is False
     assert "Mounts" not in host_config
-    assert config["Labels"][LABEL_SANDBOX] == "1"
-    assert config["Labels"][LABEL_DURABILITY] == "ephemeral"
+    assert config["Labels"][MARKER_SANDBOX] == "1"
+    assert config["Labels"][MARKER_DURABILITY] == "ephemeral"
     assert probe.name is None
     assert probe.delete_calls == [{"force": True, "v": True}]
 
@@ -308,11 +308,11 @@ async def test_the_probe_sweeps_older_probe_residue_and_spares_a_live_probe_and_
     bound; a younger probe (another worker's, in flight) and a session container stay."""
     _seed(fake_docker)
     fake_docker.default_exec_by_cmd = _probe_responder(deny_exit=1, allow_exit=0)
-    probe_labels = {LABEL_SANDBOX: "1", LABEL_DURABILITY: "ephemeral"}
+    probe_labels = {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral"}
     residue = await fake_docker.containers.create({"Image": PROBE_IMAGE, "Labels": dict(probe_labels)})
     live_probe = await fake_docker.containers.create({"Image": PROBE_IMAGE, "Labels": dict(probe_labels)})
     old_session = await fake_docker.containers.create(
-        {"Image": SESSION_IMAGE, "Labels": {**probe_labels, LABEL_WORKSPACE: "old-key"}}
+        {"Image": SESSION_IMAGE, "Labels": {**probe_labels, MARKER_WORKSPACE: "old-key"}}
     )
     residue.created -= 3600
     old_session.created -= 3600
@@ -330,7 +330,7 @@ async def test_a_probe_residue_sweep_disconnect_refuses_the_create(fake_docker: 
     engine unproven."""
     _seed(fake_docker)
     residue = await fake_docker.containers.create(
-        {"Image": PROBE_IMAGE, "Labels": {LABEL_SANDBOX: "1", LABEL_DURABILITY: "ephemeral"}}
+        {"Image": PROBE_IMAGE, "Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral"}}
     )
     residue.created -= 3600
     residue.delete_conn_error = True
@@ -420,7 +420,7 @@ async def test_destroy_disconnect_surfaces_and_resets_readiness(fake_docker: Fak
     fake_docker.default_exec_by_cmd = _probe_responder(deny_exit=1, allow_exit=0)
     sandbox = _sandbox(fake_docker)
     kit_session = await sandbox.create_session(_spec())
-    session = held_runtime(kit_session)
+    session = await runtime_of(kit_session)
     assert isinstance(session, DockerSandboxSession)
     assert sandbox._engine_verified is True
 

@@ -34,7 +34,6 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxDirEntryKind,
-    SandboxDurability,
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
@@ -219,21 +218,27 @@ class DockerSandboxSession(ManagedSandboxSession):
         sandbox: ManagedSandbox,
         session_id: str,
         container: Any,
-        workspace_key: str,
-        durability: SandboxDurability,
-        base_env: Mapping[str, SecretStr],
+        home_path: str,
+        base_env: Mapping[str, SecretStr] | None,
     ) -> None:
-        """Bind the session to its engine ``container`` and workspace, carrying the base ``spec.env`` and durability."""
+        """Bind the session to its engine ``container``, its home at ``home_path`` there.
+
+        ``base_env`` is the session's ``spec.env``, ``None`` where it has one this worker does not hold.
+        """
         super().__init__(sandbox=sandbox, session_id=session_id)
         self._container = container
-        self._workspace_key = workspace_key
-        self._durability: SandboxDurability = durability
-        self._base_env = dict(base_env)
+        self._home_path = home_path
+        self._base_env = base_env
 
     @property
     def workspace_path(self) -> str:
         """The absolute container path the session workspace mounts at."""
         return WORKSPACE_PATH
+
+    @property
+    def home_path(self) -> str:
+        """The absolute container path of the session's home."""
+        return self._home_path
 
     async def exec(
         self,
@@ -455,7 +460,15 @@ class DockerSandboxSession(ManagedSandboxSession):
         env: dict[str, SecretStr] | None,
         stdin: bool,
     ) -> tuple[str, Any]:
-        """Create the engine exec running ``argv`` in ``cwd`` under the exec wrapper; returns its id and the exec."""
+        """Create the engine exec running ``argv`` in ``cwd`` under the exec wrapper; returns its id and the exec.
+
+        Raises where the session's base env is not held here: an exec never runs silently without it.
+        """
+        if self._base_env is None:
+            raise SandboxError(
+                f"sandbox container {self._session_id} cannot run an exec on this worker: the session's create-time "
+                "env is held only by the worker that created it"
+            )
         environment = merge_env(self._base_env, env)
         exec_id = uuid.uuid4().hex
         try:

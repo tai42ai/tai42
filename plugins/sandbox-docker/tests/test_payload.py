@@ -9,6 +9,7 @@ from tai42_contract.sandbox import SandboxSessionSpec, SandboxSpecRejectedError
 from tai42_sandbox_docker.provider import (
     INTERNAL_NETWORK,
     build_container_config,
+    home_volume_name,
     volume_name,
 )
 
@@ -57,9 +58,18 @@ def test_ephemeral_uses_anonymous_volume() -> None:
     assert mounts[0] == {"Target": "/workspace", "Source": "", "Type": "volume", "ReadOnly": False}
 
 
-def test_persistent_uses_named_volume() -> None:
-    config = build_container_config(_spec(durability="persistent", workspace_key="ws9"))
-    assert config["HostConfig"]["Mounts"][0]["Source"] == volume_name("ws9") == "tai-sbx-ws9"
+def test_persistent_mounts_the_workspace_and_the_home_volume_of_its_key() -> None:
+    config = build_container_config(_spec(durability="persistent", workspace_key="ws9", home_path="/home/agent"))
+    assert (volume_name("ws9"), home_volume_name("ws9")) == ("tai-sbx-ws9", "tai-sbx-ws9.home")
+    assert config["HostConfig"]["Mounts"] == [
+        {"Target": "/workspace", "Source": "tai-sbx-ws9", "Type": "volume", "ReadOnly": False},
+        {"Target": "/home/agent", "Source": "tai-sbx-ws9.home", "Type": "volume", "ReadOnly": False},
+    ]
+
+
+def test_a_persistent_home_at_the_workspace_is_rejected() -> None:
+    with pytest.raises(SandboxSpecRejectedError, match=r"home_path '/workspace'"):
+        build_container_config(_spec(durability="persistent", workspace_key="ws9", home_path="/workspace"))
 
 
 def test_labels_round_trip_verbatim() -> None:
@@ -71,7 +81,7 @@ def test_labels_round_trip_verbatim() -> None:
     assert config["Labels"] == labels
 
 
-def test_hardening_and_single_mount_invariant() -> None:
+def test_hardening_and_no_mount_but_the_sessions_own_volume() -> None:
     config = build_container_config(_spec())
     host = config["HostConfig"]
     assert host["SecurityOpt"] == ["no-new-privileges"]
@@ -94,11 +104,6 @@ def test_the_container_runs_an_init_as_its_main_process() -> None:
 def test_spec_env_is_on_no_container_config() -> None:
     # The spec's env reaches each exec's own environment; the container's config is readable from its inspect.
     assert "Env" not in build_container_config(_spec(env={"TOKEN": SecretStr("s3cr3t")}))
-
-
-def test_vm_isolation_rejected() -> None:
-    with pytest.raises(SandboxSpecRejectedError, match="vm"):
-        build_container_config(_spec(isolation="vm"))
 
 
 def test_non_positive_cpu_rejected() -> None:

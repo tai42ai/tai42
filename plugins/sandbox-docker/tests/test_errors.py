@@ -11,13 +11,21 @@ import aiohttp  # pyright: ignore[reportMissingImports]
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError
-from tai42_kit.sandbox import LABEL_DURABILITY, LABEL_SANDBOX, LABEL_WORKSPACE, LabelledObject
-from tai42_kit.sandbox.conformance_harness import held_runtime, moved_clock
+from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_ROW, MARKER_SANDBOX, MARKER_WORKSPACE, ListedCompute
+from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
 from tai42_sandbox_docker import provider as provider_module
-from tai42_sandbox_docker.provider import INTERNAL_NETWORK, DockerSandbox, volume_name
+from tai42_sandbox_docker.provider import INTERNAL_NETWORK, DockerSandbox, home_volume_name, volume_name
 
-from .conftest import FakeContainer, FakeDocker, container_session, docker_sandbox, docker_settings, session_spec
+from .conftest import (
+    FakeContainer,
+    FakeDocker,
+    FakeVolume,
+    container_session,
+    docker_sandbox,
+    docker_settings,
+    session_spec,
+)
 
 # -- engine construction ---------------------------------------------------------
 
@@ -99,24 +107,25 @@ async def test_a_persistent_create_surfaces_an_engine_error_of_its_container_cre
 # -- ensure helpers --------------------------------------------------------------
 
 
-async def test_ensure_volume_adopts_existing(fake_docker: FakeDocker) -> None:
-    from .conftest import FakeVolume
+async def test_the_disks_that_stand_are_adopted(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    standing = {name: FakeVolume(name) for name in (volume_name("wsX"), home_volume_name("wsX"))}
+    fake_docker.store_volumes.update(standing)
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox._ensure_disks("wsX", session_spec(workspace_key="wsX", durability="persistent"))
+    assert fake_docker.store_volumes == standing
 
-    fake_docker.store_volumes[volume_name("wsX")] = FakeVolume(volume_name("wsX"))
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
-    await sandbox._ensure_volume(fake_docker, session_spec(workspace_key="wsX", durability="persistent"))
-    # No second volume created; the existing one is adopted.
-    assert list(fake_docker.store_volumes) == [volume_name("wsX")]
 
-
-async def test_ensure_volume_reraises_non_404(fake_docker: FakeDocker) -> None:
+async def test_a_failed_read_of_a_disk_is_loud(fake_docker: FakeDocker) -> None:
     async def _boom(name):
         raise DockerError(500, "volume backend down")
 
+    fake_docker.seed_image("img:1")
     fake_docker.volumes.get = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
+    sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._ensure_volume(fake_docker, session_spec(workspace_key="wsVe", durability="persistent"))
+        await sandbox._ensure_disks("wsVe", session_spec(workspace_key="wsVe", durability="persistent"))
+    assert fake_docker.store_volumes == {}
 
 
 async def test_ensure_image_reraises_non_404(fake_docker: FakeDocker) -> None:
@@ -259,22 +268,29 @@ async def test_destroy_reraises_non_404_volume_get_error(fake_docker: FakeDocker
         await sandbox.destroy_session(session.id)
 
 
-# -- the listing and the destroy of a listed object ---------------------------------
+# -- the listing and the destroy of a compute ---------------------------------------
 
 
-async def test_the_listing_names_each_session_container_with_its_key_and_durability(fake_docker: FakeDocker) -> None:
+async def test_the_listing_names_each_session_container_with_its_key_durability_row_and_ref(
+    fake_docker: FakeDocker,
+) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
     session = await sandbox.create_session(session_spec(workspace_key="wsLive"))
     probe = FakeContainer(
-        container_id="probe-1", name=None, config={"Labels": {LABEL_SANDBOX: "1", LABEL_DURABILITY: "ephemeral"}}
+        container_id="probe-1", name=None, config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral"}}
     )
     fake_docker.store_containers.append(probe)
 
-    listed = await sandbox._list_labelled_objects()
+    listed = await sandbox._list_objects()
 
     assert listed == [
-        LabelledObject(workspace_key="wsLive", durability="ephemeral", descriptor=held_runtime(session).id)
+        ListedCompute(
+            workspace_key="wsLive",
+            durability="ephemeral",
+            row_id=session.id,
+            provider_ref={"container": (await runtime_of(session)).id},
+        )
     ]
 
 
@@ -287,22 +303,39 @@ async def test_the_listing_leaves_a_stopped_session_container_out_and_removes_it
     stopped = FakeContainer(
         container_id="stopped-1",
         name="tai-sbx-stopped",
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "wsStopped", LABEL_DURABILITY: "persistent"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsStopped", MARKER_DURABILITY: "persistent"}},
     )
     stopped.stopped = True
     coming_up = FakeContainer(
         container_id="created-1",
         name="tai-sbx-coming-up",
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "wsComingUp", LABEL_DURABILITY: "ephemeral"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_WORKSPACE: "wsComingUp",
+                MARKER_DURABILITY: "ephemeral",
+                MARKER_ROW: "sbx-coming-up",
+            }
+        },
     )
     fake_docker.store_containers.extend([stopped, coming_up])
 
     with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
-        listed = await sandbox._list_labelled_objects()
+        listed = await sandbox._list_objects()
 
     assert listed == [
-        LabelledObject(workspace_key="wsLive", durability="ephemeral", descriptor=held_runtime(session).id),
-        LabelledObject(workspace_key="wsComingUp", durability="ephemeral", descriptor="created-1"),
+        ListedCompute(
+            workspace_key="wsLive",
+            durability="ephemeral",
+            row_id=session.id,
+            provider_ref={"container": (await runtime_of(session)).id},
+        ),
+        ListedCompute(
+            workspace_key="wsComingUp",
+            durability="ephemeral",
+            row_id="sbx-coming-up",
+            provider_ref={"container": "created-1"},
+        ),
     ]
     assert stopped.deleted is True
     assert stopped.delete_calls == [{"force": True, "v": True}]
@@ -318,16 +351,21 @@ async def test_the_listing_leaves_a_container_another_worker_is_removing_out_wit
     removing = FakeContainer(
         container_id="removing-1",
         name="tai-sbx-removing",
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "wsRemoving", LABEL_DURABILITY: "ephemeral"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsRemoving", MARKER_DURABILITY: "ephemeral"}},
     )
     removing.removing = True
     fake_docker.store_containers.append(removing)
 
     with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
-        listed = await sandbox._list_labelled_objects()
+        listed = await sandbox._list_objects()
 
     assert listed == [
-        LabelledObject(workspace_key="wsLive", durability="ephemeral", descriptor=held_runtime(session).id)
+        ListedCompute(
+            workspace_key="wsLive",
+            durability="ephemeral",
+            row_id=session.id,
+            provider_ref={"container": (await runtime_of(session)).id},
+        )
     ]
     assert not [message for message in caplog.messages if "wsRemoving" in message]
 
@@ -339,7 +377,7 @@ async def test_two_listings_that_read_one_stopped_container_log_its_removal_once
     stopped = FakeContainer(
         container_id="stopped-2",
         name="tai-sbx-stopped-twice",
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "wsStoppedTwice", LABEL_DURABILITY: "persistent"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsStoppedTwice", MARKER_DURABILITY: "persistent"}},
     )
     stopped.stopped = True
     fake_docker.store_containers.append(stopped)
@@ -350,61 +388,57 @@ async def test_two_listings_that_read_one_stopped_container_log_its_removal_once
 
     monkeypatch.setattr(fake_docker.containers, "list", _the_read_both_listings_made)
     with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
-        assert await sandbox._list_labelled_objects() == []
-        assert await sandbox._list_labelled_objects() == []
+        assert await sandbox._list_objects() == []
+        assert await sandbox._list_objects() == []
 
     assert stopped.deleted is True
     assert len([message for message in caplog.messages if "wsStoppedTwice" in message]) == 1
 
 
-async def test_the_destroy_of_a_listed_object_another_worker_is_removing_is_a_no_op(fake_docker: FakeDocker) -> None:
+async def test_the_destroy_of_a_compute_another_worker_is_removing_is_a_no_op(fake_docker: FakeDocker) -> None:
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     removing = FakeContainer(
         container_id="removing-2",
         name="tai-sbx-removing",
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "wsRemoving", LABEL_DURABILITY: "persistent"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsRemoving", MARKER_DURABILITY: "persistent"}},
     )
     removing.running = True
     fake_docker.store_containers.append(removing)
-    [listed] = await sandbox._list_labelled_objects()
     removing.removing = True
 
-    assert await sandbox._destroy_labelled_object(listed) is False
+    assert await sandbox._destroy_compute({"container": "removing-2"}) is False
 
 
-async def test_the_destroy_of_a_listed_object_deletes_its_container_and_is_a_no_op_once_gone(
+async def test_the_destroy_of_a_compute_deletes_its_container_and_is_a_no_op_once_gone(
     fake_docker: FakeDocker,
 ) -> None:
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     orphan = FakeContainer(
         container_id="orphan-1",
         name="tai-sbx-stray",
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "stray", LABEL_DURABILITY: "ephemeral"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "stray", MARKER_DURABILITY: "ephemeral"}},
     )
     fake_docker.store_containers.append(orphan)
-    obj = LabelledObject(workspace_key="stray", durability="ephemeral", descriptor="orphan-1")
 
-    assert await sandbox._destroy_labelled_object(obj) is True
-    assert await sandbox._destroy_labelled_object(obj) is False
+    assert await sandbox._destroy_compute({"container": "orphan-1"}) is True
+    assert await sandbox._destroy_compute({"container": "orphan-1"}) is False
 
     assert orphan.deleted is True
     assert orphan.delete_calls == [{"force": True, "v": True}]
 
 
-async def test_the_destroy_of_a_listed_object_surfaces_an_engine_error(fake_docker: FakeDocker) -> None:
+async def test_the_destroy_of_a_compute_surfaces_an_engine_error(fake_docker: FakeDocker) -> None:
     sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     orphan = FakeContainer(
         container_id="orphan-2",
         name="tai-sbx-bad",
-        config={"Labels": {LABEL_SANDBOX: "1", LABEL_WORKSPACE: "bad", LABEL_DURABILITY: "ephemeral"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "bad", MARKER_DURABILITY: "ephemeral"}},
     )
     orphan.delete_error = 500
     fake_docker.store_containers.append(orphan)
     # A non-404 failure destroying an object is a genuine engine error: surfaced loudly.
     with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._destroy_labelled_object(
-            LabelledObject(workspace_key="bad", durability="ephemeral", descriptor="orphan-2")
-        )
+        await sandbox._destroy_compute({"container": "orphan-2"})
 
 
 # -- get_file miss typing --------------------------------------------------------

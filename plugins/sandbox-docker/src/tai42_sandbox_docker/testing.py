@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 
 from aiodocker.execs import Exec  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxSession
-from tai42_kit.sandbox import LABEL_WORKSPACE
+from tai42_kit.sandbox import MARKER_WORKSPACE
 
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.settings import DockerSandboxSettings
@@ -29,7 +29,7 @@ def session_objects_reader(settings: DockerSandboxSettings) -> Callable[[Sandbox
         key = (await session.info()).workspace_key
         docker = DockerSandbox(settings=settings)._create_engine()
         try:
-            filters = json.dumps({"label": [f"{LABEL_WORKSPACE}={key}"]})
+            filters = json.dumps({"label": [f"{MARKER_WORKSPACE}={key}"]})
             containers = await docker.containers.list(all="true", filters=filters)
             if not containers:
                 raise SandboxError(f"the engine shows no container for workspace {key}")
