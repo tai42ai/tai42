@@ -7,12 +7,9 @@ span fell inside the scope — not merely that the scope was entered. A one-shot
 enters and exits the scope before the span opens would leave the span un-attributed and FAIL
 these tests.
 
-The reachable span opener under the fixture backend is the ``claude_code`` adapter's
-generation span (the monitor extension SUPPRESSES itself while a trace is active, which the
-attribution knob keeps it — so it cannot be the opener here). So the attribution probe
-deposits a ``RunAttribution`` and drives a scripted ``claude_code`` turn whose ``result``
-frame carries usage: the adapter opens the generation span inside the deposited scope, and
-the recorder shows whether it was stamped. Backend-invariant, so ``backendless``.
+The span opener is ``e2e_span_probe``, whose run opens one generation span through the active
+monitoring writer: the attribution probe deposits a ``RunAttribution`` and dispatches it, and the
+recorder shows whether the span was stamped. Backend-invariant, so ``backendless``.
 
 The probe records DB is append-only and never flushed between runs, so every leg reads only
 the spans it appended (a length diff) and correlates by a unique attribution tag.
@@ -24,10 +21,11 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.manifests import build_claude_agent_stack
+from tai42_e2e.manifests import build_minimal_stack
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.topology import StackConfig, StackResources
+from tai42_e2e.variants import Variants
 
 pytestmark = [
     pytest.mark.backendless,
@@ -35,31 +33,26 @@ pytestmark = [
         "probe-tools",
         "process",
         "store:redis",
-        "setting:tai42_e2e_fixtures.sandbox_provider",
         "setting:tai42_e2e_fixtures.monitor_backend",
-        "setting:SANDBOX_FAKE_RUNNER",
+        "setting:E2E_MONITOR_ACTIVE_TRACE=1",
     ),
 ]
 
-# The scripted runner whose terminal ``result`` frame carries SDK usage/cost — so the adapter
-# opens its generation span (the reachable in-scope span opener).
-_USAGE_RUNNER = "stub:usage"
-
-# The span the ``claude_code`` adapter opens for the SDK-reported usage.
-_GENERATION_SPAN = "claude_code.generation"
+# The span ``e2e_span_probe`` opens.
+_GENERATION_SPAN = "e2e_span_probe.generation"
 
 
-def _usage_claude_stack(llm_stub: LlmStub):
-    def build(res, variants):
-        config = build_claude_agent_stack(res, variants)
-        config.env["SANDBOX_FAKE_RUNNER"] = _USAGE_RUNNER
-        return config
-
-    return build
+def _recording_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The minimal stack over the fixture monitoring backend, which enters the attribution
+    scope only while it reports an active trace."""
+    config = build_minimal_stack(res, variants)
+    config.manifest["monitoring_module"] = "tai42_e2e_fixtures.monitor_backend"
+    config.env["E2E_MONITOR_ACTIVE_TRACE"] = "1"
+    return config
 
 
 async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict) -> list[dict]:
-    """Deposit ``RunAttribution`` then drive one scripted ``claude_code`` turn through the run
+    """Deposit ``RunAttribution`` then drive one ``e2e_span_probe`` run through the run
     chokepoint; return the span records this call appended."""
     before = len(stack.records("monitor_spans"))
     async with stack.mcp() as mcp:
@@ -68,24 +61,24 @@ async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict) ->
             {
                 "tags": tags,
                 "metadata": metadata,
-                "inner_tool": "claude_code",
-                "inner_arguments": {"user_message": {"content": "hi"}},
+                "inner_tool": "e2e_span_probe",
+                "inner_arguments": {},
             },
         )
     return decoded_records(stack, "monitor_spans")[before:]
 
 
 async def _drive_unattributed(stack: TaiStack) -> list[dict]:
-    """Drive one scripted ``claude_code`` turn with NO ambient attribution; return the span
+    """Drive one ``e2e_span_probe`` run with NO ambient attribution; return the span
     records this call appended."""
     before = len(stack.records("monitor_spans"))
     async with stack.mcp() as mcp:
-        await mcp.call_tool("claude_code", {"user_message": {"content": "hi"}})
+        await mcp.call_tool("e2e_span_probe", {})
     return decoded_records(stack, "monitor_spans")[before:]
 
 
-async def test_attribution_stamps_the_runs_own_span(fresh_stack, llm_stub: LlmStub, uniq: Callable[[str], str]) -> None:
-    stack: TaiStack = fresh_stack(_usage_claude_stack(llm_stub), resource_kwargs={"llm_base_url": llm_stub.base_url})
+async def test_attribution_stamps_the_runs_own_span(fresh_stack, uniq: Callable[[str], str]) -> None:
+    stack: TaiStack = fresh_stack(_recording_stack)
 
     # A run under a deposited attribution: its OWN generation span is recorded STAMPED with the
     # attribution's tags/metadata — proving the span opened inside the scope.
@@ -105,8 +98,8 @@ async def test_attribution_stamps_the_runs_own_span(fresh_stack, llm_stub: LlmSt
     assert plain[0]["attribution"] is None, plain[0]
 
 
-async def test_cost_is_groupable_by_attribution(fresh_stack, llm_stub: LlmStub, uniq: Callable[[str], str]) -> None:
-    stack: TaiStack = fresh_stack(_usage_claude_stack(llm_stub), resource_kwargs={"llm_base_url": llm_stub.base_url})
+async def test_cost_is_groupable_by_attribution(fresh_stack, uniq: Callable[[str], str]) -> None:
+    stack: TaiStack = fresh_stack(_recording_stack)
 
     # Two runs under two DISTINCT attribution tag-sets land two distinguishable
     # attribution-stamped spans — the "cost groupable by attribution" property, read at the
