@@ -369,7 +369,7 @@ class ClaudeCodeKindSettings(_Settings):
     def of_stored(cls, values: Mapping[str, Any]) -> ClaudeCodeKindSettings:
         """The settings of a template the platform stored, read against the deployment's bounds as they now stand.
 
-        The output schema is taken as its save checked it: that check is the costly one, and its answer cannot change.
+        The output schema is taken as its save checked it: that check is the costly one.
         """
         return cls.model_validate(values, context=_STORED)
 

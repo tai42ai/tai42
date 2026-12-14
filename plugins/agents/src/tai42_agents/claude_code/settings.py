@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import (
     AnyHttpUrl,
@@ -17,7 +18,7 @@ from pydantic import (
     field_validator,
 )
 from pydantic_core import ErrorDetails
-from pydantic_settings import SettingsConfigDict, SettingsError
+from pydantic_settings import NoDecode, SettingsConfigDict
 from tai42_contract.errors import UnavailableError
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -74,7 +75,7 @@ class ClaudeCodeSettings(TaiBaseSettings):
             "owner has no connection."
         ),
     )
-    connections: list[SharedConnection] = Field(
+    connections: Annotated[list[SharedConnection], NoDecode] = Field(
         default_factory=list,
         description=(
             "The shared connections the engine receives, [{connection_id, env}]: env is the environment variable "
@@ -125,7 +126,7 @@ class ClaudeCodeSettings(TaiBaseSettings):
             "TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES, which kills a command that passes it."
         ),
     )
-    settings: dict[str, Any] | None = Field(
+    settings: Annotated[dict[str, Any] | None, NoDecode] = Field(
         default=None,
         description="A Claude Code settings object for every session; its keys win over a template's.",
     )
@@ -139,6 +140,16 @@ class ClaudeCodeSettings(TaiBaseSettings):
         gt=0,
         description="How many of the last lines of a process's log an error carries.",
     )
+
+    @field_validator("connections", "settings", mode="before")
+    @classmethod
+    def _read_json(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        try:
+            return json.loads(value)
+        except ValueError as exc:
+            raise ValueError(f"not JSON: {exc}") from None
 
     @field_validator("base_image")
     @classmethod
@@ -184,7 +195,10 @@ def claude_code_settings() -> ClaudeCodeSettings:
 
 
 def _reasons(error: ErrorDetails) -> list[str]:
-    """Why a setting is refused, each reason behind the setting's name; of the values, only the image is quoted."""
+    """Why a setting is refused, each reason behind the setting's name.
+
+    Of what the deployment wrote, a reason quotes the image, a variable's name and an unknown entry member's name.
+    """
     field, *path = error["loc"]
     setting = ".".join([f"{ENV_PREFIX}{str(field).upper()}", *map(str, path)])
     if error["type"] == "value_error":
@@ -206,8 +220,6 @@ def deployment_settings() -> ClaudeCodeSettings:
         raise UnavailableError(
             f"agent kind {KIND_NAME}: these deployment settings do not hold: {'; '.join(reasons)}"
         ) from None
-    except SettingsError as exc:
-        raise UnavailableError(f"agent kind {KIND_NAME}: the deployment settings do not read: {exc}") from exc
 
 
 __all__ = [

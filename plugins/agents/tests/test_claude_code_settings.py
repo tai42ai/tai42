@@ -198,7 +198,7 @@ def test_every_refused_entry_of_a_settings_object_is_told(monkeypatch: pytest.Mo
     )
 
 
-@pytest.mark.parametrize("value", ["no object", "[1]"])
+@pytest.mark.parametrize("value", ['"no object"', "[1]"])
 def test_a_settings_value_that_is_no_object_is_refused(monkeypatch: pytest.MonkeyPatch, value: str):
     assert _refusal(monkeypatch, "SETTINGS", value) == (
         "TAI_AGENTS_CLAUDE_SETTINGS: Input should be a valid dictionary"
@@ -304,12 +304,32 @@ def test_every_setting_at_fault_is_told_and_no_value_is_printed(monkeypatch: pyt
     assert "a-word" not in printed
 
 
-def test_a_setting_that_is_no_json_is_named_without_its_value(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_CONNECTIONS", "a-secret-value")
+@pytest.mark.parametrize("setting", ["CONNECTIONS", "SETTINGS"])
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("a-secret-value", "Expecting value: line 1 column 1 (char 0)"),
+        ('["a-secret-value"', "Expecting ',' delimiter: line 1 column 18 (char 17)"),
+        ('{"env": {"ACME_TOKEN": "a-secret-value"}', "Expecting ',' delimiter: line 1 column 41 (char 40)"),
+    ],
+)
+def test_a_setting_that_is_no_json_is_named_without_its_value(
+    monkeypatch: pytest.MonkeyPatch, setting: str, value: str, reason: str
+):
+    monkeypatch.setenv(f"TAI_AGENTS_CLAUDE_{setting}", value)
     with pytest.raises(UnavailableError) as caught:
         deployment_settings()
     assert str(caught.value) == (
-        'agent kind claude_code: the deployment settings do not read: error parsing value for field "connections" '
-        'from source "EnvSettingsSource"'
+        "agent kind claude_code: these deployment settings do not hold: "
+        f"TAI_AGENTS_CLAUDE_{setting}: not JSON: {reason}"
     )
     assert "a-secret-value" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("setting", ["CONNECTIONS", "SETTINGS"])
+def test_a_setting_that_is_no_json_hides_no_other_fault(monkeypatch: pytest.MonkeyPatch, setting: str):
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_MAX_TURNS", "0")
+    assert set(_refusal(monkeypatch, setting, "[1").split("; ")) == {
+        "TAI_AGENTS_CLAUDE_MAX_TURNS: Input should be greater than 0",
+        f"TAI_AGENTS_CLAUDE_{setting}: not JSON: Expecting ',' delimiter: line 1 column 3 (char 2)",
+    }
