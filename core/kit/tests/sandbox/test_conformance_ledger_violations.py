@@ -5,7 +5,7 @@ These drive the checks of :mod:`tai42_kit.sandbox.conformance_ledger` against de
 non-conformant fakes: one whose end of a compute drops its key's kept disks, one that empties the
 disks that stand or fails on them, one that lists a compute with the wrong durability, one whose
 second worker does not list a row, reads it wrongly, moves no TTL or still finds a destroyed one, one
-whose walk does nothing, logs nothing of what it did, ends a live compute, a create under way or an
+whose recovery does nothing, logs nothing of what it did, ends a live compute, a create under way or an
 environment in use, one whose listing drops a recovered row's cause.
 """
 
@@ -48,7 +48,12 @@ from tai42_kit.sandbox.conformance_ledger import (
     end_listed_objects,
 )
 
-from .broken_fakes import CreateEndingWalkSandbox, IdleWalkSandbox, LiveEndingWalkSandbox, UnloggedWalkSandbox
+from .broken_fakes import (
+    CreateEndingRecoverySandbox,
+    IdleRecoverySandbox,
+    LiveEndingRecoverySandbox,
+    UnloggedRecoverySandbox,
+)
 from .fakes import CauseDroppingSandbox, FakeSandbox, fake_config
 
 type _Check = Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]]
@@ -69,7 +74,7 @@ class _DiskDroppingSandbox(FakeSandbox):
         return ended
 
 
-async def test_a_walk_s_end_of_a_compute_with_no_row_that_drops_its_disks_is_caught() -> None:
+async def test_a_recovery_s_end_of_a_compute_with_no_row_that_drops_its_disks_is_caught() -> None:
     with pytest.raises(AssertionError, match="did not keep its disks"):
         await _drive(check_recovery_keeps_the_disks_of_a_compute_with_no_row, _DiskDroppingSandbox())
 
@@ -183,8 +188,8 @@ class _RememberingSandbox(FakeSandbox):
         return session
 
 
-class _EnvironmentRemovingWalkSandbox(FakeSandbox):
-    """A provider whose walk removes every prepared environment, one in use too."""
+class _EnvironmentRemovingRecoverySandbox(FakeSandbox):
+    """A provider whose recovery removes every prepared environment, one in use too."""
 
     async def recover_orphans(self) -> list[str]:
         acts = await super().recover_orphans()
@@ -219,9 +224,9 @@ async def test_the_end_of_the_compute_of_a_gone_row_is_refused() -> None:
         await end_listed_objects(with_permissive_policy(FakeSandbox()), "sbx-gone")
 
 
-async def test_a_walk_that_ends_a_slow_create_is_caught() -> None:
-    with pytest.raises(AssertionError, match="a walk acted on a create in flight"):
-        await _drive(check_creating_claim_renewed_through_a_slow_create, CreateEndingWalkSandbox())
+async def test_a_recovery_that_ends_a_slow_create_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a recovery acted on a create in flight"):
+        await _drive(check_creating_claim_renewed_through_a_slow_create, CreateEndingRecoverySandbox())
 
 
 @pytest.mark.parametrize(
@@ -234,15 +239,15 @@ async def test_a_walk_that_ends_a_slow_create_is_caught() -> None:
         ),
         (
             check_recovery_destroys_a_compute_with_no_row,
-            "the walk over a compute with no row left a compute standing on workspace conf-rowless",
+            "the recovery over a compute with no row left a compute standing on workspace conf-rowless",
         ),
         (check_recovery_removes_a_lapsed_creating_row, "a creating row whose claim lapsed was not removed"),
         (check_recovery_removes_an_environment_no_prepare_holds, "an environment with no row was not removed"),
     ],
 )
-async def test_a_walk_that_does_not_act_on_its_case_is_caught(check: _Check, left: str) -> None:
+async def test_a_recovery_that_does_not_act_on_its_case_is_caught(check: _Check, left: str) -> None:
     with pytest.raises(AssertionError, match=left):
-        await _drive(check, IdleWalkSandbox())
+        await _drive(check, IdleRecoverySandbox())
 
 
 @pytest.mark.parametrize(
@@ -255,9 +260,9 @@ async def test_a_walk_that_does_not_act_on_its_case_is_caught(check: _Check, lef
         (check_recovery_removes_an_environment_no_prepare_holds, "sha256:"),
     ],
 )
-async def test_a_walk_that_does_not_log_its_act_is_caught(check: _Check, name: str) -> None:
-    with pytest.raises(AssertionError, match=f"the walk did not log its act on {name}"):
-        await _drive(check, UnloggedWalkSandbox())
+async def test_a_recovery_that_does_not_log_its_act_is_caught(check: _Check, name: str) -> None:
+    with pytest.raises(AssertionError, match=f"the recovery did not log its act on {name}"):
+        await _drive(check, UnloggedRecoverySandbox())
 
 
 async def test_a_listing_without_the_recovered_row_s_cause_is_caught() -> None:
@@ -265,18 +270,18 @@ async def test_a_listing_without_the_recovered_row_s_cause_is_caught() -> None:
         await _drive(check_recovery_sleeps_a_lost_persistent_session, CauseDroppingSandbox())
 
 
-async def test_a_walk_that_ends_a_live_compute_is_caught() -> None:
-    with pytest.raises(AssertionError, match="the walk acted on the live session of workspace conf-live-e"):
-        await _drive(check_recovery_leaves_a_live_compute_alone, LiveEndingWalkSandbox())
+async def test_a_recovery_that_ends_a_live_compute_is_caught() -> None:
+    with pytest.raises(AssertionError, match="the recovery acted on the live session of workspace conf-live-e"):
+        await _drive(check_recovery_leaves_a_live_compute_alone, LiveEndingRecoverySandbox())
 
 
-async def test_a_walk_that_ends_a_compute_created_since_it_read_the_rows_is_caught() -> None:
-    with pytest.raises(AssertionError, match="the walk ended a compute whose row appeared after it read the rows"):
-        await _drive(check_recovery_leaves_what_came_up_since_it_read_the_rows, LiveEndingWalkSandbox())
+async def test_a_recovery_that_ends_a_compute_created_since_it_read_the_rows_is_caught() -> None:
+    with pytest.raises(AssertionError, match="the recovery ended a compute whose row appeared after it read the rows"):
+        await _drive(check_recovery_leaves_what_came_up_since_it_read_the_rows, LiveEndingRecoverySandbox())
 
 
-async def test_a_walk_that_removes_an_environment_prepared_since_it_read_the_rows_is_caught() -> None:
-    with pytest.raises(AssertionError, match="the walk removed an environment whose row appeared after"):
+async def test_a_recovery_that_removes_an_environment_prepared_since_it_read_the_rows_is_caught() -> None:
+    with pytest.raises(AssertionError, match="the recovery removed an environment whose row appeared after"):
         await _drive(
-            check_recovery_leaves_an_environment_prepared_since_it_read_the_rows, _EnvironmentRemovingWalkSandbox()
+            check_recovery_leaves_an_environment_prepared_since_it_read_the_rows, _EnvironmentRemovingRecoverySandbox()
         )

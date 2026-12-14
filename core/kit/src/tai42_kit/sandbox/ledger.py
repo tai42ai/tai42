@@ -9,9 +9,11 @@ One namespace holds, on one Redis:
 
 Every change is one server-side script conditional on the facts it names. A ``creating`` row is
 its claimant's (:mod:`~tai42_kit.sandbox.claims`): each write of the claimant compares the claim's
-token, and only a lapsed claim is taken from it. A row with no claim is written on its state. A row
-and its index entry come and go in one script, and the kept-disks entry changes in the script that
-makes it true or false. The prepared environments' rows are
+token, and only a lapsed claim is taken from it. A row with no claim is written on the row as read:
+its state unwritten since, or its TTL for a touch. ``ending_until`` on a ``running`` row says that a
+verb is ending its compute, until that instant of the Redis server's clock; it refuses no verb, and
+only a write asked to heed it does. A row and its index entry come and go in one script, and the
+kept-disks entry changes in the script that makes it true or false. The prepared environments' rows are
 :mod:`~tai42_kit.sandbox.environment_ledger`'s, over the same :class:`LedgerStore`.
 
 The module imports no Redis client at import time: the client is reached lazily, so a consumer
@@ -138,27 +140,58 @@ return 1
 )
 
 _TOUCH_SCRIPT: Final[str] = """
-if redis.call('exists', KEYS[1]) == 0 then return 0 end
-redis.call('hset', KEYS[1], 'expires_at', ARGV[1])
-return 1
-"""
-
-_WRITE_ASLEEP_SCRIPT: Final[str] = """
-local row = redis.call('hmget', KEYS[1], 'state', 'updated_at')
-if not row[1] then return 'gone' end
-if row[1] ~= 'running' then return row[1] end
-if ARGV[1] ~= '' and row[2] ~= ARGV[1] then return 'changed' end
-redis.call('hset', KEYS[1], unpack(ARGV, 2))
+local ttl = redis.call('hget', KEYS[1], 'ttl_seconds')
+if not ttl then return 'gone' end
+if ttl ~= ARGV[1] then return 'changed' end
+redis.call('hset', KEYS[1], 'expires_at', ARGV[2])
 return 'written'
 """
 
+_BEGIN_END_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+local row = redis.call('hmget', KEYS[1], 'state', 'updated_at')
+if not row[1] then return 'gone' end
+if row[1] ~= 'running' then return row[1] end
+if row[2] ~= ARGV[1] then return 'changed' end
+redis.call('hset', KEYS[1], 'ending_until', string.format('%.0f', now_ms() + tonumber(ARGV[2])))
+return 'written'
+"""
+)
+
+_ENDING_LUA: Final[str] = (
+    CLAIM_LUA
+    + """
+local function ending(row)
+  local ending_until = redis.call('hget', row, 'ending_until')
+  return ending_until and tonumber(ending_until) > now_ms()
+end
+"""
+)
+
+_WRITE_ASLEEP_SCRIPT: Final[str] = (
+    _ENDING_LUA
+    + """
+local row = redis.call('hmget', KEYS[1], 'state', 'updated_at')
+if not row[1] then return 'gone' end
+if row[1] ~= 'running' then return row[1] end
+if row[2] ~= ARGV[1] then return 'changed' end
+if ARGV[2] == '1' and ending(KEYS[1]) then return 'ending' end
+redis.call('hset', KEYS[1], unpack(ARGV, 3))
+redis.call('hdel', KEYS[1], 'ending_until')
+return 'written'
+"""
+)
+
 _REMOVE_ENDED_SCRIPT: Final[str] = (
-    _REMOVE_ROW_LUA
+    _ENDING_LUA
+    + _REMOVE_ROW_LUA
     + """
 local row = redis.call('hmget', KEYS[1], 'state', 'updated_at', 'durability')
 if not row[1] then return 'gone' end
 if row[1] == 'creating' then return 'creating' end
-if ARGV[1] ~= '' and row[2] ~= ARGV[1] then return 'changed' end
+if row[2] ~= ARGV[1] then return 'changed' end
+if ARGV[4] == '1' and ending(KEYS[1]) then return 'ending' end
 remove_row(KEYS[1], KEYS[2], KEYS[3], ARGV[2])
 if ARGV[3] == '1' then
   redis.call('del', KEYS[4])
@@ -210,8 +243,11 @@ class ActOutcome(StrEnum):
     # The row's state is not one the act writes on; nothing was written.
     ASLEEP = "asleep"
     CREATING = "creating"
-    # The row's state was written again since the act read it; nothing was written.
+    # What the write goes by was written again since the act read the row: its state or, for a touch,
+    # its TTL; nothing was written.
     CHANGED = "changed"
+    # A verb is ending the row's compute; nothing was written.
+    ENDING = "ending"
 
 
 @dataclass(frozen=True)
@@ -465,6 +501,10 @@ class SessionLedger:
         """Renew ``claim`` on the row ``row_id``."""
         return await self._store.renew(self._row_key(row_id), claim)
 
+    async def lapse(self, row_id: str, claim: Claim) -> bool:
+        """End ``claim`` on the ``creating`` row ``row_id`` now: the row stays, its claim lapsed."""
+        return int(await self._store.eval(RENEW_SCRIPT, [self._row_key(row_id)], [claim.token, "0"])) == 1
+
     async def record_kept_disks(self, row: SessionRow, claim: Claim) -> bool:
         """Record that the durable disks of ``row``'s key stand, and renew ``claim``."""
         result = await self._store.eval(
@@ -503,38 +543,52 @@ class SessionLedger:
 
     # -- the writes on a row with no claim -----------------------------------
 
-    async def touch(self, row_id: str, *, expires_at: str) -> bool:
-        """Write the expiry of the row ``row_id``; ``False``, nothing written, where the row is gone."""
-        return int(await self._store.eval(_TOUCH_SCRIPT, [self._row_key(row_id)], [expires_at])) == 1
+    async def touch(self, row: SessionRow, *, expires_at: str) -> ActOutcome:
+        """Write the expiry of ``row``, which has a TTL, in any state, where its TTL is still the one read."""
+        return ActOutcome(
+            await self._store.eval(_TOUCH_SCRIPT, [self._row_key(row.id)], [str(row.ttl_seconds), expires_at])
+        )
+
+    async def begin_end(self, row: SessionRow, *, timeout_seconds: float) -> ActOutcome:
+        """Mark that a verb is ending the compute of the ``running`` ``row``, for at most ``timeout_seconds``.
+
+        Written where the row's state is unwritten since ``row`` was read.
+        """
+        return ActOutcome(
+            await self._store.eval(
+                _BEGIN_END_SCRIPT, [self._row_key(row.id)], [str(row.updated_at), str(int(timeout_seconds * 1000))]
+            )
+        )
 
     async def write_asleep(
-        self, row_id: str, *, cause: SandboxSleepCause, detail: str | None = None, as_read: SessionRow | None = None
+        self, row: SessionRow, *, cause: SandboxSleepCause, detail: str | None = None, unless_ending: bool = False
     ) -> ActOutcome:
-        """Write the ``running`` row ``row_id`` ``asleep`` with its ``cause`` and ``detail``.
+        """Write the ``running`` ``row`` ``asleep`` with its ``cause`` and ``detail``.
 
-        With ``as_read`` the write also needs the row's state unwritten since that read, so a row
-        slept and woken in between is :attr:`ActOutcome.CHANGED`; a touch is no such write.
+        Written where the row's state is unwritten since ``row`` was read, so a session slept and
+        woken in between is :attr:`ActOutcome.CHANGED`; a touch is no such write. With
+        ``unless_ending`` a row whose compute a verb is ending is :attr:`ActOutcome.ENDING`.
         """
         fields = {"state": "asleep", "state_cause": cause, "state_detail": detail, "updated_at": self._stamp()}
         return ActOutcome(
             await self._store.eval(
-                _WRITE_ASLEEP_SCRIPT, [self._row_key(row_id)], [_updated_at_of(as_read), *flat_fields(fields)]
+                _WRITE_ASLEEP_SCRIPT,
+                [self._row_key(row.id)],
+                [str(row.updated_at), "1" if unless_ending else "0", *flat_fields(fields)],
             )
         )
 
-    async def remove_ended(
-        self, row: SessionRow, *, disks_removed: bool, as_read: SessionRow | None = None
-    ) -> ActOutcome:
-        """Remove the ``running`` or ``asleep`` ``row`` whose compute ended.
+    async def remove_ended(self, row: SessionRow, *, disks_removed: bool, unless_ending: bool = False) -> ActOutcome:
+        """Remove the ``running`` or ``asleep`` ``row`` whose compute ended, on the conditions of :meth:`write_asleep`.
 
         The key's kept-disks entry goes where ``disks_removed``; else a persistent row's disks are
-        recorded kept. ``as_read`` as for :meth:`write_asleep`.
+        recorded kept.
         """
         return ActOutcome(
             await self._store.eval(
                 _REMOVE_ENDED_SCRIPT,
                 self._removal_keys(row),
-                [_updated_at_of(as_read), row.id, "1" if disks_removed else "0"],
+                [str(row.updated_at), row.id, "1" if disks_removed else "0", "1" if unless_ending else "0"],
             )
         )
 
@@ -544,7 +598,3 @@ class SessionLedger:
             _CLEAR_KEPT_DISKS_SCRIPT, [self._index_key(workspace_key), self._kept_key(workspace_key)], []
         )
         return holder or None
-
-
-def _updated_at_of(as_read: SessionRow | None) -> str:
-    return "" if as_read is None else str(as_read.updated_at)

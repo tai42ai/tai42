@@ -80,23 +80,23 @@ class NeverSleepingSandbox(FakeSandbox):
         return None
 
 
-class IdleWalkSandbox(FakeSandbox):
-    """A provider whose walk acts on nothing."""
+class IdleRecoverySandbox(FakeSandbox):
+    """A provider whose recovery acts on nothing."""
 
     async def recover_orphans(self) -> list[str]:
         return []
 
 
-class UnloggedWalkSandbox(FakeSandbox):
-    """A provider whose walk acts and logs none of its acts."""
+class UnloggedRecoverySandbox(FakeSandbox):
+    """A provider whose recovery acts and logs none of its acts."""
 
     async def recover_orphans(self) -> list[str]:
         await super().recover_orphans()
         return []
 
 
-class LiveEndingWalkSandbox(FakeSandbox):
-    """A provider whose walk ends every listed compute, a live one too, and logs each end."""
+class LiveEndingRecoverySandbox(FakeSandbox):
+    """A provider whose recovery ends every listed compute, a live one too, and logs each end."""
 
     async def recover_orphans(self) -> list[str]:
         acts = await super().recover_orphans()
@@ -107,8 +107,8 @@ class LiveEndingWalkSandbox(FakeSandbox):
         return acts
 
 
-class CreateEndingWalkSandbox(FakeSandbox):
-    """A provider whose walk drops every ``creating`` row, the one of a create under way too."""
+class CreateEndingRecoverySandbox(FakeSandbox):
+    """A provider whose recovery drops every ``creating`` row, the one of a create under way too."""
 
     async def recover_orphans(self) -> list[str]:
         acts = await super().recover_orphans()

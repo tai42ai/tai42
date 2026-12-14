@@ -404,7 +404,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             lines = "".join(f"{i}\n" for i in range(1, conformance_deadline._HELD_TO_END_LINES + 1))
             return ExecResult(exit_code=conformance_deadline._HELD_TO_END_EXIT_CODE, stdout=lines, stderr="")
         if tuple(cmd) == conformance_ledger._IN_FLIGHT_ARGV:
-            # The exec in flight across a walk: it writes its start file and ends once its go file is there.
+            # The exec in flight across a recovery: it writes its start file and ends once its go file is there.
             self._files[self._resolve(conformance_ledger._STARTED_FILE)] = b""
             deadline = asyncio.get_running_loop().time() + timeout_seconds
             while self._resolve(conformance_ledger._GO_FILE) not in self._files:

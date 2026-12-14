@@ -4,7 +4,9 @@ A create over a ``running`` or a ``creating`` key is refused, on any worker and 
 and an ephemeral create never comes up on a key with durable disks, asleep or kept. A session still
 being created is neither slept nor destroyed. Creates racing on one key, new or ``asleep``, make one
 session, and an ``asleep`` row wakes on any worker. A touch that races an act never brings the row
-it ended back. An act whose primitive raises changes nothing in the ledger and can be run again.
+it ended back. A compute a verb is ending is never recovered as lost, and disks a destroy removed
+are never recorded kept, whatever another worker does meanwhile. An act whose primitive raises
+leaves the row and the record of the disks as they were, and can be run again.
 """
 
 from __future__ import annotations
@@ -267,6 +269,94 @@ async def check_touch_against_a_sleep(sandbox: ManagedSandbox, config: SandboxCo
         await drop_key(sandbox, key)
 
 
+def followed_by(
+    act: Callable[[], Awaitable[object]],
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap that runs ``act`` once the primitive's first call returned."""
+    pending = [act]
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            answer = await original(*args, **kwargs)
+            if pending:
+                await pending.pop()()
+            return answer
+
+        return _run
+
+    return _wrap
+
+
+async def _recovered_beside(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig, end: Callable[[], Awaitable[object]]
+) -> list[str]:
+    """Run ``end`` with another worker's recovery between its end of the compute and its write; the recovery's acts."""
+    peer = peer_of(config)
+    acts: list[str] = []
+
+    async def _recover() -> None:
+        acts.extend(await peer.recover_orphans())
+
+    with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_recover)):
+        await end()
+    return acts
+
+
+async def check_a_sleep_and_a_recovery_on_one_key(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A session slept while another worker recovers reads slept by the platform, and the recovery acts on nothing."""
+    key = "conf-sleep-recovery"
+    try:
+        session = await sandbox.create_session(persistent_spec(config, key))
+        acts = await _recovered_beside(sandbox, config, lambda: sandbox.sleep_session(session.id))
+        info = await session.info()
+        if (info.state, info.state_cause, info.state_detail) != ("asleep", "sleep", None):
+            raise AssertionError(f"a session slept during a recovery does not read as slept: {info}")
+        if any(key in act for act in acts):
+            raise AssertionError(f"a recovery acted on a session being slept: {acts}")
+    finally:
+        await drop_key(sandbox, key)
+
+
+async def check_a_reap_and_a_recovery_on_one_key(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A reap that ends an ephemeral session while another worker recovers names it, and the recovery does not."""
+    key = "conf-reap-recovery"
+    session = await sandbox.create_session(conformance_spec(config, workspace_key=key))
+    expires_at = (await session.info()).expires_at
+    if expires_at is None:
+        raise AssertionError("a session with a TTL has no expires_at")
+    reaped: list[str] = []
+
+    async def _reap() -> None:
+        reaped.extend(await sandbox.reap())
+
+    with moved_clock(sandbox, expires_at):
+        acts = await _recovered_beside(sandbox, config, _reap)
+    if session.id not in reaped:
+        raise AssertionError(f"a reap during a recovery did not name the session it ended: {reaped}")
+    if any(key in act for act in acts):
+        raise AssertionError(f"a recovery acted on a session being reaped: {acts}")
+
+
+async def check_a_destroy_overtaken_by_one_that_keeps_the_disks(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """A destroy that removed the disks leaves none recorded kept, though another removed the row keeping them."""
+    key = "conf-destroy-twice"
+    spec = persistent_spec(config, key)
+    peer = peer_of(config)
+    try:
+        session = await sandbox.create_session(spec)
+        keep = followed_by(lambda: peer.destroy_session(session.id, remove_workspace=False))
+        with wrapped_primitive(sandbox, "_remove_disks", keep):
+            await session.destroy()
+        left = await key_state(sandbox, key)
+        if left.row is not None or left.disks_kept:
+            raise AssertionError(f"a destroy overtaken by one that keeps the disks left workspace {key} as {left}")
+        await sandbox.create_session(spec)
+    finally:
+        await drop_key(sandbox, key)
+
+
 async def check_a_destroy_whose_primitive_raises(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A destroy whose end of the compute raises leaves the session running, and the next one ends it."""
     key = "conf-fail-destroy"
@@ -337,9 +427,9 @@ async def _check_an_act_that_fails(
     await act()
 
 
-async def check_a_walk_and_a_create_on_one_key(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+async def check_a_recovery_and_a_create_on_one_key(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A recovery on another worker while a create is under way leaves the create's compute standing."""
-    key = "conf-walk"
+    key = "conf-recovery"
     peer = peer_of(config)
     with wrapped_primitive(sandbox, "_create_compute", delayed(0.3)):
         create = asyncio.create_task(sandbox.create_session(conformance_spec(config, workspace_key=key)))
@@ -348,13 +438,13 @@ async def check_a_walk_and_a_create_on_one_key(sandbox: ManagedSandbox, config: 
             acts += await peer.recover_orphans()
             await asyncio.sleep(0.05)
     if any(key in act for act in acts):
-        raise AssertionError(f"a walk acted on a create in flight: {acts}")
+        raise AssertionError(f"a recovery acted on a create in flight: {acts}")
     session = create.result()
     try:
         if not await computes_on(sandbox, key):
-            raise AssertionError("a walk ended the compute of a create in flight")
+            raise AssertionError("a recovery ended the compute of a create in flight")
         ran = await session.exec(["true"], timeout_seconds=30)
         if ran.exit_code != 0:
-            raise AssertionError(f"an exec in a session created during a walk failed: {ran}")
+            raise AssertionError(f"an exec in a session created during a recovery failed: {ran}")
     finally:
         await session.destroy()

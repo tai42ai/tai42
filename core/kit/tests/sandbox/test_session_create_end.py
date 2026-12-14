@@ -512,11 +512,13 @@ async def test_an_ephemeral_create_whose_landed_running_write_gives_no_answer_le
     assert not await kept_disks_recorded(sandbox)
 
 
+@pytest.mark.parametrize("way", [CreateOutcome.FIRST, CreateOutcome.WAKE])
 @pytest.mark.parametrize("gap", ["before-its-read", "after-its-read"])
 async def test_the_end_leaves_a_session_a_peer_slept_and_woke_in_its_gap_alone(
-    gap: str, monkeypatch: pytest.MonkeyPatch
+    gap: str, way: CreateOutcome, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
+    await arrange(sandbox, way)
     peer = with_permissive_policy(sandbox.peer())
     ledger = sandbox.session_ledger
     original_write, original_read = ledger.write_running, ledger.read_row

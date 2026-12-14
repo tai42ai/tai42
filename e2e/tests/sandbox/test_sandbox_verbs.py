@@ -32,7 +32,7 @@ pytestmark = [
 _IMAGE = "img@sha256:" + "0" * 64
 _HOME = "/home/agent"
 
-# The exec in flight across a walk: it writes its start file, then waits for its go file and ends.
+# The exec in flight across a recovery: it writes its start file, then waits for its go file and ends.
 _STARTED_FILE = "in-flight.started"
 _GO_FILE = "in-flight.go"
 _IN_FLIGHT_ARGV = ("sh", "-c", f": > {_STARTED_FILE}; while [ ! -e {_GO_FILE} ]; do sleep 0.05; done; echo done")
@@ -225,7 +225,7 @@ async def test_the_recovery_leaves_a_live_persistent_session_alone_with_an_exec_
             await wait_for_async(started, deadline=30.0, message="the exec meant to be in flight never started")
             acts = (await sandbox_probe_on(mcp, "recover"))["acts"]
             assert not any(session_id in act or key in act for act in acts), acts
-            assert not in_flight.done(), "the exec in flight ended across the walk"
+            assert not in_flight.done(), "the exec in flight ended across the recovery"
             await sandbox_probe_on(mcp, "put", session_id=session_id, path=_GO_FILE, data="")
             finished = await in_flight
             assert (finished["exit_code"], finished["stdout"].strip()) == (0, "done"), finished

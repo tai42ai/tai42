@@ -281,7 +281,8 @@ class Sandbox(ABC):
 
         With ``remove_workspace`` its disks go too; without, a persistent session's are kept.
         Idempotent on an already-gone session; a create still under way is refused with
-        :class:`SandboxSessionBeingCreatedError`.
+        :class:`SandboxSessionBeingCreatedError`. A destroy that removed the disks while another
+        worker woke the session raises, and can be run again.
         """
 
     @abstractmethod

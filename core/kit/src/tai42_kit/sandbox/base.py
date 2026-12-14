@@ -94,7 +94,9 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
         self._store = LedgerStore(settings=self.sandbox_settings, client=ledger_client)
         self.session_ledger = SessionLedger(self._store, now=lambda: self._now())
         self.environment_ledger = EnvironmentLedger(self._store, now=lambda: self._now())
-        self.prepared_environments = PreparedEnvironments(self._store, self.session_ledger, now=lambda: self._now())
+        self.prepared_environments = PreparedEnvironments(
+            self.environment_ledger, self.session_ledger, now=lambda: self._now()
+        )
         self._policy: SandboxPolicy | None = None
 
     def sandbox_settings(self) -> SandboxSettings:

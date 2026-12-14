@@ -58,7 +58,7 @@ async def test_the_environment_ledger(
     await case(LedgerStore(settings=lambda: real_settings))
 
 
-async def test_a_walk_recovers_a_running_row_whose_object_is_gone(real_settings: SandboxSettings) -> None:
+async def test_the_recovery_sleeps_a_running_row_whose_object_is_gone(real_settings: SandboxSettings) -> None:
     sandbox = with_permissive_policy(FakeSandbox(settings=real_settings))
     session = await sandbox.create_session(
         SandboxSessionSpec(

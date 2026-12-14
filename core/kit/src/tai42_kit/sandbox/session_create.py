@@ -216,9 +216,9 @@ class _Create:
             return
         if self._outcome is CreateOutcome.WAKE:
             cause = cast("SandboxSleepCause", self._found.state_cause)
-            await self._ledger.write_asleep(row.id, cause=cause, detail=self._found.state_detail, as_read=row)
+            await self._ledger.write_asleep(row, cause=cause, detail=self._found.state_detail)
         else:
-            await self._ledger.remove_ended(row, disks_removed=False, as_read=row)
+            await self._ledger.remove_ended(row, disks_removed=False)
 
 
 async def _leave_to_the_end() -> None:

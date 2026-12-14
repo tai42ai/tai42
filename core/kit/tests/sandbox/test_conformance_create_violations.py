@@ -31,7 +31,7 @@ from tai42_kit.sandbox.conformance_create import (
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.session_create import creating_row
 
-from .broken_fakes import IdleWalkSandbox, RowDroppingSandbox
+from .broken_fakes import IdleRecoverySandbox, RowDroppingSandbox
 from .fakes import FakeSandbox, fake_config
 
 
@@ -125,12 +125,12 @@ async def test_a_recovery_that_leaves_the_compute_of_a_failed_create_is_caught(
     check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]], create: str
 ) -> None:
     with pytest.raises(AssertionError, match=f"the recovery after {create} whose end failed too left a compute"):
-        await _drive(check, IdleWalkSandbox())
+        await _drive(check, IdleRecoverySandbox())
 
 
 async def test_a_recovery_that_leaves_the_row_of_a_stopped_creator_is_caught() -> None:
     with pytest.raises(AssertionError, match="the recovery of a wake whose creator stopped did not leave workspace"):
-        await _drive(check_a_wake_whose_creator_stops, IdleWalkSandbox())
+        await _drive(check_a_wake_whose_creator_stops, IdleRecoverySandbox())
 
 
 @pytest.mark.parametrize(

@@ -60,7 +60,7 @@ _LAPSING_SECONDS = 0.1
 _SHORT_TIMEOUT_SECONDS = 0.6
 _SLOW_SECONDS = 1.5
 
-# The exec in flight across a walk: it writes its start file, then waits for its go file and ends.
+# The exec in flight across a recovery: it writes its start file, then waits for its go file and ends.
 _STARTED_FILE = "conf-in-flight.started"
 _GO_FILE = "conf-in-flight.go"
 _IN_FLIGHT_ARGV = (
@@ -108,7 +108,7 @@ async def check_one_ledger_across_workers(sandbox: ManagedSandbox, config: Sandb
 async def check_creating_claim_renewed_through_a_slow_create(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
-    """A create slower than its claim's timeout renews the claim, and a walk meanwhile leaves it alone."""
+    """A create slower than its claim's timeout renews the claim, and a recovery meanwhile leaves it alone."""
     peer = peer_of(config)
     with (
         overridden_settings(sandbox, create_timeout_seconds=_SHORT_TIMEOUT_SECONDS),
@@ -120,7 +120,7 @@ async def check_creating_claim_renewed_through_a_slow_create(
         acts = await peer.recover_orphans()
         await asyncio.wait({create})
     if any("conf-slow" in act for act in acts):
-        raise AssertionError(f"a walk acted on a create in flight: {acts}")
+        raise AssertionError(f"a recovery acted on a create in flight: {acts}")
     session = create.result()
     try:
         ran = await session.exec(["true"], timeout_seconds=30)
@@ -146,9 +146,11 @@ async def _wait_until_started(session: KitSandboxSession, in_flight: asyncio.Tas
     deadline = asyncio.get_running_loop().time() + 30
     while not await _has_file(session, _STARTED_FILE):
         if in_flight.done():
-            raise AssertionError(f"the exec meant to be in flight across the walk ended first: {in_flight.result()}")
+            raise AssertionError(
+                f"the exec meant to be in flight across the recovery ended first: {in_flight.result()}"
+            )
         if asyncio.get_running_loop().time() > deadline:
-            raise AssertionError("the exec meant to be in flight across the walk did not start within 30 s")
+            raise AssertionError("the exec meant to be in flight across the recovery did not start within 30 s")
         await asyncio.sleep(0.05)
 
 
@@ -161,10 +163,10 @@ async def _has_file(session: KitSandboxSession, path: str) -> bool:
 
 
 async def check_recovery_leaves_a_live_compute_alone(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A ``running`` row whose compute runs is left alone by the walk, in each durability the provider keeps.
+    """A ``running`` row whose compute runs is left alone by the recovery, in each durability the provider keeps.
 
-    The listing the walk reads names the compute with its row and its durability. An exec in flight
-    across the walk completes, the walk acts on nothing of its key, ``info`` reads ``running`` and a
+    The listing the recovery reads names the compute with its row and its durability. An exec in flight
+    across the recovery completes, the recovery acts on nothing of its key, ``info`` reads ``running`` and a
     second exec succeeds.
     """
     keys = [("conf-live-e", "ephemeral")]
@@ -201,19 +203,19 @@ async def _expect_listed(sandbox: ManagedSandbox, session: KitSandboxSession) ->
 
 
 async def _expect_left_alone(session: KitSandboxSession, in_flight: asyncio.Task[ExecResult], acts: list[str]) -> None:
-    """Assert the walk that made ``acts`` left ``session`` serving: its exec ``in_flight`` completes, another runs."""
+    """Assert the recovery that made ``acts`` left ``session`` serving: its exec ``in_flight`` ends, another runs."""
     key = session.workspace_key
     if any(key in act for act in acts):
-        raise AssertionError(f"the walk acted on the live session of workspace {key}: {acts}")
+        raise AssertionError(f"the recovery acted on the live session of workspace {key}: {acts}")
     if in_flight.done():
-        raise AssertionError(f"the exec in flight on workspace {key} ended across the walk: {in_flight.result()}")
+        raise AssertionError(f"the exec in flight on workspace {key} ended across the recovery: {in_flight.result()}")
     await session.put_file(_GO_FILE, b"")
     finished = await in_flight
     if (finished.exit_code, finished.stdout.strip()) != (0, "done"):
         raise AssertionError(f"the exec in flight on workspace {key} did not complete: {finished}")
     if (await session.info()).state != "running":
-        raise AssertionError(f"the live session of workspace {key} did not read running after the walk")
-    await expect_exec_works(session, f"an exec after the walk on workspace {key}")
+        raise AssertionError(f"the live session of workspace {key} did not read running after the recovery")
+    await expect_exec_works(session, f"an exec after the recovery on workspace {key}")
 
 
 async def check_recovery_removes_a_lost_ephemeral_session(
@@ -259,7 +261,7 @@ async def check_recovery_sleeps_a_lost_persistent_session(
 
 def _expect_act_on(name: str, acts: list[str]) -> None:
     if not any(name in act for act in acts):
-        raise AssertionError(f"the walk did not log its act on {name}: {acts}")
+        raise AssertionError(f"the recovery did not log its act on {name}: {acts}")
 
 
 async def check_recovery_destroys_a_compute_with_no_row(
@@ -267,7 +269,7 @@ async def check_recovery_destroys_a_compute_with_no_row(
 ) -> None:
     """A compute with no row is destroyed."""
     rowless = await sandbox.create_session(conformance_spec(config, workspace_key="conf-rowless"))
-    await _walk_over_a_compute_with_no_row(sandbox, rowless)
+    await _recover_over_a_compute_with_no_row(sandbox, rowless)
 
 
 async def check_recovery_keeps_the_disks_of_a_compute_with_no_row(
@@ -280,12 +282,12 @@ async def check_recovery_keeps_the_disks_of_a_compute_with_no_row(
     """
     key = "conf-rowless-kept"
     spec = persistent_spec(config, key)
-    clause = "the walk's end of a compute with no row did not keep its disks"
+    clause = "the recovery's end of a compute with no row did not keep its disks"
     try:
         rowless = await sandbox.create_session(spec)
         await rowless.put_file("kept.txt", b"kept")
         await write_home_file(await runtime_of(rowless), "kept")
-        await _walk_over_a_compute_with_no_row(sandbox, rowless)
+        await _recover_over_a_compute_with_no_row(sandbox, rowless)
         following = await sandbox.create_session(spec)
         await expect_file_as_put(following, "kept.txt", b"kept", clause)
         await expect_home_file(await runtime_of(following), "kept", clause)
@@ -293,12 +295,12 @@ async def check_recovery_keeps_the_disks_of_a_compute_with_no_row(
         await drop_key(sandbox, key)
 
 
-async def _walk_over_a_compute_with_no_row(sandbox: ManagedSandbox, session: KitSandboxSession) -> None:
-    """Drop ``session``'s row, walk, and require its compute destroyed and the act logged."""
+async def _recover_over_a_compute_with_no_row(sandbox: ManagedSandbox, session: KitSandboxSession) -> None:
+    """Drop ``session``'s row, recover, and require its compute destroyed and the act logged."""
     key = session.workspace_key
     await forget_row(sandbox, session.id, key)
     acts = await sandbox.recover_orphans()
-    await expect_no_compute(sandbox, key, "the walk over a compute with no row")
+    await expect_no_compute(sandbox, key, "the recovery over a compute with no row")
     _expect_act_on(key, acts)
 
 
@@ -320,7 +322,7 @@ async def check_recovery_removes_a_lapsed_creating_row(
 async def check_recovery_leaves_what_came_up_since_it_read_the_rows(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
-    """A compute whose row another worker wrote after the walk read the rows, before it listed, is left alone."""
+    """A compute whose row another worker wrote after the recovery read the rows, before it listed, is left alone."""
     key = "conf-since"
     peer = peer_of(config)
 
@@ -330,10 +332,10 @@ async def check_recovery_leaves_what_came_up_since_it_read_the_rows(
     acts, session = await _recover_with(sandbox, _create)
     try:
         if not await computes_on(sandbox, key) or any(key in act for act in acts):
-            raise AssertionError(f"the walk ended a compute whose row appeared after it read the rows: {acts}")
+            raise AssertionError(f"the recovery ended a compute whose row appeared after it read the rows: {acts}")
         ran = await session.exec(["true"], timeout_seconds=30)
         if ran.exit_code != 0:
-            raise AssertionError(f"an exec in a session created during a walk failed: {ran}")
+            raise AssertionError(f"an exec in a session created during a recovery failed: {ran}")
     finally:
         await session.destroy()
 
@@ -341,7 +343,7 @@ async def check_recovery_leaves_what_came_up_since_it_read_the_rows(
 async def check_recovery_leaves_an_environment_prepared_since_it_read_the_rows(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
-    """An environment another worker prepared after the walk read the rows, before it listed, is left alone."""
+    """An environment another worker prepared after the recovery read the rows, before it listed, is left alone."""
     peer = peer_of(config)
     definition = conformance_environment(config, "since")
 
@@ -350,7 +352,7 @@ async def check_recovery_leaves_an_environment_prepared_since_it_read_the_rows(
 
     acts, ref = await _recover_with(sandbox, _prepare)
     if ref not in await sandbox.list_prepared_environments() or not await _is_listed(sandbox, ref.cache_key):
-        raise AssertionError(f"the walk removed an environment whose row appeared after it read the rows: {acts}")
+        raise AssertionError(f"the recovery removed an environment whose row appeared after it read the rows: {acts}")
 
 
 async def _recover_with[T](sandbox: ManagedSandbox, act: Callable[[], Awaitable[T]]) -> tuple[list[str], T]:

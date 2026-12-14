@@ -36,7 +36,7 @@ async def put_asleep(sandbox: FakeSandbox, session_id: str) -> None:
     row = await sandbox.read_session(session_id)
     assert row.provider_ref is not None
     assert await sandbox._destroy_compute(row.provider_ref)
-    written = await sandbox.session_ledger.write_asleep(session_id, cause="recovered", detail="its compute was gone")
+    written = await sandbox.session_ledger.write_asleep(row, cause="recovered", detail="its compute was gone")
     assert written is ActOutcome.WRITTEN
 
 

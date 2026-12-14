@@ -82,7 +82,9 @@ async def test_destroy_when_volume_already_gone(fake_docker: FakeDocker) -> None
     await sandbox.destroy_session(session.id)  # a 404 on the volume is a no-op
 
 
-async def test_a_walk_over_an_object_already_gone_when_its_destroy_runs_reports_no_act(fake_docker: FakeDocker) -> None:
+async def test_a_recovery_over_an_object_already_gone_when_its_destroy_runs_reports_no_act(
+    fake_docker: FakeDocker,
+) -> None:
     orphan = FakeContainer(
         container_id="orphan-eph",
         name=None,  # no Names -> display name falls back to the id

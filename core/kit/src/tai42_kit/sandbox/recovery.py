@@ -7,7 +7,8 @@ a ``running`` row no compute names is a row whose compute is gone. Each case is 
   is taken, each compute naming it ended, and the row removed, whether or not an end raised;
 * a ``running`` row a compute names is left alone, its compute with it; one no compute names becomes
   ``asleep`` with ``state_cause`` ``recovered`` and ``state_detail`` the finding where persistent, and
-  is removed where ephemeral, its one disk gone with its compute;
+  is removed where ephemeral, its one disk gone with its compute; one whose compute a verb is ending
+  is left alone;
 * a compute naming no row, or an ``asleep`` one, is ended;
 * an object that carries no row id, made beside a compute, is ended unless a create holds its key;
 * an environment no live prepare holds and no ``ready`` row names is removed under its key's claim.
@@ -20,15 +21,15 @@ created since the rows were read is left alone.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from tai42_kit.sandbox.claims import Claim, run_under_claim
+from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.interval_acts import act_on_each
+from tai42_kit.sandbox.lapsed_create import compute_text, end_lapsed_create, ended_compute_text
 from tai42_kit.sandbox.ledger import ActOutcome, LapsedTakeOutcome, SessionRow
 from tai42_kit.sandbox.provider_seam import ListedCompute, ListedEnvironment
 
@@ -40,14 +41,14 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class _Case:
-    """One case of the walk: its act, which returns what it did or ``None`` where it left all as it was."""
+    """One case of the recovery: its act, which returns what it did or ``None`` where it left all as it was."""
 
     label: str
     act: Callable[[], Awaitable[str | None]]
 
 
 async def recover_orphans(sandbox: ManagedSandbox) -> list[str]:
-    """Walk the rows, then the listed objects, once; log each act made at warning and return its text."""
+    """Go once over the rows, then the listed objects; log each act made at warning and return its text."""
     rows = await sandbox.session_ledger.list_rows()
     environments = await sandbox.environment_ledger.list_rows()
     objects = await sandbox._list_objects()
@@ -95,36 +96,17 @@ def _row_cases(sandbox: ManagedSandbox, rows: list[SessionRow], computes: list[L
 
 
 async def _end_lapsed_create(sandbox: ManagedSandbox, row: SessionRow, computes: list[ListedCompute]) -> str | None:
-    """Take a ``creating`` row whose claim lapsed, end each compute naming it and remove it."""
-    ledger = sandbox.session_ledger
-    claim = Claim.new(sandbox.sandbox_settings().create_timeout_seconds)
-    if await ledger.take_lapsed_create(row.id, claim) is not LapsedTakeOutcome.TAKEN:
-        return None
-
-    async def _end(compute: ListedCompute, ended: list[str]) -> None:
-        if await sandbox._destroy_compute(compute.provider_ref):
-            ended.append(_ended(compute))
-
+    """End a create whose claim lapsed; its row goes though an end raised, that compute left to the next recovery."""
     removed = f"removed the creating row {row.id} on workspace {row.workspace_key} whose claim lapsed"
 
-    async def _remove_row() -> bool:
-        return await ledger.remove_claimed(row, claim, disks_removed=False)
-
-    async def _remove_row_all_the_same() -> None:
-        if await _remove_row():
+    async def _remove_row_all_the_same(claim: Claim) -> None:
+        if await sandbox.session_ledger.remove_claimed(row, claim, disks_removed=False):
             logger.warning("sandbox recovery: %s, the end of its computes not finished", removed)
 
-    ended = await run_under_claim(
-        lambda: act_on_each(
-            computes, _end, label=lambda compute: f"the end of {_named(compute)}", what=f"the end of {row.id}"
-        ),
-        claim=claim,
-        renew=lambda: ledger.renew(row.id, claim),
-        release=lambda _: _remove_row(),
-        abort=_remove_row_all_the_same,
-        what=f"the recovery of {row.id}",
+    taken, ended = await end_lapsed_create(
+        sandbox, row, computes, remove_disks=False, exit_after_failure=_remove_row_all_the_same
     )
-    return ", ".join([removed, *ended])
+    return ", ".join([removed, *ended]) if taken is LapsedTakeOutcome.TAKEN else None
 
 
 async def _settle_lost_compute(sandbox: ManagedSandbox, row: SessionRow) -> str | None:
@@ -132,10 +114,10 @@ async def _settle_lost_compute(sandbox: ManagedSandbox, row: SessionRow) -> str 
     ledger = sandbox.session_ledger
     finding = f"the provider lists no compute for the running row {row.id} on workspace {row.workspace_key}"
     if row.durability == "persistent":
-        outcome = await ledger.write_asleep(row.id, cause="recovered", detail=finding, as_read=row)
+        outcome = await ledger.write_asleep(row, cause="recovered", detail=finding, unless_ending=True)
         made = f"{finding}: slept it, its disks kept"
     else:
-        outcome = await ledger.remove_ended(row, disks_removed=False, as_read=row)
+        outcome = await ledger.remove_ended(row, disks_removed=False, unless_ending=True)
         made = f"{finding}: removed it, its one disk gone with its compute"
     return made if outcome is ActOutcome.WRITTEN else None
 
@@ -147,7 +129,7 @@ def _compute_cases(sandbox: ManagedSandbox, rows: list[SessionRow], computes: li
     """The computes that were no ``running`` or ``creating`` row's when the rows were read."""
     holding = {row.id for row in rows if row.state != "asleep"}
     return [
-        _Case(f"the end of {_named(compute)}", lambda compute=compute: _end_unheld_compute(sandbox, compute))
+        _Case(f"the end of {compute_text(compute)}", lambda compute=compute: _end_unheld_compute(sandbox, compute))
         for compute in computes
         if compute.row_id not in holding
     ]
@@ -167,15 +149,7 @@ async def _end_unheld_compute(sandbox: ManagedSandbox, compute: ListedCompute) -
         why = f"whose row {compute.row_id} is {'gone' if row is None else 'asleep'}"
     if not await sandbox._destroy_compute(compute.provider_ref):
         return None
-    return f"{_ended(compute)}, {why}"
-
-
-def _named(compute: ListedCompute) -> str:
-    return f"the compute {json.dumps(compute.provider_ref, sort_keys=True)} on workspace {compute.workspace_key}"
-
-
-def _ended(compute: ListedCompute) -> str:
-    return f"ended {_named(compute)}" + (" with its disks kept" if compute.durability == "persistent" else "")
+    return f"{ended_compute_text(compute)}, {why}"
 
 
 # -- the environments --------------------------------------------------------

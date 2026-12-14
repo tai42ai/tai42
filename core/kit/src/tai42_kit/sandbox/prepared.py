@@ -24,7 +24,7 @@ from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, 
 from tai42_kit.sandbox.claims import Claim, run_under_claim
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentRow
 from tai42_kit.sandbox.interval_acts import act_on_each
-from tai42_kit.sandbox.ledger import LedgerStore, SessionLedger
+from tai42_kit.sandbox.ledger import SessionLedger
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
@@ -35,9 +35,11 @@ logger = logging.getLogger(__name__)
 class PreparedEnvironments:
     """The prepare and the removals of a provider's environments, over their ledger."""
 
-    def __init__(self, store: LedgerStore, sessions: SessionLedger, *, now: Callable[[], datetime]) -> None:
-        """Bind to the ledger's ``store``, its ``sessions`` (whose rows name keys) and the kit's clock."""
-        self._ledger = EnvironmentLedger(store, now=now)
+    def __init__(
+        self, environments: EnvironmentLedger, sessions: SessionLedger, *, now: Callable[[], datetime]
+    ) -> None:
+        """Bind to the ledger of the ``environments``, the ``sessions``, whose rows name keys, and the kit's clock."""
+        self._ledger = environments
         self._sessions = sessions
         self._now = now
 

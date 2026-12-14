@@ -57,7 +57,9 @@ class _UseKeepingLedger(EnvironmentLedger):
 
 def _with_environments(store: type[PreparedEnvironments]) -> FakeSandbox:
     sandbox = FakeSandbox()
-    sandbox.prepared_environments = store(sandbox._store, sandbox.session_ledger, now=lambda: sandbox._now())
+    sandbox.prepared_environments = store(
+        sandbox.environment_ledger, sandbox.session_ledger, now=lambda: sandbox._now()
+    )
     return with_permissive_policy(sandbox)
 
 

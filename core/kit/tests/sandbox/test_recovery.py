@@ -1,4 +1,4 @@
-"""The recovery's walk: each case one act, returned and logged, and what moved since its rows were read left alone."""
+"""The recovery: each case one act, returned and logged, and what moved since its rows were read left alone."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ async def _slept(sandbox: FakeSandbox, key: str) -> SessionRow:
     session = await sandbox.create_session(_spec(key))
     [own] = sandbox.objects_of(key)
     await sandbox._destroy_compute(own.provider_ref)
-    await sandbox.session_ledger.write_asleep(session.id, cause="sleep")
+    await sandbox.session_ledger.write_asleep(await sandbox.read_session(session.id), cause="sleep")
     row = await _row(sandbox, session.id)
     assert row is not None
     return row
@@ -86,7 +86,7 @@ async def _lapsed_create(sandbox: FakeSandbox, key: str, durability: SandboxDura
 def _around_the_listing(
     *, before: Callable[[], Awaitable[object]] | None = None, after: Callable[[], Awaitable[object]] | None = None
 ) -> Callable[[_Primitive], _Primitive]:
-    """Run ``before`` and ``after`` around a walk's listing, which follows its read of the rows."""
+    """Run ``before`` and ``after`` around a recovery's listing, which follows its read of the rows."""
 
     def _wrap(original: _Primitive) -> _Primitive:
         async def _list() -> Any:
@@ -193,6 +193,40 @@ async def test_an_ephemeral_running_row_with_no_compute_is_removed() -> None:
     assert not await _kept(sandbox, "lost")
 
 
+@pytest.mark.parametrize("durability", _DURABILITIES)
+async def test_a_row_whose_compute_a_verb_ended_and_never_wrote_is_lost_once_its_mark_passed(
+    durability: SandboxDurability, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _sandbox()
+    session = await sandbox.create_session(_spec("unfinished", durability))
+    for write in ("write_asleep", "remove_ended"):
+        monkeypatch.setattr(sandbox.session_ledger, write, _failing(SandboxError("the worker died")))
+    with pytest.raises(SandboxError, match="the worker died"):
+        await (session.destroy() if durability == "ephemeral" else sandbox.sleep_session(session.id))
+    monkeypatch.undo()
+    assert sandbox.objects_of("unfinished") == []
+    left = await _row(sandbox, session.id)
+
+    assert await sandbox.recover_orphans() == []
+    assert left is not None
+    assert left.state == "running"
+    assert await _row(sandbox, session.id) == left
+
+    async with sandbox._store.client() as redis:
+        await cast("Any", redis.hset(sandbox._store.key("session", session.id), "ending_until", "0"))
+    [act] = await sandbox.recover_orphans()
+    assert act.startswith(f"the provider lists no compute for the running row {session.id} on workspace unfinished")
+    after = await _row(sandbox, session.id)
+    assert (None if after is None else after.state_cause) == ("recovered" if durability == "persistent" else None)
+
+
+def _failing(failure: Exception) -> _Primitive:
+    async def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise failure
+
+    return _raise
+
+
 async def test_a_running_row_whose_key_lists_only_a_compute_of_no_row_has_lost_its_own() -> None:
     sandbox = _sandbox()
     session = await sandbox.create_session(_spec("lost"))
@@ -233,6 +267,20 @@ async def test_a_lapsed_creating_row_is_removed_and_its_compute_ended(durability
     assert await sandbox.session_ledger.read_workspace_row("lapsed") is None
 
 
+async def test_a_lapsed_create_s_compute_another_worker_ended_since_the_listing_is_not_told_as_ended() -> None:
+    sandbox = _sandbox()
+    row = await _lapsed_create(sandbox, "lapsed")
+    sandbox.orphans.append(_compute("half-made", "lapsed", row.id))
+
+    async def ended_elsewhere() -> None:
+        sandbox.orphans.clear()
+
+    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(after=ended_elsewhere)):
+        assert await sandbox.recover_orphans() == [
+            f"removed the creating row {row.id} on workspace lapsed whose claim lapsed"
+        ]
+
+
 async def test_a_lapsed_creating_row_with_no_compute_is_removed() -> None:
     sandbox = _sandbox()
     row = await _lapsed_create(sandbox, "lapsed")
@@ -264,7 +312,7 @@ async def test_a_lapsed_wake_leaves_its_disks_recorded_for_the_next_create() -> 
     assert (await again.info()).state == "running"
 
 
-async def test_a_lapsed_creating_row_whose_compute_does_not_end_is_removed_and_the_next_walk_ends_the_compute(
+async def test_a_lapsed_creating_row_whose_compute_does_not_end_is_removed_and_the_next_recovery_ends_the_compute(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     sandbox = _sandbox()
@@ -291,7 +339,7 @@ async def test_a_lapsed_creating_row_whose_compute_does_not_end_is_removed_and_t
     ]
 
 
-async def test_a_walk_cancelled_while_it_ends_a_lapsed_create_s_compute_removes_the_row() -> None:
+async def test_a_recovery_cancelled_while_it_ends_a_lapsed_create_s_compute_removes_the_row() -> None:
     sandbox = _sandbox()
     row = await _lapsed_create(sandbox, "lapsed")
     sandbox.orphans.append(_compute("slow", "lapsed", row.id))
@@ -306,16 +354,16 @@ async def test_a_walk_cancelled_while_it_ends_a_lapsed_create_s_compute_removes_
         return _destroy
 
     with wrapped_primitive(sandbox, "_destroy_compute", parked):
-        walk = asyncio.create_task(sandbox.recover_orphans())
+        recovery = asyncio.create_task(sandbox.recover_orphans())
         await wait_reached(ending, "the end of the compute")
-        walk.cancel()
+        recovery.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await walk
+            await recovery
 
     assert await sandbox.session_ledger.list_rows() == []
 
 
-async def test_a_walk_whose_claim_on_a_lapsed_create_is_lost_leaves_the_row_to_its_new_holder() -> None:
+async def test_a_recovery_whose_claim_on_a_lapsed_create_is_lost_leaves_the_row_to_its_new_holder() -> None:
     sandbox = _sandbox()
     row = await _lapsed_create(sandbox, "lapsed")
     sandbox.orphans.append(_compute("own", "lapsed", row.id))
@@ -350,7 +398,7 @@ async def test_a_row_slept_and_woken_after_the_rows_were_read_is_left_alone() ->
         sandbox.clock += timedelta(seconds=1)
         [own] = sandbox.objects_of("woken")
         await sandbox._destroy_compute(own.provider_ref)
-        await sandbox.session_ledger.write_asleep(session.id, cause="sleep")
+        await sandbox.session_ledger.write_asleep(await sandbox.read_session(session.id), cause="sleep")
 
     async def wake() -> None:
         sandbox.clock += timedelta(seconds=1)
@@ -586,7 +634,7 @@ async def test_an_environment_whose_prepare_began_after_the_rows_were_read_is_le
     assert await sandbox.environment_ledger.renew("env-key", claim)
 
 
-async def test_an_environment_whose_removal_raises_loses_its_row_and_the_next_walk_removes_it() -> None:
+async def test_an_environment_whose_removal_raises_loses_its_row_and_the_next_recovery_removes_it() -> None:
     sandbox = _sandbox()
     sandbox.prepared["env-key"] = "stray"
     failure = SandboxError("removal failed")
@@ -602,7 +650,7 @@ async def test_an_environment_whose_removal_raises_loses_its_row_and_the_next_wa
     assert await sandbox.recover_orphans() == [_removed("env-key")]
 
 
-# -- the walk ----------------------------------------------------------------
+# -- the recovery as a whole ------------------------------------------------
 
 
 async def test_an_ending_that_raises_is_raised_once_every_other_case_is_done() -> None:
@@ -646,7 +694,7 @@ async def test_each_act_is_logged_at_warning_as_it_is_returned(caplog: pytest.Lo
     ]
 
 
-async def test_a_listing_that_raises_fails_the_walk_with_nothing_changed() -> None:
+async def test_a_listing_that_raises_fails_the_recovery_with_nothing_changed() -> None:
     sandbox = _sandbox()
     row = await _lapsed_create(sandbox, "lapsed")
     failure = SandboxError("the runtime does not answer")
@@ -658,13 +706,13 @@ async def test_a_listing_that_raises_fails_the_walk_with_nothing_changed() -> No
     assert await _row(sandbox, row.id) is not None
 
 
-async def test_two_walks_at_once_remove_one_lapsed_create_once() -> None:
+async def test_two_recoveries_at_once_remove_one_lapsed_create_once() -> None:
     sandbox = _sandbox()
     row = await _lapsed_create(sandbox, "lapsed")
     sandbox.orphans.append(_compute("half-made", "lapsed", row.id))
 
-    walks = await asyncio.gather(sandbox.recover_orphans(), sandbox.peer().recover_orphans())
+    recoveries = await asyncio.gather(sandbox.recover_orphans(), sandbox.peer().recover_orphans())
 
-    assert sorted(len(acts) for acts in walks) == [0, 1]
+    assert sorted(len(acts) for acts in recoveries) == [0, 1]
     assert sandbox.orphans == []
     assert await sandbox.session_ledger.list_rows() == []

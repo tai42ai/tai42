@@ -18,6 +18,7 @@ from tai42_contract.sandbox import (
     SandboxDurability,
     SandboxEphemeralSleepError,
     SandboxError,
+    SandboxRefusedError,
     SandboxSessionBeingCreatedError,
     SandboxSessionHasNoTtlError,
     SandboxSessionNotFoundError,
@@ -26,7 +27,13 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import KitSandboxSession, ListedCompute
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
-from tai42_kit.sandbox.conformance_harness import raising, with_permissive_policy, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import (
+    delayed,
+    overridden_settings,
+    raising,
+    with_permissive_policy,
+    wrapped_primitive,
+)
 from tai42_kit.sandbox.ledger import CreateOutcome, LapsedTakeOutcome, SessionRow
 
 from .fakes import FakeSandbox
@@ -109,6 +116,22 @@ def _once_before(act: Callable[[], Awaitable[object]]) -> Callable[[_Primitive],
     return _wrap
 
 
+def _once_after(act: Callable[[], Awaitable[object]]) -> Callable[[_Primitive], _Primitive]:
+    """Run ``act`` once the primitive's first call returned, before this worker writes the row."""
+    pending = [act]
+
+    def _wrap(original: _Primitive) -> _Primitive:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            answer = await original(*args, **kwargs)
+            if pending:
+                await pending.pop()()
+            return answer
+
+        return _run
+
+    return _wrap
+
+
 # -- touch --------------------------------------------------------------------------------------
 
 
@@ -174,6 +197,29 @@ async def test_a_touch_whose_session_goes_before_its_write_never_writes_the_row_
 
     assert await sandbox.session_ledger.list_rows() == []
     assert await sandbox.session_ledger.read_row(session.id) is None
+
+
+@pytest.mark.parametrize("ttl_seconds", [3600, None])
+async def test_a_touch_goes_by_the_ttl_of_the_session_woken_before_its_write(
+    ttl_seconds: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox, session = await _up(ttl_seconds=60)
+    peer = _peer(sandbox)
+
+    async def _sleep_and_wake() -> None:
+        await peer.sleep_session(session.id)
+        await peer.create_session(persistent_spec(ttl_seconds=ttl_seconds))
+
+    ledger = sandbox.session_ledger
+    monkeypatch.setattr(ledger, "touch", _once_before(_sleep_and_wake)(ledger.touch))
+
+    if ttl_seconds is None:
+        with pytest.raises(SandboxSessionHasNoTtlError):
+            await session.touch()
+        assert (await session.info()).expires_at is None
+    else:
+        await session.touch()
+        assert (await session.info()).expires_at == sandbox.clock + timedelta(seconds=ttl_seconds)
 
 
 # -- sleep --------------------------------------------------------------------------------------
@@ -414,6 +460,107 @@ async def test_a_sleep_and_a_destroy_at_once_leave_no_row_and_no_compute(remove_
     assert await kept_disks_recorded(sandbox) is not remove_workspace
 
 
+@pytest.mark.parametrize("state", ["running", "asleep"])
+async def test_a_destroy_overtaken_by_one_that_keeps_the_disks_leaves_no_removed_disks_recorded(state: str) -> None:
+    sandbox, session = await _up()
+    if state == "asleep":
+        await sandbox.sleep_session(session.id)
+    keep = _once_after(lambda: _peer(sandbox).destroy_session(session.id, remove_workspace=False))
+
+    with wrapped_primitive(sandbox, "_remove_disks", keep):
+        await sandbox.destroy_session(session.id)
+
+    assert await row_of(sandbox) is None
+    assert not await kept_disks_recorded(sandbox)
+    assert (await (await sandbox.create_session(persistent_spec())).info()).state == "running"
+
+
+async def test_a_destroy_whose_disks_went_under_a_wake_fails_and_can_be_run_again() -> None:
+    sandbox, row = await _asleep()
+    peer = _peer(sandbox)
+    taken, go_on = asyncio.Event(), asyncio.Event()
+    waking: list[asyncio.Task[KitSandboxSession]] = []
+
+    def _held(original: _Primitive) -> _Primitive:
+        async def _create(*args: Any) -> Any:
+            taken.set()
+            await go_on.wait()
+            return await original(*args)
+
+        return _create
+
+    async def _wake() -> None:
+        waking.append(asyncio.create_task(peer.create_session(persistent_spec())))
+        await taken.wait()
+
+    with (
+        wrapped_primitive(peer, "_create_compute", _held),
+        wrapped_primitive(sandbox, "_remove_disks", _once_before(_wake)),
+    ):
+        with pytest.raises(SandboxError) as failed:
+            await sandbox.destroy_session(row.id)
+        go_on.set()
+        with pytest.raises(SandboxError):
+            await waking[0]
+
+    assert not isinstance(failed.value, SandboxRefusedError)
+    assert str(failed.value) == (
+        f"the disks of workspace {KEY} were removed while its session {row.id} was being woken"
+    )
+    await sandbox.destroy_session(row.id)
+    assert await row_of(sandbox) is None
+    assert not await kept_disks_recorded(sandbox)
+    assert (await (await sandbox.create_session(persistent_spec())).info()).state == "running"
+
+
+# -- an end beside another worker's recovery --------------------------------------------------------
+
+
+@pytest.mark.parametrize("verb", ["sleep", "reap"])
+async def test_a_session_slept_beside_a_recovery_reads_slept_and_is_no_lost_compute(verb: str) -> None:
+    sandbox, session = await _up(ttl_seconds=10)
+    peer = _peer(sandbox)
+    recovered: list[str] = []
+
+    async def _recover() -> None:
+        recovered.extend(await peer.recover_orphans())
+
+    with wrapped_primitive(sandbox, "_destroy_compute", _once_after(_recover)):
+        if verb == "sleep":
+            await sandbox.sleep_session(session.id)
+        else:
+            sandbox.clock += timedelta(seconds=10)
+            assert await sandbox.reap() == [session.id]
+
+    info = await session.info()
+    assert (info.state, info.state_cause, info.state_detail) == ("asleep", "sleep", None)
+    assert recovered == []
+
+
+@pytest.mark.parametrize(
+    ("durability", "verb"), [("ephemeral", "reap"), ("ephemeral", "destroy"), ("persistent", "destroy")]
+)
+async def test_a_session_destroyed_beside_a_recovery_is_no_lost_compute(
+    durability: SandboxDurability, verb: str
+) -> None:
+    sandbox, session = await _up(durability, ttl_seconds=10)
+    peer = _peer(sandbox)
+    recovered: list[str] = []
+
+    async def _recover() -> None:
+        recovered.extend(await peer.recover_orphans())
+
+    with wrapped_primitive(sandbox, "_destroy_compute", _once_after(_recover)):
+        if verb == "destroy":
+            await sandbox.destroy_session(session.id)
+        else:
+            sandbox.clock += timedelta(seconds=10)
+            assert await sandbox.reap() == [session.id]
+
+    assert await row_of(sandbox) is None
+    assert recovered == []
+
+
 # -- the destroy of a session being created --------------------------------------------------------
 
 
@@ -481,6 +628,64 @@ async def test_a_destroy_of_a_lapsed_create_that_fails_leaves_the_row_and_the_di
     assert left is not None
     assert (left.id, left.state) == (row.id, "creating")
     assert await kept_disks_recorded(sandbox)
+
+
+@pytest.mark.parametrize("failing", ["_destroy_compute", "_remove_disks"])
+async def test_a_destroy_of_a_lapsed_create_that_failed_can_be_run_again_at_once(failing: str) -> None:
+    sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
+
+    with wrapped_primitive(sandbox, failing, raising(OSError("no answer"))):
+        for _ in range(2):
+            with pytest.raises(SandboxError) as failed:
+                await sandbox.destroy_session(row.id)
+            assert not isinstance(failed.value, SandboxRefusedError)
+
+    await sandbox.destroy_session(row.id)
+    assert await row_of(sandbox) is None
+    assert sandbox.orphans == []
+    assert not await kept_disks_recorded(sandbox)
+
+
+async def test_a_destroy_of_a_lapsed_create_tries_each_compute_and_keeps_the_disks_under_one_that_stands() -> None:
+    sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
+    sandbox.orphans.append(
+        ListedCompute(workspace_key=KEY, durability="persistent", row_id=row.id, provider_ref={"id": "second"})
+    )
+
+    def _first_refuses(original: _Primitive) -> _Primitive:
+        async def _destroy(provider_ref: dict[str, Any]) -> Any:
+            if provider_ref["id"] == "half-made":
+                raise OSError("no answer")
+            return await original(provider_ref)
+
+        return _destroy
+
+    with wrapped_primitive(sandbox, "_destroy_compute", _first_refuses), pytest.raises(SandboxActsFailedError):
+        await sandbox.destroy_session(row.id)
+
+    assert [compute.provider_ref["id"] for compute in sandbox.orphans] == ["half-made"]
+    assert sandbox.acts == [("destroy compute", "second")]
+    assert await kept_disks_recorded(sandbox)
+
+    await sandbox.destroy_session(row.id)
+    assert (await row_of(sandbox), sandbox.orphans) == (None, [])
+
+
+async def test_a_destroy_of_a_lapsed_create_slower_than_its_claim_keeps_it() -> None:
+    sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
+    peer = _peer(sandbox)
+
+    with (
+        overridden_settings(sandbox, create_timeout_seconds=0.6),
+        wrapped_primitive(sandbox, "_destroy_compute", delayed(1.2)),
+    ):
+        destroying = asyncio.create_task(sandbox.destroy_session(row.id))
+        await asyncio.sleep(0.9)
+        with pytest.raises(SandboxSessionBeingCreatedError):
+            await peer.destroy_session(row.id)
+        await destroying
+
+    assert await row_of(sandbox) is None
 
 
 async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_row() -> None:

@@ -1,4 +1,4 @@
-"""The run of an interval act — the reap, the retention, the walk — over its items, each act it made named by its text.
+"""The run of an interval act — the reap, the retention, the recovery — over its items, each act made named by its text.
 
 The run returns the texts and logs none; its caller logs them.
 """

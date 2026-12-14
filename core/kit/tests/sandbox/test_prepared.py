@@ -125,7 +125,7 @@ async def test_a_prepare_cancelled_while_it_builds_removes_its_row() -> None:
 async def test_a_prepare_cancelled_during_its_ready_write_leaves_the_environment_ready() -> None:
     sandbox = _sandbox()
     with pytest.MonkeyPatch.context() as patch:
-        writing = slowed_call(patch, sandbox.prepared_environments._ledger, "write_ready")
+        writing = slowed_call(patch, sandbox.environment_ledger, "write_ready")
         preparing = asyncio.create_task(sandbox.prepare_environment(_env("cut")))
         await wait_reached(writing, "the prepare's ready write")
         preparing.cancel()
@@ -190,7 +190,7 @@ async def test_the_retention_removes_an_unused_environment_and_keeps_one_a_row_n
     session = await sandbox.create_session(
         session_spec(image=None, prepared_environment=named, workspace_key="w", durability="persistent")
     )
-    await sandbox.session_ledger.write_asleep(session.id, cause="sleep")
+    await sandbox.session_ledger.write_asleep(await sandbox.read_session(session.id), cause="sleep")
     _past_the_retention(sandbox)
 
     assert await sandbox.remove_expired_prepared_environments() == [unused.cache_key]
@@ -217,7 +217,7 @@ async def test_an_environment_used_since_the_retention_read_it_is_kept() -> None
     sandbox = _sandbox()
     used = await sandbox.prepare_environment(_env("used"))
     _past_the_retention(sandbox)
-    ledger = sandbox.prepared_environments._ledger
+    ledger = sandbox.environment_ledger
     take_unused = ledger.take_unused
 
     async def used_before_the_take(cache_key: str, claim: Claim, *, last_used_at: str) -> bool:

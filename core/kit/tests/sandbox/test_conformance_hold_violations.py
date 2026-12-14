@@ -6,7 +6,7 @@ non-conformant fakes: one that refuses a create over a held key with another tex
 another key, keeps a compute too many, wakes a session as another row, drops a session's expiry,
 reaps what a touch moved or reaps nothing, reports a touch on a gone row or an unmade one done,
 leaves a session being created unrefused, reports a failed act done, raises another failure for it
-or drops its row, or ends a create under way.
+or drops its row, ends a create under way, marks no end of a compute, or leaves removed disks recorded kept.
 """
 
 from __future__ import annotations
@@ -24,12 +24,15 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import KitSandboxSession, ListedCompute, ManagedSandbox, ProviderRef, SandboxConformanceConfig
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_holds import (
+    check_a_destroy_overtaken_by_one_that_keeps_the_disks,
     check_a_destroy_whose_primitive_raises,
     check_a_key_of_the_other_durability,
+    check_a_reap_and_a_recovery_on_one_key,
+    check_a_recovery_and_a_create_on_one_key,
     check_a_remove_workspace_whose_primitive_raises,
+    check_a_sleep_and_a_recovery_on_one_key,
     check_a_sleep_whose_primitive_raises,
     check_a_slept_row_woken_on_another_worker,
-    check_a_walk_and_a_create_on_one_key,
     check_acts_on_a_key_being_created,
     check_an_ephemeral_create_over_durable_disks,
     check_create_over_a_running_key,
@@ -39,10 +42,10 @@ from tai42_kit.sandbox.conformance_holds import (
     check_two_creates_on_one_new_key,
     check_two_wakes_of_one_asleep_row,
 )
-from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.ledger import ActOutcome, SessionRow
 
 from .broken_fakes import (
-    CreateEndingWalkSandbox,
+    CreateEndingRecoverySandbox,
     FailureSwallowingSandbox,
     KeyMovingSandbox,
     NeverSleepingSandbox,
@@ -117,6 +120,14 @@ class _FailureReplacingSleepSandbox(FakeSandbox):
             await super().sleep_session(session_id)
         except SandboxError:
             raise SandboxError("the sleep failed") from None
+
+
+class _EveryRowTellingSandbox(FakeSandbox):
+    """A provider whose recovery tells of an act on every row."""
+
+    async def recover_orphans(self) -> list[str]:
+        acts = await super().recover_orphans()
+        return [*acts, *(f"slept {row.workspace_key}" for row in await self.session_ledger.list_rows())]
 
 
 async def _drive(check: _Check, sandbox: FakeSandbox) -> None:
@@ -212,9 +223,48 @@ async def test_a_failed_sleep_that_drops_its_row_is_caught() -> None:
         await _drive(check_a_sleep_whose_primitive_raises, RowDroppingSandbox())
 
 
-async def test_a_walk_that_ends_a_create_under_way_is_caught() -> None:
-    with pytest.raises(AssertionError, match="a walk acted on a create in flight"):
-        await _drive(check_a_walk_and_a_create_on_one_key, CreateEndingWalkSandbox())
+async def test_a_recovery_that_ends_a_create_under_way_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a recovery acted on a create in flight"):
+        await _drive(check_a_recovery_and_a_create_on_one_key, CreateEndingRecoverySandbox())
+
+
+def _ledger_answering(sandbox: FakeSandbox, write: str, answer: object) -> FakeSandbox:
+    """``sandbox`` with the ledger's ``write`` answering ``answer`` and writing nothing."""
+
+    async def _answer(*_args: object, **_kwargs: object) -> object:
+        return answer
+
+    setattr(sandbox.session_ledger, write, _answer)
+    return sandbox
+
+
+async def test_a_sleep_that_marks_no_end_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a session slept during a recovery does not read as slept"):
+        await _drive(
+            check_a_sleep_and_a_recovery_on_one_key,
+            _ledger_answering(FakeSandbox(), "begin_end", ActOutcome.WRITTEN),
+        )
+
+
+async def test_a_reap_that_marks_no_end_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a reap during a recovery did not name the session it ended"):
+        await _drive(
+            check_a_reap_and_a_recovery_on_one_key, _ledger_answering(FakeSandbox(), "begin_end", ActOutcome.WRITTEN)
+        )
+
+
+@pytest.mark.parametrize("check", [check_a_sleep_and_a_recovery_on_one_key, check_a_reap_and_a_recovery_on_one_key])
+async def test_a_recovery_that_tells_of_a_session_a_verb_is_ending_is_caught(check: _Check) -> None:
+    with pytest.raises(AssertionError, match="a recovery acted on a session being"):
+        await _drive(check, _EveryRowTellingSandbox())
+
+
+async def test_a_destroy_that_leaves_removed_disks_recorded_kept_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a destroy overtaken by one that keeps the disks left workspace"):
+        await _drive(
+            check_a_destroy_overtaken_by_one_that_keeps_the_disks,
+            _ledger_answering(FakeSandbox(), "clear_kept_disks", None),
+        )
 
 
 async def test_a_session_whose_info_carries_no_expiry_is_caught() -> None:
