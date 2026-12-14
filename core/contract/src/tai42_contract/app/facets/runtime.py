@@ -69,10 +69,11 @@ class AppLifecycle(Protocol):
         ...
 
     def on_post_swap(self, func: Callable[[], Any]) -> Callable[[], Any]:
-        """Register an establisher for a loop-affine background loop (a periodic poll or sweep).
+        """Register a handler run on the serving loop once its generation serves.
 
-        Run on the serving loop at boot and after every epoch swap, so the loop it
-        spawns attaches to the serving loop and retires with its generation.
+        Run at boot and after every epoch swap: an act it awaits acts for the generation that
+        serves, and a background loop it spawns (a periodic poll or sweep) attaches to the
+        serving loop and retires with its generation.
         """
         ...
 

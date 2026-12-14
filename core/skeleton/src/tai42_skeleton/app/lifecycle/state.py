@@ -95,8 +95,9 @@ class LifecycleState(ABC):
         # than accumulates.
         self._reload_handlers: dict[str, Callable] = {}
 
-        # Establishers for the loop-affine background loops that must run on the REAL
-        # serving loop and retire with their generation (the advisories poll, the
+        # Handlers that act for the generation that serves: the registered sandbox provider's
+        # recovery, and the establishers of the loop-affine background loops that must run on
+        # the REAL serving loop and retire with their generation (the advisories poll, the
         # conversations delivery sweep). Run at boot inside app_context (on the serving
         # loop) and AFTER every epoch swap by the build+swap primitive (also on the
         # serving loop) — never by the per-epoch handler list, which runs while the

@@ -75,7 +75,7 @@ async def default_build_serving_app(epoch: Epoch) -> ASGIApp:
     return EpochAdmissionApp(inner, epoch)
 
 
-async def default_establish_background_loops() -> None:
+async def default_run_post_swap_handlers() -> None:
     """Run the swapped-in generation's post-swap handlers on the serving loop.
 
     They (re)start the loop-affine background loops, each registered with the now-current
