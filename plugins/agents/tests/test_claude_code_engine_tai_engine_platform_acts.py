@@ -338,7 +338,93 @@ async def test_the_agent_of_a_refused_turn_resumed_in_another_acts_for_its_new_w
         assert work_events(holder) == [(2, ABSENT, "background.started", {"work_id": "s", "label": "look"})]
 
 
+class HeldAgentActs:
+    """A tool call and a permission question of an agent resumed in a turn that waits for its number."""
+
+    def __init__(self, life: Life, resuming: EngineTurnFrame) -> None:
+        self.resuming = resuming
+        self.calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id="k"))
+        self.asking = asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w", agent_id="k"))
+
+    async def are_cut(self) -> None:
+        """Wait until Claude Code's end has ended both."""
+        for act in (self.calling, self.asking):
+            with pytest.raises(ConnectionError):
+                await end_of(act)
+
+
+async def a_refused_agent_resumed_in_a_held_turn(life: Life, holder: Holder) -> HeldAgentActs:
+    """Have an agent of a refused turn started again by the next, and act while that turn is held."""
+    life.claude.play(frames.result(await a_turn_with_a_tool(life, holder)))
+    await holder.next(TurnDoneFrame)
+    life.claude.play(frames.task_started("k", run_id="r1", tool_use_id="t"), frames.result())
+    refused = await holder.next(EngineTurnFrame)
+    holder.send(TurnOpenedFrame(seq=refused.seq, error="turn 1 ran since the event"))
+    life.claude.play(frames.task_started("k", run_id="r2", tool_use_id="t2", description="look"), frames.result())
+    acts = HeldAgentActs(life, await holder.next(EngineTurnFrame, 2))
+    # The call comes after its hook's answer: a request answered after each shows both are with the engine.
+    for _ in range(2):
+        assert await listed(life) == ["status"]
+    assert not acts.calling.done()
+    assert not acts.asking.done()
+    assert sent(holder, CallFrame) == []
+    assert sent(holder, AskFrame) == []
+    return acts
+
+
+@pytest.mark.parametrize("is_taken_by_a_platform_turn", [False, True])
+@asynchronous
+async def test_an_agent_resumed_in_a_held_turn_acts_for_its_new_work_once_the_turn_has_its_number(
+    is_taken_by_a_platform_turn: bool,
+) -> None:
+    async with a_life() as (life, holder):
+        acts = await a_refused_agent_resumed_in_a_held_turn(life, holder)
+        holder.send(turn(2, STATUS) if is_taken_by_a_platform_turn else TurnOpenedFrame(seq=acts.resuming.seq, turn=2))
+        call, asked = await holder.next(CallFrame), await holder.next(AskFrame)
+        assert (call.turn, call.work_id) == (asked.turn, asked.work_id) == (2, "r2")
+        holder.send(call_result(call, "up"), AskRaisedFrame(seq=asked.seq, error="no one is there"))
+        assert tool_text(await end_of(acts.calling)) == ('"up"', False)
+        assert (await end_of(acts.asking))["message"] == "no one is there"
+
+
+@asynchronous
+async def test_an_agent_resumed_in_a_held_turn_is_refused_with_it() -> None:
+    async with a_life() as (life, holder):
+        acts = await a_refused_agent_resumed_in_a_held_turn(life, holder)
+        holder.send(TurnOpenedFrame(seq=acts.resuming.seq, error="turn 1 ran since the event"))
+        assert tool_text(await end_of(acts.calling)) == ("bridge outside a turn names no open work", True)
+        assert (await end_of(acts.asking))["message"] == "ask outside a turn names no open work"
+        assert sent(holder, CallFrame) == []
+        assert sent(holder, AskFrame) == []
+
+
+@asynchronous
+async def test_a_held_agents_acts_end_with_the_claude_code_they_came_from() -> None:
+    async with a_life() as (life, holder):
+        acts = await a_refused_agent_resumed_in_a_held_turn(life, holder)
+        holder.send(credentials("c-2", model="two"))
+        await acts.are_cut()
+        await until(lambda: len(life.clients) == 2)
+        holder.send(TurnOpenedFrame(seq=acts.resuming.seq, turn=2))
+        await until(lambda: work_events(holder))
+        await life.acted()
+        assert sent(holder, CallFrame) == []
+        assert sent(holder, AskFrame) == []
+
+
 # --- The shutdown ---------------------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_shutdown_ends_the_acts_of_a_held_turns_agent() -> None:
+    async with a_life() as (life, holder):
+        acts = await a_refused_agent_resumed_in_a_held_turn(life, holder)
+        holder.send(ShutdownFrame(id="end"))
+        assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+        await acts.are_cut()
+        assert sent(holder, CallFrame) == []
+        assert sent(holder, AskFrame) == []
+        await life.running
 
 
 @asynchronous

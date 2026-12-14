@@ -326,9 +326,19 @@ def test_no_task_and_an_unknown_one_have_no_open_work(tasks: EngineTasks, task_i
 
 
 async def _refuse(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMessage) -> None:
-    """The refusal of a start, as the turns' drive has it known."""
+    """Read a start and refuse it, as the turns' drive does."""
+    lineage.read_start(start)
+    await _refuse_read(tasks, lineage, start)
+
+
+async def _refuse_read(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMessage) -> None:
     lineage.refuse(start.task_id)
     await tasks.refuse_start(start)
+
+
+async def _admit_read(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMessage, turn: int) -> None:
+    lineage.admit(start.task_id)
+    await tasks.read(start, turn)
 
 
 async def _settled(act: Coroutine[Any, Any, Binding | None]) -> asyncio.Task[Binding | None]:
@@ -361,9 +371,26 @@ def test_an_agent_resumed_after_its_refusal_is_its_new_runs(tasks: EngineTasks, 
         lineage.read_start(resumed)
         waiting = await _settled(tasks.work_of("t"))
         assert not waiting.done()
-        await tasks.read(resumed, 2)
+        await _admit_read(tasks, lineage, resumed, 2)
         async with asyncio.timeout(5):
             assert await waiting == Binding(turn=2, work_id="r2")
+
+    asyncio.run(go())
+
+
+def test_an_agent_resumed_in_two_held_turns_waits_for_the_second(tasks: EngineTasks, lineage: TaskLineage) -> None:
+    async def go() -> None:
+        first, second = start_message("t", "r1"), start_message("t", "r2")
+        lineage.read_start(first)
+        lineage.read_start(second)
+        waiting = await _settled(tasks.work_of("t"))
+        await _refuse_read(tasks, lineage, first)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not waiting.done()
+        await _admit_read(tasks, lineage, second, 3)
+        async with asyncio.timeout(5):
+            assert await waiting == Binding(turn=3, work_id="r2")
 
     asyncio.run(go())
 

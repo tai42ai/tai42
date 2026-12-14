@@ -110,12 +110,12 @@ class EngineTasks:
         return None
 
     async def work_of(self, agent_id: str) -> Binding | None:
-        """Whose an act of the agent is, once the start of the run that acts is read: its open work's, else the turn's.
+        """Whose an act of the agent is, once its newest start is refused or admitted: its open work's, else the turn's.
 
         ``None`` where the session refused the turn the run started in.
         """
         async with self._changed:
-            await self._changed.wait_for(lambda: self._lineage.is_refused(agent_id) or self._runs_now(agent_id))
+            await self._changed.wait_for(lambda: self._is_settled(agent_id))
             if self._lineage.is_refused(agent_id):
                 return None
             work = self.open_work_of(agent_id)
@@ -190,6 +190,11 @@ class EngineTasks:
         if run_id not in self._runs:
             raise ValueError(f"the engine reported on a run it never started: task {message.task_id}, run_id {run_id}")
         return self._runs[run_id]
+
+    def _is_settled(self, task_id: str) -> bool:
+        if self._lineage.is_undecided(task_id):
+            return False
+        return self._lineage.is_refused(task_id) or self._runs_now(task_id)
 
     def _runs_now(self, task_id: str) -> bool:
         return task_id in self._current_runs and not self._runs[self._current_runs[task_id]].finished

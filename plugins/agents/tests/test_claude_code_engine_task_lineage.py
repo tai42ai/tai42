@@ -63,3 +63,17 @@ async def test_a_refused_task_is_refused_until_it_is_admitted_though_its_next_st
     assert lineage.is_refused("k")
     lineage.admit("k")
     assert not lineage.is_refused("k")
+
+
+@asynchronous
+async def test_a_task_is_undecided_until_each_of_its_starts_is_refused_or_admitted() -> None:
+    lineage = TaskLineage()
+    assert not lineage.is_undecided("k")
+    for run_id in ("r1", "r2"):
+        await _read_start(lineage, frames.task_started("k", run_id=run_id, tool_use_id="t"))
+    assert lineage.is_undecided("k")
+    assert not lineage.is_undecided("another")
+    lineage.refuse("k")
+    assert lineage.is_undecided("k")
+    lineage.admit("k")
+    assert not lineage.is_undecided("k")
