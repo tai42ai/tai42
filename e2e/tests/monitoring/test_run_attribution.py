@@ -105,7 +105,7 @@ async def test_cost_is_groupable_by_attribution(fresh_stack, uniq: Callable[[str
 
     # Runs under two DISTINCT attribution tag-sets: each run's cost is recorded under the
     # attribution of the run that spent it, so the costs of one tag-set sum apart from the
-    # other's, read at the recorder without any billing module.
+    # other's, read at the recorder.
     tag_a = uniq("group-a")
     tag_b = uniq("group-b")
     before = len(stack.records("span_cost"))
