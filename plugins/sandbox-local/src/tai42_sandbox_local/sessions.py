@@ -1,8 +1,8 @@
 """The host-subprocess session.
 
 ``LocalSandboxSession`` implements only the runtime I/O the contract asks of a
-:class:`~tai42_contract.sandbox.SandboxSession` — ``workspace_path``, ``stat_path``, ``exec``,
-``exec_start``, ``put_file``, ``get_file`` — over a plain host subprocess (a
+:class:`~tai42_contract.sandbox.SandboxSession` — ``workspace_path``, ``home_path``, ``stat_path``,
+``exec``, ``exec_start``, ``put_file``, ``get_file`` — over a plain host subprocess (a
 :class:`~tai42_kit.sandbox.HostProcess`, its interactive exec a
 :class:`~tai42_kit.sandbox.HostExecHandle`) and the host filesystem; the ledger/TTL
 bookkeeping (``id`` / ``info`` / ``touch`` / ``destroy``) is inherited from
@@ -10,8 +10,8 @@ bookkeeping (``id`` / ``info`` / ``touch`` / ``destroy``) is inherited from
 
 SECURITY INVARIANTS held here:
 
-- CLEAN env — a subprocess is spawned with a fixed ``PATH`` base plus the session's
-  ``spec.env`` and any per-exec ``env`` overlay, NEVER the host ``os.environ``. A
+- CLEAN env — a subprocess is spawned with the session's base env, a fixed ``PATH`` under its
+  ``spec.env``, and any per-exec ``env`` overlay, NEVER the host ``os.environ``. A
   ``SecretStr`` value is unwrapped ONLY at the spawn call, never into a repr/log/error.
 - HOST I/O AT THE KIT'S PATH — the session answers what is at a host path, every link
   answered with its own target, and performs real host I/O at the path the kit resolved;
@@ -31,13 +31,14 @@ from typing import TYPE_CHECKING
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
-    SandboxDurability,
     SandboxError,
     SandboxExecHandle,
 )
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, ManagedSandboxSession, run_host_process
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.session import PathEntry
+
+from tai42_sandbox_local.execs import ComputeExecs
 
 if TYPE_CHECKING:
     from tai42_sandbox_local.provider import LocalSandbox
@@ -55,20 +56,17 @@ class LocalSandboxSession(ManagedSandboxSession):
         sandbox: LocalSandbox,
         session_id: str,
         workspace_path: str,
-        durability: SandboxDurability,
-        base_path: str,
-        spec_env: dict[str, SecretStr],
-        sidecar_path: str | None,
+        home_path: str,
+        base_env: dict[str, SecretStr],
+        execs: ComputeExecs,
     ) -> None:
-        """Bind the session to its realpath-resolved ``workspace_path``, base env and sidecar."""
+        """Bind the session to its realpath-resolved ``workspace_path``, its env and this worker's ``execs`` in it."""
         super().__init__(sandbox=sandbox, session_id=session_id)
         # The ABSOLUTE, realpath-resolved workspace root.
         self._workspace_path = workspace_path
-        self._durability: SandboxDurability = durability
-        self._base_path = base_path
-        self._spec_env = dict(spec_env)
-        self._sidecar_path = sidecar_path
-        self._handles: list[HostExecHandle] = []
+        self._home_path = home_path
+        self._base_env = dict(base_env)
+        self._execs = execs
 
     @property
     def workspace_path(self) -> str:
@@ -76,30 +74,18 @@ class LocalSandboxSession(ManagedSandboxSession):
         return self._workspace_path
 
     @property
-    def durability(self) -> SandboxDurability:
-        """This session's durability (``ephemeral`` or ``persistent``)."""
-        return self._durability
-
-    @property
-    def sidecar_path(self) -> str | None:
-        """The sidecar file of a persistent workspace disk, removed with it; ``None`` for an ephemeral session."""
-        return self._sidecar_path
+    def home_path(self) -> str:
+        """The home path the session's row names."""
+        return self._home_path
 
     # -- env ----------------------------------------------------------------------
 
     def _build_env(self, env: dict[str, SecretStr] | None) -> dict[str, str]:
-        """The CLEAN subprocess env: the fixed ``PATH`` base, overlaid by ``spec.env`` then per-exec ``env``.
+        """The CLEAN subprocess env: the session's base env, overlaid by the per-exec ``env``, whose keys win.
 
-        Per-exec keys win, a supplied ``PATH`` wins over the base. SecretStr values are
-        unwrapped ONLY here, never logged.
+        SecretStr values are unwrapped ONLY here, never logged.
         """
-        merged: dict[str, str] = {"PATH": self._base_path}
-        for key, value in self._spec_env.items():
-            merged[key] = value.get_secret_value()
-        if env:
-            for key, value in env.items():
-                merged[key] = value.get_secret_value()
-        return merged
+        return {name: value.get_secret_value() for name, value in {**self._base_env, **(env or {})}.items()}
 
     # -- exec ---------------------------------------------------------------------
 
@@ -138,17 +124,16 @@ class LocalSandboxSession(ManagedSandboxSession):
 
         A host-side timeout kills the process and raises :class:`SandboxExecTimeoutError`; output past
         ``output_max_bytes`` kills it and returns its result kept to the bound, marked truncated; any
-        other failure (a failed stdin write, a cancelled call) kills it and propagates.
+        other failure (a failed stdin write, a cancelled call, the compute's end) kills it and propagates.
         """
-        process = await self._spawn(
-            argv,
-            cwd=cwd,
-            env=self._build_env(env),
-            stdin=stdin is not None,
-        )
-        return await run_host_process(
-            process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+
+        async def _run() -> ExecResult:
+            process = await self._spawn(argv, cwd=cwd, env=self._build_env(env), stdin=stdin is not None)
+            return await run_host_process(
+                process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+            )
+
+        return await self._execs.run(_run)
 
     async def exec_start(
         self,
@@ -164,15 +149,12 @@ class LocalSandboxSession(ManagedSandboxSession):
         is bounded by what is left of it whenever the caller first reads.
         """
         deadline = ExecDeadline.from_now(timeout_seconds)
-        process = await self._spawn(
-            argv,
-            cwd=cwd,
-            env=self._build_env(env),
-            stdin=True,
-        )
-        handle = HostExecHandle(process, deadline=deadline)
-        self._handles.append(handle)
-        return handle
+
+        async def _launch() -> HostExecHandle:
+            process = await self._spawn(argv, cwd=cwd, env=self._build_env(env), stdin=True)
+            return HostExecHandle(process, deadline=deadline)
+
+        return await self._execs.start(_launch)
 
     # -- file transfer ------------------------------------------------------------
 
@@ -187,13 +169,3 @@ class LocalSandboxSession(ManagedSandboxSession):
     async def get_file(self, path: str) -> bytes:
         """Read the regular file at the resolved host ``path``."""
         return await read_host_file(path)
-
-    # -- teardown -----------------------------------------------------------------
-
-    async def terminate_handles(self) -> None:
-        """Kill every interactive subprocess this session started, and whatever each left running in its process group.
-
-        Idempotent on an already-killed handle. Called by the provider teardown primitive.
-        """
-        for handle in self._handles:
-            await handle.kill()

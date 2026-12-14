@@ -35,7 +35,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import HostProcess
-from tai42_kit.sandbox.conformance_harness import held_runtime, output_bound_out_of_reach
+from tai42_kit.sandbox.conformance_harness import output_bound_out_of_reach
 from tai42_kit.settings import reset_all_settings
 
 import tai42_sandbox_local
@@ -269,31 +269,29 @@ async def test_a_one_shot_exec_whose_stdin_write_fails_kills_its_process(
     sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A one-shot ``exec`` whose stdin write fails while the command still reads raises, and kills the process."""
-    kit_session = await sandbox.create_session(session_spec())
-    session = held_runtime(kit_session)
-    assert isinstance(session, LocalSandboxSession)
+    session = await sandbox.create_session(session_spec())
     spawned: list[HostProcess] = []
-    spawn = session._spawn
+    spawn = LocalSandboxSession._spawn
 
-    async def _recording_spawn(*args: Any, **kwargs: Any) -> HostProcess:
-        process = await spawn(*args, **kwargs)
+    async def _recording_spawn(self: LocalSandboxSession, *args: Any, **kwargs: Any) -> HostProcess:
+        process = await spawn(self, *args, **kwargs)
         spawned.append(process)
         return process
 
     async def _failed_write(self: HostProcess, data: bytes) -> None:
         raise SandboxError("sandbox exec stdin write failed: the host refused it")
 
-    monkeypatch.setattr(session, "_spawn", _recording_spawn)
+    monkeypatch.setattr(LocalSandboxSession, "_spawn", _recording_spawn)
     monkeypatch.setattr(HostProcess, "write", _failed_write)
     try:
         with pytest.raises(SandboxError, match=r"^sandbox exec stdin write failed: the host refused it$"):
-            await kit_session.exec(["sleep", "30"], stdin=b"x", timeout_seconds=30)
+            await session.exec(["sleep", "30"], stdin=b"x", timeout_seconds=30)
         [process] = spawned
         assert process.returncode == -signal.SIGKILL
     finally:
         for process in spawned:
             await process.kill()
-        await kit_session.destroy()
+        await session.destroy()
 
 
 # -- file transfer OSError (non-miss) --------------------------------------------

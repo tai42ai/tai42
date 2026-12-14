@@ -19,9 +19,7 @@ from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 import tai42_sandbox_local
 
 # The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset(
-    {"sleep_session", "remove_workspace", "list_dir", "directory_transfer", "prepare_environment"}
-)
+_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer", "prepare_environment"})
 
 
 def _session_objects_reader(root: Path) -> Callable[[SandboxSession], Awaitable[str]]:
@@ -55,6 +53,7 @@ def _cap_reject_spec() -> SandboxSessionSpec:
         network="egress",
         cpu=1.0,
         memory_mb=256,
+        home_path="/home/user",
         ttl_seconds=300,
         env={"IGNORED": SecretStr("x")},
     )

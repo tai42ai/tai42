@@ -28,11 +28,12 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox import (
     ComputeHolder,
-    LabelledObject,
-    read_standing_computes,
+    ComputeMarkers,
+    ListedCompute,
+    compute_directory_of,
     write_compute_record,
 )
-from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, held_runtime, moved_clock
+from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, moved_clock, runtime_of
 
 import tai42_sandbox_local
 
@@ -53,9 +54,8 @@ async def _dead_holder_compute(root: Path, key: str) -> Path:
     holder.wait()
     directory = root / ".tai-sandbox" / f"{key}.0123"
     directory.mkdir(parents=True)
-    await write_compute_record(
-        directory, workspace_key=key, session_id=f"sbx-{key}", durability="ephemeral", holder=identity
-    )
+    markers = ComputeMarkers(workspace_key=key, row_id=f"sbx-{key}", durability="ephemeral", network="egress")
+    await write_compute_record(directory, markers=markers, holder=identity)
     return directory
 
 
@@ -196,26 +196,26 @@ async def test_an_ephemeral_create_lands_on_a_fresh_scratch_inside_its_compute_d
         await second.destroy()
 
 
-async def test_a_spec_naming_home_path_is_refused_naming_the_facet(sandbox: LocalSandbox) -> None:
-    spec = session_spec(workspace_key="with-home", durability="persistent").model_copy(
-        update={"home_path": "/home/user"}
-    )
-    with pytest.raises(SandboxSpecRejectedError, match="home_path"):
-        await sandbox.create_session(spec)
+@pytest.mark.parametrize("durability", ["persistent", "ephemeral"])
+async def test_a_spec_naming_home_path_is_refused_naming_the_facet_with_nothing_made(
+    sandbox: LocalSandbox, local_root: Path, durability: str
+) -> None:
+    with pytest.raises(SandboxSpecRejectedError, match=r"^provider cannot honor home_path '/home/user': "):
+        await sandbox.create_session(session_spec(workspace_key="with-home", durability=durability))
+    assert list(local_root.iterdir()) == []
+    assert await sandbox.list_sessions() == []
 
 
 @pytest.mark.parametrize(
     "verb",
-    ["sleep_session", "remove_workspace", "list_dir", "put_file(directory=True)", "prepare_environment"],
+    ["list_dir", "put_file(directory=True)", "prepare_environment"],
 )
-async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_as_before(
+async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_session_as_before(
     sandbox: LocalSandbox, verb: str
 ) -> None:
     session = await sandbox.create_session(session_spec(workspace_key="refusing", durability="persistent"))
     try:
         calls = {
-            "sleep_session": lambda: sandbox.sleep_session(session.id),
-            "remove_workspace": lambda: sandbox.remove_workspace("rowless-key"),
             "list_dir": lambda: session.list_dir("."),
             "put_file(directory=True)": lambda: session.put_file(".", EMPTY_TAR, directory=True),
             "prepare_environment": lambda: sandbox.prepare_environment(
@@ -227,39 +227,40 @@ async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_a
         assert refused.value.verb == verb
         info = await session.info()
         assert info.state == "running"
-        row, hold = await sandbox.session_ledger.read_key("rowless-key")
-        assert (row, hold) == (None, None)
         await session.exec(["true"], timeout_seconds=30)
     finally:
         await session.destroy()
 
 
-async def test_a_destroy_removing_the_workspace_from_a_worker_not_holding_the_session_is_refused_with_nothing_ended(
+async def test_a_destroy_from_another_worker_ends_the_compute_and_removes_the_workspace(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    session = await sandbox.create_session(session_spec(workspace_key="unheld-destroy", durability="persistent"))
-    row = await sandbox.session_ledger.read_row(session.id)
-    assert row is not None
-    compute = Path(row.object_descriptor)
-    peer = local_sandbox()
+    session = await sandbox.create_session(session_spec(workspace_key="peer-destroy", durability="persistent"))
 
-    with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by LocalSandbox$") as refused:
-        await peer.destroy_session(session.id)
-
-    assert refused.value.verb == "remove_workspace"
-    after = await sandbox.session_ledger.read_row(session.id)
-    assert after is not None
-    assert after.state == "running"
-    assert compute.is_dir()
-    assert [obj.descriptor for obj in await sandbox._list_labelled_objects()] == [str(compute)]
-    assert (local_root / "unheld-destroy").is_dir()
-    assert (local_root / ".tai-sandbox" / "unheld-destroy.json").is_file()
-
-    await peer.destroy_session(session.id, remove_workspace=False)
+    await local_sandbox().destroy_session(session.id)
 
     assert await sandbox.session_ledger.read_row(session.id) is None
-    assert not compute.exists()
-    assert (local_root / "unheld-destroy").is_dir()
+    assert _compute_dirs(local_root, "peer-destroy") == []
+    assert not (local_root / "peer-destroy").exists()
+    assert not (local_root / ".tai-sandbox" / "peer-destroy.json").exists()
+
+
+async def test_a_sleep_ends_the_compute_and_a_wake_comes_up_over_the_kept_workspace(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    session = await sandbox.create_session(session_spec(workspace_key="slept", durability="persistent"))
+    await session.put_file("kept.txt", b"survives")
+
+    await sandbox.sleep_session(session.id)
+
+    assert (await session.info()).state == "asleep"
+    assert _compute_dirs(local_root, "slept") == []
+    woken = await sandbox.create_session(session_spec(workspace_key="slept", durability="persistent"))
+    try:
+        assert woken.id == session.id
+        assert await woken.get_file("kept.txt") == b"survives"
+    finally:
+        await woken.destroy()
 
 
 async def test_idempotent_adopt_keeps_existing_file(sandbox: LocalSandbox, local_root: Path) -> None:
@@ -472,16 +473,14 @@ async def test_the_listing_names_a_live_session_s_compute_persistent_and_ephemer
     try:
         [ephemeral_compute] = _compute_dirs(local_root, "eph-live")
         [persistent_compute] = _compute_dirs(local_root, "kept-ws")
-        listed = await sandbox._list_labelled_objects()
-        assert sorted(listed, key=lambda obj: obj.workspace_key) == [
-            LabelledObject(workspace_key="eph-live", durability="ephemeral", descriptor=str(ephemeral_compute)),
-            LabelledObject(workspace_key="kept-ws", durability="persistent", descriptor=str(persistent_compute)),
+        listed = [obj for obj in await sandbox._list_objects() if isinstance(obj, ListedCompute)]
+        assert sorted(
+            (obj.workspace_key, obj.durability, obj.row_id, compute_directory_of(obj.provider_ref)) for obj in listed
+        ) == [
+            ("eph-live", "ephemeral", live.id, ephemeral_compute),
+            ("kept-ws", "persistent", persistent.id, persistent_compute),
         ]
-        standing = await read_standing_computes(
-            [ephemeral_compute, persistent_compute], end_holder=sandbox._end_held_compute
-        )
-        assert [compute.record.session_id for compute in standing] == [live.id, persistent.id]
-        assert [held_runtime(session).id for session in (live, persistent)] == [
+        assert [(await runtime_of(session)).id for session in (live, persistent)] == [
             str(ephemeral_compute),
             str(persistent_compute),
         ]
@@ -497,19 +496,19 @@ async def test_a_record_of_a_dead_holder_lists_nothing_and_its_compute_directory
     leftover = await _dead_holder_compute(local_root, "crashed-key")
     (leftover / "scratch-1").mkdir()
 
-    assert await sandbox._list_labelled_objects() == []
+    assert await sandbox._list_objects() == []
     assert not leftover.exists()
 
 
 async def test_the_listing_is_empty_with_no_control_directory_or_no_root(sandbox: LocalSandbox, tmp_path: Path) -> None:
     from tai42_kit.settings import reset_all_settings
 
-    assert await sandbox._list_labelled_objects() == []
+    assert await sandbox._list_objects() == []
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("SANDBOX_LOCAL_ROOT", str(tmp_path / "never-created"))
         reset_all_settings()
         try:
-            assert await sandbox._list_labelled_objects() == []
+            assert await sandbox._list_objects() == []
         finally:
             reset_all_settings()
 
@@ -520,12 +519,13 @@ async def test_the_destroy_of_a_listed_object_ends_its_execs_and_removes_it_whol
     session = await sandbox.create_session(session_spec(workspace_key="eph-destroyed"))
     await session.put_file("residue.txt", b"x")
     handle = await session.exec_start(["sleep", "60"], timeout_seconds=60)
-    [obj] = await sandbox._list_labelled_objects()
+    [obj] = await sandbox._list_objects()
+    assert isinstance(obj, ListedCompute)
 
-    assert await sandbox._destroy_labelled_object(obj) is True
-    assert await sandbox._destroy_labelled_object(obj) is False
+    assert await sandbox._destroy_compute(obj.provider_ref) is True
+    assert await sandbox._destroy_compute(obj.provider_ref) is False
 
-    assert not Path(obj.descriptor).exists()
+    assert not compute_directory_of(obj.provider_ref).exists()
     assert not os.path.exists(session.workspace_path)
     ended = [item async for item in handle.output if isinstance(item, SandboxStreamExit)]
     assert ended, "the destroy of the listed object left its exec running"
@@ -565,7 +565,9 @@ async def test_the_recovery_under_another_spelling_of_the_root_leaves_a_running_
         assert acts == []
         row = await sandbox.session_ledger.read_row(session.id)
         assert row is not None
-        assert [obj.descriptor for obj in await sandbox._list_labelled_objects()] == [row.object_descriptor]
+        [obj] = await sandbox._list_objects()
+        assert isinstance(obj, ListedCompute)
+        assert obj.provider_ref == row.provider_ref
         assert (await session.info()).state == "running"
         await session.exec(["true"], timeout_seconds=30)
     finally:

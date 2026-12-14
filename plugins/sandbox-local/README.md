@@ -41,6 +41,10 @@ what it can honestly enforce and rejects the rest loudly:
   set `TAI_MCP_SANDBOX_ISOLATION=none` or every session create rejects.
 - `network="egress"` accepted; `none` / `internal` rejected.
 - a `cpu` / `memory_mb` cap rejected.
+- `home_path` rejected, for a persistent and an ephemeral session alike: a bare host
+  process sees the host's own filesystem, so the provider cannot give a session a home
+  of its own. **Every session spec names a `home_path`, so this provider creates no
+  session**: a deployment that runs sessions installs a container provider.
 - `image` is inert — the host is the execution environment; the operator installs
   the runtime on the host.
 
@@ -62,13 +66,14 @@ The provider starts every command in a process group of its own and keeps a smal
 shell process in that group, so the group keeps its id after the command itself has
 exited. Stopping a command (a `kill()`, a timeout, a one-shot call that fails or is
 cancelled, an interactive start that is cancelled, or the session's teardown, which
-stops the session's interactive commands) kills its whole process group: the command
-stops, and so does every process it started that is still in its group, even when
-the command itself has already exited. After a `kill()`, an interactive command's
+stops every command the worker making it started) kills its whole process group: the
+command stops, and so does every process it started that is still in its group, even
+when the command itself has already exited. After a `kill()`, an interactive command's
 output still gives every chunk the provider had received from the command before the
-kill, read or not, in order, before it ends. The teardown does not stop a one-shot
-call: one still running when its session is torn down runs on until it ends or
-reaches its timeout. For an interactive command the provider keeps that hold — one
+kill, read or not, in order, before it ends. The teardown stops
+a one-shot call too, whose caller gets a `SandboxError` naming the ended compute. A
+command another worker started runs on until that worker next lists the sandbox's
+computes, or reaches its timeout. For an interactive command the provider keeps that hold — one
 shell process and one descriptor — until `kill()` or the session's teardown, so a
 finished interactive command's group stays reachable until then; a consumer done
 with a handle calls `kill()`. A stop never signals anything outside the command's

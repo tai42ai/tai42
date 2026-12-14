@@ -89,6 +89,7 @@ def session_spec(**fields: Any) -> SandboxSessionSpec:
         "durability": "ephemeral",
         "network": "egress",
         "isolation": "none",
+        "home_path": "/home/user",
         "ttl_seconds": 300,
     }
     spec.update(fields)
