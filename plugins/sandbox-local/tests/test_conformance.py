@@ -13,24 +13,31 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxSession, SandboxSessionSpec
+from tai42_contract.sandbox import ProviderCapabilities, SandboxSessionSpec
 from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
+from tai42_kit.sandbox.ledger import SessionRow
 
 import tai42_sandbox_local
 
 # The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer", "prepare_environment"})
+_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer"})
+
+# What this provider's capabilities offer: the one tier and isolation of a bare host process, and a session's env.
+_SUPPORTS = ProviderCapabilities(tiers=frozenset({"egress"}), isolation=frozenset({"none"}), create_env=True)
+
+# The ledger is the in-process Redis every sandbox of a test is given; nothing dials this address.
+_LEDGER_URL = "redis://ledger.test:6379/0"
 
 
-def _session_objects_reader(root: Path) -> Callable[[SandboxSession], Awaitable[str]]:
+def _session_objects_reader(root: Path) -> Callable[[SessionRow], Awaitable[str]]:
     """The host's account of a session's objects: its key's compute directories and records, its disk and sidecar.
 
     A session's processes are host processes, whose records the suite's process-list reader
     already covers.
     """
 
-    async def describe(session: SandboxSession) -> str:
-        key = (await session.info()).workspace_key
+    async def describe(row: SessionRow) -> str:
+        key = row.workspace_key
         control = root / ".tai-sandbox"
         computes = sorted(path for path in control.glob(f"{key}.*") if path.is_dir())
         places = [*computes, *([root / key] if (root / key).is_dir() else [])]
@@ -65,7 +72,9 @@ async def test_local_sandbox_passes_kit_conformance(
     config = SandboxConformanceConfig(
         image="host",
         make_peer=tai42_sandbox_local.LocalSandbox,
-        describe_session_objects=_session_objects_reader(local_root),
+        describe=_session_objects_reader(local_root),
+        redis_url=_LEDGER_URL,
+        supports=_SUPPORTS,
         reject_specs=(_cap_reject_spec(),),
         refused_verbs=_REFUSED_VERBS,
         # This provider supports persistent workspaces via its writable root, so the

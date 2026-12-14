@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from tai42_contract.sandbox import SandboxSessionSpec
+from tai42_contract.sandbox import ProviderCapabilities, SandboxSessionSpec
 from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 
 from tai42_sandbox_docker.provider import DockerSandbox
@@ -18,7 +18,18 @@ from tai42_sandbox_docker.settings import DockerSandboxSettings
 from tai42_sandbox_docker.testing import session_objects_reader
 
 # The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer", "prepare_environment"})
+_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer"})
+
+# What this provider's capabilities offer: no prepared environment and no egress allow-list among them.
+_SUPPORTS = ProviderCapabilities(
+    tiers=frozenset({"none", "internal", "egress"}),
+    isolation=frozenset({"none", "container"}),
+    caps=True,
+    create_env=True,
+)
+
+# The ledger is the in-process Redis every sandbox of a test is given; nothing dials this address.
+_LEDGER_URL = "redis://ledger.test:6379/0"
 
 pytestmark = pytest.mark.docker
 
@@ -57,7 +68,9 @@ async def test_docker_sandbox_conformance() -> None:
     config = SandboxConformanceConfig(
         image=_TEST_IMAGE,
         make_peer=make_peer,
-        describe_session_objects=session_objects_reader(settings),
+        describe=session_objects_reader(settings),
+        redis_url=_LEDGER_URL,
+        supports=_SUPPORTS,
         reject_specs=(reject,),
         refused_verbs=_REFUSED_VERBS,
     )

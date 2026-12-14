@@ -1,10 +1,10 @@
 """The process-based fake provider driven in-process: the kit's conformance suite on it, and its own layout.
 
 The suite certifies the session contract every consumer relies on — the disks, sleep and wake,
-the prepared environments, the ledger and its claims, each recovery case, the refusals, the tiers
-and the allow-list among it — on the fake's host processes and directories, over a real Redis
-ledger. The cases after it read what only the host shows: the directories the disks and computes
-are named from, the processes a destroy ends, and the readings and refusals of a host process.
+the prepared environments, the ledger and its claims, each recovery case and the refusals among
+it — on the fake's host processes and directories, over a real Redis ledger. The cases after it
+read what only the host shows: the directories the disks and computes are named from, the
+processes a destroy ends, and the readings and refusals of a host process.
 """
 
 from __future__ import annotations
@@ -21,7 +21,9 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
+    ProviderCapabilities,
     SandboxDiskLostError,
+    SandboxEnvironmentCapability,
     SandboxError,
     SandboxRefusedError,
     SandboxSpecRejectedError,
@@ -56,6 +58,14 @@ pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 _IMAGE = "host"
 _HOME = "/home/agent"
 
+# What the fake's capabilities offer: the two tiers it takes, a session's env, and an environment as a directory.
+_SUPPORTS = ProviderCapabilities(
+    tiers=frozenset({"none", "egress"}),
+    isolation=frozenset({"none"}),
+    create_env=True,
+    environment=SandboxEnvironmentCapability(form="directory"),
+)
+
 
 def _fake_runtime(session: Any) -> FakeSandboxSession:
     """The fake's runtime session behind ``session``."""
@@ -71,13 +81,17 @@ def _start_time(pid: int) -> int:
 
 
 def _config(sandbox: Any) -> SandboxConformanceConfig:
-    """The fake's conformance config: the cap it cannot enforce is its reject spec, and the tier items
-    on, proving its empty declaration and the allow-list's refusal."""
+    """The fake's conformance config: the cap it cannot enforce is its reject spec, and the tier items are off,
+    its ``none`` and ``egress`` sessions running on the host's own network."""
     base = SandboxConformanceConfig(
-        image=_IMAGE, make_peer=sandbox.peer, describe_session_objects=sandbox.describe_session_objects
+        image=_IMAGE,
+        make_peer=sandbox.peer,
+        describe=sandbox.describe,
+        redis_url=sandbox.sandbox_settings().redis_url,
+        supports=_SUPPORTS,
     )
     cap = conformance_spec(base, workspace_key="conf-cap").model_copy(update={"cpu": 1.0})
-    return dataclasses.replace(base, reject_specs=(cap,), check_network_tiers=True)
+    return dataclasses.replace(base, reject_specs=(cap,))
 
 
 @pytest.mark.timeout(300)
