@@ -7,6 +7,7 @@ import asyncio
 from datetime import timedelta
 from typing import Any
 
+import aiohttp
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from pydantic import SecretStr
@@ -232,6 +233,36 @@ async def test_a_cancellation_between_the_two_volumes_takes_the_made_one_away(
     with pytest.raises(asyncio.CancelledError):
         await making
     assert fake_docker.store_volumes[volume_name("wsC")].deleted
+
+
+@pytest.mark.parametrize("lost", ["cancelled", "unanswered"])
+async def test_a_volume_the_engine_made_for_a_create_call_that_did_not_return_is_taken_away(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    fake_docker.seed_image("img:1")
+    create = fake_docker.volumes.create
+    made = asyncio.Event()
+
+    async def _makes_it_and_does_not_return(config: dict[str, Any]) -> FakeVolume:
+        volume = await create(config)
+        made.set()
+        if lost == "unanswered":
+            raise aiohttp.ServerDisconnectedError
+        await asyncio.Event().wait()
+        return volume
+
+    monkeypatch.setattr(fake_docker.volumes, "create", _makes_it_and_does_not_return)
+    making = asyncio.create_task(
+        docker_sandbox(fake_docker)._ensure_disks("wsL", session_spec(workspace_key="wsL", durability="persistent"))
+    )
+    await made.wait()
+    if lost == "cancelled":
+        making.cancel()
+    with pytest.raises(asyncio.CancelledError if lost == "cancelled" else SandboxError):
+        await making
+    assert [(volume.name, volume.deleted) for volume in fake_docker.store_volumes.values()] == [
+        (volume_name("wsL"), True)
+    ]
 
 
 @pytest.mark.parametrize(
