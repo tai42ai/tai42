@@ -1,0 +1,156 @@
+"""The one rule by which a running Claude Code gets what it reads at its start alone: a restart, at a quiet moment."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from typing import Final, Protocol
+
+from .credentials import Placement
+from .protocol import ReachTool
+
+_IDLE: Final = "idle"
+
+
+@dataclass(frozen=True, kw_only=True)
+class SubprocessStart:
+    """What one Claude Code subprocess is started with."""
+
+    placement: Placement
+    reach: tuple[ReachTool, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class EngineActivity:
+    """What the engine is doing, as of the last message read."""
+
+    #: Claude Code's own word, ``idle`` from each connect until its first.
+    state: str
+    #: Whether background work is open.
+    work_open: bool
+    #: Whether a platform turn runs: from its ``turn`` frame to its end.
+    turn_open: bool
+
+
+class Connect(Protocol):
+    """Connects a client to a new Claude Code subprocess."""
+
+    def __call__(self, start: SubprocessStart, *, in_turn: bool) -> Awaitable[bool]:
+        """Whether a subprocess is connected; where none is, the call has said or kept why, and left none behind."""
+        ...
+
+
+class ClaudeCodeSubprocess:
+    """The one Claude Code subprocess of an engine life: what it was started with, and when it is restarted.
+
+    Its calls wait for one another, so there is never a second subprocess beside it. A call that raises or is
+    cancelled leaves none connected, unless it was still waiting.
+    """
+
+    def __init__(
+        self,
+        *,
+        connect: Connect,
+        disconnect: Callable[[], Awaitable[None]],
+        read_activity: Callable[[], EngineActivity],
+        login_failed: Callable[[], bool],
+    ) -> None:
+        """Hold no subprocess yet.
+
+        Args:
+            connect: Connects a client, the stored conversation resumed.
+            disconnect: Disconnects that client and waits for its subprocess's end.
+            read_activity: What the engine is doing now.
+            login_failed: Whether the login Claude Code keeps is recorded as failed.
+        """
+        self._connect = connect
+        self._disconnect = disconnect
+        self._read_activity = read_activity
+        self._login_failed = login_failed
+        self._placement: Placement | None = None
+        self._started: SubprocessStart | None = None
+        self._ending: asyncio.Future[None] | None = None
+        self._one_at_a_time = asyncio.Lock()
+
+    @property
+    def placement(self) -> Placement | None:
+        """The newest placement; ``None`` before the first."""
+        return self._placement
+
+    @property
+    def started(self) -> SubprocessStart | None:
+        """What the connected subprocess was started with; ``None`` where none is connected."""
+        return self._started
+
+    def place(self, placement: Placement) -> None:
+        """Take what the next start runs on; a subprocess that runs on other values is due a restart."""
+        self._placement = placement
+
+    async def restart_between_turns(self) -> None:
+        """Restart the subprocess where it is due and the moment is quiet, on the reach it has.
+
+        Called at each fact that can make it so: a placement, the state ``idle``, a work's end, a turn's end.
+        A restart ends the client's messages, so the task that reads them cannot be the one that calls.
+        """
+        async with self._one_at_a_time:
+            if self._started is None or self._read_activity().turn_open:
+                return
+            if self._is_outdated(self._started) and self._is_quiet():
+                await self._start(self._started.reach, in_turn=False)
+
+    async def connect_for_turn(self, reach: Sequence[ReachTool]) -> bool:
+        """Have a subprocess for a turn's query, restarted before it where that is due and the moment is quiet.
+
+        Where the moment is not, the query runs on the subprocess as it is.
+
+        Returns:
+            Whether a subprocess is connected; where none is, the turn has no query to send.
+
+        Raises:
+            RuntimeError: nothing was placed yet.
+        """
+        async with self._one_at_a_time:
+            started = self._started
+            if started is not None:
+                is_due = self._is_outdated(started) or _names(started.reach) != _names(reach)
+                if not (is_due and self._is_quiet()):
+                    return True
+            return await self._start(reach, in_turn=True)
+
+    async def disconnect(self) -> None:
+        """End the subprocess, where there is one; the next turn connects another."""
+        async with self._one_at_a_time:
+            await self._end()
+
+    def _is_outdated(self, started: SubprocessStart) -> bool:
+        return started.placement != self._placement or (started.placement.runs_on_login and self._login_failed())
+
+    def _is_quiet(self) -> bool:
+        activity = self._read_activity()
+        return activity.state == _IDLE and not activity.work_open
+
+    async def _start(self, reach: Sequence[ReachTool], *, in_turn: bool) -> bool:
+        if self._placement is None:
+            raise RuntimeError("a turn came before any credentials frame")
+        await self._end()
+        # A placement taken while this connects is not what the subprocess started with.
+        start = SubprocessStart(placement=self._placement, reach=tuple(reach))
+        is_connected = await self._connect(start, in_turn=in_turn)
+        if is_connected:
+            self._started = start
+        return is_connected
+
+    async def _end(self) -> None:
+        if self._started is not None:
+            self._started = None
+            self._ending = asyncio.ensure_future(self._disconnect())
+        if self._ending is not None:
+            # A turn stopped here leaves the subprocess ending, and the next call waits for that end: two
+            # subprocesses would write one transcript.
+            await asyncio.shield(self._ending)
+            self._ending = None
+
+
+def _names(reach: Sequence[ReachTool]) -> set[str]:
+    return {tool.name for tool in reach}
