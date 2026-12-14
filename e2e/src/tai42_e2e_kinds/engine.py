@@ -797,12 +797,12 @@ class ScriptedKind:
                 beside = await self._asked_beside_call(rt, script.ask, script.ask_beside, state, interrupted)
                 if beside is None:
                     return
-                turn_input = ResolvedInput(text=beside)
+                turn_input = ResolvedInput(turn=turn_input.turn, text=beside)
             elif script.ask is not None:
                 outcome = await self._asked(rt, script.ask, interrupted)
                 if outcome is None:
                     return
-                turn_input = ResolvedInput(text=outcome.model_dump_json())
+                turn_input = ResolvedInput(turn=turn_input.turn, text=outcome.model_dump_json())
             frames += await self._answer_frames(rt, script, turn_input)
             await self._keep(rt, state, frames)
         async for event in self._present(rt, state, frames):

@@ -24,6 +24,7 @@ from tai42_contract.agent_kinds import (
     UsageEvent,
     kind_event_refusal,
 )
+from tai42_contract.interactions import MediaKind
 from tai42_contract.interactions.models.response import AskAnswer
 
 _EVENTS: TypeAdapter[KindEvent] = TypeAdapter(KindEvent)
@@ -137,12 +138,32 @@ def test_an_ask_outcome_is_read_by_its_outcome() -> None:
 
 
 def test_a_resolved_input_carries_text_or_attachments() -> None:
-    assert ResolvedInput(text="hi").attachments == []
+    assert ResolvedInput(turn=1, text="hi").attachments == []
     assert (
         ResolvedInput(
-            attachments=[ResolvedAttachment(path="/workspace/.inbox/1/a.pdf", media_type="application/pdf")]
+            turn=1,
+            attachments=[
+                ResolvedAttachment(
+                    path="/workspace/.inbox/1/a.pdf", media_type="application/pdf", kind=MediaKind.DOCUMENT
+                )
+            ],
         ).text
         is None
     )
     with pytest.raises(ValidationError, match="carries text or attachments"):
-        ResolvedInput()
+        ResolvedInput(turn=1)
+
+
+def test_a_resolved_input_carries_the_number_of_the_turn_its_input_started() -> None:
+    assert ResolvedInput(turn=4, text="hi").turn == 4
+    with pytest.raises(ValidationError):
+        ResolvedInput(turn=0, text="hi")
+    with pytest.raises(ValidationError):
+        ResolvedInput.model_validate({"text": "hi"})
+
+
+def test_a_resolved_attachment_carries_the_platform_s_media_kind() -> None:
+    attachment = ResolvedAttachment(path=".inbox/1/a.png", media_type="image/png", kind=MediaKind.IMAGE)
+    assert attachment.kind is MediaKind.IMAGE
+    with pytest.raises(ValidationError):
+        ResolvedAttachment.model_validate({"path": ".inbox/1/a.png", "media_type": "image/png"})

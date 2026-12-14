@@ -189,12 +189,11 @@ async def _attached_mid_turn(rt: SessionRuntime, acknowledged: Acknowledged) -> 
 async def test_a_final_whose_send_failed_is_sent_by_the_holder_that_takes_its_turn_up(
     world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture
 ) -> None:
-    runs = 0
+    numbers: list[int] = []
 
     async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
-        nonlocal runs
-        runs += 1
-        if runs == 1:
+        numbers.append(turn_input.turn)
+        if len(numbers) == 1:
             yield MessageFinalEvent(frame_id="ff1", data=FinalMessage(text="first"))
         yield MessageFinalEvent(frame_id="ff2", data=FinalMessage(text="second"))
 
@@ -214,6 +213,7 @@ async def test_a_final_whose_send_failed_is_sent_by_the_holder_that_takes_its_tu
     first, second = await world.events_named(session_id, "message.final")
     assert replies.sent == [_final(session_id, first.seq, "first"), _final(session_id, second.seq, "second")]
     assert await world.events_named(session_id, "error") == []
+    assert numbers == [first.turn, first.turn]
 
 
 async def _attached_idle(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:

@@ -468,7 +468,7 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
-    return ResolvedInput(text=row.text) if row.text is not None else ResolvedInput(text="")
+    return ResolvedInput(turn=number, text=row.text if row.text is not None else "")
 
 
 async def _taken_command_of(session_id: str, input_id: str) -> int:
