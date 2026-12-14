@@ -33,3 +33,16 @@ provides:
             kind: form
             fields:
               - {key: token, label: "Key", target: header, secret: true}
+  - kind: agent-kind
+    name: e2e-undeclared-kind
+    module: tai_e2e_refusedkinds.undeclared_kind
+    description: "A kind naming a sign-in fall-back its item does not declare."
+    connector:
+      id: e2e_undeclared_signin
+      ways:
+        - id: keyed
+          label: "Key"
+          credential:
+            kind: form
+            fields:
+              - {key: token, label: "Key", target: header, secret: true}

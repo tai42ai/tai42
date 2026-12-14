@@ -52,7 +52,9 @@ def register_agent_kind(kind: AgentKind, item: PluginItem) -> None:
     a name another registration already holds.
     """
     shipped = {item.connector.id} if item.connector is not None else set[str]()
-    refusals = kind_registration_refusals(kind, shipped)
+    refusals = kind_registration_refusals(
+        kind, shipped_connectors=shipped, item_signin_fallback_setting=item.signin_fallback_setting
+    )
     target = _GENERATION.write_target()
     if kind.name in target:
         refusals.append(f"agent kind {kind.name} is already registered")

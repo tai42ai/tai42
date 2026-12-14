@@ -93,22 +93,32 @@ def test_the_turn_ends_with_the_origin_kind_the_engine_named_or_none() -> None:
     assert origin_kind.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
 
 
+def _refusals(
+    declaration: _Declaration, *, shipped: frozenset[str] = frozenset(), item_fallback: str | None = None
+) -> list[str]:
+    return kind_registration_refusals(
+        declaration,  # type: ignore[arg-type]
+        shipped_connectors=shipped,
+        item_signin_fallback_setting=item_fallback,
+    )
+
+
 def test_a_sound_declaration_registers() -> None:
-    assert kind_registration_refusals(_Declaration(), shipped_connectors=set()) == []  # type: ignore[arg-type]
+    assert _refusals(_Declaration()) == []
 
 
-def test_a_signin_connector_its_item_ships_registers() -> None:
+def test_a_signin_connector_and_fallback_its_item_ships_and_declares_registers() -> None:
     declaration = _Declaration(
         connections_setting="NEUTRAL_CONNECTIONS",
         signin_connector="neutral-signin",
         signin_fallback_setting="NEUTRAL_FALLBACK",
     )
-    assert kind_registration_refusals(declaration, shipped_connectors={"neutral-signin"}) == []  # type: ignore[arg-type]
+    assert _refusals(declaration, shipped=frozenset({"neutral-signin"}), item_fallback="NEUTRAL_FALLBACK") == []
 
 
 def test_a_signin_connector_its_item_does_not_ship_is_refused() -> None:
     declaration = _Declaration(signin_connector="elsewhere")
-    assert kind_registration_refusals(declaration, shipped_connectors=set()) == [  # type: ignore[arg-type]
+    assert _refusals(declaration) == [
         "agent kind neutral: signin_connector elsewhere names no connector its item ships"
     ]
 
@@ -118,10 +128,34 @@ def test_a_shipped_connector_the_declaration_does_not_name_as_its_signin_is_refu
     signin_connector: str | None,
 ) -> None:
     declaration = _Declaration(signin_connector=signin_connector)
-    refusals = kind_registration_refusals(declaration, shipped_connectors={"neutral-signin"})  # type: ignore[arg-type]
+    refusals = _refusals(declaration, shipped=frozenset({"neutral-signin"}))
     assert "agent kind neutral: its item ships connector neutral-signin, which signin_connector does not name" in (
         refusals
     )
+
+
+def test_a_fallback_setting_its_item_does_not_declare_is_refused() -> None:
+    declaration = _Declaration(signin_connector="neutral-signin", signin_fallback_setting="NEUTRAL_FALLBACK")
+    assert _refusals(declaration, shipped=frozenset({"neutral-signin"})) == [
+        "agent kind neutral: signin_fallback_setting NEUTRAL_FALLBACK is not declared by its item"
+    ]
+
+
+def test_a_fallback_setting_its_item_declares_and_the_declaration_does_not_name_is_refused() -> None:
+    declaration = _Declaration(signin_connector="neutral-signin")
+    assert _refusals(declaration, shipped=frozenset({"neutral-signin"}), item_fallback="NEUTRAL_FALLBACK") == [
+        "agent kind neutral: its item declares signin_fallback_setting NEUTRAL_FALLBACK, "
+        "which the kind's signin_fallback_setting does not name"
+    ]
+
+
+def test_a_fallback_setting_its_item_declares_otherwise_is_refused_both_ways() -> None:
+    declaration = _Declaration(signin_connector="neutral-signin", signin_fallback_setting="NEUTRAL_FALLBACK")
+    assert _refusals(declaration, shipped=frozenset({"neutral-signin"}), item_fallback="NEUTRAL_OTHER") == [
+        "agent kind neutral: signin_fallback_setting NEUTRAL_FALLBACK is not declared by its item",
+        "agent kind neutral: its item declares signin_fallback_setting NEUTRAL_OTHER, "
+        "which the kind's signin_fallback_setting does not name",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -146,28 +180,34 @@ def test_a_shipped_connector_the_declaration_does_not_name_as_its_signin_is_refu
     ],
 )
 def test_a_setting_named_in_two_roles_is_refused(declaration: _Declaration, refusal: str) -> None:
-    assert kind_registration_refusals(declaration, shipped_connectors={"neutral_signin"}) == [refusal]  # type: ignore[arg-type]
+    shipped = frozenset({"neutral_signin"})
+    assert _refusals(declaration, shipped=shipped, item_fallback=declaration.signin_fallback_setting) == [refusal]
 
 
 def test_a_credential_setting_named_twice_holds_one_role() -> None:
-    declaration = _Declaration(credential_settings=["NEUTRAL_KEY", "NEUTRAL_KEY"])
-    assert kind_registration_refusals(declaration, shipped_connectors=set()) == []  # type: ignore[arg-type]
+    assert _refusals(_Declaration(credential_settings=["NEUTRAL_KEY", "NEUTRAL_KEY"])) == []
 
 
 @pytest.mark.parametrize("path", ["/workspace/skills", "../skills", "skills/../../etc", ""])
 def test_a_skills_path_outside_the_workspace_is_refused(path: str) -> None:
-    assert kind_registration_refusals(_Declaration(skills_path=path), shipped_connectors=set()) == [  # type: ignore[arg-type]
+    assert _refusals(_Declaration(skills_path=path)) == [
         f"agent kind neutral: skills_path {path} is not a directory inside /workspace"
     ]
 
 
-def test_every_refusal_of_one_declaration_is_named() -> None:
+def test_every_refusal_of_one_declaration_and_its_item_is_named() -> None:
     declaration = _Declaration(signin_connector="elsewhere", signin_fallback_setting="NEUTRAL_KEY", skills_path="/x")
-    assert len(kind_registration_refusals(declaration, shipped_connectors=set())) == 3  # type: ignore[arg-type]
+    assert _refusals(declaration) == [
+        "agent kind neutral: signin_connector elsewhere names no connector its item ships",
+        "agent kind neutral: signin_fallback_setting NEUTRAL_KEY is not declared by its item",
+        "agent kind neutral: NEUTRAL_KEY is both a credential setting and its sign-in fall-back",
+        "agent kind neutral: skills_path /x is not a directory inside /workspace",
+    ]
 
 
-def test_a_fallback_setting_with_no_signin_connector_is_refused() -> None:
+def test_a_fallback_setting_with_no_signin_connector_its_item_declaring_none_meets_both_refusals() -> None:
     declaration = _Declaration(credential_settings=[], signin_fallback_setting="NEUTRAL_FALLBACK")
-    assert kind_registration_refusals(declaration, shipped_connectors=set()) == [  # type: ignore[arg-type]
-        "agent kind neutral: signin_fallback_setting NEUTRAL_FALLBACK names no signin_connector"
+    assert _refusals(declaration) == [
+        "agent kind neutral: signin_fallback_setting NEUTRAL_FALLBACK names no signin_connector",
+        "agent kind neutral: signin_fallback_setting NEUTRAL_FALLBACK is not declared by its item",
     ]

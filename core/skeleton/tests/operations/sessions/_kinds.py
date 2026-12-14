@@ -93,7 +93,9 @@ class NeutralKind:
         return ShutdownResult()
 
 
-def kind_item(name: str = "neutral", *, connector: dict[str, Any] | None = None) -> PluginItem:
+def kind_item(
+    name: str = "neutral", *, connector: dict[str, Any] | None = None, signin_fallback_setting: str | None = None
+) -> PluginItem:
     """The ``agent-kind`` item a neutral kind is registered with."""
     return PluginItem.model_validate(
         {
@@ -102,6 +104,7 @@ def kind_item(name: str = "neutral", *, connector: dict[str, Any] | None = None)
             "module": "tests.operations.sessions._kinds",
             "description": f"The {name} kind.",
             **({"connector": connector} if connector is not None else {}),
+            **({"signin_fallback_setting": signin_fallback_setting} if signin_fallback_setting is not None else {}),
         }
     )
 
