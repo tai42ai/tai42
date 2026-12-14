@@ -21,7 +21,6 @@ from tai42_agents.claude_code.engine.protocol import (
     EngineTurnFrame,
     EventFrame,
     FiguresFrame,
-    FrameError,
     InterruptFrame,
     ReachTool,
     TurnDoneFrame,
@@ -119,7 +118,7 @@ class TurnEngine:
     claude: ScriptedClaude = field(default_factory=ScriptedClaude)
     work: ScriptedWork = field(default_factory=ScriptedWork)
     conversation: ConversationLog = field(default_factory=ConversationLog)
-    refusal = FrameError(code="engine_turn_refused", message="turn 1 ran since the event")
+    refusal = "turn 1 ran since the event"
     interrupts_answered: int = 0
     quieter: int = 0
 
@@ -231,7 +230,7 @@ class TurnEngine:
 
 def turn_frame(number: int, text: str | None = "hello", *attachments: Attachment) -> TurnFrame:
     turn_input = TurnInput(text=text, attachments=list(attachments))
-    return TurnFrame(id=str(uuid4()), turn=number, input_id="input", input=turn_input, reach=[])
+    return TurnFrame(id=str(uuid4()), turn=number, input=turn_input, reach=[])
 
 
 def cost_states(*totals: object) -> Iterable[Mapping[str, Any]]:
