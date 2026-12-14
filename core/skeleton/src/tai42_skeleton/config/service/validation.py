@@ -115,8 +115,7 @@ def _refuse_stored_env_write(
     a key under an owned prefix no setting accepts; an ``after`` that sets one name under two
     spellings (named by ``source``); a change to key material; and a new value for a key the
     deployment sets. The last two are change-aware: a value ``written`` carries as ``stored`` holds
-    it is not refused. Each refusal raises ``ValueError``. A loaded kind's sign-in fall-back value is
-    judged once the manifest the write leaves is projected (:func:`refuse_invalid_signin_fallbacks`).
+    it is not refused. Each refusal raises ``ValueError``.
     """
     refuse_x_band(written.keys())
     refuse_unknown_owned_env_write([key for key, value in written.items() if value != ""])
@@ -374,9 +373,7 @@ class _ValidationMixin(_ConfigServiceBase):
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()
             refuse_dangling_env_markers(preserved, effective)
-            projection = self._validated_projection(preserved, inputs)
-            refuse_invalid_signin_fallbacks(changes, stored, projection.loaded)
-            manifest = projection.manifest
+            manifest = self._validated_env_write_manifest(preserved, inputs, written=changes, stored=stored)
             # Resolve the bus through its settings against the effective env (a fresh
             # read, NOT the cached singleton) so a bus configured only via
             # ``TAI_DEFAULT_REDIS_URL`` — not ``TAI_BUS_REDIS_URL`` — is still seen as
@@ -417,9 +414,7 @@ class _ValidationMixin(_ConfigServiceBase):
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
             refuse_dangling_env_markers(document, effective)
-            projection = self._validated_projection(document, inputs)
-            refuse_invalid_signin_fallbacks(changes, stored, projection.loaded)
-            manifest = projection.manifest
+            manifest = self._validated_env_write_manifest(document, inputs, written=changes, stored=stored)
             _check_bus_invariants(
                 backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
             )
@@ -500,14 +495,30 @@ class _ValidationMixin(_ConfigServiceBase):
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()
             refuse_dangling_env_markers(preserved, effective)
-            projection = self._validated_projection(preserved, inputs)
-            refuse_invalid_signin_fallbacks(profile_env, stored, projection.loaded)
-            manifest = projection.manifest
+            manifest = self._validated_env_write_manifest(preserved, inputs, written=profile_env, stored=stored)
             _check_bus_invariants(
                 backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
             )
             _check_store_invariants(backend_module=manifest.backend_module, workers=workers)
         _check_apply_window(effective, stored_env_file=self._stored_env_file())
+
+    def _validated_env_write_manifest(
+        self,
+        document: Mapping[str, Any],
+        inputs: _ManifestValidationInputs,
+        *,
+        written: Mapping[str, str],
+        stored: Mapping[str, str],
+    ) -> Manifest:
+        """Validate the projection of ``document`` an env write leaves; return its manifest.
+
+        Validates as :meth:`_validated_projection` does, then refuses a sign-in fall-back value
+        ``written`` sets that is no credential of its item's connector among the plugins the
+        projection loads (:func:`refuse_invalid_signin_fallbacks`, judged against ``stored``).
+        """
+        projection = self._validated_projection(document, inputs)
+        refuse_invalid_signin_fallbacks(written, stored, projection.loaded)
+        return projection.manifest
 
     def _validated_projection(self, document: Mapping[str, Any], inputs: _ManifestValidationInputs) -> _Projection:
         """Build and validate the RESOLVED in-memory projection of a PRESERVED document.
