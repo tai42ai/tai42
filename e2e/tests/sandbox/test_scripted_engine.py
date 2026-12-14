@@ -666,7 +666,7 @@ async def test_a_shutdown_names_each_owed_step_that_failed(home: EngineHome) -> 
         protocol.FrameError(code="transcript_redaction_failed", message="OSError: full at /store/one"),
         protocol.FrameError(
             code="credential_removal_failed",
-            message="NotADirectoryError: [Errno 20] Not a directory: PosixPath('creds') at creds",
+            message="NotADirectoryError: [Errno 20] Not a directory: 'creds' at creds",
         ),
     ]
     assert (home.path / placed_values.PLACED_VALUES_FILE).exists()

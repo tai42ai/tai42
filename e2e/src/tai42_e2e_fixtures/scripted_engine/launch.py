@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from tai42_e2e_fixtures.scripted_engine.owed_steps import StartRefusedError
-from tai42_e2e_fixtures.scripted_engine.paths import socket_path
+from tai42_e2e_fixtures.scripted_engine.paths import lock_path, socket_path
 from tai42_e2e_fixtures.scripted_engine.relay import daemon_answers
 
 _LISTENING = b"listening"
@@ -31,7 +31,7 @@ def start_daemon(
     daemon's exit code.
     """
     # Held by every copy of the descriptor: the daemon's keeps it until the daemon's process ends.
-    lock = os.open(home / "engine.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    lock = os.open(lock_path(home), os.O_RDWR | os.O_CREAT, 0o600)
     while not _take(lock):
         if asyncio.run(daemon_answers(home)):
             return 0

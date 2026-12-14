@@ -170,6 +170,13 @@ class EngineHome:
         """Play the case ``script`` starts, from the next command on."""
         self._monkeypatch.setenv(EXEC_ROUTES_SETTING, json.dumps(exec_routes(script)))
 
+    def write_engine_code(self) -> None:
+        """Put the engine's modules on the home, as the kind does before a command that runs the engine's own code."""
+        code = self.path / "engine"
+        code.mkdir()
+        for module in Path(protocol.__file__).parent.glob("*.py"):
+            (code / module.name).write_bytes(module.read_bytes())
+
     async def spawn(self, command: str, **env: str) -> asyncio.subprocess.Process:
         """Start one command of the engine."""
         process = await asyncio.create_subprocess_exec(

@@ -1,5 +1,6 @@
 """The files a template of the ``claude_code`` kind puts into a session: its instructions, skills and slash commands in
-the workspace and its plugins on the home; and what a version move removes of them, a person's own files kept."""
+the workspace and its plugins on the home; what a version move removes of them, a person's own files kept; and a
+build stopped part-way, run again."""
 
 from __future__ import annotations
 
@@ -8,22 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import close, event, file_put, opened, session_file, template
+from tai42_e2e.session_driving import close, event, file_put, opened, session_file, state, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
 
-from ._claude_support import CLAUDE_CODE, engine_home, signed_in
+from ._claude_support import CLAUDE_CODE, engine_home, signed_in, stored_folder
 
 pytestmark = pytest.mark.needs("kind:versioning", "kind:storage", "setting:agent-kind:claude_code", "files")
-
-
-async def _stored_folder(api: ApiClient, uniq: Callable[[str], str], files: dict[str, str]) -> str:
-    """A stored folder holding ``files``, the text of each by its path; its source."""
-    source = uniq("folder").replace("_", "-")
-    for path, text in files.items():
-        await api.post("/api/storage/resources", json={"id": f"{source}/{path}", "content_text": text})
-    return source
 
 
 def _tree(directory: Path) -> dict[str, str]:
@@ -63,13 +55,13 @@ async def test_a_version_move_removes_what_the_version_dropped_and_keeps_a_perso
         kind=CLAUDE_CODE,
         instructions="v1",
         skills=[
-            {"name": "notes", "source": await _stored_folder(api, uniq, both)},
-            {"name": "visited", "source": await _stored_folder(api, uniq, both)},
-            {"name": "dropped", "source": await _stored_folder(api, uniq, both)},
+            {"name": "notes", "source": await stored_folder(api, uniq, both)},
+            {"name": "visited", "source": await stored_folder(api, uniq, both)},
+            {"name": "dropped", "source": await stored_folder(api, uniq, both)},
         ],
         kind_folders=[
-            {"name": "kept", "source": await _stored_folder(api, uniq, {"plugin.json": "{}", "hooks/on.json": "{}"})},
-            {"name": "gone", "source": await _stored_folder(api, uniq, {"plugin.json": "{}"})},
+            {"name": "kept", "source": await stored_folder(api, uniq, {"plugin.json": "{}", "hooks/on.json": "{}"})},
+            {"name": "gone", "source": await stored_folder(api, uniq, {"plugin.json": "{}"})},
         ],
         kind_settings={"slash_commands": {"tidy": "Tidy up.", "sweep": "Sweep up."}},
     )
@@ -95,8 +87,8 @@ async def test_a_version_move_removes_what_the_version_dropped_and_keeps_a_perso
     moved = {
         "kind": CLAUDE_CODE,
         "instructions": "v2",
-        "skills": [{"name": "notes", "source": await _stored_folder(api, uniq, {"SKILL.md": "Write short notes."})}],
-        "kind_folders": [{"name": "kept", "source": await _stored_folder(api, uniq, {"plugin.json": '{"v": 2}'})}],
+        "skills": [{"name": "notes", "source": await stored_folder(api, uniq, {"SKILL.md": "Write short notes."})}],
+        "kind_folders": [{"name": "kept", "source": await stored_folder(api, uniq, {"plugin.json": '{"v": 2}'})}],
         "kind_settings": {"slash_commands": {"tidy": "Tidy up well."}},
     }
     await api.post(f"/api/agents/{agent}/versions", json=moved)
@@ -113,4 +105,42 @@ async def test_a_version_move_removes_what_the_version_dropped_and_keeps_a_perso
     emptied = ["skills/notes/parts", "skills/visited/parts", "skills/dropped"]
     assert [path for path in emptied if (claude / path).exists()] == []
     assert [path for path in ("kept/hooks", "gone") if (plugins / path).exists()] == []
+    await close(api, session_id)
+
+
+async def test_a_build_stopped_after_its_removals_leaves_run_again_what_one_run_leaves(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api = await signed_in(stack, uniq)
+    agent = await template(
+        api,
+        uniq,
+        kind=CLAUDE_CODE,
+        instructions="v1",
+        skills=[{"name": "dropped", "source": await stored_folder(api, uniq, {"SKILL.md": "Write notes."})}],
+        kind_settings={"slash_commands": {"sweep": "Sweep up."}},
+    )
+    session_id = await opened(api, agent)
+    claude = Path(workspace_disk(stack.config.env[ROOT_SETTING], session_id), ".claude")
+    await file_put(api, session_id, ".claude/skills/fresh", b"in the way")
+    moved = {
+        "kind": CLAUDE_CODE,
+        "instructions": "v2",
+        "skills": [{"name": "fresh", "source": await stored_folder(api, uniq, {"SKILL.md": "Write short notes."})}],
+        "kind_settings": {"slash_commands": {"tidy": "Tidy up."}},
+    }
+    await api.post(f"/api/agents/{agent}/versions", json=moved)
+    await api.post(f"/api/sessions/{session_id}/agent-version", json={})
+    failed = await event(api, session_id, "session.failed")
+    assert failed["data"]["code"] == "wake_failed"
+    await state(api, session_id, "failed", compute="none")
+    assert _tree(claude) == {"skills/fresh": "in the way"}
+
+    (claude / "skills" / "fresh").unlink()
+    await api.post(f"/api/sessions/{session_id}/agent-version", json={"version": 2})
+    await event(api, session_id, "session.agent_version")
+    assert await session_file(api, session_id, "CLAUDE.md") == b"v2"
+    assert _tree(claude) == {"skills/fresh/SKILL.md": "Write short notes.", "commands/tidy.md": "Tidy up."}
+    assert not (claude / "skills" / "dropped").exists()
     await close(api, session_id)

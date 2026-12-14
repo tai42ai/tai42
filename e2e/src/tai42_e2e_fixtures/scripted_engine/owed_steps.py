@@ -6,6 +6,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+from engine.credentials import CREDENTIALS_DIRECTORY
 from engine.error_codes import ErrorCode
 from engine.placed_values import PLACED_VALUES_FILE
 from engine.protocol import FrameError
@@ -17,10 +18,11 @@ def pay_owed_steps(home: Path, rewrite_transcript: Callable[[Path], str | None])
     unredacted = _redact(home, rewrite_transcript)
     if unredacted is not None:
         errors.append(FrameError(code=ErrorCode.TRANSCRIPT_REDACTION_FAILED, message=unredacted))
-    credentials = home / "creds"
+    credentials = home / CREDENTIALS_DIRECTORY
     if credentials.exists():
         try:
-            shutil.rmtree(credentials)
+            # A path object would be named by its ``repr`` in the failure's text.
+            shutil.rmtree(str(credentials))
         except OSError as error:
             message = f"{type(error).__name__}: {error} at {error.filename}"
             errors.append(FrameError(code=ErrorCode.CREDENTIAL_REMOVAL_FAILED, message=message))

@@ -1,0 +1,51 @@
+"""What an engine's life that ended can leave on its home, and what keeps the next shutdown from paying it.
+
+Each way a step is kept from its end is the home's own state, so it meets whatever user the engine runs as.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Final
+
+from engine.credentials import CREDENTIALS_DIRECTORY
+from engine.placed_values import PLACED_VALUES_FILE
+
+#: The value that was placed, as the kept transcript holds it.
+PLACED_VALUE: Final = "acme-placed-value"
+
+
+def leave_credentials(home: Path) -> None:
+    """Leave a credential file."""
+    credentials = home / CREDENTIALS_DIRECTORY
+    credentials.mkdir()
+    (credentials / "ANTHROPIC_API_KEY").write_text(PLACED_VALUE, encoding="utf-8")
+
+
+def leave_irremovable_credentials(home: Path) -> None:
+    """Leave a file in the place of the credentials' directory, which no removal of a directory removes."""
+    (home / CREDENTIALS_DIRECTORY).write_text(PLACED_VALUE, encoding="utf-8")
+
+
+def leave_placed_values(home: Path) -> None:
+    """Leave the record that says a redaction is owed."""
+    (home / PLACED_VALUES_FILE).write_text(f'"{PLACED_VALUE}"\n', encoding="utf-8")
+
+
+def leave_unwritable_transcript(home: Path) -> tuple[Path, Path]:
+    """Leave an owed redaction that fails at the kept transcript; the transcript, and the directory whose removal
+    lets the redaction write it."""
+    leave_placed_values(home)
+    transcript = home.parent / ".claude" / "projects" / "kept.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(PLACED_VALUE, encoding="utf-8")
+    # The place the redaction writes the new content to before it takes the transcript's name.
+    in_the_way = transcript.with_name(f"{transcript.name}.redacting")
+    in_the_way.mkdir()
+    return transcript, in_the_way
+
+
+def leave_endless_placed_values(home: Path) -> None:
+    """Leave an owed redaction that never ends: its record is a pipe nobody writes."""
+    os.mkfifo(home / PLACED_VALUES_FILE)

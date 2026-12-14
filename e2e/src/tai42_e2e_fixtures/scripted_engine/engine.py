@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from engine.conversation_files import CONVERSATION_ID_FILE
 from engine.error_codes import ErrorCode
 from engine.protocol import (
     ABSENT,
@@ -27,6 +28,7 @@ from engine.protocol import (
     KeptDownFrame,
     RewindFrame,
     RewindResultFrame,
+    ShutdownResultFrame,
     StartFrame,
     TurnDoneFrame,
     TurnFrame,
@@ -43,7 +45,8 @@ class ScriptedEngine:
 
     A frame sent is kept and presented to every later relay until the holder answers it, whatever the
     script does meanwhile. A ``turn``, a ``credentials``, an ``interrupt`` and an ``answer`` are replied to
-    with ``taken`` as they arrive. The turn open at a shutdown is ended without the script.
+    with ``taken`` as they arrive. A shutdown cancels the script and ends the open
+    turn; a script that outlives its cancel keeps the daemon up.
     """
 
     def __init__(
@@ -188,11 +191,18 @@ class ScriptedEngine:
         """
         if not self._received.took_a_turn:
             raise RuntimeError("an engine that took no turn knows no conversation's id")
-        (self.home / "sdk-session-id").write_text(conversation_id, encoding="utf-8")
+        (self.home / CONVERSATION_ID_FILE).write_text(conversation_id, encoding="utf-8")
 
     def forget_conversation(self) -> None:
         """Remove the stored id, as the stored conversation's end does; the next one is a new conversation."""
-        (self.home / "sdk-session-id").unlink(missing_ok=True)
+        (self.home / CONVERSATION_ID_FILE).unlink(missing_ok=True)
+
+    # --- The shutdown, where the engine does not end with it --------------------------------
+
+    def answer_shutdown(self, errors: list[FrameError]) -> None:
+        """Answer the shutdown asked for with the steps that failed, for a script that then keeps the daemon up."""
+        for shutdown in self._received.shutdowns:
+            self._delivery.reply(shutdown, ShutdownResultFrame(id=shutdown.id, errors=errors))
 
     # --- The connection, where a case breaks it ---------------------------------------------
 

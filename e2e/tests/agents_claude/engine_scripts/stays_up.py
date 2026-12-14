@@ -6,13 +6,12 @@ import json
 
 from tai42_e2e_fixtures.scripted_engine.case import EngineCase
 from tai42_e2e_fixtures.scripted_engine.engine import ScriptedEngine
+from tai42_e2e_fixtures.scripted_engine.left_on_home import leave_credentials
 from tai42_e2e_fixtures.scripted_engine.start import start_engine
 
 
 async def play(engine: ScriptedEngine) -> None:
-    credentials = engine.home / "creds"
-    credentials.mkdir()
-    (credentials / "ANTHROPIC_API_KEY").write_text("acme", encoding="utf-8")
+    leave_credentials(engine.home)
     with (engine.home / "starts").open("a", encoding="utf-8") as starts:
         print(json.dumps({"engine_id": engine.engine_id, "options": engine.start.options}), file=starts)
 

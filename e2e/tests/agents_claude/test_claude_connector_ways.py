@@ -1,17 +1,21 @@
 """The sign-in connector of the ``claude_code`` kind over the connect seam: the ways its directory entry offers, a
-connection made by each way that takes fields, the connects it refuses, and the hosts a session's create carries for
-its owner's way."""
+connection made by each way through the CLI, a reconnect under another way, the connects it refuses, and the hosts a
+session's create carries for its owner's way."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tai42_e2e.connections import connections_of, connector_directory, start_connect
 from tai42_e2e.httpapi import refusal_of
-from tai42_e2e.session_driving import close, person
+from tai42_e2e.session_driving import close, person, person_key
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
@@ -47,11 +51,12 @@ _AWS_KEYS = {"aws_access_key_id": "acme-id", "aws_secret_access_key": "acme-secr
 _SERVICE_ACCOUNT = {"google_application_credentials": '{"type": "service_account"}'}
 _VERTEX = {**_SERVICE_ACCOUNT, "anthropic_vertex_project_id": "acme-project"}
 
-#: The fields each way that takes fields requires.
+#: The fields each way requires.
 _REQUIRED_FIELDS = {
     "api_key": {"anthropic_api_key": "acme"},
     "auth_token": {"anthropic_auth_token": "acme"},
     "setup_token": {"claude_code_oauth_token": "acme"},
+    "login": {},
     "bedrock_api_key": {"aws_bearer_token_bedrock": "acme", "aws_region": "eu-west-1"},
     "bedrock_aws_keys": _AWS_KEYS,
     "mantle_aws_keys": _AWS_KEYS,
@@ -90,14 +95,43 @@ async def test_the_directory_offers_each_way_by_its_label_in_order(claude_agent_
     assert [(way["id"], way["label"]) for way in entry["ways"]] == list(_LABELS.items())
 
 
+def _tai(stack: TaiStack, token: str, cwd: Path, *args: str) -> dict[str, Any]:
+    """What a ``tai`` command run as ``token``'s caller prints, read as JSON, once it succeeded."""
+    ran = run_tai(stack.origin(stack.port_a), token, cwd, *args)
+    assert ran.returncode == 0, ran.stderr
+    printed: dict[str, Any] = json.loads(ran.stdout)
+    return printed
+
+
+def _field_options(fields: dict[str, str]) -> list[str]:
+    return [option for key, value in fields.items() for option in ("--field", f"{key}={value}")]
+
+
 @pytest.mark.parametrize("way", list(_REQUIRED_FIELDS))
-async def test_a_person_connects_by_each_way_with_the_fields_it_requires(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str], way: str
+async def test_a_person_connects_by_each_way_through_the_cli_with_the_fields_it_requires(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path, way: str
 ) -> None:
-    api = person(claude_agent_stack, uniq)
-    record = await start_connect(api, CLAUDE_CODE, way=way, fields=_REQUIRED_FIELDS[way])
-    (connection,) = await connections_of(api, CLAUDE_CODE)
+    stack = claude_agent_stack
+    key = person_key(stack, uniq)
+    connect = ["connections", "connect", CLAUDE_CODE, "--way", way, *_field_options(_REQUIRED_FIELDS[way])]
+    record = _tai(stack, key.token, tmp_path, *connect)
+    (connection,) = await connections_of(key.api(stack.base_url()), CLAUDE_CODE)
     assert (connection["connection_id"], connection["way"]) == (record["connection_id"], way)
+
+
+async def test_a_reconnect_through_the_cli_under_another_way_re_makes_the_connection(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
+) -> None:
+    stack = claude_agent_stack
+    key = person_key(stack, uniq)
+    record = await start_connect(
+        key.api(stack.base_url()), CLAUDE_CODE, way="api_key", fields=_REQUIRED_FIELDS["api_key"]
+    )
+    reconnect = ["connections", "reconnect", record["connection_id"], "--way", "auth_token"]
+    remade = _tai(stack, key.token, tmp_path, *reconnect, *_field_options(_REQUIRED_FIELDS["auth_token"]))
+    assert (remade["connection_id"], remade["way"]) == (record["connection_id"], "auth_token")
+    (connection,) = await connections_of(key.api(stack.base_url()), CLAUDE_CODE)
+    assert (connection["connection_id"], connection["way"]) == (record["connection_id"], "auth_token")
 
 
 @pytest.mark.parametrize(

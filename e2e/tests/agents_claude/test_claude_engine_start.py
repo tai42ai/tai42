@@ -16,17 +16,19 @@ from tai42_e2e_fixtures.scripted_engine.wire import protocol
 from ._claude_support import (
     CLAUDE_CODE,
     ENGINE_SCRIPTS,
+    EXEC_DEADLINE_SECONDS,
+    EXEC_DEADLINE_SETTING,
+    SANDBOX_HOME,
     assert_engine_code_written,
     claude_session,
     engine_home,
     play,
     signed_in,
     starts,
+    stored_folder,
 )
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
-
-_START_DEADLINE_SECONDS = 5
 
 
 async def _failed_open(stack: TaiStack, uniq: Callable[[str], str], script: str) -> dict[str, str]:
@@ -43,18 +45,24 @@ async def _failed_open(stack: TaiStack, uniq: Callable[[str], str], script: str)
     return failed["data"]
 
 
+@pytest.mark.needs("kind:storage")
 async def test_a_session_that_keeps_its_engine_running_has_it_up_from_the_open_on_the_code_the_start_wrote(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack
     api = await signed_in(stack, uniq)
     play(stack, ENGINE_SCRIPTS / "stays_up.py")
-    session_id = await claude_session(api, uniq, keep_running=True, kind_settings={"max_turns": 7})
+    plugin = {"name": "notes", "source": await stored_folder(api, uniq, {"plugin.json": "{}"})}
+    session_id = await claude_session(
+        api, uniq, keep_running=True, kind_settings={"max_turns": 7}, kind_folders=[plugin]
+    )
     home = engine_home(stack, session_id)
     assert engine_lives(home)
     assert_engine_code_written(home)
     (start,) = await starts(home, 1)
     assert start["options"]["max_turns"] == 7
+    assert start["options"]["plugins"] == [{"type": "local", "path": f"{SANDBOX_HOME}/.tai42/plugins/notes"}]
+    assert (home / "plugins" / "notes" / "plugin.json").read_text(encoding="utf-8") == "{}"
     await close(api, session_id)
 
 
@@ -121,9 +129,8 @@ async def test_an_engine_on_another_sdk_than_the_pin_fails_the_session_naming_bo
 async def test_a_start_past_its_deadline_fails_the_session_and_its_daemon_ends_with_the_compute(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    deadline = {"TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS": str(_START_DEADLINE_SECONDS)}
-    with deployment_settings(claude_agent_stack, deadline):
+    with deployment_settings(claude_agent_stack, {EXEC_DEADLINE_SETTING: str(EXEC_DEADLINE_SECONDS)}):
         assert await _failed_open(claude_agent_stack, uniq, "never_listens.py") == {
             "code": "engine_start_failed",
-            "message": f"the engine's start did not end within {_START_DEADLINE_SECONDS} seconds",
+            "message": f"the engine's start did not end within {EXEC_DEADLINE_SECONDS} seconds",
         }

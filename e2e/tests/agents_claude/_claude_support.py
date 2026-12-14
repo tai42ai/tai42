@@ -29,6 +29,15 @@ CLAUDE_CODE = "claude_code"
 #: The scripts the sets' engines play.
 ENGINE_SCRIPTS = Path(__file__).with_name("engine_scripts")
 
+#: The home of a session as its engine sees it.
+SANDBOX_HOME = "/home/sandbox"
+
+#: The deadline of every command the kind runs in a session, where a case waits it out.
+EXEC_DEADLINE_SECONDS = 5
+
+#: The setting that bounds every command the kind runs in a session.
+EXEC_DEADLINE_SETTING = "TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS"
+
 
 def play(stack: TaiStack, case_script: Path) -> None:
     """Have every engine ``stack`` starts from now on play ``case_script``."""
@@ -40,6 +49,22 @@ async def signed_in(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
     api = person(stack, uniq)
     await start_connect(api, CLAUDE_CODE, way="api_key", fields={"anthropic_api_key": uniq("key")})
     return api
+
+
+async def stored_folder(api: ApiClient, uniq: Callable[[str], str], files: dict[str, str]) -> str:
+    """A stored folder holding ``files``, the text of each by its path; its source."""
+    source = uniq("folder").replace("_", "-")
+    for path, text in files.items():
+        await api.post("/api/storage/resources", json={"id": f"{source}/{path}", "content_text": text})
+    return source
+
+
+async def wake(api: ApiClient, session_id: str) -> None:
+    """Write a file through the files door, which wakes a session whose compute is down.
+
+    Its answer is not read: an engine's start that fails after the wake ends the compute under the write.
+    """
+    await api.request_raw("PUT", f"/api/sessions/{session_id}/files/notes.txt", content=b"awake")
 
 
 async def claude_session(api: ApiClient, uniq: Callable[[str], str], **fields: Any) -> str:

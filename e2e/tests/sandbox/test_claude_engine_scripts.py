@@ -9,6 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from tai42_e2e_fixtures.scripted_engine.left_on_home import (
+    leave_endless_placed_values,
+    leave_irremovable_credentials,
+    leave_placed_values,
+    leave_unwritable_transcript,
+)
 from tai42_e2e_fixtures.scripted_engine.wire import error_codes, protocol
 
 from ._engine_home import EngineHome, start_input
@@ -76,3 +82,82 @@ async def test_the_engine_that_cannot_redact_fails_that_step_of_its_shutdown(hom
             message="PermissionError: not writable at /home/sandbox/.claude/projects/kept.jsonl",
         )
     ]
+
+
+async def test_the_engine_that_cannot_remove_its_credentials_fails_that_step_of_its_shutdown(home: EngineHome) -> None:
+    home.play_script(_SCRIPTS / "cannot_remove_credentials.py")
+    assert await home.start() == (0, "")
+    assert await _shutdown_errors(home) == [
+        protocol.FrameError(
+            code=error_codes.ErrorCode.CREDENTIAL_REMOVAL_FAILED,
+            message="NotADirectoryError: [Errno 20] Not a directory: 'creds' at creds",
+        )
+    ]
+
+
+async def test_the_engine_that_never_ends_answers_no_shutdown_and_leaves_its_secrets(home: EngineHome) -> None:
+    home.play_script(_SCRIPTS / "never_ends.py")
+    assert await home.start() == (0, "")
+    relay = await home.attach()
+    await relay.send(protocol.ShutdownFrame(id="end"))
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(relay.read(), timeout=1)
+    assert not home.is_free()
+    assert [(home.path / name).exists() for name in ("creds/ANTHROPIC_API_KEY", "placed-values")] == [True, True]
+
+
+async def test_the_engine_that_answers_and_never_ends_stays_up_after_its_answer(home: EngineHome) -> None:
+    home.play_script(_SCRIPTS / "answers_and_never_ends.py")
+    assert await home.start() == (0, "")
+    relay = await home.attach()
+    await relay.send(protocol.ShutdownFrame(id="end"))
+    result = await relay.read_a(protocol.ShutdownResultFrame)
+    assert result.errors == [
+        protocol.FrameError(
+            code=error_codes.ErrorCode.CREDENTIAL_REMOVAL_FAILED, message="PermissionError: not permitted at creds/acme"
+        )
+    ]
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(relay.read(), timeout=1)
+    assert not home.is_free()
+
+
+async def test_the_engine_that_redacts_does_so_at_a_start_where_a_life_left_it_owed(home: EngineHome) -> None:
+    home.play_script(_SCRIPTS / "redacts.py")
+    leave_placed_values(home.path)
+    assert await home.start() == (0, "")
+    assert [(home.path / name).exists() for name in ("redacted", "placed-values")] == [True, False]
+
+
+async def test_settle_on_a_home_whose_credentials_cannot_be_removed_names_that_step(home: EngineHome) -> None:
+    home.write_engine_code()
+    leave_irremovable_credentials(home.path)
+    assert await home.run("settle") == (
+        1,
+        "credential_removal_failed NotADirectoryError: [Errno 20] Not a directory: 'creds' at creds\n",
+    )
+
+
+async def test_settle_pays_an_owed_redaction_once_what_kept_it_from_its_end_is_gone(home: EngineHome) -> None:
+    home.write_engine_code()
+    transcript, in_the_way = leave_unwritable_transcript(home.path)
+    leave_irremovable_credentials(home.path)
+    failed = (
+        f"transcript_redaction_failed IsADirectoryError: [Errno 21] Is a directory: '{in_the_way}' at {transcript}\n"
+        "credential_removal_failed NotADirectoryError: [Errno 20] Not a directory: 'creds' at creds\n"
+    )
+    assert await home.run("settle") == (1, failed)
+    assert await home.run("settle") == (1, failed)
+    in_the_way.rmdir()
+    (home.path / "creds").unlink()
+    assert await home.run("settle") == (0, "")
+    assert transcript.read_text() == "[REDACTED]"
+    assert not (home.path / "placed-values").exists()
+
+
+async def test_settle_on_a_home_whose_record_is_never_written_does_not_end(home: EngineHome) -> None:
+    home.write_engine_code()
+    leave_endless_placed_values(home.path)
+    settling = await home.spawn("settle")
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(settling.wait(), timeout=1)

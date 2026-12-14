@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from typing import Final
@@ -15,6 +16,7 @@ from engine.codec import (
     write_up_frame,
 )
 from engine.protocol import AttachFrame, RelayEndFrame
+from engine.relay import OUTPUT_BOUND_VARIABLE
 
 from tai42_e2e_fixtures.scripted_engine.paths import socket_path
 
@@ -37,12 +39,13 @@ async def daemon_answers(home: Path) -> bool:
         writer.close()
 
 
-async def run_relay(home: Path, *, output_max_bytes: int) -> int:
+async def run_relay(home: Path) -> int:
     """Copy frames between this process's stdio and the daemon's socket until either ends; the exit code.
 
-    The relay ends before its output would pass ``output_max_bytes``, with ``relay_end`` in the place of
-    the frame that would take it there.
+    The relay ends before its output would pass the bound its environment gives, with ``relay_end`` in the
+    place of the frame that would take it there.
     """
+    output_max_bytes = int(os.environ[OUTPUT_BOUND_VARIABLE])
     try:
         reader, writer = await asyncio.open_unix_connection(socket_path(home))
     except (FileNotFoundError, ConnectionRefusedError) as refusal:
