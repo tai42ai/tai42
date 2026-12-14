@@ -34,7 +34,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import park_until, poll_until
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tests._process_app import bind_app_with_empty_manifest
 
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -378,9 +378,15 @@ async def turn_held_open(world: SessionWorld, text: str, **body: Any) -> tuple[s
 
 
 async def hold_ended(task: asyncio.Task[None]) -> BaseException | None:
-    """What a holder's task ended with, once it ended within ``WAIT_TIMEOUT_S``: its failure, or ``None``."""
-    await poll_until(task.done)
-    assert task.done()
+    """What a holder's task ended with, once it ended and its end was recorded within ``WAIT_TIMEOUT_S``: its
+    failure, or ``None``.
+
+    A task's done callbacks run in the order they were added, so the one added here runs after the end the worker
+    records on its own callback.
+    """
+    recorded = asyncio.Event()
+    task.add_done_callback(lambda _: recorded.set())
+    await wait_reached(recorded, "the holder's recorded end")
     return task.exception()
 
 
