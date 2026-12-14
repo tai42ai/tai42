@@ -21,19 +21,20 @@ from tai42_contract.sandbox import SESSION_MARKER_NAME, SandboxDirEntry, Sandbox
 from tai42_kit.sandbox.tar_stream import tar_members
 
 
-def _marker_path(root: str) -> str:
+def marker_path(root: str) -> str:
+    """The marker's path on the disk whose root is ``root``."""
     return posixpath.join(root, SESSION_MARKER_NAME)
 
 
 def check_not_marker(target: str, *, root: str, path: str) -> None:
     """Refuse ``path``, resolved to ``target``, where it is the marker's path."""
-    if target == _marker_path(root):
+    if target == marker_path(root):
         raise SandboxPlatformPathError(path)
 
 
 def _is_marker_entry(member: tarfile.TarInfo, *, target: str, root: str) -> bool:
     """Whether ``member`` of a runtime's own tar of ``target``, named by its real path under it, is the marker."""
-    return posixpath.normpath(posixpath.join(target, member.name)) == _marker_path(root)
+    return posixpath.normpath(posixpath.join(target, member.name)) == marker_path(root)
 
 
 def marker_refusing_filter(root: str) -> Callable[[tarfile.TarInfo, str], tarfile.TarInfo]:
