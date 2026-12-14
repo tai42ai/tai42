@@ -32,9 +32,11 @@ from tai42_agents.claude_code.kind.delivery import (
     HoldDroppedError,
     LoggedFrame,
 )
+from tai42_agents.claude_code.kind.fork import fork_conversation
 from tai42_agents.claude_code.kind.hold import Hold
 from tai42_agents.claude_code.kind.home import SessionCommandError
 from tai42_agents.claude_code.kind.life import attach_engine, start_engine
+from tai42_agents.claude_code.kind.rewind import rewind_conversation
 from tai42_agents.claude_code.kind.shutdown import shut_down_engine
 
 logger = logging.getLogger(__name__)
@@ -120,11 +122,11 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def fork(self, rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
         """Carry the source session's conversation before ``turn`` into this session."""
-        raise NotImplementedError
+        await fork_conversation(rt, source, turn)
 
     async def rewind(self, rt: SessionRuntime, turn: int) -> RewindResult:
         """Take the conversation back to before ``turn``."""
-        raise NotImplementedError
+        return await rewind_conversation(rt, self._hold_of(rt).delivery, turn)
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
         """Bring the engine down, or settle what the last one left."""

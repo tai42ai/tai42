@@ -10,26 +10,32 @@ import base64
 import re
 import shlex
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 from tai42_contract.agent_kinds import SessionRuntime
 from tai42_contract.sandbox import SessionSandbox
 
-from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
-from tai42_agents.claude_code.engine.conversation_commands import (
+from tai42_agents.claude_code.declaration import engine_home
+from tai42_agents.claude_code.engine.commands import EXIT_FAILED, WHOLE_CONVERSATION, Command
+from tai42_agents.claude_code.engine.conversation_files import (
+    CLAUDE_CODE_DIRECTORY,
     CONVERSATION_ID_FILE,
     COPY_STORE,
-    EXIT_FAILED,
-    TRANSCRIPTS_DIRECTORY,
-    WHOLE_CONVERSATION,
-    ConversationCommand,
+    projects_directory,
+    transcript_name,
 )
 from tai42_agents.claude_code.kind.conversation_commands import (
     CommandExitError,
     run_conversation_command,
     unreadable_output,
 )
-from tai42_agents.claude_code.kind.home import run_session_command, write_engine_code, write_home_file
+from tai42_agents.claude_code.kind.home import (
+    read_session_home,
+    run_session_command,
+    write_engine_code,
+    write_home_file,
+)
 from tai42_agents.claude_code.settings import deployment_settings
 
 _COPY_LINE: Final = re.compile(r"(\S+) ([1-9][0-9]*) (\S+)")
@@ -63,16 +69,22 @@ async def fork_conversation(rt: SessionRuntime, source: SessionSandbox, turn: in
     settings = deployment_settings()
     seconds = settings.exec_timeout_seconds
     piece_bytes = _piece_bytes(settings.exec_output_bytes)
-    await write_engine_code(source, timeout_seconds=seconds)
-    copy = await _copy_in_source(source, turn, timeout_seconds=seconds)
+    source_home = await read_session_home(source, timeout_seconds=seconds)
+    await write_engine_code(source, source_home, timeout_seconds=seconds)
+    copy = await _copy_in_source(source, source_home, turn, timeout_seconds=seconds)
     if copy is None:
         return
-    await _transfer(source, rt.sandbox, copy, piece_bytes=piece_bytes, timeout_seconds=seconds)
-    await run_session_command(source, ["rm", "-rf", f"{ENGINE_HOME}/{COPY_STORE}"], timeout_seconds=seconds)
+    target_home = await read_session_home(rt.sandbox, timeout_seconds=seconds)
+    await _transfer(
+        source, source_home, rt.sandbox, target_home, copy, piece_bytes=piece_bytes, timeout_seconds=seconds
+    )
+    await run_session_command(
+        source, ["rm", "-rf", f"{engine_home(source_home)}/{COPY_STORE}"], timeout_seconds=seconds
+    )
     # Last: a session whose copy is not whole goes on with no conversation.
     await write_home_file(
         rt.sandbox,
-        f"{ENGINE_HOME}/{CONVERSATION_ID_FILE}",
+        f"{engine_home(target_home)}/{CONVERSATION_ID_FILE}",
         f"{copy.conversation_id}\n".encode(),
         timeout_seconds=seconds,
     )
@@ -89,11 +101,13 @@ def _piece_bytes(output_bytes: int) -> int:
     return piece_bytes
 
 
-async def _copy_in_source(source: SessionSandbox, turn: int | None, *, timeout_seconds: float) -> _Copy | None:
+async def _copy_in_source(
+    source: SessionSandbox, source_home: str, turn: int | None, *, timeout_seconds: float
+) -> _Copy | None:
     """Have the source's engine make the copy; ``None`` where there is nothing to copy."""
     point = WHOLE_CONVERSATION if turn is None else str(turn)
     try:
-        line = await run_conversation_command(source, ConversationCommand.FORK, point, timeout_seconds=timeout_seconds)
+        line = await run_conversation_command(source, source_home, Command.FORK, point, timeout_seconds=timeout_seconds)
     except CommandExitError as error:
         if error.exit_code == EXIT_FAILED and error.stderr:
             raise ForkError(error.stderr) from error
@@ -102,33 +116,41 @@ async def _copy_in_source(source: SessionSandbox, turn: int | None, *, timeout_s
         return None
     fields = _COPY_LINE.fullmatch(line)
     if fields is None:
-        raise unreadable_output(ConversationCommand.FORK, line)
+        raise unreadable_output(Command.FORK, line)
     conversation_id, size, directory = fields.groups()
     return _Copy(conversation_id, int(size), directory)
 
 
 async def _transfer(
-    source: SessionSandbox, target: SessionSandbox, copy: _Copy, *, piece_bytes: int, timeout_seconds: float
+    source: SessionSandbox,
+    source_home: str,
+    target: SessionSandbox,
+    target_home: str,
+    copy: _Copy,
+    *,
+    piece_bytes: int,
+    timeout_seconds: float,
 ) -> None:
     """Write the copy into the target's home, piece after piece, in place of what an earlier run left there."""
-    project = f"{HOME_PATH}/{TRANSCRIPTS_DIRECTORY}/{copy.directory}"
-    directory = shlex.quote(project)
+    project = projects_directory(Path(target_home, CLAUDE_CODE_DIRECTORY)) / copy.directory
+    directory = shlex.quote(str(project))
     await run_session_command(
         target, ["sh", "-c", f"rm -rf {directory} && mkdir -p {directory}"], timeout_seconds=timeout_seconds
     )
-    append = f"cat >> {shlex.quote(f'{project}/{copy.conversation_id}.jsonl')}"
+    append = f"cat >> {shlex.quote(str(project / transcript_name(copy.conversation_id)))}"
     for offset in range(0, copy.size, piece_bytes):
         length = min(piece_bytes, copy.size - offset)
-        piece = await _read_piece(source, copy, offset, length, timeout_seconds=timeout_seconds)
+        piece = await _read_piece(source, source_home, copy, offset, length, timeout_seconds=timeout_seconds)
         await run_session_command(target, ["sh", "-c", append], stdin=piece, timeout_seconds=timeout_seconds)
 
 
 async def _read_piece(
-    source: SessionSandbox, copy: _Copy, offset: int, length: int, *, timeout_seconds: float
+    source: SessionSandbox, source_home: str, copy: _Copy, offset: int, length: int, *, timeout_seconds: float
 ) -> bytes:
     encoded = await run_conversation_command(
         source,
-        ConversationCommand.FORK_READ,
+        source_home,
+        Command.FORK_READ,
         copy.conversation_id,
         str(offset),
         str(length),

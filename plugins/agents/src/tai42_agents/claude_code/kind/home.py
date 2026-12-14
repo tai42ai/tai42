@@ -63,10 +63,15 @@ async def run_session_command(
 
 
 async def run_engine_command(
-    sandbox: SessionSandbox, home: str, command: Command, *, stdin: bytes | None = None, timeout_seconds: float
+    sandbox: SessionSandbox,
+    home: str,
+    command: Command,
+    *arguments: str,
+    stdin: bytes | None = None,
+    timeout_seconds: float,
 ) -> ExecResult:
     """Run a command of the engine's code, written before by ``write_engine_code``, to its end, whatever its exit."""
-    argv, cwd, env = _engine_exec(sandbox, home, command, {})
+    argv, cwd, env = _engine_exec(sandbox, home, command, arguments, {})
     return await sandbox.exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
@@ -79,15 +84,23 @@ async def start_engine_command(
     timeout_seconds: float,
 ) -> SandboxExecHandle:
     """Start a command of the engine's code as an interactive exec, ``env`` in its environment."""
-    argv, cwd, held = _engine_exec(sandbox, home, command, env)
+    argv, cwd, held = _engine_exec(sandbox, home, command, (), env)
     return await sandbox.exec_start(argv, cwd=cwd, env=held, timeout_seconds=timeout_seconds)
 
 
 def _engine_exec(
-    sandbox: SessionSandbox, home: str, command: Command, env: Mapping[str, SecretStr]
+    sandbox: SessionSandbox,
+    home: str,
+    command: Command,
+    arguments: Sequence[str],
+    env: Mapping[str, SecretStr],
 ) -> tuple[list[str], str, dict[str, SecretStr]]:
     """The argv, the folder and the environment of an engine command; every one is given the workspace's root."""
-    return [*ENGINE_COMMAND, command], engine_home(home), {WORKSPACE_VARIABLE: SecretStr(sandbox.workspace_path), **env}
+    return (
+        [*ENGINE_COMMAND, command, *arguments],
+        engine_home(home),
+        {WORKSPACE_VARIABLE: SecretStr(sandbox.workspace_path), **env},
+    )
 
 
 async def write_home_file(sandbox: SessionSandbox, path: str, data: bytes, *, timeout_seconds: float) -> None:

@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import shlex
 
-from pydantic import SecretStr
 from tai42_contract.sandbox import SessionSandbox
 
-from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
-from tai42_agents.claude_code.engine.conversation_commands import ConversationCommand
-from tai42_agents.claude_code.kind.home import ENGINE_COMMAND
+from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, Command
+from tai42_agents.claude_code.kind.home import run_engine_command
 
 
 class ConversationCommandError(Exception):
@@ -27,26 +25,24 @@ class CommandExitError(ConversationCommandError):
 
 
 async def run_conversation_command(
-    sandbox: SessionSandbox, command: ConversationCommand, *arguments: str, timeout_seconds: float
+    sandbox: SessionSandbox, home: str, command: Command, *arguments: str, timeout_seconds: float
 ) -> str:
-    """What the command printed, the line's end apart; the engine's code stands in the session.
+    """What the command printed, the line's end apart; the engine's code stands in the session's ``home``.
 
     Raises ``ConversationCommandError``, and the sandbox's own error, the command's deadline among them, as it is.
     """
-    argv = [*ENGINE_COMMAND, command.value, *arguments]
-    result = await sandbox.exec(
-        argv, cwd=ENGINE_HOME, env={"HOME": SecretStr(HOME_PATH)}, timeout_seconds=timeout_seconds
-    )
+    result = await run_engine_command(sandbox, home, command, *arguments, timeout_seconds=timeout_seconds)
+    ran = shlex.join([*ENGINE_COMMAND, command, *arguments])
     if result.output_truncated:
         raise ConversationCommandError(
-            f"the output of {shlex.join(argv)} passed the sandbox exec bound; set "
+            f"the output of {ran} passed the sandbox exec bound; set "
             "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES under TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
         )
     if result.exit_code != 0:
-        raise CommandExitError(shlex.join(argv), result.exit_code, result.stderr.strip())
+        raise CommandExitError(ran, result.exit_code, result.stderr.strip())
     return result.stdout.removesuffix("\n")
 
 
-def unreadable_output(command: ConversationCommand, output: str) -> ConversationCommandError:
+def unreadable_output(command: Command, output: str) -> ConversationCommandError:
     """The error of a command that ended well and printed what it never does."""
     return ConversationCommandError(f"the engine's {command} printed {output!r}")

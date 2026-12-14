@@ -7,7 +7,7 @@ from uuid import uuid4
 from tai42_contract.agent_kinds import RewindResult, SessionRuntime
 from tai42_contract.sandbox import SandboxError, SessionSandbox
 
-from tai42_agents.claude_code.engine.conversation_commands import ConversationCommand, RewindState
+from tai42_agents.claude_code.engine.commands import Command, RewindState
 from tai42_agents.claude_code.engine.protocol import FrameError, RewindFrame, RewindResultFrame
 from tai42_agents.claude_code.kind.conversation_commands import (
     ConversationCommandError,
@@ -15,6 +15,7 @@ from tai42_agents.claude_code.kind.conversation_commands import (
     unreadable_output,
 )
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
+from tai42_agents.claude_code.kind.home import SessionCommandError, read_session_home
 from tai42_agents.claude_code.settings import deployment_settings
 
 
@@ -55,15 +56,12 @@ async def _request(delivery: Delivery, frame: RewindFrame) -> RewindResultFrame:
 
 
 async def _read_what_was_left(sandbox: SessionSandbox, turn: int, *, engine_end: DeliveryEndedError) -> RewindResult:
+    seconds = deployment_settings().exec_timeout_seconds
     try:
-        line = await run_conversation_command(
-            sandbox,
-            ConversationCommand.REWIND_STATE,
-            str(turn),
-            timeout_seconds=deployment_settings().exec_timeout_seconds,
-        )
+        home = await read_session_home(sandbox, timeout_seconds=seconds)
+        line = await run_conversation_command(sandbox, home, Command.REWIND_STATE, str(turn), timeout_seconds=seconds)
         state = _read_state(line)
-    except (ConversationCommandError, SandboxError) as error:
+    except (ConversationCommandError, SessionCommandError, SandboxError) as error:
         raise RewindRefusedError(
             f"the engine ended during the rewind to turn {turn} and its home could not be read: {error}; rewind again"
         ) from error
@@ -81,7 +79,7 @@ def _read_state(line: str) -> RewindState:
     try:
         return RewindState(line)
     except ValueError as error:
-        raise unreadable_output(ConversationCommand.REWIND_STATE, line) from error
+        raise unreadable_output(Command.REWIND_STATE, line) from error
 
 
 __all__ = ["RewindRefusedError", "rewind_conversation"]

@@ -5,20 +5,21 @@ from __future__ import annotations
 import asyncio
 import base64
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError
 
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.kind.conversation_commands import ConversationCommandError
 from tai42_agents.claude_code.kind.fork import ForkError, fork_conversation
 from tai42_agents.claude_code.kind.home import SessionCommandError
 from tai42_agents.claude_code.settings import claude_code_settings
 
-from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox
+from ._session_runtime_fake import SESSION_HOME, ExecCall, FakeSessionRuntime, FakeSessionSandbox, exited
 
-HOME = "/home/sandbox"
+HOME = SESSION_HOME
 ENGINE = ["python3", "-m", "engine.tai_engine"]
 COPY_ID = "11111111-1111-4111-8111-111111111111"
 LATER_COPY_ID = "22222222-2222-4222-8222-222222222222"
@@ -93,12 +94,9 @@ class Forked:
 
 
 @pytest.fixture(autouse=True)
-def deployment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_BASE_IMAGE", "registry.example/claude@sha256:" + "a" * 64)
+def _pieces_of_300_bytes(claude_deployment: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS", "7")
     set_output_bytes(monkeypatch, 401)
-    yield
-    claude_code_settings.cache_clear()
 
 
 def set_output_bytes(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
@@ -146,11 +144,16 @@ def test_the_copy_is_carried_piece_by_piece_and_its_id_stored(source: Source, fo
     }
 
 
-def test_every_command_has_the_home_and_the_settings_deadline(source: Source, forked: Forked) -> None:
+def test_every_command_has_the_settings_deadline_and_the_engines_its_home_and_workspace(
+    source: Source, forked: Forked
+) -> None:
     fork(source, forked)
     for call in [*source.sandbox.execs, *forked.sandbox.execs]:
-        assert (call.env, call.timeout_seconds) == ({"HOME": HOME}, 7)
-        assert call.cwd == (f"{HOME}/.tai42" if call.argv[:3] == ENGINE else None)
+        assert call.timeout_seconds == 7
+        if call.argv[:3] == ENGINE:
+            assert (call.cwd, call.env) == (f"{HOME}/.tai42", {WORKSPACE_VARIABLE: FakeSessionSandbox.root})
+        else:
+            assert (call.cwd, call.env) == (None, {})
 
 
 def test_with_no_turn_the_conversation_is_copied_as_it_stands(source: Source, forked: Forked) -> None:
@@ -199,7 +202,7 @@ def test_run_again_it_leaves_the_last_copy_alone(source: Source, forked: Forked)
 
 
 def test_a_transfer_cut_short_is_made_whole_by_the_next_run(source: Source, forked: Forked) -> None:
-    reads = iter([ok(base64.b64encode(COPY[:300]).decode()), ExecResult(exit_code=1, stdout="", stderr="gone")])
+    reads = iter([ok(base64.b64encode(COPY[:300]).decode()), exited(1, "gone")])
     source.answers["fork-read"] = lambda: next(reads)
     with pytest.raises(ConversationCommandError):
         fork(source, forked)
@@ -242,7 +245,7 @@ def test_an_output_setting_no_piece_fits_under_is_refused_before_anything_runs(
 
 def test_the_engines_refusal_is_the_forks_text(source: Source, forked: Forked) -> None:
     refusal = "the transcript holds no message of turn 2"
-    source.answers["fork"] = lambda: ExecResult(exit_code=1, stdout="", stderr=f"{refusal}\n")
+    source.answers["fork"] = lambda: exited(1, f"{refusal}\n")
     with pytest.raises(ForkError) as raised:
         fork(source, forked, 2)
     assert str(raised.value) == refusal
@@ -259,7 +262,7 @@ def test_the_engines_refusal_is_the_forks_text(source: Source, forked: Forked) -
 def test_any_other_end_of_the_copy_names_its_command(
     source: Source, forked: Forked, exit_code: int, stderr: str, text: str
 ) -> None:
-    source.answers["fork"] = lambda: ExecResult(exit_code=exit_code, stdout="", stderr=stderr)
+    source.answers["fork"] = lambda: exited(exit_code, stderr)
     with pytest.raises(ConversationCommandError) as raised:
         fork(source, forked, 2)
     assert str(raised.value) == text
@@ -320,7 +323,7 @@ def test_a_piece_that_is_not_the_one_asked_for_is_refused(
 def test_a_write_in_the_source_that_fails_fails_the_fork(
     source: Source, forked: Forked, failing: str, command: str
 ) -> None:
-    source.answers[failing] = lambda: ExecResult(exit_code=2, stdout="", stderr="Read-only file system\n")
+    source.answers[failing] = lambda: exited(2, "Read-only file system\n")
     with pytest.raises(SessionCommandError) as raised:
         fork(source, forked)
     assert str(raised.value) == f"{command} failed (2): Read-only file system"
@@ -332,7 +335,7 @@ def test_a_write_in_the_new_session_that_fails_fails_the_fork(
     source: Source, forked: Forked, failing: list[str]
 ) -> None:
     def _end(call: ExecCall) -> ExecResult:
-        return ExecResult(exit_code=1, stdout="", stderr="No space left on device") if call.argv == failing else ok()
+        return exited(1, "No space left on device") if call.argv == failing else ok()
 
     forked.sandbox.on_exec = _end
     with pytest.raises(SessionCommandError) as raised:

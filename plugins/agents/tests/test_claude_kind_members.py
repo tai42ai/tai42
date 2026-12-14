@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.agent_kinds import Acknowledged, AcknowledgedTurn, ShutdownResult
+from tai42_contract.agent_kinds import Acknowledged, AcknowledgedTurn, RewindResult, ShutdownResult
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
 
@@ -18,6 +18,7 @@ from tai42_agents.claude_code.engine.protocol import (
     FailFrame,
     FatalFrame,
     HelloFrame,
+    RewindResultFrame,
     ShutdownResultFrame,
     TakenFrame,
 )
@@ -188,6 +189,42 @@ def test_the_home_is_read_again_by_the_next_hold() -> None:
     run(scenario)
 
 
+# --- The fork and the rewind ----------------------------------------------------------------
+
+
+def test_a_fork_is_made_on_the_source_and_leaves_the_new_session_as_it_is_where_nothing_is_copied() -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt, source = session(), FakeSessionSandbox()
+        await kind.fork(rt, source, 2)
+        assert source.execs[-1].argv == ["python3", "-m", "engine.tai_engine", "fork", "2"]
+        assert rt.sandbox.execs == []
+
+    run(scenario)
+
+
+async def _rewinding(
+    kind: ClaudeCodeKind, rt: FakeSessionRuntime
+) -> tuple[asyncio.Task[RewindResult], FakeExecHandle, str]:
+    """A rewind to before turn 2 that waits for the engine, and the id of its frame."""
+    relay = await started(kind, rt)
+    rewinding = asyncio.create_task(kind.rewind(rt, 2))
+    frame = await read(relay)
+    assert (frame["type"], frame["turn"]) == ("rewind", 2)
+    return rewinding, relay, frame["id"]
+
+
+def test_a_rewind_is_the_engines_of_its_own_session() -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt = session()
+        rewinding, relay, frame_id = await _rewinding(kind, rt)
+        send(relay, RewindResultFrame(id=frame_id, files_restored=True))
+        assert await rewinding == RewindResult(files_restored=True)
+        assert rt.failures == []
+        await shut_down(kind, rt, relay)
+
+    run(scenario)
+
+
 # --- The failures ---------------------------------------------------------------------------
 
 
@@ -288,6 +325,21 @@ def test_a_relay_the_sandbox_kills_fails_the_session_and_is_the_last() -> None:
         await placing
         assert rt.failures == [("relay_killed", RELAY_KILLED)]
         assert rt.sandbox.started.empty()
+
+    run(scenario)
+
+
+def test_a_relay_the_sandbox_kills_ends_a_rewinds_wait() -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt = session()
+        rewinding, relay, _ = await _rewinding(kind, rt)
+        execs = len(rt.sandbox.execs)
+        relay.exit(137, output_truncated=True)
+        with pytest.raises(DeliveryEndedError) as raised:
+            await rewinding
+        assert str(raised.value) == RELAY_KILLED
+        assert rt.failures == [("relay_killed", RELAY_KILLED)]
+        assert len(rt.sandbox.execs) == execs
 
     run(scenario)
 
