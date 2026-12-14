@@ -14,7 +14,7 @@ from typing import Any, Final
 from .codec import ProtocolFault, write_down_frame
 from .protocol import ConnectionSignin, CredentialsFrame, SettingSignin
 
-_VARIABLES: Final = "creds"
+CREDENTIALS_DIRECTORY: Final = "creds"
 _KEY_FILES: Final = "files"
 
 #: The way of a connection whose credential is the login Claude Code itself keeps: no file holds it.
@@ -57,7 +57,7 @@ def read_placement(
     Raises:
         ProtocolFault: ``frame`` names a secret that has no file; nothing is recorded.
     """
-    variables = engine_home / _VARIABLES
+    variables = engine_home / CREDENTIALS_DIRECTORY
     environment = _read_files(variables)
     keys = _read_files(variables / _KEY_FILES)
     values = environment | keys
