@@ -52,7 +52,7 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
-from ._claude_conversation import copied_entries, first_message, kept_entries, ledger
+from ._claude_conversation import claude_code_projects, copied_entries, first_message, kept_entries, ledger
 from ._claude_support import SANDBOX_HOME, claude_session, engine_home
 
 pytestmark = REAL_LEG
@@ -336,7 +336,7 @@ async def test_the_engine_writes_its_auto_memory_under_the_home(
         "Then reply with exactly: saved",
         deadline=REAL_TURN_DEADLINE,
     )
-    projects = _home(claude_agent_stack, session_id) / ".claude" / "projects"
+    projects = claude_code_projects(engine_home(claude_agent_stack, session_id))
     remembered = [
         path
         for path in projects.glob("*/memory/**/*")
