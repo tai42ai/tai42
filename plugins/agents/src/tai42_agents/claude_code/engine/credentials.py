@@ -15,7 +15,7 @@ from .codec import ProtocolFault, write_down_frame
 from .protocol import ConnectionSignin, CredentialsFrame, SettingSignin
 
 CREDENTIALS_DIRECTORY: Final = "creds"
-_KEY_FILES: Final = "files"
+KEY_FILES_FOLDER: Final = "files"
 
 #: The way of a connection whose credential is the login Claude Code itself keeps: no file holds it.
 LOGIN_WAY: Final = "login"
@@ -59,7 +59,7 @@ def read_placement(
     """
     variables = engine_home / CREDENTIALS_DIRECTORY
     environment = _read_files(variables)
-    keys = _read_files(variables / _KEY_FILES)
+    keys = _read_files(variables / KEY_FILES_FOLDER)
     values = environment | keys
     if absent := [name for name in frame.secret if name not in values]:
         fault = f"the credentials frame names secrets that have no file: {', '.join(absent)}"
@@ -76,4 +76,4 @@ def _read_files(directory: Path) -> dict[str, str]:
         # The holder makes the directory with the first file it writes there.
         return {}
     # Decoded from the bytes: a text read would change a value's line ends.
-    return {path.name: path.read_bytes().decode() for path in paths if path.name != _KEY_FILES}
+    return {path.name: path.read_bytes().decode() for path in paths if path.name != KEY_FILES_FOLDER}
