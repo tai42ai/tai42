@@ -339,17 +339,43 @@ def unanswered(
     return held(reached, asyncio.Event(), done=done)
 
 
+def _once(act: Callable[[], Awaitable[object]]) -> Callable[[], Awaitable[None]]:
+    """``act``, run at the first await of the returned callable and at no later one."""
+    pending = [act]
+
+    async def _run_once() -> None:
+        if pending:
+            await pending.pop()()
+
+    return _run_once
+
+
+def preceded_by(
+    act: Callable[[], Awaitable[object]],
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap that runs ``act`` before the primitive's first call."""
+    first = _once(act)
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            await first()
+            return await original(*args, **kwargs)
+
+        return _run
+
+    return _wrap
+
+
 def followed_by(
     act: Callable[[], Awaitable[object]],
 ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
     """A :func:`wrapped_primitive` wrap that runs ``act`` once the primitive's first call returned."""
-    pending = [act]
+    first = _once(act)
 
     def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             answer = await original(*args, **kwargs)
-            if pending:
-                await pending.pop()()
+            await first()
             return answer
 
         return _run

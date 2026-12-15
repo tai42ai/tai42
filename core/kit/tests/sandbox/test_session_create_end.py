@@ -17,8 +17,10 @@ from tai42_contract.sandbox import SandboxCreateTakenOverError, SandboxError, Sa
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
+    followed_by,
     held,
     overridden_settings,
+    preceded_by,
     raising,
     raising_once_done,
     recovered_beside,
@@ -311,24 +313,15 @@ async def _taken_by_another(sandbox: FakeSandbox) -> None:
         await redis.hset(sandbox.session_ledger._row_key(row.id), "claim", "another")  # pyright: ignore[reportGeneralTypeIssues]
 
 
-def _taken_first(sandbox: FakeSandbox) -> Callable[[_Act], _Act]:
-    def _wrap(original: _Act) -> _Act:
-        async def _act(*args: object, **kwargs: object) -> object:
-            await _taken_by_another(sandbox)
-            return await original(*args, **kwargs)
-
-        return _act
-
-    return _wrap
-
-
 @pytest.mark.parametrize("way", _EVERY_WAY)
 async def test_a_create_whose_running_write_finds_another_claimant_ends_its_compute_and_leaves_the_row(
     way: CreateOutcome, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     await arrange(sandbox, way)
-    replace_method(monkeypatch, sandbox.session_ledger, "write_running", _taken_first(sandbox))
+    replace_method(
+        monkeypatch, sandbox.session_ledger, "write_running", preceded_by(lambda: _taken_by_another(sandbox))
+    )
     with pytest.raises(
         SandboxCreateTakenOverError, match=f"^the create of workspace {KEY} was taken over by another worker$"
     ):
@@ -343,7 +336,9 @@ async def test_a_create_that_finds_another_claimant_once_its_disks_are_made_make
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    replace_method(monkeypatch, sandbox.session_ledger, "record_kept_disks", _taken_first(sandbox))
+    replace_method(
+        monkeypatch, sandbox.session_ledger, "record_kept_disks", preceded_by(lambda: _taken_by_another(sandbox))
+    )
     with pytest.raises(SandboxCreateTakenOverError):
         await sandbox.create_session(persistent_spec())
     assert sandbox.acts == [("ensure disks", KEY)]
@@ -429,15 +424,10 @@ async def test_a_create_cancelled_at_each_step_after_its_running_write_takes_the
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
 
-    def _cancelling(original: _Act) -> _Act:
-        async def _write(*args: object, **kwargs: object) -> object:
-            written = await original(*args, **kwargs)
-            _cancel_after_hops(create, hops)
-            return written
+    async def _cancelling() -> None:
+        _cancel_after_hops(create, hops)
 
-        return _write
-
-    replace_method(monkeypatch, sandbox.session_ledger, "write_running", _cancelling)
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", followed_by(_cancelling))
     create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key=KEY, durability=durability)))
     try:
         session = await create
@@ -609,18 +599,13 @@ async def test_a_create_whose_landed_row_is_touched_before_its_release_leaves_th
 
         return _write
 
-    def _touched_once_ended(original: _Act) -> _Act:
-        async def _end(*args: object, **kwargs: object) -> object:
-            answer = await original(*args, **kwargs)
-            sandbox.clock += timedelta(seconds=1)
-            await sandbox.touch_session(landed[0])
-            return answer
-
-        return _end
+    async def _touched() -> None:
+        sandbox.clock += timedelta(seconds=1)
+        await sandbox.touch_session(landed[0])
 
     replace_method(monkeypatch, ledger, "write_running", _landed_unanswered)
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", _touched_once_ended),
+        wrapped_primitive(sandbox, "_destroy_compute", followed_by(_touched)),
         pytest.raises(SandboxError, match=r"^no reply$"),
     ):
         await sandbox.create_session(persistent_spec(ttl_seconds=60))

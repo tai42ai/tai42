@@ -19,7 +19,9 @@ from tai42_kit.sandbox import ManagedSandbox
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
+    followed_by,
     overridden_settings,
+    preceded_by,
     raising,
     unanswered,
     with_permissive_policy,
@@ -29,6 +31,7 @@ from tai42_kit.sandbox.environment_ledger import EnvironmentRow
 from tai42_kit.time_testing import wait_reached
 
 from .fakes import FakeSandbox, session_spec
+from .replaced_method import replace_method
 from .slowed_call import slowed_call
 
 type _Primitive = Callable[..., Awaitable[object]]
@@ -136,16 +139,11 @@ async def test_a_prepare_whose_claim_another_took_raises_and_leaves_the_key_to_i
     cache_key = _env("lost").cache_key
     takers: list[Claim] = []
 
-    def taken_meanwhile(original: _Primitive) -> _Primitive:
-        async def _prepare(*args: object) -> object:
-            made = await original(*args)
-            takers.append(await _take_over(sandbox, cache_key))
-            return made
-
-        return _prepare
+    async def taken_meanwhile() -> None:
+        takers.append(await _take_over(sandbox, cache_key))
 
     with (
-        wrapped_primitive(sandbox, "_prepare_environment", taken_meanwhile),
+        wrapped_primitive(sandbox, "_prepare_environment", followed_by(taken_meanwhile)),
         pytest.raises(ClaimLostError, match=r"the claim of the prepare of .* was lost before its release"),
     ):
         await sandbox.prepare_environment(_env("lost"))
@@ -211,15 +209,12 @@ async def test_an_environment_used_since_the_retention_read_it_is_kept() -> None
     sandbox = _sandbox()
     used = await sandbox.prepare_environment(_env("used"))
     _past_the_retention(sandbox)
-    ledger = sandbox.environment_ledger
-    take_unused = ledger.take_unused
 
-    async def used_before_the_take(cache_key: str, claim: Claim, *, last_used_at: str) -> bool:
+    async def used_before_the_take() -> None:
         assert await sandbox.prepare_environment(_env("used")) == used
-        return await take_unused(cache_key, claim, last_used_at=last_used_at)
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(ledger, "take_unused", used_before_the_take)
+        replace_method(patch, sandbox.environment_ledger, "take_unused", preceded_by(used_before_the_take))
         assert await sandbox.remove_expired_prepared_environments() == []
 
     assert await sandbox.list_prepared_environments() == [used]
@@ -292,15 +287,11 @@ async def test_a_removal_whose_claim_another_took_raises_and_leaves_the_row_to_i
     _past_the_retention(sandbox)
     takers: list[Claim] = []
 
-    def taken_meanwhile(original: _Primitive) -> _Primitive:
-        async def _remove(cache_key: str) -> None:
-            await original(cache_key)
-            takers.append(await _take_over(sandbox, cache_key))
-
-        return _remove
+    async def taken_meanwhile() -> None:
+        takers.append(await _take_over(sandbox, ref.cache_key))
 
     with (
-        wrapped_primitive(sandbox, "_remove_environment", taken_meanwhile),
+        wrapped_primitive(sandbox, "_remove_environment", followed_by(taken_meanwhile)),
         pytest.raises(SandboxActsFailedError) as raised,
     ):
         await sandbox.remove_expired_prepared_environments()

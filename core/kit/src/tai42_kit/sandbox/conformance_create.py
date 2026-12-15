@@ -11,7 +11,6 @@ on the key is removed, never adopted; an end of it after that is reported as no 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from tai42_contract.sandbox import (
@@ -33,6 +32,7 @@ from tai42_kit.sandbox.conformance_harness import (
     expect_failure,
     expect_file_as_put,
     expect_refusal,
+    followed_by,
     overridden_settings,
     peer_of,
     permissive_policy,
@@ -241,20 +241,15 @@ async def check_a_create_taken_over(sandbox: ManagedSandbox, config: SandboxConf
     key = "conf-taken-over"
     sessions = sandbox.session_ledger
 
-    def _losing_the_claim(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        async def _lose(*args: Any, **kwargs: Any) -> Any:
-            done = await original(*args, **kwargs)
-            row = await sessions.read_workspace_row(key)
-            if row is None:
-                raise AssertionError("a create in flight holds no row")
-            async with sandbox._store.client() as redis:
-                await cast("Any", redis.hset(sessions._row_key(row.id), "claim", "conf-another-worker"))
-            return done
-
-        return _lose
+    async def _lose_the_claim() -> None:
+        row = await sessions.read_workspace_row(key)
+        if row is None:
+            raise AssertionError("a create in flight holds no row")
+        async with sandbox._store.client() as redis:
+            await cast("Any", redis.hset(sessions._row_key(row.id), "claim", "conf-another-worker"))
 
     what = "a create another worker took over"
-    with wrapped_primitive(sandbox, "_materialise_environment", _losing_the_claim):
+    with wrapped_primitive(sandbox, "_materialise_environment", followed_by(_lose_the_claim)):
         try:
             made = await sandbox.create_session(conformance_spec(config, workspace_key=key))
         except SandboxCreateTakenOverError as failed:

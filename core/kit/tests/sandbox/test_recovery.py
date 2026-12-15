@@ -21,7 +21,15 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import ListedCompute, ListedEnvironment, ProviderObject, ProviderRef
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
-from tai42_kit.sandbox.conformance_harness import held, raising, unanswered, with_permissive_policy, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import (
+    followed_by,
+    held,
+    preceded_by,
+    raising,
+    unanswered,
+    with_permissive_policy,
+    wrapped_primitive,
+)
 from tai42_kit.sandbox.ledger import LapsedTakeOutcome, SessionRow
 from tai42_kit.time_testing import wait_reached
 
@@ -81,25 +89,6 @@ async def _lapsed_create(sandbox: FakeSandbox, key: str, durability: SandboxDura
     await sandbox.session_ledger.take_for_create(row, Claim.new(_SHORT_SECONDS))
     await asyncio.sleep(_PAST_SHORT_SECONDS)
     return row
-
-
-def _around_the_listing(
-    *, before: Callable[[], Awaitable[object]] | None = None, after: Callable[[], Awaitable[object]] | None = None
-) -> Callable[[_Primitive], _Primitive]:
-    """Run ``before`` and ``after`` around a recovery's listing, which follows its read of the rows."""
-
-    def _wrap(original: _Primitive) -> _Primitive:
-        async def _list() -> Any:
-            if before is not None:
-                await before()
-            listed = await original()
-            if after is not None:
-                await after()
-            return listed
-
-        return _list
-
-    return _wrap
 
 
 def _refusing_to_end(compute_id: str, failure: Exception) -> Callable[[_Primitive], _Primitive]:
@@ -262,7 +251,7 @@ async def test_a_lapsed_create_s_compute_another_worker_ended_since_the_listing_
     async def ended_elsewhere() -> None:
         sandbox.orphans.clear()
 
-    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(after=ended_elsewhere)):
+    with wrapped_primitive(sandbox, "_list_objects", followed_by(ended_elsewhere)):
         assert await sandbox.recover_orphans() == [
             f"removed the creating row {row.id} on workspace lapsed whose claim lapsed"
         ]
@@ -348,17 +337,13 @@ async def test_a_recovery_whose_claim_on_a_lapsed_create_is_lost_leaves_the_row_
     sandbox.orphans.append(_compute("own", "lapsed", row.id))
     taker = Claim.new(60)
 
-    def taken_meanwhile(original: _Primitive) -> _Primitive:
-        async def _destroy(provider_ref: ProviderRef) -> bool:
-            async with sandbox._store.client() as redis:
-                await cast("Any", redis.hset(sandbox._store.key("session", row.id), "claim_until", "0"))
-            assert await sandbox.session_ledger.take_lapsed_create(row.id, taker) is LapsedTakeOutcome.TAKEN
-            return await original(provider_ref)
-
-        return _destroy
+    async def taken_meanwhile() -> None:
+        async with sandbox._store.client() as redis:
+            await cast("Any", redis.hset(sandbox._store.key("session", row.id), "claim_until", "0"))
+        assert await sandbox.session_ledger.take_lapsed_create(row.id, taker) is LapsedTakeOutcome.TAKEN
 
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", taken_meanwhile),
+        wrapped_primitive(sandbox, "_destroy_compute", preceded_by(taken_meanwhile)),
         pytest.raises(SandboxActsFailedError) as raised,
     ):
         await sandbox.recover_orphans()
@@ -383,7 +368,10 @@ async def test_a_row_slept_and_woken_after_the_rows_were_read_is_left_alone() ->
         sandbox.clock += timedelta(seconds=1)
         await sandbox.create_session(_spec("woken"))
 
-    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=sleep, after=wake)):
+    with (
+        wrapped_primitive(sandbox, "_list_objects", preceded_by(sleep)),
+        wrapped_primitive(sandbox, "_list_objects", followed_by(wake)),
+    ):
         assert await sandbox.recover_orphans() == []
 
     row = await _row(sandbox, session.id)
@@ -466,7 +454,7 @@ async def test_a_session_created_after_the_rows_were_read_is_left_alone(durabili
     async def create() -> None:
         await sandbox.create_session(_spec("new", durability))
 
-    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=create)):
+    with wrapped_primitive(sandbox, "_list_objects", preceded_by(create)):
         assert await sandbox.recover_orphans() == []
 
     [row] = await sandbox.session_ledger.list_rows()
@@ -483,7 +471,7 @@ async def test_a_create_begun_after_the_rows_were_read_is_left_alone_with_the_ob
         async def begin() -> None:
             await creates.enter_async_context(_create_in_flight(sandbox, _spec("new")))
 
-        with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=begin)):
+        with wrapped_primitive(sandbox, "_list_objects", preceded_by(begin)):
             assert await sandbox.recover_orphans() == []
         assert sandbox.orphans == [beside]
 
@@ -496,7 +484,7 @@ async def test_a_wake_begun_after_the_rows_were_read_is_left_alone() -> None:
         async def begin() -> None:
             await creates.enter_async_context(_create_in_flight(sandbox, _spec("waking")))
 
-        with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=begin)):
+        with wrapped_primitive(sandbox, "_list_objects", preceded_by(begin)):
             assert await sandbox.recover_orphans() == []
 
 
@@ -507,7 +495,7 @@ async def test_a_compute_another_worker_ended_since_the_listing_is_no_act() -> N
     async def ended_elsewhere() -> None:
         sandbox.orphans.clear()
 
-    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(after=ended_elsewhere)):
+    with wrapped_primitive(sandbox, "_list_objects", followed_by(ended_elsewhere)):
         assert await sandbox.recover_orphans() == []
 
 
@@ -591,7 +579,7 @@ async def test_an_environment_prepared_after_the_rows_were_read_is_left_alone() 
     async def prepare() -> None:
         await sandbox.prepare_environment(_environment("new"))
 
-    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=prepare)):
+    with wrapped_primitive(sandbox, "_list_objects", preceded_by(prepare)):
         assert await sandbox.recover_orphans() == []
 
     [ref] = await sandbox.list_prepared_environments()
@@ -606,7 +594,7 @@ async def test_an_environment_whose_prepare_began_after_the_rows_were_read_is_le
         await sandbox.environment_ledger.take_free("env-key", claim)
         sandbox.prepared["env-key"] = "coming"
 
-    with wrapped_primitive(sandbox, "_list_objects", _around_the_listing(before=begin)):
+    with wrapped_primitive(sandbox, "_list_objects", preceded_by(begin)):
         assert await sandbox.recover_orphans() == []
 
     assert sandbox.prepared == {"env-key": "coming"}

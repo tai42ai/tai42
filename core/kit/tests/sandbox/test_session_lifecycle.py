@@ -33,6 +33,7 @@ from tai42_kit.sandbox.conformance_harness import (
     followed_by,
     held,
     overridden_settings,
+    preceded_by,
     raising,
     raising_once_done,
     recovered_beside,
@@ -108,21 +109,6 @@ def _peer(sandbox: FakeSandbox) -> FakeSandbox:
     return peer
 
 
-def _once_before(act: Callable[[], Awaitable[object]]) -> Callable[[_Primitive], _Primitive]:
-    """Run ``act`` before the primitive's first call, as another worker's verb that lands while this one runs."""
-    pending = [act]
-
-    def _wrap(original: _Primitive) -> _Primitive:
-        async def _run(*args: Any, **kwargs: Any) -> Any:
-            if pending:
-                await pending.pop()()
-            return await original(*args, **kwargs)
-
-        return _run
-
-    return _wrap
-
-
 # -- touch --------------------------------------------------------------------------------------
 
 
@@ -180,7 +166,7 @@ async def test_a_touch_whose_session_goes_before_its_write_never_writes_the_row_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox, session = await _up()
-    destroy = _once_before(lambda: _peer(sandbox).destroy_session(session.id))
+    destroy = preceded_by(lambda: _peer(sandbox).destroy_session(session.id))
     replace_method(monkeypatch, sandbox.session_ledger, "touch", destroy)
 
     with pytest.raises(SandboxSessionNotFoundError):
@@ -202,7 +188,7 @@ async def test_a_touch_goes_by_the_ttl_of_the_session_woken_before_its_write(
         await peer.create_session(persistent_spec(ttl_seconds=ttl_seconds))
 
     ledger = sandbox.session_ledger
-    replace_method(monkeypatch, ledger, "touch", _once_before(_sleep_and_wake))
+    replace_method(monkeypatch, ledger, "touch", preceded_by(_sleep_and_wake))
 
     if ttl_seconds is None:
         with pytest.raises(SandboxSessionHasNoTtlError):
@@ -287,7 +273,7 @@ async def test_a_sleep_whose_session_is_destroyed_meanwhile_finds_it_gone_and_wr
     remove_workspace: bool,
 ) -> None:
     sandbox, session = await _up()
-    destroy = _once_before(lambda: _peer(sandbox).destroy_session(session.id, remove_workspace=remove_workspace))
+    destroy = preceded_by(lambda: _peer(sandbox).destroy_session(session.id, remove_workspace=remove_workspace))
 
     with wrapped_primitive(sandbox, "_destroy_compute", destroy), pytest.raises(SandboxSessionNotFoundError):
         await sandbox.sleep_session(session.id)
@@ -300,7 +286,7 @@ async def test_a_sleep_whose_session_is_destroyed_meanwhile_finds_it_gone_and_wr
 async def test_a_sleep_whose_session_is_slept_meanwhile_is_done() -> None:
     sandbox, session = await _up()
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _once_before(lambda: _peer(sandbox).sleep_session(session.id))):
+    with wrapped_primitive(sandbox, "_destroy_compute", preceded_by(lambda: _peer(sandbox).sleep_session(session.id))):
         await sandbox.sleep_session(session.id)
 
     assert (await session.info()).state == "asleep"
@@ -315,7 +301,7 @@ async def test_a_sleep_whose_session_is_slept_and_woken_meanwhile_ends_the_woken
         await peer.sleep_session(session.id)
         await peer.create_session(persistent_spec())
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _once_before(_sleep_and_wake)):
+    with wrapped_primitive(sandbox, "_destroy_compute", preceded_by(_sleep_and_wake)):
         await sandbox.sleep_session(session.id)
 
     assert (await session.info()).state == "asleep"
@@ -332,7 +318,7 @@ async def test_a_sleep_that_meets_a_wake_under_way_is_refused_and_leaves_the_wak
         assert taken.outcome is CreateOutcome.WAKE
 
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", _once_before(_sleep_and_take)),
+        wrapped_primitive(sandbox, "_destroy_compute", preceded_by(_sleep_and_take)),
         pytest.raises(SandboxSessionBeingCreatedError),
     ):
         await sandbox.sleep_session(session.id)
@@ -409,7 +395,7 @@ async def test_a_destroy_that_fails_keeps_the_session_and_can_be_run_again(faili
 async def test_a_destroy_whose_session_is_slept_meanwhile_removes_it(remove_workspace: bool) -> None:
     sandbox, session = await _up()
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _once_before(lambda: _peer(sandbox).sleep_session(session.id))):
+    with wrapped_primitive(sandbox, "_destroy_compute", preceded_by(lambda: _peer(sandbox).sleep_session(session.id))):
         await sandbox.destroy_session(session.id, remove_workspace=remove_workspace)
 
     assert await sandbox.session_ledger.list_rows() == []
@@ -425,7 +411,7 @@ async def test_a_destroy_whose_session_is_slept_and_woken_meanwhile_ends_the_wok
         await peer.sleep_session(session.id)
         await peer.create_session(persistent_spec())
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _once_before(_sleep_and_wake)):
+    with wrapped_primitive(sandbox, "_destroy_compute", preceded_by(_sleep_and_wake)):
         await sandbox.destroy_session(session.id)
 
     assert await sandbox.session_ledger.list_rows() == []
@@ -478,7 +464,7 @@ async def test_a_destroy_whose_disks_went_under_a_wake_fails_and_can_be_run_agai
 
     with (
         wrapped_primitive(peer, "_create_compute", held(taken, go_on)),
-        wrapped_primitive(sandbox, "_remove_disks", _once_before(_wake)),
+        wrapped_primitive(sandbox, "_remove_disks", preceded_by(_wake)),
     ):
         with pytest.raises(SandboxError) as failed:
             await sandbox.destroy_session(row.id)
@@ -907,7 +893,7 @@ async def test_a_destroy_of_a_lapsed_create_that_comes_up_before_its_take_destro
             replace(creating, state="running", provider_ref={"id": "up"}), claim, updated_at=ledger.stamp()
         )
 
-    replace_method(monkeypatch, ledger, "take_lapsed_create", _once_before(_comes_up))
+    replace_method(monkeypatch, ledger, "take_lapsed_create", preceded_by(_comes_up))
     await sandbox.destroy_session(creating.id)
 
     assert await row_of(sandbox) is None
@@ -1000,7 +986,7 @@ async def test_a_destroy_of_a_lapsed_create_whose_claim_is_taken_leaves_the_row_
         assert await sandbox.session_ledger.take_lapsed_create(row.id, taker) is LapsedTakeOutcome.TAKEN
 
     with (
-        wrapped_primitive(sandbox, primitive, _once_before(_taken_by_another)),
+        wrapped_primitive(sandbox, primitive, preceded_by(_taken_by_another)),
         pytest.raises(ClaimLostError),
     ):
         await sandbox.destroy_session(row.id, remove_workspace=False)
@@ -1015,7 +1001,7 @@ async def test_a_destroy_of_a_lapsed_create_the_recovery_removes_first_is_done(
 ) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     ledger = sandbox.session_ledger
-    recover = _once_before(lambda: _peer(sandbox).recover_orphans())
+    recover = preceded_by(lambda: _peer(sandbox).recover_orphans())
     replace_method(monkeypatch, ledger, "take_lapsed_create", recover)
 
     await sandbox.destroy_session(row.id)
@@ -1077,7 +1063,7 @@ async def test_a_removal_a_create_overtakes_names_the_session_that_holds_the_wor
         await sandbox.session_ledger.take_for_create(row, Claim.new(60))
 
     with (
-        wrapped_primitive(sandbox, "_remove_disks", _once_before(_create)),
+        wrapped_primitive(sandbox, "_remove_disks", preceded_by(_create)),
         pytest.raises(SandboxWorkspaceHeldBySessionError) as refused,
     ):
         await sandbox.remove_workspace(KEY)
@@ -1156,7 +1142,7 @@ async def test_a_reap_leaves_a_session_another_verb_reached_since_the_rows_were_
     peer = _peer(sandbox)
     act = {"touched": peer.touch_session, "slept": peer.sleep_session, "destroyed": peer.destroy_session}[meanwhile]
     ledger = sandbox.session_ledger
-    replace_method(monkeypatch, ledger, "read_row", _once_before(lambda: act(session.id)))
+    replace_method(monkeypatch, ledger, "read_row", preceded_by(lambda: act(session.id)))
 
     assert await sandbox.reap() == []
 
@@ -1173,7 +1159,7 @@ async def test_two_reaps_at_once_name_an_expired_session_once(durability: Sandbo
     async def _reap() -> None:
         reaped_by_the_peer.extend(await peer.reap())
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _once_before(_reap)):
+    with wrapped_primitive(sandbox, "_destroy_compute", preceded_by(_reap)):
         assert await sandbox.reap() == []
 
     assert reaped_by_the_peer == [session.id]

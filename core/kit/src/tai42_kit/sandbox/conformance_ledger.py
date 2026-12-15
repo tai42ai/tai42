@@ -37,6 +37,7 @@ from tai42_kit.sandbox.conformance_harness import (
     peer_of,
     permissive_policy,
     persistent_spec,
+    preceded_by,
     runtime_of,
     wrapped_primitive,
 )
@@ -355,15 +356,10 @@ async def _recover_with[T](sandbox: ManagedSandbox, act: Callable[[], Awaitable[
     """Run the recovery with ``act`` run between its read of the rows and its listing; what each returned."""
     done: list[T] = []
 
-    def _after_act(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-        async def _list() -> Any:
-            if not done:
-                done.append(await act())
-            return await original()
+    async def _act() -> None:
+        done.append(await act())
 
-        return _list
-
-    with wrapped_primitive(sandbox, "_list_objects", _after_act):
+    with wrapped_primitive(sandbox, "_list_objects", preceded_by(_act)):
         acts = await sandbox.recover_orphans()
     if not done:
         raise AssertionError("the recovery did not list the provider's objects")
