@@ -4,7 +4,9 @@ Registers the :class:`DockerSandbox` provider as an import side effect. The kit 
 owns the durable session ledger, TTL bookkeeping, every verb, the recovery's decisions, and
 the session-create policy chokepoint; this module implements only the runtime PRIMITIVES the
 base calls — making and removing a key's two durable volumes, creating and destroying a session's
-container, building and removing a prepared environment's image, listing the ones that still stand.
+container with its way hosts' accepts, building and removing a prepared environment's image,
+listing the ones that still stand, reporting a container's caps, and writing a reach to the
+engine's packet filter, which every create and build installs first.
 
 It drives a REMOTE Docker engine over the Docker Engine API (aiodocker over aiohttp):
 it spawns no local process, holds no host socket, and mounts no host path. A session
