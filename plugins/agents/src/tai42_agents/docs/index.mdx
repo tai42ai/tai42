@@ -359,6 +359,11 @@ default, or Claude Code's own.
 | `file_checkpointing` | `{enabled}`, off when left out: keep a checkpoint of each file Claude Code changes. |
 | `remote_control` | `{enabled}`, off when left out: the owner terminal (see [The owner terminal](#the-owner-terminal)). |
 
+A template's `max_turns` and `max_budget_usd` are read against the deployment's bounds as they stand
+at each engine start and each turn, not only at the save. Where a bound is lowered under a saved
+template's value, that template's sessions fail at their next turn, with `start_failed` or
+`placement_failed` and a text naming the bound.
+
 The deployment's `TAI_AGENTS_CLAUDE_SETTINGS` is joined over a template's `settings` key by key, and
 its keys win. Claude Code also loads its own settings files, the home's and the project's, as on a
 machine.
