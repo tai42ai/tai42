@@ -20,7 +20,7 @@ from tai42_contract.sandbox import (
     SandboxTarMemberOutsideWorkspaceError,
 )
 
-from tai42_kit.sandbox.path_walk import PathStat, WalkedPath, walk_workspace_path
+from tai42_kit.sandbox.path_walk import PathStat, walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.session_marker import check_not_marker
 from tai42_kit.sandbox.tar_stream import END_BLOCK
@@ -72,6 +72,31 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
             raise SandboxTarMemberOutsideWorkspaceError(member.name) from outside
 
 
+async def walk_member_landing(
+    name: str, *, directory: bool, path: str, root: str, stat: PathStat
+) -> tuple[str, str | None]:
+    """Where a tar member named ``name``, unpacked in ``path``, lands, and the deepest directory that exists on the way.
+
+    Its name is walked through ``stat``'s answers. A ``directory`` member is walked whole. Any other lands at its own
+    last component in its walked directory, in place of what stands there: a link there is not followed. A directory
+    standing there is the deepest existing one, kept for the members after it.
+    """
+    name = name.lstrip("/")
+    head, last = posixpath.split(name.rstrip("/"))
+    if directory or last in ("", ".", ".."):
+        # A name ending in "", "." or ".." names a directory, reached through every component, as a directory member is.
+        walked = await walk_workspace_path(posixpath.join(path, name), root=root, stat=stat)
+        return walked.path, walked.existing_directory
+    walked_head = await walk_workspace_path(posixpath.join(path, head), root=root, stat=stat)
+    landing = posixpath.join(walked_head.path, last)
+    if walked_head.existing_directory != walked_head.path:
+        return landing, walked_head.existing_directory
+    standing = await stat(landing)
+    if standing is not None and standing.kind == "directory":
+        return landing, landing
+    return landing, walked_head.path
+
+
 class _Landings:
     """Where a tar's members land in ``path``, read in the tar's order.
 
@@ -88,16 +113,13 @@ class _Landings:
 
     async def check(self, member: tarfile.TarInfo) -> None:
         """Refuse ``member`` by where it lands, or keep what it lays for the members after it."""
-        name = member.name.lstrip("/")
-        if member.isdir():
-            walked = await self._walk(name)
-            landing, existing_directory = walked.path, walked.existing_directory
-        else:
-            landing, existing_directory = await self._own_landing(name)
+        landing, existing_directory = await walk_member_landing(
+            member.name, directory=member.isdir(), path=self._path, root=self._root, stat=self._stat
+        )
         check_not_marker(landing, root=self._root, path=member.name)
         if member.name.startswith("/"):
             raise SandboxTarMemberOutsideWorkspaceError(member.name)
-        if member.issym() and posixpath.basename(name.rstrip("/")) in ("", ".", ".."):
+        if member.issym() and posixpath.basename(member.name.rstrip("/")) in ("", ".", ".."):
             # Such a name is a directory's own: an unpack lays no link there, or replaces the directory.
             raise SandboxRefusedError(
                 f"tar member {member.name} is a link with no name of its own, which no unpack lays"
@@ -109,29 +131,6 @@ class _Landings:
             )
         if existing_directory is not None:
             self._lay(landing, _laid_entry(member), existing_directory=existing_directory)
-
-    async def _own_landing(self, name: str) -> tuple[str, str | None]:
-        """Where a file, fifo or symbolic link named ``name`` lands, and the deepest directory that exists on the way.
-
-        It lands at its own last component in its walked directory, in place of what stands there: a link there is not
-        followed. A directory standing there is the deepest existing one, kept for the members after it.
-        """
-        head, last = posixpath.split(name.rstrip("/"))
-        if last in ("", ".", ".."):
-            # The name is a directory's, reached through every component, with none of its own to keep.
-            walked = await self._walk(name)
-            return walked.path, walked.existing_directory
-        directory = await self._walk(head)
-        landing = posixpath.join(directory.path, last)
-        if directory.existing_directory != directory.path:
-            return landing, directory.existing_directory
-        standing = await self._stat(landing)
-        if standing is not None and standing.kind == "directory":
-            return landing, landing
-        return landing, directory.path
-
-    async def _walk(self, name: str) -> WalkedPath:
-        return await walk_workspace_path(posixpath.join(self._path, name), root=self._root, stat=self._stat)
 
     async def _stat(self, path: str) -> PathEntry | None:
         if path not in self._entries:
