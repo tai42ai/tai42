@@ -42,7 +42,15 @@ from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount, RootPlan
 from tai42_sandbox_local.sessions import LocalSandboxSession
 
-from .conftest import all_ended, create_compute, local_sandbox, session_row, session_spec, standing
+from .conftest import (
+    all_ended,
+    create_compute,
+    local_sandbox,
+    make_unwritable_directory,
+    session_row,
+    session_spec,
+    standing,
+)
 from .fake_host import FakeHost
 
 _NO_REACH = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
@@ -168,10 +176,7 @@ async def test_a_disk_holding_a_directory_its_owner_cannot_write_is_removed(
     sandbox: LocalSandbox, local_root: Path, disk: str
 ) -> None:
     await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
-    unwritable = local_root / f"tai-sbx.ws.{disk}" / "go" / "pkg" / "mod" / "m@v1"
-    unwritable.mkdir(parents=True)
-    (unwritable / "go.mod").write_text("module m\n")
-    unwritable.chmod(0o555)
+    make_unwritable_directory(local_root / f"tai-sbx.ws.{disk}" / "go" / "pkg" / "mod" / "m@v1")
 
     await sandbox._remove_disks("ws")
 

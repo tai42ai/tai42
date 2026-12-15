@@ -182,6 +182,14 @@ def standing(pid: int) -> bool:
     return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
 
 
+def make_unwritable_directory(directory: Path) -> None:
+    """Make ``directory`` with its missing parents and a file ``f`` in it, then take its owner's write away, as a
+    session's processes may leave a directory in a tree they wrote."""
+    directory.mkdir(parents=True)
+    (directory / "f").write_text("x")
+    directory.chmod(0o555)
+
+
 async def all_ended(pids: list[int]) -> None:
     """Return once none of ``pids`` stands: a holder killed with the process it was started by ends after it."""
     await poll_until(lambda: not any(standing(pid) for pid in pids))

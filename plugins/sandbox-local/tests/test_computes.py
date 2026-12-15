@@ -37,6 +37,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, wait_reached
 from tai42_sandbox_local import computes as computes_module
 from tai42_sandbox_local.computes import HostComputes, RecordedHolder, end_compute, record_holder
 
+from .conftest import make_unwritable_directory
+
 _OTHER_BOOT = "00000000-0000-0000-0000-000000000000"
 _CACHE_KEY = "sha256:" + "ab" * 32
 
@@ -480,12 +482,8 @@ async def test_two_readings_over_one_dead_holder_remove_it_once(
 
 
 def _unwritable_in_scratch(directory: Path) -> None:
-    """Leave in the session's scratch home what a module cache leaves: a directory its owner cannot write, a file in
-    it."""
-    unwritable = directory / "scratch" / "home" / "go" / "pkg" / "mod" / "m@v1"
-    unwritable.mkdir(parents=True)
-    (unwritable / "go.mod").write_text("module m\n")
-    unwritable.chmod(0o555)
+    """Leave in the session's scratch home what a module cache leaves: a directory its owner cannot write."""
+    make_unwritable_directory(directory / "scratch" / "home" / "go" / "pkg" / "mod" / "m@v1")
 
 
 async def test_a_dead_compute_whose_scratch_holds_a_directory_its_owner_cannot_write_is_removed_by_the_reading(

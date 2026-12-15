@@ -41,7 +41,7 @@ from tai42_sandbox_local.network import rule_lists, write_rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount
 
-from .conftest import all_ended, create_compute, session_row, session_spec, standing
+from .conftest import all_ended, create_compute, make_unwritable_directory, session_row, session_spec, standing
 from .fake_host import FakeHost
 
 _NO_REACH = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
@@ -342,10 +342,7 @@ async def test_the_removal_ends_every_preparation_of_the_key_and_its_tree_and_ke
 async def test_the_removal_of_a_tree_holding_a_directory_its_owner_cannot_write_removes_it(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    unwritable = _environment(local_root) / "lib" / "pkg"
-    unwritable.mkdir(parents=True)
-    (unwritable / "module.py").write_text("")
-    unwritable.chmod(0o555)
+    make_unwritable_directory(_environment(local_root) / "lib" / "pkg")
 
     await sandbox._remove_environment(K1)
 

@@ -45,6 +45,7 @@ from tai42_kit.sandbox.claims import Claim, ClaimLostError, run_under_claim
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
+from .closed_directories import make_unwritable_directory
 from .proc_stat import stat_start_time
 
 _FIELDS = {"image": "img:1", "parts": [1, "two", None], "nested": {"ok": True}}
@@ -590,10 +591,7 @@ async def test_a_dead_compute_whose_scratch_holds_a_directory_its_owner_cannot_w
     tmp_path: Path, ends: _Ends
 ) -> None:
     directory = await _dead_compute(tmp_path)
-    unwritable = directory / "scratch" / "home" / "go" / "pkg" / "mod" / "m@v1"
-    unwritable.mkdir(parents=True)
-    (unwritable / "go.mod").write_text("module m\n")
-    unwritable.chmod(0o555)
+    make_unwritable_directory(directory / "scratch" / "home" / "go" / "pkg" / "mod" / "m@v1")
 
     assert await read_standing_computes([directory], end_holder=ends) == []
 

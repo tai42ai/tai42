@@ -18,10 +18,7 @@ from .closed_directories import make_unwritable_directory
 def _closed_to_its_owner(tree: Path) -> None:
     """Leave under ``tree`` what a session's processes may: a directory its owner cannot write, and one it cannot
     read or search, each holding a file."""
-    unwritable = tree / "go" / "pkg" / "mod" / "m@v1"
-    unwritable.mkdir(parents=True)
-    (unwritable / "go.mod").write_text("module m\n")
-    unwritable.chmod(0o555)
+    make_unwritable_directory(tree / "go" / "pkg" / "mod" / "m@v1")
     closed = tree / "closed"
     (closed / "inner").mkdir(parents=True)
     (closed / "inner" / "f").write_text("x")
@@ -91,9 +88,7 @@ def test_a_directory_whose_mode_the_host_will_not_change_fails_the_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tree = tmp_path / "tree"
-    (tree / "held").mkdir(parents=True)
-    (tree / "held" / "f").write_text("x")
-    (tree / "held").chmod(0o555)
+    make_unwritable_directory(tree / "held")
 
     def refuse(*args: object, **kwargs: object) -> None:
         raise PermissionError(errno.EPERM, "Operation not permitted")
