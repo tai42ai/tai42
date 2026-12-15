@@ -4,7 +4,8 @@
 The credential of the harness's ``claude_agent`` seam runs the legs that call Anthropic, that of
 ``claude_gateway`` the leg that goes through a gateway, each read from the variable the harness
 reads it from. Each absent key is a warning naming the legs that did not run; with
-neither, nothing runs and the exit code is 0. Only a key's presence is read here.
+neither, nothing runs, the warnings say no real leg ran, and the exit code is 0. Only a key's
+presence is read here.
 
 The legs on the docker provider need the published engine image by digest, so where the
 Anthropic key is present the reference in ``TAI_E2E_CLAUDE_BASE_IMAGE_REF`` is resolved to
@@ -37,7 +38,7 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 @dataclass(frozen=True)
 class Seam:
-    """One ``TAI_E2E_REAL`` seam of the legs, and the warning where its credential is absent."""
+    """One ``TAI_E2E_REAL`` seam of the legs, and the warning where its credential alone is absent."""
 
     name: str
     absent_warning: str
@@ -52,8 +53,8 @@ class Seam:
 ANTHROPIC = Seam(
     name="claude_agent",
     absent_warning=(
-        "the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret "
-        "(the platform's Anthropic API key)"
+        "the Claude Code real legs on the Anthropic key did not run: this run sees no "
+        "TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)"
     ),
 )
 GATEWAY = Seam(
@@ -62,6 +63,13 @@ GATEWAY = Seam(
         "the Claude Code gateway leg did not run: this run sees no TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret "
         "(the platform's OpenRouter key)"
     ),
+)
+SEAMS = (ANTHROPIC, GATEWAY)
+
+#: The warning, beside the gateway's, of a run that holds neither credential and so runs no leg.
+NO_LEG_RAN = (
+    "the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret "
+    "(the platform's Anthropic API key)"
 )
 
 # No ``-x``: one leg's failure leaves the others to run. The files are named because
@@ -124,14 +132,18 @@ def legs_environment(environ: Mapping[str, str], seams: list[Seam]) -> dict[str,
     return env
 
 
+def absent_warnings(present: list[Seam]) -> list[str]:
+    """The warnings of a run that holds the credentials of ``present``: one per absent credential."""
+    if not present:
+        return [NO_LEG_RAN, GATEWAY.absent_warning]
+    return [seam.absent_warning for seam in SEAMS if seam not in present]
+
+
 def main() -> int:
     """Warn for each absent credential, then run the legs of those present."""
-    present: list[Seam] = []
-    for seam in (ANTHROPIC, GATEWAY):
-        if os.environ.get(seam.key_variable):
-            present.append(seam)
-        else:
-            print(f"::warning::{seam.absent_warning}", flush=True)
+    present = [seam for seam in SEAMS if os.environ.get(seam.key_variable)]
+    for warning in absent_warnings(present):
+        print(f"::warning::{warning}", flush=True)
     if not present:
         return 0
     env = legs_environment(os.environ, present)

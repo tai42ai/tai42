@@ -21,9 +21,13 @@ DIGEST = "sha256:" + "a" * 64
 ANTHROPIC_VALUE = "made-up-anthropic-value"
 GATEWAY_VALUE = "made-up-gateway-value"
 
-ANTHROPIC_WARNING = (
+NO_LEG_RAN_WARNING = (
     "::warning::the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret "
     "(the platform's Anthropic API key)\n"
+)
+ANTHROPIC_LEGS_WARNING = (
+    "::warning::the Claude Code real legs on the Anthropic key did not run: this run sees no "
+    "TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)\n"
 )
 GATEWAY_WARNING = (
     "::warning::the Claude Code gateway leg did not run: this run sees no "
@@ -70,7 +74,7 @@ def test_with_neither_credential_nothing_runs_and_both_warnings_are_written(
         monkeypatch.setenv("ANTHROPIC_API_KEY", absent)
         monkeypatch.setenv("OPENROUTER_API_KEY", absent)
     assert legs.main() == 0
-    assert capsys.readouterr().out == ANTHROPIC_WARNING + GATEWAY_WARNING
+    assert capsys.readouterr().out == NO_LEG_RAN_WARNING + GATEWAY_WARNING
     assert commands.lookups == []
     assert commands.pytest_runs == []
 
@@ -93,7 +97,7 @@ def test_the_gateway_credential_alone_runs_its_leg_and_resolves_no_image(
     monkeypatch.setenv("OPENROUTER_API_KEY", GATEWAY_VALUE)
     monkeypatch.delenv("TAI_E2E_CLAUDE_BASE_IMAGE_REF")
     assert legs.main() == 0
-    assert capsys.readouterr().out == ANTHROPIC_WARNING
+    assert capsys.readouterr().out == ANTHROPIC_LEGS_WARNING
     [(_, kwargs)] = commands.pytest_runs
     assert kwargs["env"]["TAI_E2E_REAL"] == "claude_gateway"
     assert "TAI_E2E_CLAUDE_BASE_IMAGE" not in kwargs["env"]
@@ -136,7 +140,7 @@ def test_a_credential_is_read_from_the_variable_the_harness_names(
     monkeypatch.setitem(legs.REAL_SERVICES, "claude_gateway", RealService(required_env=("RENAMED_KEY",), inbound=False))
     monkeypatch.setenv("RENAMED_KEY", GATEWAY_VALUE)
     assert legs.main() == 0
-    assert capsys.readouterr().out == ANTHROPIC_WARNING
+    assert capsys.readouterr().out == ANTHROPIC_LEGS_WARNING
     [(_, kwargs)] = commands.pytest_runs
     assert kwargs["env"]["TAI_E2E_REAL"] == "claude_gateway"
 
