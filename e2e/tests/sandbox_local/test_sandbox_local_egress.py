@@ -1,54 +1,39 @@
-"""Network capability of the direct/host ``sandbox-local`` provider.
+"""A reload of the reach on this host: through each running namespace's holder, or the session ended.
 
-A bare host process runs on the host network and cannot be confined, so the direct/host
-provider accepts EXACTLY network ``egress`` and REJECTS ``none`` / ``internal`` LOUDLY — it
-cannot enforce network isolation on the host, and never silently falls back to an open
-network for a request that asked for lockdown.
-
-The operator egress CEILING is ``egress`` (open) on this stack, so a tighter ``none`` /
-``internal`` request passes the kit ceiling check and is refused against the provider's declared
-capabilities with a typed ``SandboxSpecRejectedError`` at the create seam."""
+A reload writes the rules of every running session's namespace through its holder's door. A namespace whose
+door the reload cannot write is ended by the manager by its session's durability: a persistent session is
+put to sleep, its row ``asleep``, and the namespaces the reload could write keep running on the new reach.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from pathlib import Path
 
 import pytest
+from tai42_kit.sandbox import apply_reach
+from tai42_kit.sandbox.conformance_harness import overridden_settings
 
-from tai42_e2e.stack import TaiStack
+from ._support import Coordinates, LocalSandbox, compute_directory, reaches, session_spec
 
-pytestmark = [
-    pytest.mark.backendless,
-    pytest.mark.needs("kind:sandbox:local", "probe-tools", "setting:TAI_MCP_SANDBOX_EGRESS=egress"),
-]
+pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
 
-async def test_egress_network_is_accepted_by_the_direct_provider(
-    sandbox_local_stack: TaiStack, uniq: Callable[[str], str]
+async def test_a_namespace_that_fails_the_reload_is_ended_and_the_others_take_it(
+    sandbox: LocalSandbox, coordinates: Coordinates
 ) -> None:
-    async with sandbox_local_stack.mcp() as mcp:
-        created = (
-            await mcp.call_tool(
-                "e2e_sandbox_probe", {"op": "create", "workspace_key": uniq("egr"), "network": "egress"}
-            )
-        ).data
-        assert created["workspace_path"], f"an egress create must be accepted: {created}"
-        await mcp.call_tool("e2e_sandbox_probe", {"op": "destroy", "session_id": created["session_id"]})
-
-
-@pytest.mark.parametrize("network", ["none", "internal"])
-async def test_confined_network_is_rejected_loudly(
-    sandbox_local_stack: TaiStack, uniq: Callable[[str], str], network: str
-) -> None:
-    # A ``none`` / ``internal`` request is tighter than the open egress ceiling, so it clears
-    # the kit ceiling and is refused for the tier the provider does not declare: a bare host process
-    # cannot be confined to a locked-down network, and it never degrades to an open one instead.
-    async with sandbox_local_stack.mcp() as mcp:
-        rejected = await mcp.call_tool(
-            "e2e_sandbox_probe",
-            {"op": "create", "workspace_key": uniq("egr"), "network": network},
-            raise_on_error=False,
-        )
-    assert rejected.is_error, f"network {network!r} must be rejected by the host provider: {rejected.data}"
-    text = " ".join(getattr(part, "text", "") for part in rejected.content)
-    assert f"this provider does not enforce the network tier {network}" in text, text
+    allowed, denied = coordinates.public["allow_host"], coordinates.public["deny_host"]
+    broken = await sandbox.create_session(session_spec("reload-broken", network="egress", durability="persistent"))
+    kept = await sandbox.create_session(session_spec("reload-kept", network="egress"))
+    assert await reaches(kept, denied)
+    broken_compute = compute_directory(await sandbox.read_session(broken.id))
+    # The harness breaks the namespace's door: no fifo stands where the reload writes the rules.
+    (broken_compute / "rules").unlink()
+    with overridden_settings(sandbox, egress_allow=[allowed.host]):
+        ended = await apply_reach(sandbox, dict, tick=False)
+        assert ended == [f"ended the session {broken.id}: its compute did not take the reach in force"]
+        row = await sandbox.read_session(broken.id)
+        assert row.state == "asleep"
+        assert not broken_compute.exists()
+        assert Path(compute_directory(await sandbox.read_session(kept.id))).exists()
+        assert await reaches(kept, allowed)
+        assert not await reaches(kept, denied)

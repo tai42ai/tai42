@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
 # The scalar ``sandbox_module`` slots: the process-based fake (every deterministic sandbox
-# suite) and the REAL direct/host provider (the sandbox-local suites). A stack names EXACTLY
+# suite) and the REAL local provider (the sandbox-local suites). A stack names EXACTLY
 # ONE — the sandbox slot is a scalar single-instance holder, never both.
 _SANDBOX_FAKE_MODULE = "tai42_e2e_fixtures.sandbox_provider"
 
@@ -80,10 +80,9 @@ def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
 
 
 def _sandbox_local_env(res: StackResources, variants: Variants) -> dict[str, str]:
-    """The base env for a ``sandbox-local`` stack: the direct provider's host workspace ROOT on
-    a per-stack dir, and the egress ceiling at ``egress``, the one tier the host provider offers,
-    beside the base env's isolation floor ``none``. A tighter policy makes every create refused
-    (the isolation/egress rejection legs assert exactly that)."""
+    """The base env for a ``sandbox-local`` stack: the provider's root on a per-stack dir, and the
+    egress ceiling at ``egress``, the open tier, beside the base env's isolation floor ``none``, the
+    one isolation the provider gives."""
     env = _base_env(res, variants)
     env["SANDBOX_LOCAL_ROOT"] = os.path.join(res.storage_root, "sandbox-local")
     env["TAI_MCP_SANDBOX_EGRESS"] = "egress"
@@ -91,12 +90,11 @@ def _sandbox_local_env(res: StackResources, variants: Variants) -> dict[str, str
 
 
 def build_sandbox_local_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The ``build_sandbox_stack`` shape wiring the REAL direct/host provider instead of the fake.
+    """The ``build_sandbox_stack`` shape wiring the REAL local provider instead of the fake.
 
-    Host-subprocess exec over host-dir workspaces (no docker, no container image). The direct
-    provider satisfies isolation ``none`` only and network ``egress`` only, so the operator
-    policy sits at that floor for the run/durability legs; the isolation/egress suites drive a
-    tighter floor to assert the loud capability mismatch."""
+    A namespace per session on the host over host-directory disks (no docker, no container
+    image). The operator policy sits at the provider's isolation ``none`` under the open egress
+    ceiling."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -124,7 +122,7 @@ def build_sandbox_local_stack(res: StackResources, variants: Variants) -> StackC
 
 def build_sandbox_local_deep_stack(res: StackResources, variants: Variants) -> StackConfig:
     """``build_sandbox_local_stack`` plus the ``langchain_deep_agent`` entry — the deep agent runs
-    end to end under the direct/host provider (its ``SandboxBackend`` reaches the same sandbox
+    end to end under the local provider (its ``SandboxBackend`` reaches the same sandbox
     contract), proving it is provider-agnostic. Deterministic: needs no extra host runtime."""
     manifest = {
         "default_routers": "none",
