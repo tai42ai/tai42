@@ -201,14 +201,14 @@ async def _host_entry(source: str, host: str) -> ReachEntry:
     answers = await _resolve(host)
     if not answers:
         return ReachEntry(host, error=f"{source}: {host} does not resolve")
-    networks: list[IpNetwork] = []
-    for answer in answers:
-        # A link-local answer may carry its interface (``fe80::1%eth0``), which no network takes.
-        network = _ipv4_form(ip_network(answer.partition("%")[0]))
+    # A link-local answer may carry its interface (``fe80::1%eth0``), which no network takes.
+    read = [(_ipv4_form(ip_network(answer.partition("%")[0])), answer) for answer in answers]
+    # The resolver's order is no part of the entry: equal answer sets build equal entries.
+    read.sort(key=lambda pair: (pair[0].version, pair[0], pair[1]))
+    for network, answer in read:
         if _is_private(network):
             return ReachEntry(host, error=f"{source}: {host} resolves to {answer}, a private address")
-        networks.append(network)
-    return ReachEntry(host, addresses=tuple(dict.fromkeys(networks)))
+    return ReachEntry(host, addresses=tuple(dict.fromkeys(network for network, _ in read)))
 
 
 async def _resolve(host: str) -> list[str]:

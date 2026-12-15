@@ -190,6 +190,26 @@ async def test_the_allow_lists_cidrs_and_every_address_of_its_names_are_the_publ
     ]
 
 
+async def test_a_name_whose_answers_come_back_in_another_order_builds_an_equal_reach(
+    names: dict[str, list[str]],
+) -> None:
+    names["api.example.com"] = ["93.184.216.34", "2606:2800::1", "93.184.216.35"]
+    first = await _build(["api.example.com"], {"one": _kind(["api.example.com"])})
+    names["api.example.com"] = ["2606:2800::1", "93.184.216.35", "93.184.216.34"]
+    second = await _build(["api.example.com"], {"one": _kind(["api.example.com"])})
+    assert first == second
+
+
+async def test_a_name_with_several_private_answers_names_the_same_one_in_any_order(
+    names: dict[str, list[str]],
+) -> None:
+    names["inner.example.com"] = ["10.0.0.9", "10.0.0.7"]
+    first = await _build(["inner.example.com"], {})
+    names["inner.example.com"] = ["10.0.0.7", "10.0.0.9"]
+    second = await _build(["inner.example.com"], {})
+    assert first == second
+
+
 async def test_an_allow_list_name_that_does_not_resolve_is_left_out_with_its_error(names: dict[str, list[str]]) -> None:
     names["api.example.com"] = ["93.184.216.34"]
     policy = await _build(["gone.example.com", "api.example.com"], {})

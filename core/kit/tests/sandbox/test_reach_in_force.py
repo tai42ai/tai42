@@ -273,6 +273,21 @@ async def test_a_tick_builds_while_an_entry_stands_unbuilt_and_applies_the_build
     await sandbox.create_session(session_spec(network="none", engine_hosts=["engine.example.com"]))
 
 
+async def test_a_tick_whose_build_only_reorders_a_names_answers_applies_nothing(
+    names: dict[str, list[str]],
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["rotating.example.com", "gone.example.com"])))
+    names["rotating.example.com"] = ["198.51.100.1", "198.51.100.2"]
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    for answers in (["198.51.100.2", "198.51.100.1"], ["198.51.100.1", "198.51.100.2"]) * 2:
+        names["rotating.example.com"] = answers
+        await apply_reach(sandbox, _NO_KINDS, tick=True)
+
+    assert len(sandbox.applied_reaches) == 1
+
+
 async def test_a_kind_whose_declaration_raised_is_read_again_at_the_next_tick() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()
