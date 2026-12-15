@@ -1,7 +1,8 @@
 """A kind's act the platform refuses beneath its runtime: the kind reads the contract's refusal with the one text.
 
 A turn whose identity can no longer be bound is refused with the bind's text, ``the <door> door's identity cannot be
-bound: <cause>``; a tool outside the reach with its own.
+bound: <cause>``; a tool outside the reach with its own; an ask the interactions machinery refuses for its arguments
+with the machinery's.
 """
 
 from __future__ import annotations
@@ -15,8 +16,11 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import BridgeCallResult, SessionRuntimeRefusedError
 from tai42_contract.interactions.models.formats import AnswerFormat
 
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.actor import asks, turn_binds, turns
 from tai42_skeleton.sessions.actor import bridge as bridge_module
-from tai42_skeleton.sessions.actor import turn_binds, turns
+from tai42_skeleton.sessions.actor import holder as holder_module
 from tai42_skeleton.sessions.actor.held import Hold, TurnBind
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.inputs import InputRecord
@@ -100,3 +104,59 @@ async def test_a_describe_of_a_tool_outside_the_reach_is_refused_naming_the_tool
     holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[])
     with pytest.raises(SessionRuntimeRefusedError, match=r"^tool notes is not in the session's reach$"):
         await holder.runtime.bridge.describe("notes")
+
+
+@pytest.fixture
+def bound_holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
+    """A holder of session ``s-1``, opened as the live key ``k-live``, whose engine turn 1 runs bound, with no input."""
+    ac_env.add_policy("k-live", scopes=["sessions"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-live"})
+
+    async def no_input(session_id: str, number: int) -> None:
+        return None
+
+    monkeypatch.setattr(turn_binds, "input_of_turn", no_input)
+    monkeypatch.setattr(asks, "input_of_turn", no_input)
+    held = held_session(Hold("token-s-1"), record=SimpleNamespace(key="k-live", owner="usr-alice", origin=None))
+    held.turn = running_turn(input_id=None, door="engine")
+    bound = Holder(held, continued=True)
+    bound.held.turn_binds[1] = TurnBind(door="engine", identity=DEPLOYMENT_IDENTITY, reach=[])
+    return bound
+
+
+@pytest.mark.parametrize(
+    ("answer_format", "options", "text"),
+    [
+        (
+            AnswerFormat.EXTERNAL,
+            None,
+            "answer_format 'external' in a session requires a link: "
+            "pass link, the session's channel stands in for none",
+        ),
+        (AnswerFormat.FREE, ["a", "b"], "options are not valid with answer_format 'free'"),
+    ],
+    ids=["external without a link", "options on free"],
+)
+async def test_an_ask_the_machinery_refuses_for_its_arguments_is_refused_with_the_machinery_s_text(
+    bound_holder: Holder, answer_format: AnswerFormat, options: list[str] | None, text: str
+) -> None:
+    with pytest.raises(SessionRuntimeRefusedError) as refused:
+        await bound_holder.runtime.ask("which?", answer_format, options=options, on_expiry="resume", frame_id="f-1")
+    assert str(refused.value) == text
+    act_refusal = refused.value.__cause__
+    assert type(act_refusal) is ActRefusedError
+    assert type(act_refusal.__cause__) is ValueError
+    assert str(act_refusal.__cause__) == text
+
+
+async def test_a_raise_of_the_session_s_ask_that_is_no_refusal_reaches_the_kind_as_it_is(
+    bound_holder: Holder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broke = RuntimeError("the store broke")
+
+    async def store_broke(*args: Any, **kwargs: Any) -> Any:
+        raise broke
+
+    monkeypatch.setattr(holder_module, "raise_session_ask", store_broke)
+    with pytest.raises(RuntimeError) as raised:
+        await bound_holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
+    assert raised.value is broke

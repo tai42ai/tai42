@@ -37,6 +37,7 @@ from typing import Any
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
 
 from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import ask_ends, endings, engine_gone, engine_turns, forking, moves, opening, turns
 from tai42_skeleton.sessions.actor.address_replies import finish_answered
 from tai42_skeleton.sessions.actor.asks import AskSite, CallAsker, raise_session_ask
@@ -537,16 +538,22 @@ class Holder:
         schema: dict[str, Any] | None,
         expiry_at: datetime | None,
     ) -> str:
-        """Raise the kind's ask at ``site`` as the session's; its id."""
-        raised = await raise_session_ask(
-            self,
-            site,
-            AskShape(question=question, options=options),
-            answer_format=answer_format,
-            schema=schema,
-            verifier=None,
-            expiry_at=expiry_at,
-        )
+        """Raise the kind's ask at ``site`` as the session's; its id.
+
+        The machinery's refusal of the ask, its ``ValueError``, is raised as the act's refusal.
+        """
+        try:
+            raised = await raise_session_ask(
+                self,
+                site,
+                AskShape(question=question, options=options),
+                answer_format=answer_format,
+                schema=schema,
+                verifier=None,
+                expiry_at=expiry_at,
+            )
+        except ValueError as refusal:
+            raise ActRefusedError(str(refusal)) from refusal
         return raised.ask_id
 
     def work_turn(self, work_id: str) -> int:
