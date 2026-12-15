@@ -166,9 +166,14 @@ class Spilled:
     bytes: int
 
 
+#: The workspace's directory of every turn's directory of spilled files, and their name in a turn's directory.
+SPILL_ROOT: Final = ".outbox"
+SPILL_FRAMES: Final = "frames"
+
+
 def spill_path(turn: int, seq: int) -> str:
     """The workspace-relative path of the file a frame's payload is spilled to."""
-    return f".outbox/{turn}/frames/{seq}"
+    return f"{SPILL_ROOT}/{turn}/{SPILL_FRAMES}/{seq}"
 
 
 def _payload_place(raw: dict[str, Any], member: str) -> tuple[Any, str]:

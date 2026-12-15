@@ -24,11 +24,11 @@ block never executes on a plain package import, so it would leave no trace in
 ``sys.modules``. Both walks share one allowlist, so neither is a weaker gate.
 
 The engine's sources, ``claude_code/engine/*.py``, are a graph of their own: they
-run inside the sandbox session, where the server's packages are not installed. The
-static walk holds them to the standard library and ``claude_agent_sdk``, and to
-their own directory, which a relative import must not leave. Their
-directory has no ``__init__.py``, so the runtime walk imports an engine module only
-where a server module does.
+run inside the sandbox session, where ``tai42_agents`` is not installed. The
+static walk holds them to the standard library, ``claude_agent_sdk`` and ``mcp``, the
+SDK's own requirement, and to their own directory, which a relative import must not
+leave. Their directory has no ``__init__.py``, so the runtime walk imports an engine
+module only where a server module does.
 """
 
 from __future__ import annotations
@@ -121,9 +121,10 @@ ALLOWED_THIRD_PARTY = frozenset(
     }
 )
 
-# The engine's code, and the one third-party root the sandbox session installs for it.
+# The engine's code, and the third-party roots the sandbox session installs for it: the SDK and its
+# requirement ``mcp``.
 ENGINE_DIRECTORY = Path("claude_code", "engine")
-ENGINE_ALLOWED_THIRD_PARTY = frozenset({"claude_agent_sdk"})
+ENGINE_ALLOWED_THIRD_PARTY = frozenset({"claude_agent_sdk", "mcp"})
 
 # The root a relative import out of the walked package is mapped to.
 OUT_OF_PACKAGE = "<out of the package>"

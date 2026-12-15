@@ -33,10 +33,8 @@ from tai42_kit.utils.data.json_schema_util import (
 )
 
 from tai42_agents.claude_code.connector import engine_settings_refusals
+from tai42_agents.claude_code.engine.bridge_names import BRIDGE_SERVER_NAME
 from tai42_agents.claude_code.settings import ENV_PREFIX, deployment_settings
-
-# The name of the platform's own MCP server in a session; a template's servers share its name space.
-_BRIDGE_SERVER_NAME = "tai42"
 
 _COMMAND_NAME = "[A-Za-z0-9_-]{1,64}"
 
@@ -199,8 +197,8 @@ McpServer = Annotated[
 
 
 def _refuse_bridge_name(value: dict[str, McpServer]) -> dict[str, McpServer]:
-    if _BRIDGE_SERVER_NAME in value:
-        raise _refused(_OF_ENTRY, f"{_BRIDGE_SERVER_NAME} is the bridge server's name")
+    if BRIDGE_SERVER_NAME in value:
+        raise _refused(_OF_ENTRY, f"{BRIDGE_SERVER_NAME} is the bridge server's name")
     return value
 
 

@@ -81,6 +81,12 @@ dev = [
     "fakeredis[lua]>=2.21",
     # The plugin-spec test parses tai-plugin.yml.
     "pyyaml>=6",
+    # The claude_code engine's modules run on it in a session's image; their tests import it
+    # here, at the version the lock holds.
+    "claude-agent-sdk",
+    # The engine's bridge server is an ``mcp`` server of this major, whose ``Server`` takes its
+    # handlers by decorator.
+    "mcp>=1.23,<2",
     # Test-only: tests/test_config_util.py probes ``opentelemetry.context`` to prove a
     # root run leaves a caller's ambient attribution untouched (the builder attaches no
     # fresh context), and the monitoring tests record through the kit's OpenTelemetry
@@ -184,8 +190,12 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["tai42_agents"]
+source = ["src/tai42_agents"]
 branch = true
+# The tests run the engine in processes of its own, whose package is ``engine``: they are measured by
+# the sources' path, not by a module name. ``fork`` stays out: it starts the measurement anew in the
+# child, which loses the rest of every function that was running at the fork.
+patch = ["subprocess", "_exit"]
 
 [tool.coverage.report]
 # fail_under is compared to the total rounded to `precision` decimals.
