@@ -588,8 +588,11 @@ def test_external_service_env_black_holes_endpoints(dist: str, expected_keys: se
 
 def test_external_service_env_points_the_docker_engine_at_the_black_hole():
     env = gate._external_service_env("tai42-sandbox-docker", "http://127.0.0.1:54321")
-    # The engine endpoint takes the provider's documented tcp:// shape.
-    assert env == {"SANDBOX_DOCKER_HOST": "tcp://127.0.0.1:54321"}
+    # The engine endpoint takes the provider's documented tcp:// shape; the netfilter image is required.
+    assert env == {
+        "SANDBOX_DOCKER_HOST": "tcp://127.0.0.1:54321",
+        "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:28-dind-rootless",
+    }
 
 
 def test_external_service_env_empty_for_an_unknown_distribution():

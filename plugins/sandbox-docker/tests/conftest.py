@@ -355,13 +355,8 @@ class FakeContainer:
         self.received: list[SandboxStreamChunk] = []
         self.exec_exit_code = 0
         self.exec_raises = False
-        # A custom engine status for an ``exec`` create failure (e.g. 900 = the daemon
-        # went away), so the readiness reset-on-disconnect path can be exercised.
+        # A custom engine status for an ``exec`` create failure.
         self.exec_error: int | None = None
-        # Per-command canned output: maps a command argv to ``(frames, exit_code)`` so
-        # the readiness probe's ``cat /etc/resolv.conf`` + two ``nc`` dials each get
-        # their own scripted result.
-        self.exec_by_cmd: Callable[[list[str]], tuple[list[tuple[int, bytes]], int]] | None = None
         self.delete_error: int | None = None
         # When set, ``delete`` raises a connection-level ``OSError`` instead of an
         # engine ``DockerError`` — the daemon-went-away signal a teardown can observe.
@@ -468,8 +463,6 @@ class FakeContainer:
             frames, exit_code = [], 0
         elif (marked := self._run_marker_command(cmd_list[4:])) is not None:
             frames, exit_code = marked
-        elif self.exec_by_cmd is not None:
-            frames, exit_code = self.exec_by_cmd(cmd_list)
         elif cmd_list[4:5] == ["readlink"]:
             frames, exit_code = self._readlink(cmd_list[5:])
         else:
@@ -689,9 +682,7 @@ class _Containers:
         if self._docker.create_error is not None:
             raise DockerError(self._docker.create_error, "container create failed")
         container = FakeContainer(container_id=self._docker.next_id(), name=name, config=config)
-        # A newly-created container (a session OR the readiness-probe container the
-        # provider creates internally) inherits the engine's configured exec behaviour.
-        container.exec_by_cmd = self._docker.default_exec_by_cmd
+        # A newly-created container inherits the engine's configured exec behaviour.
         container.block_reads = self._docker.default_block_reads
         container.delete_error = self._docker.default_delete_error
         for mount in config["HostConfig"].get("Mounts", []) if "HostConfig" in config else []:
@@ -801,12 +792,8 @@ class FakeDocker:
         self.pulled: list[str] = []
         # The names of the volumes the engine's driver fails to create.
         self.volume_create_failures: set[str] = set()
-        # Applied to every container this engine creates (sessions and the internal
-        # readiness-probe container alike).
-        self.default_exec_by_cmd: Callable[[list[str]], tuple[list[tuple[int, bytes]], int]] | None = None
         self.default_block_reads = False
-        # When set, the next ``containers.create`` raises ``DockerError(create_error)``
-        # (the readiness probe container is the FIRST create on a gated path).
+        # When set, the next ``containers.create`` raises ``DockerError(create_error)``.
         self.create_error: int | None = None
         # When set, the next ``containers.create`` raises a connection-level ``OSError``.
         self.create_conn_error = False
@@ -844,9 +831,13 @@ def fake_docker() -> FakeDocker:
 # -- The provider and its sessions over the fakes ----------------------------------
 
 
+# The engine's own image, as a deployment pins it, for the one-shot container that programs its filter.
+NETFILTER_IMAGE = "docker:28-dind-rootless@sha256:" + "0" * 64
+
+
 def docker_settings(**fields: Any) -> DockerSandboxSettings:
     """The provider's settings for an engine at ``tcp://engine:2376``, ``fields`` set over them."""
-    settings: dict[str, Any] = {"host": "tcp://engine:2376"}
+    settings: dict[str, Any] = {"host": "tcp://engine:2376", "netfilter_image": NETFILTER_IMAGE}
     settings.update(fields)
     return DockerSandboxSettings(**settings)
 

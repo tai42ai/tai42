@@ -6,8 +6,7 @@ an exec. Both read the configured host through :func:`resolve_engine_endpoint` a
 their TLS from the provider's settings alone, never from the environment, so they always
 reach the same engine the same way: the REST client dials every endpoint kind through the
 connector :func:`rest_connector` builds for it, so aiodocker never picks a socket or a TLS
-context of its own. The egress-firewall readiness probe takes its deny target from
-the same endpoint, so it checks the very address both clients dial.
+context of its own.
 """
 
 from __future__ import annotations
@@ -56,8 +55,8 @@ class UnixSocketEndpoint:
 class TcpEndpoint:
     """An engine on a network address: ``url`` addresses it, and names ``host`` and ``port``.
 
-    The REST client composes its requests on ``url``; the exec attachment and the readiness
-    probe dial ``(host, port)``, the address ``url`` names.
+    The REST client composes its requests on ``url``; the exec attachment dials ``(host, port)``,
+    the address ``url`` names.
     """
 
     url: str

@@ -572,9 +572,14 @@ async def test_a_missing_unix_socket_fails_the_attach(tmp_path: Path) -> None:
 # -- the provider's door -------------------------------------------------------------------
 
 
+def _provider_settings(host: str, *, tls_verify: bool = True) -> DockerSandboxSettings:
+    """The provider's settings for the engine at ``host``."""
+    return DockerSandboxSettings(host=host, netfilter_image="docker:28-dind-rootless", tls_verify=tls_verify)
+
+
 async def test_the_provider_attaches_to_the_configured_engine() -> None:
     peer = EnginePeer(count_stdin)
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
 
     attachment = await sandbox._engine.attach_exec("exec-1")
     attachment.end_input()
@@ -586,7 +591,7 @@ async def test_the_provider_attaches_to_the_configured_engine() -> None:
 async def test_the_provider_raises_an_engine_refusal_as_a_sandbox_error() -> None:
     body = json.dumps({"message": "No such exec instance"}).encode()
     peer = EnginePeer(refuse(404, body))
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
 
     with pytest.raises(SandboxError, match="No such exec instance"):
         await sandbox._engine.attach_exec("exec-1")
@@ -597,34 +602,30 @@ async def test_the_provider_raises_an_untrusted_engine_as_unreachable(certs: Eng
     impostor = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     trustme.CA().issue_cert("127.0.0.1").configure_cert(impostor)
     peer = EnginePeer(count_stdin, tls=impostor)
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{peer.port}"))
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{peer.port}"))
     sandbox._engine._endpoint = (
         TcpEndpoint(url=f"https://127.0.0.1:{peer.port}", host="127.0.0.1", port=peer.port),
         certs.client_context,
     )
-    sandbox._egress_gate._proven = True
 
     with pytest.raises(SandboxError, match=r"cannot reach the Docker engine .*\(SSLCertVerificationError\)"):
         await sandbox._engine.attach_exec("exec-1")
 
-    assert not sandbox._egress_gate._proven
     with pytest.raises(ssl.SSLError):
         await asyncio.to_thread(peer.join)
 
 
 async def test_the_provider_raises_an_engine_refusing_the_client_identity_as_unreachable(certs: EngineCerts) -> None:
     port, finished = _engine_refusing_the_client_identity(certs)
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{port}"))
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{port}"))
     sandbox._engine._endpoint = (
         TcpEndpoint(url=f"https://127.0.0.1:{port}", host="127.0.0.1", port=port),
         _without_client_identity(certs),
     )
-    sandbox._egress_gate._proven = True
 
     with pytest.raises(SandboxError, match=r"cannot reach the Docker engine .*\(SSLError\)") as raised:
         await sandbox._engine.attach_exec("exec-1")
 
     assert isinstance(raised.value.__cause__, ssl.SSLError)
     assert "TLSV13_ALERT_CERTIFICATE_REQUIRED" in str(raised.value.__cause__)
-    assert not sandbox._egress_gate._proven
     await asyncio.to_thread(finished)

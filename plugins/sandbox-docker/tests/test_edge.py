@@ -16,7 +16,6 @@ from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
 from tai42_sandbox_docker.container_config import workspace_volume_name
-from tai42_sandbox_docker.engine_connection import ENGINE_UNREACHABLE_STATUS
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH, DockerSandboxExecHandle
@@ -59,6 +58,7 @@ async def test_settings_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import reset_all_settings
 
     monkeypatch.setenv("SANDBOX_DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.setenv("SANDBOX_DOCKER_NETFILTER_IMAGE", "docker:28-dind-rootless")
     reset_all_settings()
     sandbox = DockerSandbox()  # no settings override -> the cached accessor
     assert sandbox._settings().host == "unix:///var/run/docker.sock"
@@ -111,20 +111,6 @@ async def test_write_stdin_on_a_closed_stream_raises() -> None:
     with pytest.raises(SandboxError, match="stream is closed"):
         await handle.write_stdin(b"y")
     assert exec_obj.attachment.written == []
-
-
-async def test_a_kill_that_loses_the_engine_makes_the_next_create_re_prove_the_firewall() -> None:
-    container = bare_container()
-    session = container_session(container)
-    sandbox = session._sandbox
-    assert isinstance(sandbox, DockerSandbox)
-    sandbox._egress_gate._proven = True
-    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
-    container.exec_error = ENGINE_UNREACHABLE_STATUS
-    container.execs[0].inspect_raises = True
-    with pytest.raises(SandboxError, match="docker engine error"):
-        await handle.kill()
-    assert sandbox._egress_gate._proven is False
 
 
 async def test_close_stdin_after_finished_is_noop() -> None:

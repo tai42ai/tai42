@@ -46,7 +46,7 @@ _TEST_IMAGE = os.environ.get("SANDBOX_DOCKER_TEST_IMAGE", "busybox:latest")
 )
 async def test_docker_sandbox_conformance() -> None:
     assert _TEST_HOST is not None  # guarded by the skipif above
-    settings = DockerSandboxSettings(host=_TEST_HOST)
+    settings = DockerSandboxSettings(host=_TEST_HOST)  # pyright: ignore[reportCallIssue]  # the netfilter image from env
     sandbox = DockerSandbox(settings=settings)
     peers: list[DockerSandbox] = []
 

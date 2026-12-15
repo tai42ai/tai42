@@ -124,12 +124,11 @@ from files, by default on the canonical `/certs/client` mount
 (`SANDBOX_DOCKER_TLS_CERT_PATH`, `SANDBOX_DOCKER_TLS_KEY_PATH` and
 `SANDBOX_DOCKER_TLS_CA_PATH`, defaulting to `/certs/client/cert.pem`, `key.pem` and
 `ca.pem`); the environment carries only those file paths, never the certificate or key
-material. Resource-cap fallbacks (`SANDBOX_DOCKER_DEFAULT_CPU` /
-`SANDBOX_DOCKER_DEFAULT_MEMORY_MB`), the image `SANDBOX_DOCKER_PULL_POLICY`, the
-opt-in egress-firewall readiness probe (`SANDBOX_DOCKER_READINESS_PROBE_ENABLED` /
-`SANDBOX_DOCKER_READINESS_PROBE_IMAGE` /
-`SANDBOX_DOCKER_READINESS_PROBE_TIMEOUT_SECONDS`), and the shared TTL / reap /
-exec-timeout knobs round out the group.
+material. `SANDBOX_DOCKER_NETFILTER_IMAGE` is required too: the image, pinned by digest, of
+the one-shot container that programs the engine's packet filter, the engine's own image,
+which carries `iptables` and `ip6tables`. Resource-cap fallbacks (`SANDBOX_DOCKER_DEFAULT_CPU` /
+`SANDBOX_DOCKER_DEFAULT_MEMORY_MB`), the image `SANDBOX_DOCKER_PULL_POLICY`, and the
+shared TTL / reap / exec-timeout knobs round out the group.
 
 ## Security model
 
@@ -142,11 +141,6 @@ exec-timeout knobs round out the group.
 - Network tiers `none` / `internal` / `egress` map onto the engine's network mode;
   egress default is OPEN, so tool-result data is exfiltratable under open egress
   (the egress firewall is provisioned by the deployment that runs the engine).
-- Egress-firewall readiness (opt-in): with `SANDBOX_DOCKER_READINESS_PROBE_ENABLED`,
-  a create first proves the engine's egress firewall is in force — a throwaway,
-  unprivileged probe container on the egress tier must not reach the engine's
-  control address and must reach its own resolver — and refuses the create loudly
-  otherwise. Both probe targets are derived, so there is nothing to mis-set.
 
 ## Durability model
 

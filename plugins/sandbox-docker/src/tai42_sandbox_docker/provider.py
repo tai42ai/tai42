@@ -54,7 +54,6 @@ from tai42_sandbox_docker.container_config import (
     workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection
-from tai42_sandbox_docker.readiness import EgressFirewallGate
 from tai42_sandbox_docker.sessions import DockerSandboxSession
 from tai42_sandbox_docker.settings import DockerSandboxSettings, docker_sandbox_settings
 
@@ -97,7 +96,6 @@ class DockerSandbox(ManagedSandbox):
         super().__init__()
         self._settings_override = settings
         self._engine = EngineConnection(self._settings, docker=docker, attach=attach)
-        self._egress_gate = EgressFirewallGate(self, self._engine, ensure_image=self._ensure_image)
 
     def _settings(self) -> DockerSandboxSettings:
         return self._settings_override or docker_sandbox_settings()
@@ -120,8 +118,7 @@ class DockerSandbox(ManagedSandbox):
     async def _ready_engine_for(self, spec: SandboxSessionSpec) -> dict[str, Any]:
         """Ready the engine for a container of ``spec`` and return its config; nothing of the session is made.
 
-        A spec the engine cannot enforce is refused, the egress firewall proven, and the
-        network and the image ensured.
+        A spec the engine cannot enforce is refused, and the network and the image ensured.
         """
         settings = self._settings()
         config = build_network_mode_container_config(
@@ -129,7 +126,6 @@ class DockerSandbox(ManagedSandbox):
             default_cpu=settings.default_cpu,
             default_memory_mb=settings.default_memory_mb,
         )
-        await self._egress_gate.ensure_in_force(settings)
         docker = await self._engine.client()
         async with self._engine.typed_errors():
             if spec.network == "internal":
@@ -290,7 +286,7 @@ class DockerSandbox(ManagedSandbox):
                         raise
 
     async def _list_objects(self) -> list[ProviderObject]:
-        """The session containers that still stand, ``created`` or ``running``; never a volume or a probe container.
+        """The session containers that still stand, ``created`` or ``running``; never a volume or an unkeyed container.
 
         A session container in any other state, as the one list call reads it, no longer stands:
         it is removed by its id there, logged at warning naming its key where this call removed it,

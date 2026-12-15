@@ -1,8 +1,7 @@
 """The provider's connection to its Docker engine: the REST client, the attach of an exec, and their errors, typed.
 
 Both clients dial the one endpoint the settings name, under the one mTLS client identity. Every
-engine error and connection failure leaves here as a :class:`SandboxError`, and one that shows
-the daemon gone is told to whoever holds a fact that is true only while the daemon stays.
+engine error and connection failure leaves here as a :class:`SandboxError`.
 """
 
 from __future__ import annotations
@@ -21,10 +20,6 @@ from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
 from tai42_sandbox_docker.engine_endpoint import EngineEndpoint, TcpEndpoint, resolve_engine_endpoint, rest_connector
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 
-# aiodocker re-types an aiohttp connection failure raised mid-request as a
-# ``DockerError`` with this status; it is the observable that the engine daemon went away.
-ENGINE_UNREACHABLE_STATUS = 900
-
 
 class EngineConnection:
     """The connection to the engine the settings name, made only when first used."""
@@ -41,15 +36,6 @@ class EngineConnection:
         self._injected_attach = attach
         self._client = docker
         self._endpoint: tuple[EngineEndpoint, ssl.SSLContext | None] | None = None
-        self._unreachable_listeners: list[Callable[[], None]] = []
-
-    def on_unreachable(self, listener: Callable[[], None]) -> None:
-        """Call ``listener`` each time a call to the engine, on either client, observes the daemon gone."""
-        self._unreachable_listeners.append(listener)
-
-    def _tell_unreachable(self) -> None:
-        for listener in self._unreachable_listeners:
-            listener()
 
     async def client(self) -> Any:
         """The REST client of the engine, one for the life of the connection."""
@@ -122,7 +108,6 @@ class EngineConnection:
 
     def connect_error(self, exc: Exception) -> SandboxError:
         """The typed error of a connection that failed with ``exc``: the daemon is observably gone."""
-        self._tell_unreachable()
         return SandboxError(
             f"cannot reach the Docker engine at the configured SANDBOX_DOCKER_HOST {self._settings().host!r} "
             f"({type(exc).__name__})"
@@ -132,11 +117,8 @@ class EngineConnection:
         """Re-type an engine :class:`DockerError` as a typed :class:`SandboxError`.
 
         It carries the engine's own status and message (never any ``spec.env`` value — the engine
-        message describes the API failure, not the credential channel). A connection-level status, on
-        any engine call (create, exec, list, destroy), is ALSO told as the daemon gone.
+        message describes the API failure, not the credential channel).
         """
-        if exc.status == ENGINE_UNREACHABLE_STATUS:
-            self._tell_unreachable()
         return SandboxError(f"docker engine error [{exc.status}]: {exc.message}")
 
     @contextlib.asynccontextmanager

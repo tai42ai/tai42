@@ -215,7 +215,10 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
             "CHANNEL_TELEGRAM_API_BASE_URL": blackhole_url,
         }
     if dist_name == "tai42-sandbox-docker":
-        return {"SANDBOX_DOCKER_HOST": f"tcp://{urlsplit(blackhole_url).netloc}"}
+        return {
+            "SANDBOX_DOCKER_HOST": f"tcp://{urlsplit(blackhole_url).netloc}",
+            "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:28-dind-rootless",
+        }
     if dist_name == "tai42-channel-slack":
         return {
             "CHANNEL_SLACK_BOT_USER_ID": "U0BOOTGATE",

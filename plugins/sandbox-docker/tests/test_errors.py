@@ -288,10 +288,10 @@ async def test_the_listing_names_each_session_container_with_its_key_durability_
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
     session = await sandbox.create_session(session_spec(workspace_key="wsLive"))
-    probe = FakeContainer(
-        container_id="probe-1", name=None, config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral"}}
+    unkeyed = FakeContainer(
+        container_id="unkeyed-1", name=None, config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral"}}
     )
-    fake_docker.store_containers.append(probe)
+    fake_docker.store_containers.append(unkeyed)
 
     listed = await sandbox._list_objects()
 
