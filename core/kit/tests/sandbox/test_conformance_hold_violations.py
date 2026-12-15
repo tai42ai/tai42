@@ -6,8 +6,8 @@ non-conformant fakes: one that refuses a create over a held key with another tex
 another key, keeps a compute too many, wakes a session as another row, drops a session's expiry,
 reaps what a touch moved or reaps nothing, reports a touch on a gone row or an unmade one done,
 leaves a session being created unrefused, reports a failed act done, raises another failure for it
-or drops its row, ends a create under way, marks no end of a compute, ends another end's entry with
-its own, or leaves removed disks recorded kept.
+or drops its row, ends a create under way, writes no entry for an end of a compute, ends another
+end's entry with its own, or leaves removed disks recorded kept.
 """
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ class _EveryEntryEndingSandbox(FakeSandbox):
                     await cast("Any", redis.hdel(row, *entries))
             return bool(entries)
 
-        setattr(self.session_ledger, "end_mark", _end_every_entry)  # noqa: B010
+        setattr(self.session_ledger, "end_entry", _end_every_entry)  # noqa: B010
 
 
 async def _drive(check: _Check, sandbox: FakeSandbox) -> None:
@@ -250,7 +250,7 @@ async def test_a_recovery_that_ends_a_create_under_way_is_caught() -> None:
 
 
 # An end's entry answered as written that the ledger never stored.
-_MARK_WRITTEN = ActOutcome.WRITTEN
+_ENTRY_WRITTEN = ActOutcome.WRITTEN
 
 
 def _ledger_answering(sandbox: FakeSandbox, write: str, answer: object) -> FakeSandbox:
@@ -263,18 +263,18 @@ def _ledger_answering(sandbox: FakeSandbox, write: str, answer: object) -> FakeS
     return sandbox
 
 
-async def test_a_sleep_that_marks_no_end_is_caught() -> None:
+async def test_a_sleep_that_writes_no_entry_is_caught() -> None:
     with pytest.raises(AssertionError, match="a session slept during a recovery does not read as slept"):
         await _drive(
             check_a_sleep_and_a_recovery_on_one_key,
-            _ledger_answering(FakeSandbox(), "begin_end", _MARK_WRITTEN),
+            _ledger_answering(FakeSandbox(), "begin_end", _ENTRY_WRITTEN),
         )
 
 
-async def test_a_reap_that_marks_no_end_is_caught() -> None:
+async def test_a_reap_that_writes_no_entry_is_caught() -> None:
     with pytest.raises(AssertionError, match="a reap during a recovery did not name the session it ended"):
         await _drive(
-            check_a_reap_and_a_recovery_on_one_key, _ledger_answering(FakeSandbox(), "begin_end", _MARK_WRITTEN)
+            check_a_reap_and_a_recovery_on_one_key, _ledger_answering(FakeSandbox(), "begin_end", _ENTRY_WRITTEN)
         )
 
 

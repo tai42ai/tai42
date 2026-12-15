@@ -160,7 +160,10 @@ async def _end_compute_and_write(
         return await _end_compute_then(sandbox, row, write)
     except (asyncio.CancelledError, Exception) as failed:
         await finish_after_failure(
-            ledger.end_mark(row.id, token), failed, timeout_seconds=timeout_seconds, what=f"the end of {row.id}'s entry"
+            ledger.end_entry(row.id, token),
+            failed,
+            timeout_seconds=timeout_seconds,
+            what=f"the end of {row.id}'s entry",
         )
 
 

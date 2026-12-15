@@ -164,13 +164,13 @@ async def test_an_ephemeral_running_row_with_no_compute_is_removed() -> None:
 
 
 @pytest.mark.parametrize("durability", _DURABILITIES)
-async def test_a_row_whose_compute_a_verb_ended_and_never_wrote_is_lost_once_its_mark_passed(
+async def test_a_row_whose_compute_a_verb_ended_and_never_wrote_is_lost_once_its_entry_passed(
     durability: SandboxDurability, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = _sandbox()
     session = await sandbox.create_session(_spec("unfinished", durability))
     ledger, died = sandbox.session_ledger, raising(SandboxError("the worker died"))
-    for write in ("write_asleep", "remove_ended", "end_mark"):
+    for write in ("write_asleep", "remove_ended", "end_entry"):
         monkeypatch.setattr(ledger, write, died(getattr(ledger, write)))
     with pytest.raises(SandboxError, match="the worker died"):
         await (session.destroy() if durability == "ephemeral" else sandbox.sleep_session(session.id))

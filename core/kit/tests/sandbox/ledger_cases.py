@@ -553,7 +553,7 @@ async def stored_entries(store: LedgerStore, row_id: str) -> dict[str, int]:
     return {name.removeprefix("ending:"): int(value) for name, value in values.items() if name.startswith("ending:")}
 
 
-async def an_end_begun_marks_the_row_for_the_writes_that_heed_it_alone(store: LedgerStore) -> None:
+async def an_end_begun_holds_its_entry_against_the_writes_that_heed_it_alone(store: LedgerStore) -> None:
     ledger = _ledger(store)
     slept, removed = await _running(ledger, "slept"), await _running(ledger, "removed")
     for row in (slept, removed):
@@ -568,7 +568,7 @@ async def an_end_begun_marks_the_row_for_the_writes_that_heed_it_alone(store: Le
 
 async def an_end_begun_writes_its_own_entry_to_its_instant(store: LedgerStore) -> None:
     ledger = _ledger(store)
-    row = await _running(ledger, "marked")
+    row = await _running(ledger, "entered")
     token = _token()
     before_ms = int(_now().timestamp() * 1000)
     assert await ledger.begin_end(row, token=token, timeout_seconds=60) is ActOutcome.WRITTEN
@@ -605,13 +605,13 @@ async def the_end_of_one_entry_leaves_another_end_s(store: LedgerStore) -> None:
     assert await ledger.begin_end(row, token=first, timeout_seconds=60) is ActOutcome.WRITTEN
     assert await ledger.begin_end(row, token=later, timeout_seconds=60) is ActOutcome.WRITTEN
     assert set(await stored_entries(store, row.id)) == {first, later}
-    assert await ledger.end_mark(row.id, later)
+    assert await ledger.end_entry(row.id, later)
     assert list(await stored_entries(store, row.id)) == [first]
     assert await ledger.write_asleep(row, cause="recovered", unless_ending=True) is ActOutcome.ENDING
-    assert await ledger.end_mark(row.id, first)
+    assert await ledger.end_entry(row.id, first)
     assert await stored_entries(store, row.id) == {}
     assert await _read(ledger, row.id) == row
-    assert not await ledger.end_mark(row.id, first)
+    assert not await ledger.end_entry(row.id, first)
     assert await ledger.write_asleep(row, cause="recovered", unless_ending=True) is ActOutcome.WRITTEN
 
 
@@ -626,7 +626,7 @@ async def a_write_that_takes_the_row_out_of_running_drops_every_entry(store: Led
     asleep = await _read(ledger, row.id)
     assert (asleep.state, asleep.state_cause) == ("asleep", "sleep")
     for token in tokens:
-        assert not await ledger.end_mark(row.id, token)
+        assert not await ledger.end_entry(row.id, token)
 
 
 async def a_session_brought_up_again_carries_no_entry_of_its_last_end(store: LedgerStore) -> None:
@@ -659,11 +659,11 @@ async def an_end_of_a_row_that_is_not_running_is_not_begun_and_names_what_it_fou
 
 async def the_end_of_an_entry_on_a_gone_row_writes_nothing(store: LedgerStore) -> None:
     ledger = _ledger(store)
-    row = await _running(ledger, "gone-mark")
+    row = await _running(ledger, "gone-entry")
     token = _token()
     assert await ledger.begin_end(row, token=token, timeout_seconds=60) is ActOutcome.WRITTEN
     assert await ledger.remove_ended(row, disks_removed=False) is ActOutcome.WRITTEN
-    assert not await ledger.end_mark(row.id, token)
+    assert not await ledger.end_entry(row.id, token)
     assert await ledger.read_row(row.id) is None
     async with store.client() as redis:
         assert not await cast("Any", redis.exists(store.key("session", row.id)))
@@ -721,7 +721,7 @@ LEDGER_CASES: tuple[Callable[[LedgerStore], Awaitable[None]], ...] = (
     an_ended_row_is_removed_and_its_kept_entry_follows_its_disks,
     a_destroy_s_write_on_a_creating_or_gone_row_changes_nothing,
     a_write_on_the_row_as_read_passes_a_touch_and_refuses_a_row_brought_up_again,
-    an_end_begun_marks_the_row_for_the_writes_that_heed_it_alone,
+    an_end_begun_holds_its_entry_against_the_writes_that_heed_it_alone,
     an_end_begun_writes_its_own_entry_to_its_instant,
     the_entries_of_an_end_pass_by_themselves,
     a_live_entry_beside_a_passed_one_keeps_the_row_ending,

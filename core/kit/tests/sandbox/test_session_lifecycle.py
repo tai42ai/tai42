@@ -633,12 +633,12 @@ async def test_an_end_cancelled_once_its_compute_ended_leaves_the_session_to_a_r
     await _assert_recovered_as_lost(sandbox, session.id, "persistent")
 
 
-async def test_an_end_whose_mark_cannot_be_ended_raises_its_own_failure_noting_the_mark_s(
+async def test_an_end_whose_entry_cannot_be_ended_raises_its_own_failure_noting_the_entry_s(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox, session = await _up()
     ledger = sandbox.session_ledger
-    replace_method(monkeypatch, ledger, "end_mark", raising(OSError("no redis")))
+    replace_method(monkeypatch, ledger, "end_entry", raising(OSError("no redis")))
 
     with (
         wrapped_primitive(sandbox, "_destroy_compute", raising_once_done(SandboxError(_FAILED_ONCE_ENDED))),
@@ -654,15 +654,15 @@ async def test_an_end_whose_mark_cannot_be_ended_raises_its_own_failure_noting_t
     assert row.state == "running"
 
 
-async def test_an_end_that_fails_leaves_the_mark_of_a_later_end_and_a_recovery_leaves_that_end_alone() -> None:
+async def test_an_end_that_fails_leaves_the_entry_of_a_later_end_and_a_recovery_leaves_that_end_alone() -> None:
     sandbox, session = await _up()
     later, peer = _peer(sandbox), _peer(sandbox)
-    later_marked, first_failed = asyncio.Event(), asyncio.Event()
+    later_entered, first_failed = asyncio.Event(), asyncio.Event()
     recovered: list[str] = []
 
     def _waits_for_the_first_to_fail(original: _Primitive) -> _Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
-            later_marked.set()
+            later_entered.set()
             await first_failed.wait()
             recovered.extend(await peer.recover_orphans())
             return await original(*args, **kwargs)
@@ -671,17 +671,17 @@ async def test_an_end_that_fails_leaves_the_mark_of_a_later_end_and_a_recovery_l
 
     destroys: list[asyncio.Task[None]] = []
 
-    def _ends_then_raises_once_the_later_end_marked(original: _Primitive) -> _Primitive:
+    def _ends_then_raises_once_the_later_end_entered(original: _Primitive) -> _Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             await original(*args, **kwargs)
             destroys.append(asyncio.create_task(later.destroy_session(session.id, remove_workspace=False)))
-            await later_marked.wait()
+            await later_entered.wait()
             raise SandboxError(_FAILED_ONCE_ENDED)
 
         return _run
 
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises_once_the_later_end_marked),
+        wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises_once_the_later_end_entered),
         wrapped_primitive(later, "_destroy_compute", _waits_for_the_first_to_fail),
     ):
         with pytest.raises(SandboxError, match=_FAILED_ONCE_ENDED):
@@ -753,7 +753,7 @@ async def test_an_end_whose_write_lands_leaves_no_entry_and_ends_none_after_it(
 ) -> None:
     sandbox, session = await _up(durability, ttl_seconds=10)
     ledger = sandbox.session_ledger
-    replace_method(monkeypatch, ledger, "end_mark", raising(OSError("no redis")))
+    replace_method(monkeypatch, ledger, "end_entry", raising(OSError("no redis")))
 
     if verb == "sleep":
         await sandbox.sleep_session(session.id)

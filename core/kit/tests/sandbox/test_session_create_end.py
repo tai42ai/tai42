@@ -519,19 +519,19 @@ async def test_a_create_whose_compute_end_takes_a_while_is_no_lost_compute_to_a_
     assert sandbox.objects_of(KEY) == []
 
 
-async def test_a_create_whose_mark_of_its_landed_row_fails_ends_its_compute_and_frees_the_key(
+async def test_a_create_whose_entry_on_its_landed_row_fails_ends_its_compute_and_frees_the_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     replace_method(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
-    replace_method(monkeypatch, sandbox.session_ledger, "begin_end", raising(OSError("no mark")))
+    replace_method(monkeypatch, sandbox.session_ledger, "begin_end", raising(OSError("no entry")))
 
     with pytest.raises(SandboxError) as raised:
         await sandbox.create_session(persistent_spec())
 
     assert str(raised.value) == "no reply"
     [note] = raised.value.__notes__
-    assert note.endswith(" failed: OSError('no mark')")
+    assert note.endswith(" failed: OSError('no entry')")
     assert sandbox.objects_of(KEY) == []
     assert await row_of(sandbox) is None
     assert await kept_disks_recorded(sandbox)

@@ -165,7 +165,7 @@ return 'written'
 """
 )
 
-_END_MARK_SCRIPT: Final[str] = """
+_END_ENTRY_SCRIPT: Final[str] = """
 return redis.call('hdel', KEYS[1], 'ending:' .. ARGV[1])
 """
 
@@ -589,12 +589,12 @@ class SessionLedger:
             )
         )
 
-    async def end_mark(self, row_id: str, token: str) -> bool:
+    async def end_entry(self, row_id: str, token: str) -> bool:
         """End the entry ``token`` of the row ``row_id`` and nothing else; ``False`` where the row holds none.
 
         The row's state, its ``updated_at`` and every other end's entry stay as they are.
         """
-        return int(await self._store.eval(_END_MARK_SCRIPT, [self._row_key(row_id)], [token])) == 1
+        return int(await self._store.eval(_END_ENTRY_SCRIPT, [self._row_key(row_id)], [token])) == 1
 
     async def write_asleep(
         self, row: SessionRow, *, cause: SandboxSleepCause, detail: str | None = None, unless_ending: bool = False

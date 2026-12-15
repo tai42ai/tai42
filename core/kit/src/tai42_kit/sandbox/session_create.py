@@ -194,14 +194,14 @@ class _Create:
         raised: an end of the compute that raises leaves it to the recovery.
         """
         errors: list[Exception] = []
-        for act in (self._mark_ending, self._end_compute, self._free_key):
+        for act in (self._write_entry, self._end_compute, self._free_key):
             try:
                 await act()
             except Exception as error:
                 errors.append(error)
         if self._entry_token is not None:
             try:
-                await self._ledger.end_mark(self._row.id, self._entry_token)
+                await self._ledger.end_entry(self._row.id, self._entry_token)
             except Exception as error:
                 errors.append(error)
         if len(errors) == 1:
@@ -218,7 +218,7 @@ class _Create:
             return None
         return row
 
-    async def _mark_ending(self) -> None:
+    async def _write_entry(self) -> None:
         landed = await self._landed()
         if landed is not None:
             self._entry_token = uuid.uuid4().hex
