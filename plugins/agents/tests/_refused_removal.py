@@ -10,7 +10,7 @@ import pytest
 
 
 def refuse_to_remove(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    """Have the removal of every file called ``name`` fail as the system's does."""
+    """Have a removal given the bare ``name``, as one by its directory's descriptor is, fail as the system's does."""
     unlink = os.unlink
 
     def refuse(path: Any, *, dir_fd: int | None = None) -> None:
