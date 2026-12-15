@@ -12,6 +12,7 @@ from typing import Final
 from engine.conversation_files import CLAUDE_CODE_DIRECTORY, projects_directory
 from engine.credentials import CREDENTIALS_DIRECTORY
 from engine.placed_values import PLACED_VALUES_FILE
+from engine.redaction import record_placed_values
 
 #: The value that was placed, as the kept transcript holds it.
 PLACED_VALUE: Final = "acme-placed-value"
@@ -31,7 +32,7 @@ def leave_irremovable_credentials(home: Path) -> None:
 
 def leave_placed_values(home: Path) -> None:
     """Leave the record that says a redaction is owed."""
-    (home / PLACED_VALUES_FILE).write_text(f'"{PLACED_VALUE}"\n', encoding="utf-8")
+    record_placed_values(home, {"ANTHROPIC_API_KEY": PLACED_VALUE})
 
 
 def leave_owed_transcript(home: Path) -> Path:
