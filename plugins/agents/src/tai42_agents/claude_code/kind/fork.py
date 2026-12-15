@@ -1,4 +1,4 @@
-"""The fork: the source session's conversation carried into the home of a session no engine was ever up on.
+"""The fork: the source session's conversation carried into the home of the session made from it.
 
 The source's engine copies the conversation beside the one it keeps. The copy is read through the source's exec
 channel and written through the new session's, so no more than one piece of it is held here.
