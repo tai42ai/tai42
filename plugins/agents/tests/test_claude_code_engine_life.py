@@ -110,7 +110,7 @@ def test_the_files_a_start_makes_are_no_programs(home: EngineHome) -> None:
 
 
 def test_a_home_that_takes_no_lock_file_is_the_starts_failure(home: EngineHome) -> None:
-    (home.path / "engine.lock").symlink_to(home.path / "absent" / "engine.lock")
+    (home.path / life.LOCK_NAME).symlink_to(home.path / "absent" / life.LOCK_NAME)
 
     assert home.start() == (1, "FileNotFoundError: [Errno 2] No such file or directory: 'engine.lock'\n")
     assert home.pids() == []
@@ -230,7 +230,7 @@ def test_a_start_after_a_daemon_was_killed_starts_another_over_its_socket_file(h
 
 
 def test_a_start_says_what_a_daemon_of_another_protocol_answers_and_goes_on_once_it_ends(home: EngineHome) -> None:
-    with (home.path / "engine.lock").open("w") as lock, socket.socket(socket.AF_UNIX) as other:
+    with (home.path / life.LOCK_NAME).open("w") as lock, socket.socket(socket.AF_UNIX) as other:
         fcntl.flock(lock, fcntl.LOCK_EX)
         other.bind("engine.sock")
         other.listen()

@@ -30,7 +30,8 @@ from .engine_log import direct_output, with_last_lines
 from .engine_socket import SOCKET_NAME, EngineSocket
 from .protocol import AttachFrame, FatalFrame, HelloFrame, StartFrame
 
-_LOCK_NAME: Final = "engine.lock"
+#: The home's lock file, whose holder is the one engine living on the home.
+LOCK_NAME: Final = "engine.lock"
 _LISTENING: Final = "listening"
 
 #: How long what a daemon left running has to end by itself.
@@ -92,7 +93,7 @@ def no_engine_on(engine_home: Path) -> Iterator[None]:
 
 
 def _open_lock(engine_home: Path) -> int:
-    return os.open(engine_home / _LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
+    return os.open(engine_home / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
 
 
 def _take_lock(engine_home: Path, frame: StartFrame) -> int | None:

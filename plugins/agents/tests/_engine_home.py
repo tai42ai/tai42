@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tai42_agents.claude_code.engine.codec import write_down_frame
+from tai42_agents.claude_code.engine.life import LOCK_NAME
 from tai42_agents.claude_code.engine.protocol import StartFrame
 
 ENGINE_ID = "life-1"
@@ -179,7 +180,7 @@ class EngineHome:
         return self.pids()
 
     def lock_is_free(self) -> bool:
-        with (self.path / "engine.lock").open("a") as lock:
+        with (self.path / LOCK_NAME).open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -196,7 +197,7 @@ class EngineHome:
             process.communicate()
         for pid in self.pids():
             kill(pid)
-        if (self.path / "engine.lock").exists():
+        if (self.path / LOCK_NAME).exists():
             wait_until(self.lock_is_free)
 
 
