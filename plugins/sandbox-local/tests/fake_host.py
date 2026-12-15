@@ -2,9 +2,11 @@
 
 ``unshare`` starts :mod:`fake_holder` in its place and ``nsenter`` runs the command on the host, each
 of the session's paths among its directory and its arguments mapped to where the holder registered
-it. As a pid namespace ends with its first process, ``unshare`` kills the process group of every
-command entered into its holder's session once the holder ends. ``pasta`` and both restores record
-what they were given; each fails where its ``*-fails`` file stands in the tools' directory. That the
+it; ``pwd`` and ``mktemp``, found first on a session's ``PATH``, print the session's paths, ``mktemp``
+making its file under the session's ``/tmp``, as a command in the session reads them. As a pid
+namespace ends with its first process, ``unshare`` kills the process group of every command entered
+into its holder's session once the holder ends. ``pasta`` and both restores record what they were
+given; each fails where its ``*-fails`` file stands in the tools' directory. That the
 real tools make, enter and confine the namespaces is shown where they can be made.
 """
 
@@ -65,6 +67,46 @@ except OSError as error:
 if "LANG" not in os.environ and "LC_ALL" not in os.environ:
     os.environ.pop("LC_CTYPE", None)
 os.execvp(command[0], [mapped(argument) for argument in command])
+"""
+
+# What a command in a session reads of its own paths: the session's path a host path stands for.
+_SESSION_VIEW = """
+import json, os
+def _registered():
+    for registered in (BIN / "sessions").iterdir():
+        yield json.loads(registered.read_text())["paths"]
+def _under(path, host):
+    return path == host or path.startswith(host.rstrip("/") + "/")
+def as_seen(path):
+    pairs = [(view, host) for paths in _registered() for view, host in paths.items()]
+    for view, host in sorted(pairs, key=lambda pair: len(pair[1]), reverse=True):
+        if _under(path, host):
+            return view if path == host else view.rstrip("/") + path[len(host.rstrip("/")) :]
+    return path
+def session_paths(path):
+    for paths in _registered():
+        if any(_under(path, host) for host in paths.values()):
+            return paths
+    raise SystemExit(f"no session holds {path}")
+"""
+
+_PWD = """
+print(as_seen(os.getcwd()))
+"""
+
+_MKTEMP = """
+import shutil, subprocess, sys
+places = os.pathsep.join(place for place in os.environ["PATH"].split(os.pathsep) if place != str(BIN))
+made = subprocess.run(
+    [shutil.which("mktemp", path=places), *sys.argv[1:]],
+    env={**os.environ, "TMPDIR": session_paths(os.getcwd())["/tmp"]},
+    capture_output=True,
+    text=True,
+)
+sys.stderr.write(made.stderr)
+if made.stdout:
+    print(as_seen(made.stdout.removesuffix("\\n")))
+sys.exit(made.returncode)
 """
 
 _RESTORE = """
@@ -138,6 +180,8 @@ def install_fake_tools(directory: Path) -> FakeHost:
         "iptables-restore": _RESTORE.replace("RESTORE", "iptables-restore").replace("RULES", "rules.v4"),
         "ip6tables-restore": _RESTORE.replace("RESTORE", "ip6tables-restore").replace("RULES", "rules.v6"),
         "pasta": _PASTA,
+        "pwd": _SESSION_VIEW + _PWD,
+        "mktemp": _SESSION_VIEW + _MKTEMP,
     }
     for name, body in tools.items():
         tool = directory / name

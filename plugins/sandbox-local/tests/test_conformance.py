@@ -1,7 +1,8 @@
 """The kit sandbox conformance suite, run against a ``LocalSandbox`` on the stand-in tools of :mod:`fake_host`.
 
 The network items probe a session's reach by real dials from inside its namespaces, so they run where
-the host makes those namespaces; here the suite's other items run.
+the host makes those namespaces; here the suite's other items run. A session's ``PATH`` starts with the
+stand-in tools, so a command reading its directory or its temporary directory reads the session's.
 """
 
 from __future__ import annotations
@@ -9,12 +10,17 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import ProviderCapabilities, SandboxSessionSpec
 from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.settings import reset_all_settings
 
 from tai42_sandbox_local.provider import LocalSandbox
+from tai42_sandbox_local.settings import sandbox_local_settings
+
+from .fake_host import FakeHost
 
 # What this provider's capabilities offer: the three tiers and their reach, isolation none and a session's env.
 _SUPPORTS = ProviderCapabilities(
@@ -64,7 +70,11 @@ def _cap_reject_spec() -> SandboxSessionSpec:
     )
 
 
-async def test_local_sandbox_passes_kit_conformance(sandbox: LocalSandbox, local_root: Path) -> None:
+async def test_local_sandbox_passes_kit_conformance(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", f"{fake_host.bin}:{sandbox_local_settings().base_path}")
+    reset_all_settings()
     config = SandboxConformanceConfig(
         image="host",
         make_peer=LocalSandbox,
