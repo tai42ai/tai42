@@ -171,6 +171,27 @@ def test_the_turn_an_attach_found_running_is_gone_on_with_and_a_turn_after_it_is
     run(scenario)
 
 
+def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_read_on() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Go")))
+        first = asyncio.ensure_future(anext(events))
+        assert (await read(relay))["type"] == "turn"
+        send(relay, final(1, "Half"))
+        assert await first == final_event("Half", "life/1")
+        await events.aclose()
+        assert await acks(relay, 1) == [1]
+        send(relay, TurnDoneFrame(seq=2, turn=3))
+        assert await acks(relay, 1) == [2]
+        next_turn = aiter(kind.turn(rt, ResolvedInput(turn=4, text="Next")))
+        waiting = asyncio.ensure_future(anext(next_turn))
+        assert (await read(relay))["turn"] == 4
+        send(relay, final(3, "Done", turn=4))
+        assert await waiting == final_event("Done", "life/3")
+
+    run(scenario)
+
+
 def test_a_turn_with_no_relay_open_is_refused() -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         with pytest.raises(RuntimeError, match=r"^the engine's relay is not open$"):

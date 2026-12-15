@@ -94,6 +94,7 @@ class _InputTurn:
 
     async def events(self, delivery: Delivery) -> AsyncIterator[KindEvent]:
         """Each event handed, to the turn's last; the hold's end raises ``DeliveryEndedError``."""
+        handed: _Handed | None = None
         try:
             while True:
                 handed = await self._next(delivery)
@@ -102,6 +103,9 @@ class _InputTurn:
                 if handed.last:
                     return
         finally:
+            # Closed with an event in hand, the event is dropped with the iterator.
+            if handed is not None and not handed.taken.done():
+                handed.taken.set_result(None)
             self._close()
 
     async def _next(self, delivery: Delivery) -> _Handed:
