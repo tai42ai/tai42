@@ -64,9 +64,7 @@ async def run_turn(life: Life, holder: Holder, number: int) -> None:
     holder.send(turn_frame(number))
     uuid = await life.next_message()
     life.claude.play(frames.init(), frames.result(uuid))
-    async with asyncio.timeout(DEADLINE_SECONDS):
-        while not any(isinstance(frame, TurnDoneFrame) and frame.turn == number for frame in holder.read):
-            await asyncio.sleep(0.001)
+    await until(lambda: any(isinstance(frame, TurnDoneFrame) and frame.turn == number for frame in holder.read))
 
 
 async def result_of(holder: Holder, id_: str) -> RewindResultFrame:
@@ -108,9 +106,7 @@ async def test_a_cleared_conversation_is_resumed_under_its_new_id() -> None:
             {**frames.init(), "session_id": "the-new-id"},
             frames.state_changed("idle"),
         )
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while not Path("sdk-session-id").exists() or lines("sdk-session-id") != ["the-new-id"]:
-                await asyncio.sleep(0.001)
+        await until(lambda: Path("sdk-session-id").exists() and lines("sdk-session-id") == ["the-new-id"])
         assert lines("turns") == []
         holder.send(credentials("c-2", model="two"))
         await life.claude.next(Connected)
@@ -220,9 +216,7 @@ async def test_a_rewind_while_claude_code_runs_is_refused() -> None:
         holder.send(credentials("c-1"))
         await run_turn(life, holder, 3)
         life.claude.play(frames.state_changed("running"))
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while life.engine._drive.is_idle:
-                await asyncio.sleep(0.001)
+        await until(lambda: not life.engine._drive.is_idle)
         holder.send(RewindFrame(id="r-1", turn=2))
         assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", error=ENGINE_IN_TURN)
         assert life.disconnects() == 0
