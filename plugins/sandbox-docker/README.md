@@ -130,6 +130,17 @@ which carries `iptables` and `ip6tables`. Resource-cap fallbacks (`SANDBOX_DOCKE
 `SANDBOX_DOCKER_DEFAULT_MEMORY_MB`), the image `SANDBOX_DOCKER_PULL_POLICY`, and the
 shared TTL / reap / exec-timeout knobs round out the group.
 
+## Prepared environment
+
+A definition naming an `image` is that image as it is. One naming a `base_image` and packages is
+built once on the engine, on the `tai-sbx-egress` network under the filter, as root, into the
+image `tai-env:<the definition's digest>`: `apt-get update` and `apt-get install` for the `apt`
+packages, the `pip` packages in `/opt/tai-env/venv`, the `npm` packages under `/opt/tai-env/node`,
+then the base image's own user again. The base image carries `python` with its `venv` module
+where the definition names `pip` packages, `npm` where it names `npm` packages, and `apt-get`
+where it names `apt` packages. The tag present is the cache's hit; a failed build raises with its
+last output lines.
+
 ## Security model
 
 - Remote engine over mTLS — no host Docker socket, no privilege in the app
@@ -138,24 +149,44 @@ shared TTL / reap / exec-timeout knobs round out the group.
   dropped, never privileged, and no host bind mount.
 - Own-volumes isolation invariant: a session mounts ONLY its own workspace and home
   volumes and can never read the engine's mTLS client identity.
-- Network tiers `none` / `internal` / `egress` map onto the engine's network mode;
-  egress default is OPEN, so tool-result data is exfiltratable under open egress
-  (the egress firewall is provisioned by the deployment that runs the engine).
+- Three tier networks the provider creates on the engine, `tai-sbx-none`, `tai-sbx-internal`
+  and `tai-sbx-egress` (bridges `tai-sbx-none0`, `tai-sbx-int0`, `tai-sbx-egr0`); a session
+  joins its tier's alone and resolves through the engine's embedded resolver.
+- The provider's own packet filter, programmed by the netfilter helper (a one-shot container of
+  `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): one chain per tier,
+  reached from `DOCKER-USER` by the tier's bridge. Every tier reaches the engine's resolvers and
+  the engine hosts; `none` nothing more; `internal` the networks `TAI_SANDBOX_INTERNAL_CIDRS`
+  names; `egress` no private range and the public internet, or only `TAI_SANDBOX_EGRESS_ALLOW`'s
+  addresses. A reload rewrites the chains in one transaction per address family and reaches
+  running sessions at once; a reload whose helper run fails ends every running session.
+- A session's own way hosts are accepted in the chain `TAI-SBX-OWN` by its container's MAC
+  address, written before the container starts and removed once it is gone.
+- The filter is installed at registration, at every reload, and again by the next create or
+  environment build after the engine restarts, which the provider reads from the end of the
+  engine's event stream; nothing runs on an engine whose filter is not installed.
+- Under open egress, data a session produces can leave for the public internet;
+  `TAI_SANDBOX_EGRESS_ALLOW` narrows it.
 
-## Durability model
+## Disks, sleep and wake
 
-An ephemeral session's workspace is an anonymous volume reaped with the session, its home
+An ephemeral session's workspace is an anonymous volume that goes with its container, its home
 the image's own directory at the spec's `home_path`, if it has one. A persistent session binds
-two durable named volumes, `tai-sbx.<workspace_key>.workspace` at `/workspace` and
-`tai-sbx.<workspace_key>.home` at the spec's `home_path` (any path but `/workspace`), that
-survive the session, its sleep and its reap, removed only by an explicit unforced teardown.
-
-The environment a session is created with is held in one file in the container's `/tmp`, which
-the container's user alone reads and which goes with the container: every worker's execs run
-under it, and it is in no description of the container and no command line. `HOME` is the
-spec's `home_path` unless that environment names another.
+two named volumes, `tai-sbx.<workspace_key>.workspace` at `/workspace` and
+`tai-sbx.<workspace_key>.home` at the spec's `home_path` (any path but `/workspace`), each marked
+with the session's key at its first create. A sleep removes the container and keeps both; a wake
+runs a new container of the wake's spec over them once both markers read the key, and is refused
+`workspace lost: no marker` or `workspace lost: marker of <key>` (the home's the same) otherwise.
+An explicit teardown removes both, unforced. After an engine restart, the recovery removes the
+stopped containers, sleeps the persistent rows and removes the ephemeral ones.
 
 The durable store is provisioned by the deployment that runs the engine.
+
+## Credential channels
+
+The environment a session is created with is held in one file in the container's `/tmp`, which
+the container's user alone reads and which goes with the container; an exec's own environment
+travels at the front of its stdin. Neither is in any description of the container or an exec,
+nor on any command line. `HOME` is the spec's `home_path` unless that environment names another.
 
 See `docs/index.mdx` and the tai-docs operate page for the full settings table and
 deployment topology.
