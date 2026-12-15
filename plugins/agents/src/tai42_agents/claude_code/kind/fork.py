@@ -62,8 +62,10 @@ async def fork_conversation(rt: SessionRuntime, source: SessionSandbox, turn: in
     to the session of ``rt``.
 
     Raises:
-        ForkError: The source has no such point, or the deployment's settings let no piece through.
-        ConversationCommandError: A command of the source's engine failed.
+        ForkError: The source's engine failed the copy with its text, the source's point refused among such
+            failures; a piece read is not the one asked for; or the deployment's settings let no piece through.
+        ConversationCommandError: A command of the source's engine ended in any other way, or printed what it
+            never does.
         SessionCommandError: A write under either home failed.
         SandboxError: The sandbox could not run a command, or the command passed its deadline.
     """
