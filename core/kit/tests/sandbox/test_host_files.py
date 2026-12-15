@@ -145,7 +145,7 @@ async def test_a_write_whose_landing_fails_leaves_the_file_and_nothing_beside_it
     def _refused(_source: str, _target: str) -> None:
         raise PermissionError(errno.EACCES, "refused")
 
-    monkeypatch.setattr(host_files.os, "replace", _refused)
+    monkeypatch.setattr(os, "replace", _refused)
     with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{path}': ") as failed:
         await write_host_file(path, b"new")
     assert isinstance(failed.value.__cause__, PermissionError)
@@ -178,7 +178,7 @@ async def test_a_write_whose_directory_takes_no_new_entry_is_refused_naming_its_
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), file)
         return open_path(file, flags, *args)
 
-    monkeypatch.setattr(host_files.os, "open", _no_new_entry)
+    monkeypatch.setattr(os, "open", _no_new_entry)
     with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{path}': Permission denied$") as failed:
         await write_host_file(path, b"new")
     assert type(failed.value) is SandboxError
