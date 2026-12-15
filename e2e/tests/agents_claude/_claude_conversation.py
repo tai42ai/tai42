@@ -434,6 +434,12 @@ def lines_below(home: Path, turn: int) -> list[str]:
     return [str(line) for line in turns_ledger.TurnsLedger(home).read().turns_before(turn)]
 
 
+def first_message(home: Path, turn: int) -> str | None:
+    """The uuid of the first message of the turn ``turn`` in the engine's ledger of turns on ``home``; ``None`` where
+    the turn has no line."""
+    return turns_ledger.TurnsLedger(home).read().first_message(turn)
+
+
 def recorded_rewind(home: Path) -> rewind_record.RecordedRewind | None:
     """The engine's record of the last rewind on ``home``; ``None`` where it has none."""
     return rewind_record.RewindRecord(home).read()

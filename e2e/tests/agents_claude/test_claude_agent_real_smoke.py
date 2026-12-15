@@ -52,6 +52,7 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
+from ._claude_conversation import copied_entries, first_message, kept_entries, ledger
 from ._claude_support import SANDBOX_HOME, claude_session, engine_home
 
 pytestmark = REAL_LEG
@@ -98,25 +99,6 @@ def _home(stack: TaiStack, session_id: str) -> Path:
     return engine_home(stack, session_id).parent
 
 
-def _ledger(stack: TaiStack, session_id: str) -> list[tuple[str, str]]:
-    """The lines of the engine's ``turns`` file: each its first word and the uuid after it."""
-    lines = (engine_home(stack, session_id) / "turns").read_text(encoding="utf-8").splitlines()
-    return [(first, uuid) for first, uuid in (line.split(" ", 1) for line in lines)]
-
-
-def _first_message(stack: TaiStack, session_id: str, turn: int) -> str:
-    """The uuid of the first message of the session's turn ``turn``, as the engine's ``turns`` file holds it."""
-    (uuid,) = [uuid for first, uuid in _ledger(stack, session_id) if first == str(turn)]
-    return uuid
-
-
-def _transcript_rows(stack: TaiStack, session_id: str) -> list[dict[str, Any]]:
-    """The rows of the transcript of the conversation the session's engine goes on with, in order."""
-    conversation = (engine_home(stack, session_id) / "sdk-session-id").read_text(encoding="utf-8").strip()
-    (transcript,) = (_home(stack, session_id) / ".claude" / "projects").glob(f"*/{conversation}.jsonl")
-    return [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-
 #: The types of the transcript rows a fork copies: the SDK's transcript types less ``progress``.
 _COPIED_TYPES = frozenset({"user", "assistant", "system", "attachment"})
 
@@ -132,8 +114,8 @@ def _copyable(rows: list[dict[str, Any]]) -> list[str]:
 
 
 def _copied(rows: list[dict[str, Any]]) -> list[str]:
-    """The source's uuid of each row of ``rows`` a fork copied, in order; the copy gives each row a uuid of its own."""
-    return [str(row["forkedFrom"]["messageUuid"]) for row in rows if "forkedFrom" in row]
+    """The source's uuid of each of the copied ``rows``, in order; the copy gives each row a uuid of its own."""
+    return [str(row["forkedFrom"]["messageUuid"]) for row in rows]
 
 
 def _of_turn(logged: list[dict[str, Any]], name: str, turn: int) -> list[dict[str, Any]]:
@@ -223,7 +205,10 @@ async def test_two_turns_answer_on_one_pinned_engine_that_keeps_one_conversation
 ) -> None:
     api = person(claude_agent_stack, uniq)
     session_id = await _two_turns_on_one_engine(api, uniq)
-    assert [first for first, _ in _ledger(claude_agent_stack, session_id)] == ["1", "2"]
+    home = engine_home(claude_agent_stack, session_id)
+    assert len(ledger(home)) == 2
+    assert first_message(home, 1)
+    assert first_message(home, 2)
     await close(api, session_id)
 
 
@@ -352,7 +337,7 @@ async def test_a_background_task_s_end_opens_the_engine_s_turn_and_the_next_inpu
     echoed = _notification_echoed(started, ended)
     record_property("notification_turn", "opened on its echo" if echoed else "opened with no echo")
     if echoed:
-        assert _first_message(stack, session_id, notification)
+        assert first_message(engine_home(stack, session_id), notification)
     logged = await events(api, session_id)
     assert len(_of_turn(logged, "message.final", notification)) == 1
     assert len(_of_turn(logged, "usage", notification)) == 1
@@ -366,7 +351,7 @@ async def test_a_background_task_s_end_opens_the_engine_s_turn_and_the_next_inpu
     for name in ("message.final", "usage", "turn.ended"):
         assert len(_of_turn(logged, name, turn)) == 1, name
     assert engine_turns(logged) == [started]
-    assert _first_message(stack, session_id, turn)
+    assert first_message(engine_home(stack, session_id), turn)
     await close(api, session_id)
 
 
@@ -378,7 +363,7 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     stack = claude_agent_stack
     api = person(stack, uniq)
     source = await _background_task_finished(api, uniq)
-    sent_at = _copyable(_transcript_rows(stack, source))
+    sent_at = _copyable(kept_entries(engine_home(stack, source)))
     forked = await api.request_raw("POST", f"/api/sessions/{source}/fork", json={})
     started, ended = await _engine_turn(api, source)
     if forked.status_code == 409:
@@ -389,12 +374,14 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     assert forked.is_success, forked.text
     fork = str(forked.json()["id"])
     await event(api, fork, "session.opened")
-    copy = _copied(_transcript_rows(stack, fork))
-    rows = _copyable(_transcript_rows(stack, source))
+    copy = _copied(copied_entries(stack, fork))
+    rows = _copyable(kept_entries(engine_home(stack, source)))
     assert copy == rows[: len(copy)], "the fork's transcript is not the source's up to a point"
     if _notification_echoed(started, ended):
-        echo = _first_message(stack, source, started["turn"])
-        assert echo in rows[len(copy) :], "the fork's transcript does not end before the notification's echo"
+        echo = first_message(engine_home(stack, source), started["turn"])
+        assert rows[len(copy) : len(copy) + 1] == [echo], (
+            "the fork's transcript does not end right before the notification's echo"
+        )
     else:
         assert len(copy) >= len(sent_at), "the fork's transcript is short of the source's as it was sent"
     count = (await event_names(api, fork)).count("turn.started") + 1
