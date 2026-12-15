@@ -27,9 +27,9 @@ from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.sessions import queue as queue_module
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import endings as endings_module
+from tai42_skeleton.sessions.actor import engine_turns as engine_turns_module
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
-from tai42_skeleton.sessions.actor import opening as opening_module
 from tai42_skeleton.sessions.actor import turns as turns_module
 from tai42_skeleton.sessions.actor import workers as workers_module
 from tai42_skeleton.sessions.actor.held import HoldEndedError
@@ -457,21 +457,20 @@ async def test_a_take_over_that_finds_the_session_removed_at_its_open_turn_s_com
         return "idle"
 
     world.kind.attach = attach  # type: ignore[method-assign]
-    read = opening_module.pending_commands
+    read = engine_turns_module.pending_commands
     reads: list[str] = []
 
     async def removed_at_the_open_turn_s_command_read(read_id: str) -> list[Any]:
-        """The take-over's second read of the queue is its read of the open turn's command, after its last reread."""
+        """The take-over's read of the engine turns' queue is its hold's read of the open turn's command."""
         reads.append(read_id)
-        if len(reads) == 2:
-            await _removed_by_another_holder(read_id)
+        await _removed_by_another_holder(read_id)
         return await read(read_id)
 
-    monkeypatch.setattr(opening_module, "pending_commands", removed_at_the_open_turn_s_command_read)
+    monkeypatch.setattr(engine_turns_module, "pending_commands", removed_at_the_open_turn_s_command_read)
     holder = await hold_and_serve(session_id)
     assert holder is not None
     failure = await hold_ended(holder.task)
-    assert len(reads) == 2
+    assert len(reads) == 1
     assert failure is None
     assert holder_failures(caplog, session_id) == []
     assert lease_lost_lines(caplog) == [

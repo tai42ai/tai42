@@ -5,8 +5,9 @@ the call; between turns the loss and the session's one ``error`` are written at 
 ends the step serving a turn before its ``turn.started`` where one runs. During ``attach`` the report is kept for the
 take-over, which reads it as ``attach``'s answer ``gone``. A report during the kind's ``start`` is refused; one during
 or after the holder's ``shutdown``, a second report of one end and one on a session that failed change nothing. Once
-no turn runs after the report, or after a take-over wrote the end its ``attach`` read, the engine is brought up again
-with ``keep_running``, or ``kind.shutdown`` is called where no work is open and no turn is about to run.
+no turn runs after the report, or after a take-over wrote a ``worker lost`` end or an engine's loss, the engine is
+brought up again with ``keep_running``, or ``kind.shutdown`` is called where no work is open and no turn is about to
+run.
 """
 
 from __future__ import annotations

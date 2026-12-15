@@ -179,10 +179,10 @@ class HeldSession:
     by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
     drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
     waited on through, until the ask's end is handed to it. ``engine_call`` is the kind's ``start``, ``shutdown`` or
-    ``attach`` in flight. ``engine_found_gone`` is set by the kind's report of its engine's end and by a take-over's
-    write of the end its ``attach`` read, and cleared once the one rule decided the engine after it; any start or end
-    of the engine clears it. ``engine_gone_at_attach`` is the message of the kind's first report of its engine's end
-    during ``attach``, read by the take-over at the member's return.
+    ``attach`` in flight. ``engine_found_gone`` is set by the kind's report of its engine's end, inside or between
+    turns, and by a take-over that wrote a ``worker lost`` end or an engine's loss, and cleared once the one rule
+    decided the engine after it; any start or end of the engine clears it. ``engine_gone_at_attach`` is the message of
+    the kind's first report of its engine's end during ``attach``, read by the take-over at the member's return.
     ``turn_step`` is the step serving a turn, from its command's execution to its ``turn.started``, while it runs.
     """
 

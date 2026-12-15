@@ -24,6 +24,7 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat
+from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
 from tai42_kit.time_testing import park_until, poll_until
 from tai42_kit.utils.state_context import state_context
@@ -33,7 +34,7 @@ from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.operations.sessions import stop_session
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.failure import Ending
-from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd
 from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
@@ -135,6 +136,33 @@ async def test_a_report_inside_an_input_s_turn_ends_it_stopped_with_the_loss_and
     assert "session.failed" not in await world.event_names(session_id)
 
 
+async def test_a_report_after_the_turn_started_write_and_before_its_launch_ends_it_with_no_kind_turn(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve_attachments = turns.resolve_attachments
+
+    async def reported_then_resolved(held: HeldSession, number: int, body: SessionInput) -> ResolvedInput:
+        await world.runtime.engine_gone(GONE)
+        return await resolve_attachments(held, number, body)
+
+    monkeypatch.setattr(turns, "resolve_attachments", reported_then_resolved)
+    session_id = await world.opened()
+    answer = await world.send(session_id, "deploy")
+
+    assert answer["turn"] == 1
+    await world.until_event(session_id, "turn.ended")
+    end = _the_end_write(await world.events(session_id))
+    assert [event.event for event in end] == ["turn.ended", "error"]
+    assert {key: end[0].data[key] for key in ("stopped", "cause")} == {"stopped": True, "cause": "engine gone"}
+    errors = [event.data for event in await world.events_named(session_id, "error")]
+    assert errors == [{"code": "engine_gone", "message": GONE}]
+    assert [call for call in world.kind.calls if call.startswith("turn ")] == []
+    assert (await turn_row(session_id, 1)).outcome == "aborted"
+    await world.until_kind_called("shutdown")
+    await world.released(session_id)
+    assert await world.state(session_id) == "idle"
+
+
 async def test_a_turn_the_engine_s_end_cut_takes_its_frameless_null_usage_onto_its_row(world: SessionWorld) -> None:
     async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         world.kind.calls.append(f"turn {turn_input.text}")
@@ -192,9 +220,9 @@ async def test_a_report_after_the_turn_s_end_write_read_it_is_written_as_one_bet
     write_turn_end = turns.write_turn_end
 
     async def reported_after_the_write(
-        held: HeldSession, read_end: Callable[[], TurnEnd], *, also: Ending | None = None
+        held: HeldSession, turn: RunningTurn, read_end: Callable[[], TurnEnd], *, also: Ending | None = None
     ) -> None:
-        await write_turn_end(held, read_end, also=also)
+        await write_turn_end(held, turn, read_end, also=also)
         await world.runtime.engine_gone(GONE)
 
     monkeypatch.setattr(turns, "write_turn_end", reported_after_the_write)
@@ -216,10 +244,10 @@ async def test_a_report_after_the_turn_s_events_ended_and_before_its_end_write_e
     write_turn_end = turns.write_turn_end
 
     async def reported_before_the_write(
-        held: HeldSession, read_end: Callable[[], TurnEnd], *, also: Ending | None = None
+        held: HeldSession, turn: RunningTurn, read_end: Callable[[], TurnEnd], *, also: Ending | None = None
     ) -> None:
         await world.runtime.engine_gone(GONE)
-        await write_turn_end(held, read_end, also=also)
+        await write_turn_end(held, turn, read_end, also=also)
 
     monkeypatch.setattr(turns, "write_turn_end", reported_before_the_write)
     session_id = await world.opened(keep_running=True)

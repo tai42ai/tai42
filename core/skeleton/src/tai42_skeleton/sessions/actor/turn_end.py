@@ -16,8 +16,10 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_skeleton.runs.models import RunOutcome
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_turn_asks
+from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.failure import Ending
-from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
+from tai42_skeleton.sessions.log import newest_event
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,19 +46,32 @@ def reported_usage(data: Mapping[str, Any]) -> TokenUsage:
     return TokenUsage(input_tokens=data["input_tokens"], output_tokens=data["output_tokens"], cost_usd=data["cost_usd"])
 
 
-async def write_turn_end(held: HeldSession, read_end: Callable[[], TurnEnd], *, also: Ending | None = None) -> None:
-    """Write the turn's one ``turn.ended``, ``also`` and its row's terminal in one write, then read the record.
+async def logged_usage(session_id: str, number: int) -> TokenUsage | None:
+    """The turn ``number``'s own usage the kind reported, as the log holds it: a work's is never it."""
+    usage = await newest_event(session_id, "usage", turn=number)
+    return None if usage is None else reported_usage(usage.data)
 
-    The turn's end is ``read_end``'s, read first in the write, in the hold's writes lock: a fact recorded on the turn
-    before the write took the lock is in its end. The asks still pending on the turn are withdrawn in the same write.
+
+async def write_turn_end(
+    held: HeldSession, turn: RunningTurn, read_end: Callable[[], TurnEnd], *, also: Ending | None = None
+) -> None:
+    """Write ``turn``'s one ``turn.ended``, ``also`` and its row's terminal in one write, then read the record.
+
+    In the hold's writes lock the turn is marked as its end being written, from which a report of the engine's end is
+    one between turns; then its end is ``read_end``'s: a fact recorded on the turn before the write took the lock is in
+    its end. The asks still pending on the turn are withdrawn in the same write, and the loss of an engine's end the
+    kind reported during the turn, kept on it, is written after ``also``.
     """
     async with held.fenced() as write:
+        turn.end_writing = True
         end = read_end()
         record = await held.reread(write)
         await withdraw_turn_asks(held, write, end.number, end.asks_cause)
         await write.append(held.session_id, end.number, "turn.ended", end.ended)
         if also is not None:
             await also(write)
+        if turn.engine_gone_message is not None:
+            await write_engine_loss(held, write, turn.engine_gone_message)
         if record.state in {"running", "waiting"}:
             await write.set(held.session_id, state="idle", last_turn_at=await write.now())
         if end.done:
@@ -72,4 +87,4 @@ async def write_turn_end(held: HeldSession, read_end: Callable[[], TurnEnd], *, 
     await held.reread()
 
 
-__all__ = ["TurnEnd", "reported_usage", "write_turn_end"]
+__all__ = ["TurnEnd", "logged_usage", "reported_usage", "write_turn_end"]

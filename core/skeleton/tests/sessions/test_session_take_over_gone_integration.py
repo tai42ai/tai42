@@ -1,25 +1,42 @@
 """A take-over that finds the engine gone, on a REAL Postgres and Redis: ``attach``'s own ``gone`` and the kind's report
 of its engine's end during ``attach``, read as ``gone`` whatever the member returns, each closing the open work as lost
 with the session's one ``error``; then the one rule: the engine brought up again with ``keep_running``, else
-``kind.shutdown`` called where an end was written.
+``kind.shutdown`` called where an end was written. A report once ``attach`` returned is kept on the turn the take-over
+holds open and written in that turn's end write, whichever door ends it.
 
 OPT-IN (the harness in ``conftest.py``).
 """
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
-from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
+from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime, TurnRuntime
 from tai42_kit.time_testing import poll_until
 
+from tai42_skeleton.sessions.actor import opening
+from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
+from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.store import read_record
 
-from .conftest import SessionWorld, hold_ended, holder_lost, taken_by_the_next_holder, turn_held_open
+from .conftest import (
+    ENGINE_ORIGIN,
+    SessionWorld,
+    hold_ended,
+    holder_lost,
+    taken_by_the_next_holder,
+    turn_held_open,
+)
 
 pytestmark = pytest.mark.integration
 
 #: The ``error``'s message of a take-over whose ``attach`` answered ``gone`` of itself with work open.
 TAKEN_OVER_GONE = "the engine was gone when the session was taken over; its open work is lost"
+
+#: What the kind reports as its engine's end in these tests.
+GONE = "process exited"
 
 
 def _attach_answering(world: SessionWorld, answer: EngineState, *reports: str) -> None:
@@ -141,3 +158,133 @@ async def test_a_report_during_attach_with_nothing_open_writes_the_kind_s_messag
     assert await _losses(world, session_id) == []
     assert _after_attach(world, "start") == 0
     assert _after_attach(world, "shutdown") == 1
+
+
+def _attach_reporting_after_it_returns(world: SessionWorld, answer: EngineState) -> None:
+    """Have the kind's ``attach`` schedule its report of its engine's end as a task that runs once ``attach`` returned,
+    then answer ``answer``."""
+
+    async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+        world.kind.calls.append("attach")
+        world.kind.listeners.append(asyncio.create_task(rt.engine_gone(GONE)))
+        return answer
+
+    world.kind.attach = attach  # type: ignore[method-assign]
+
+
+def _the_end_write(events: list[LoggedEvent], turn: int) -> list[LoggedEvent]:
+    """The events of turn ``turn``'s ``turn.ended`` write: those logged at that write's transaction time."""
+    at = next(event.at for event in events if event.event == "turn.ended" and event.turn == turn)
+    return [event for event in events if event.at == at]
+
+
+async def _input_turn_left_by_a_lost_holder(world: SessionWorld) -> str:
+    """A session whose first turn left the work ``w1`` open and whose holder was lost with its input turn 2 running."""
+    session_id = await _work_left_open(world)
+    await world.turn_held(session_id, "deploy", turn=2)
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    world.kind.hold_turn.set()
+    await hold_ended(task)
+    return session_id
+
+
+async def _reports_settled(world: SessionWorld) -> None:
+    await poll_until(lambda: all(listener.done() for listener in world.kind.listeners))
+
+
+async def test_a_report_after_attach_answers_mid_turn_over_an_input_turn_ends_it_engine_gone_with_the_loss(
+    world: SessionWorld,
+) -> None:
+    session_id = await _input_turn_left_by_a_lost_holder(world)
+    _attach_reporting_after_it_returns(world, "mid_turn")
+    await taken_by_the_next_holder(session_id)
+    await world.until_event(session_id, "turn.ended", count=2)
+    await _reports_settled(world)
+    end = _the_end_write(await world.events(session_id), 2)
+    assert [event.event for event in end] == ["turn.ended", "background.lost", "error"]
+    assert {key: end[0].data.get(key) for key in ("stopped", "cause")} == {"stopped": True, "cause": "engine gone"}
+    assert await _losses(world, session_id) == [{"work_id": "w1", "cause": "engine gone"}]
+    assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": GONE}]
+    assert [call for call in world.kind.calls[world.kind.calls.index("attach") :] if call.startswith("turn ")] == []
+
+
+async def test_a_report_after_attach_answers_idle_over_an_input_turn_is_written_in_its_worker_lost_end(
+    world: SessionWorld,
+) -> None:
+    session_id = await _input_turn_left_by_a_lost_holder(world)
+    _attach_reporting_after_it_returns(world, "idle")
+    await taken_by_the_next_holder(session_id)
+    await world.until_event(session_id, "turn.ended", count=2)
+    await _reports_settled(world)
+    end = _the_end_write(await world.events(session_id), 2)
+    assert [event.event for event in end] == ["turn.ended", "error", "background.lost", "error"]
+    assert {key: end[0].data.get(key) for key in ("stopped", "cause")} == {"stopped": True, "cause": "worker lost"}
+    assert [event.data["code"] for event in end if event.event == "error"] == ["worker_lost", "engine_gone"]
+    assert await _losses(world, session_id) == [{"work_id": "w1", "cause": "engine gone"}]
+    assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": GONE}]
+    assert await _open_work(session_id) == {}
+
+
+async def test_a_report_after_attach_answers_idle_over_an_engine_turn_is_written_in_its_worker_lost_end(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await _work_left_open(world)
+    await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
+    await holder_lost(session_id)
+
+    async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+        world.kind.calls.append("attach")
+        return "idle"
+
+    world.kind.attach = attach  # type: ignore[method-assign]
+    finish = opening._finish_open_turn
+    reported: list[bool] = []
+
+    async def reported_then_finished(holder: Any, *args: Any) -> Any:
+        reported.append(holder.held.turn is not None and holder.held.engine_up)
+        await holder.runtime.engine_gone(GONE)
+        return await finish(holder, *args)
+
+    monkeypatch.setattr(opening, "_finish_open_turn", reported_then_finished)
+
+    await taken_by_the_next_holder(session_id)
+    await world.until_event(session_id, "turn.ended", count=2)
+    await world.released(session_id)
+
+    assert reported == [True]
+    end = _the_end_write(await world.events(session_id), 2)
+    assert [event.event for event in end] == ["turn.ended", "error", "background.lost", "error"]
+    assert {key: end[0].data.get(key) for key in ("stopped", "cause")} == {"stopped": True, "cause": "worker lost"}
+    assert await _losses(world, session_id) == [{"work_id": "w1", "cause": "engine gone"}]
+    assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": GONE}]
+    assert await _open_work(session_id) == {}
+
+
+async def test_a_report_after_attach_answers_mid_turn_over_an_engine_turn_is_written_in_the_kind_s_end_of_it(
+    world: SessionWorld,
+) -> None:
+    session_id = await _work_left_open(world)
+    await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
+    await holder_lost(session_id)
+    taken_up: asyncio.Future[TurnRuntime] = asyncio.get_running_loop().create_future()
+
+    async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+        world.kind.calls.append("attach")
+        taken_up.set_result(await rt.open_turn(ENGINE_ORIGIN, "fe1"))
+        world.kind.listeners.append(asyncio.create_task(rt.engine_gone(GONE)))
+        return "mid_turn"
+
+    world.kind.attach = attach  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    turn = await taken_up
+    await _reports_settled(world)
+    await world.until_kind_called("interrupt")
+    assert [event.turn for event in await world.events_named(session_id, "turn.ended")] == [1]
+    await turn.end()
+    end = _the_end_write(await world.events(session_id), 2)
+    assert [event.event for event in end] == ["turn.ended", "background.lost", "error"]
+    assert {key: end[0].data.get(key) for key in ("stopped", "cause")} == {"stopped": True, "cause": "engine gone"}
+    assert await _losses(world, session_id) == [{"work_id": "w1", "cause": "engine gone"}]
+    assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": GONE}]
+    assert await _open_work(session_id) == {}

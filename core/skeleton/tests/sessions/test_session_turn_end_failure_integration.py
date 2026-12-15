@@ -30,14 +30,14 @@ from tai42_contract.agent_kinds import (
     UsageEvent,
     WorkFinished,
 )
-from tai42_kit.time_testing import park_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.sessions import writes
-from tai42_skeleton.sessions.actor import turn_end, turns
+from tai42_skeleton.sessions.actor import opening, turn_end, turns
 from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
-from tai42_skeleton.sessions.writes import LeaseLostError
+from tai42_skeleton.sessions.writes import LeaseLostError, SessionWrite
 
 from .conftest import (
     ENGINE_ORIGIN,
@@ -426,3 +426,76 @@ async def test_a_hold_whose_work_failed_reports_its_first_failure_and_logs_a_lat
     later = later_failure_lines(caplog)
     assert later == [f"session {session_id}: the hold already ended on {failure!r}; a later failure: {lease_lost!r}"]
     assert [record for record in caplog.records if "no longer this holder's; it stops" in record.getMessage()] == []
+
+
+def _followed_by_a_fenced_write(end_writer: Any, written: list[str]) -> Any:
+    """``end_writer`` with a fenced write of the same hold made after it raised, ``written`` noting it went through,
+    then its raise raised on."""
+
+    async def ended_then_written(held: HeldSession, *args: Any, **kwargs: Any) -> None:
+        try:
+            await end_writer(held, *args, **kwargs)
+        except Exception:
+            async with asyncio.timeout(WAIT_TIMEOUT_S), held.fenced():
+                written.append("fenced write")
+            raise
+
+    return ended_then_written
+
+
+async def test_a_turn_s_end_read_that_raises_commits_nothing_and_fails_the_turn_with_its_raise(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broke = RuntimeError("the end's read broke")
+
+    def read_broken(*args: Any, **kwargs: Any) -> Any:
+        raise broke
+
+    session_id, holder, task = await turn_held_open(world, "hello")
+    written: list[str] = []
+    monkeypatch.setattr(turns, "_turn_end", read_broken)
+    monkeypatch.setattr(turns, "write_turn_end", _followed_by_a_fenced_write(turns.write_turn_end, written))
+    turn = holder.held.turn
+    assert turn is not None
+    world.kind.hold_turn.set()
+    assert await hold_ended(task) is broke
+    assert turn.failure is broke
+    assert written == ["fenced write"]
+    names = await world.event_names(session_id)
+    assert (names.count("turn.started"), names.count("turn.ended")) == (1, 0)
+    assert await world.state(session_id) == "running"
+    assert (await turn_row(session_id, 1)).outcome == "running"
+    assert await commands_taken_and_done(session_id, "input") == [(True, False)]
+
+
+async def test_a_take_over_s_end_whose_also_raises_commits_nothing_and_the_take_over_raises_it(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.ERROR)
+    session_id, _, task = await turn_held_open(world, "hello")
+    the_first_append_of_fails(monkeypatch, "turn.ended")
+    world.kind.hold_turn.set()
+    assert isinstance(await hold_ended(task), RuntimeError)
+    broke = RuntimeError("the end's also broke")
+
+    async def also_broken(write: SessionWrite) -> None:
+        raise broke
+
+    end_writer = opening.write_turn_end
+
+    async def with_also_broken(held: HeldSession, *args: Any, also: Any = None) -> None:
+        await end_writer(held, *args, also=also_broken)
+
+    written: list[str] = []
+    monkeypatch.setattr(opening, "write_turn_end", _followed_by_a_fenced_write(with_also_broken, written))
+    holder = await _taken_over_idle(world, session_id)
+    _, next_task = _HOLDERS[session_id]
+    assert await hold_ended(next_task) is broke
+    assert holder_failures(caplog, session_id)[-1] is broke
+    assert written == ["fenced write"]
+    names = await world.event_names(session_id)
+    assert (names.count("turn.started"), names.count("turn.ended")) == (1, 0)
+    assert await world.state(session_id) == "running"
+    assert (await turn_row(session_id, 1)).outcome == "running"
+    assert await commands_taken_and_done(session_id, "input") == [(True, False)]
+    assert holder.held.hold.ended

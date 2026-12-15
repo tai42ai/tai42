@@ -2,8 +2,8 @@
 
 The step ends at the report: the input is dropped ``engine gone`` in the report's write, beside the loss and the
 session's one ``error``, its sender answered once and no ``turn.started``; an engine turn's command is left unapplied
-there. A later raise of the step's call writes its ``session.failed`` alone. A report that waits on the ``turn.started``
-write is the turn's.
+there. A later raise of the step's call writes its ``session.failed`` alone, as does an owner the step cannot bind. A
+report that waits on the ``turn.started`` write is the turn's.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -111,7 +111,7 @@ async def test_a_report_inside_place_credentials_drops_the_input_engine_gone_in_
         route_name="line",
         address="alice",
         text=None,
-        line="unavailable",  # type: ignore[arg-type]
+        line="unavailable",
     )
     await world.idle(session_id)
     assert _calls_since(world, mark, "place") == 1
@@ -280,3 +280,70 @@ async def test_a_report_waiting_on_the_turn_started_write_is_the_turn_s(
     assert [event.event for event in events if event.event in {"error", "input.dropped"}] == ["error"]
     assert _the_write_of(events, "error")[-1] == ("error", 0, {"code": "engine_gone", "message": GONE})
     assert [event.data for event in events if event.event == "error"] == [{"code": "engine_gone", "message": GONE}]
+
+
+def _owner_unbound_after_a_report(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the input's step report its engine's end while it binds the owner, which then binds to no identity."""
+
+    async def reported_then_unbound(*args: Any) -> Any:
+        await world.runtime.engine_gone(GONE)
+        return None
+
+    monkeypatch.setattr(turns, "rebuild_execution_identity", reported_then_unbound)
+
+
+def _dropped_and_failed(events: list[LoggedEvent]) -> list[tuple[str, Any, Any]]:
+    return [
+        (event.event, event.data.get("code"), event.data.get("cause"))
+        for event in events
+        if event.event in {"error", "input.dropped", "session.failed"}
+    ]
+
+
+async def test_a_report_while_an_unbindable_owner_is_bound_drops_the_input_and_fails_the_session_input_failed(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    _owner_unbound_after_a_report(world, monkeypatch)
+
+    sent = await world.send(session_id, "hello")
+
+    assert sent["turn"] is None
+    await world.until_event(session_id, "session.failed")
+    await until_commands_done(world, session_id, "input")
+    events = await world.events(session_id)
+    assert _dropped_and_failed(events) == [
+        ("error", "engine_gone", None),
+        ("input.dropped", None, "engine gone"),
+        ("session.failed", "input_failed", None),
+    ]
+    assert [shown[0] for shown in _the_write_of(events, "session.failed")] == ["session.failed"]
+    assert await commands_taken_and_done(session_id, "input") == [(True, True)]
+    assert await world.state(session_id) == "failed"
+
+
+async def test_a_report_while_an_unbindable_owner_is_bound_answers_the_input_s_address_once_and_fails_the_session(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, replies: SentReplies
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    replies.session_id = session_id
+    _owner_unbound_after_a_report(world, monkeypatch)
+
+    sent = await _delivered(session_id, "hello")
+
+    assert sent["turn"] is None
+    await world.until_event(session_id, "session.failed")
+    await until_commands_done(world, session_id, "input")
+    events = await world.events(session_id)
+    assert _dropped_and_failed(events) == [
+        ("error", "engine_gone", None),
+        ("input.dropped", None, "engine gone"),
+        ("session.failed", "input_failed", None),
+    ]
+    assert [shown[0] for shown in _the_write_of(events, "session.failed")] == ["session.failed"]
+    assert [(reply.reply_id, reply.line) for reply in replies.sent] == [
+        (f"session-{session_id}-input-{sent['input_id']}", "unavailable")
+    ]
+    assert replies.command_states == [[(True, False)]]
+    assert await commands_taken_and_done(session_id, "input") == [(True, True)]
+    assert await world.state(session_id) == "failed"
