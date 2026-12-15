@@ -458,6 +458,67 @@ async def test_the_next_act_on_equal_inputs_applies_again_after_an_apply_that_ra
     assert sandbox.applied_reaches == [reach_in_force()]
 
 
+def _applied_allow_lists(sandbox: FakeSandbox) -> list[list[str]]:
+    return [[entry.name for entry in reach.allow_list] for reach in sandbox.applied_reaches]
+
+
+@pytest.mark.parametrize(
+    ("then", "applied"),
+    [("tick", "198.51.100.0/24"), ("reload back", "192.0.2.0/24")],
+    ids=["tick", "reload-back"],
+)
+async def test_the_next_act_applies_after_an_apply_that_raised_following_a_completed_act(
+    then: str, applied: str
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    apply = sandbox._apply_reach_policy
+
+    async def _unreadable(reach: ReachPolicy) -> list[str]:
+        raise SandboxError("a record could not be read")
+
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["198.51.100.0/24"])
+    sandbox._apply_reach_policy = _unreadable  # type: ignore[method-assign]
+    with pytest.raises(SandboxError, match="a record could not be read"):
+        await apply_reach(sandbox, _NO_KINDS, tick=False)
+    sandbox._apply_reach_policy = apply  # type: ignore[method-assign]
+    if then == "reload back":
+        sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
+
+    await apply_reach(sandbox, _NO_KINDS, tick=then == "tick")
+
+    assert _applied_allow_lists(sandbox) == [["192.0.2.0/24"], [applied]]
+    assert reach_in_force() is sandbox.applied_reaches[-1]
+
+
+async def test_the_next_tick_applies_after_an_apply_cancelled_following_a_completed_act() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    apply = sandbox._apply_reach_policy
+    applying = asyncio.Event()
+
+    async def _parked(reach: ReachPolicy) -> list[str]:
+        applying.set()
+        await park_until(asyncio.Event())
+        return await apply(reach)
+
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["198.51.100.0/24"])
+    sandbox._apply_reach_policy = _parked  # type: ignore[method-assign]
+    cancelled = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    await wait_reached(applying, "the second build's apply")
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    sandbox._apply_reach_policy = apply  # type: ignore[method-assign]
+
+    await apply_reach(sandbox, _NO_KINDS, tick=True)
+
+    assert _applied_allow_lists(sandbox) == [["192.0.2.0/24"], ["198.51.100.0/24"]]
+    assert reach_in_force() is sandbox.applied_reaches[-1]
+
+
 async def test_the_next_tick_applies_again_after_an_end_of_an_untaken_session_failed() -> None:
     sandbox = _sandbox()
     untaken = await sandbox.create_session(session_spec())
