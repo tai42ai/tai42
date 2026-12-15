@@ -655,8 +655,8 @@ With `remote_control` on, the session's Claude Code can be reached from claude.a
 Claude mobile app under the session's id: the engine starts Remote Control each time it brings
 Claude Code up. It needs the session to run on a `claude_code` connection made with the Claude
 sign-in (`login`); on any other sign-in, the error `remote_control_refused` says so. Claude Code is
-brought up for a message, so after the session opens, wakes or moves to a new version, the terminal
-is reachable from its next message on. It stays reachable between messages only while the engine
+brought up for a message, so after the session opens, wakes, moves to a new version or is rewound,
+the terminal is reachable from its next message on. It stays reachable between messages only while the engine
 stays up: with "Keep running between turns", or while background work is open.
 
 ## refine_agent
