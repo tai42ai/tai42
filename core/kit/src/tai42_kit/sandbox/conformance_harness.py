@@ -18,7 +18,7 @@ import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
 
     from tai42_kit.sandbox.base import ManagedSandbox
+    from tai42_kit.sandbox.claims import ClaimRenewal
     from tai42_kit.sandbox.ledger import SessionRow
     from tai42_kit.sandbox.session import ManagedSandboxSession
     from tai42_kit.sandbox.settings import SandboxSettings
@@ -397,6 +398,25 @@ def followed_by(
             answer = await original(*args, **kwargs)
             await first()
             return answer
+
+        return _run
+
+    return _wrap
+
+
+def renewed_after(
+    act: Callable[[], Awaitable[object]],
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap whose primitive runs ``act``, then awaits the renewal it was handed.
+
+    The renewal is the primitive's last positional argument; the primitive runs after it returns.
+    """
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _run(*args: Any) -> Any:
+            await act()
+            await cast("ClaimRenewal", args[-1])()
+            return await original(*args)
 
         return _run
 

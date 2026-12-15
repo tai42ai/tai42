@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from datetime import timedelta
 from typing import cast
 
@@ -24,6 +24,7 @@ from tai42_kit.sandbox.conformance_harness import (
     preceded_by,
     raising,
     raising_on,
+    renewed_after,
     unanswered,
     with_permissive_policy,
     wrapped_primitive,
@@ -34,8 +35,6 @@ from tai42_kit.time_testing import wait_reached
 from .fakes import FakeSandbox, session_spec
 from .replaced_method import replace_method
 from .slowed_call import slowed_call
-
-type _Primitive = Callable[..., Awaitable[object]]
 
 
 def _env(tag: str) -> PreparedEnvironment:
@@ -154,21 +153,6 @@ async def test_a_prepare_whose_claim_another_took_raises_and_leaves_the_key_to_i
     assert cache_key in sandbox.prepared
 
 
-def _renewed_after(act: Callable[[], Awaitable[None]]) -> Callable[[_Primitive], _Primitive]:
-    """A wrap whose primitive runs ``act``, then calls the renewal it was handed, then prepares."""
-
-    def _wrap(original: _Primitive) -> _Primitive:
-        async def _renewing(*args: object) -> object:
-            await act()
-            renew = cast("ClaimRenewal", args[-1])
-            await renew()
-            return await original(*args)
-
-        return _renewing
-
-    return _wrap
-
-
 async def test_the_renewal_a_prepare_hands_its_primitive_renews_the_prepare_s_claim() -> None:
     sandbox = _sandbox()
     row_key = sandbox._store.key("env", _env("renewed").cache_key)
@@ -185,7 +169,7 @@ async def test_the_renewal_a_prepare_hands_its_primitive_renews_the_prepare_s_cl
     with wrapped_primitive(
         sandbox,
         "_prepare_environment",
-        lambda original: followed_by(_claim_until)(_renewed_after(_lapse_the_claim)(original)),
+        lambda original: followed_by(_claim_until)(renewed_after(_lapse_the_claim)(original)),
     ):
         await sandbox.prepare_environment(_env("renewed"))
 
@@ -203,7 +187,7 @@ async def test_a_prepare_whose_claim_another_took_stops_at_its_primitive_s_renew
         takers.append(await _take_over(sandbox, cache_key))
 
     with (
-        wrapped_primitive(sandbox, "_prepare_environment", _renewed_after(_taken_by_another)),
+        wrapped_primitive(sandbox, "_prepare_environment", renewed_after(_taken_by_another)),
         pytest.raises(ClaimLostError, match=r"^the claim of the prepare of .* was lost at its renewal$"),
     ):
         await sandbox.prepare_environment(_env("taken"))

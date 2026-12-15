@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from datetime import timedelta
 from typing import cast
 
@@ -25,12 +25,14 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldError,
 )
 
-from tai42_kit.sandbox import ClaimRenewal, SandboxDiskGoneError
+from tai42_kit.sandbox import SandboxDiskGoneError
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
+    followed_by,
     overridden_settings,
     permissive_policy,
     raising,
+    renewed_after,
     with_permissive_policy,
     wrapped_primitive,
 )
@@ -39,8 +41,6 @@ from tai42_kit.sandbox.ledger import CreateOutcome
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
-
-type _Primitive = Callable[..., Awaitable[object]]
 
 _PATHS = disk_marker_paths(workspace_path=f"/ws/{KEY}", home_path="/home/user")
 _OVER_KEPT_DISKS = [CreateOutcome.ADOPTION, CreateOutcome.WAKE]
@@ -453,21 +453,6 @@ async def _set_on_the_row(sandbox: FakeSandbox, field: str, value: str) -> None:
         await cast("Awaitable[int]", redis.hset(sandbox.session_ledger._row_key(row.id), field, value))
 
 
-def _renewed_after(act: Callable[[], Awaitable[None]]) -> Callable[[_Primitive], _Primitive]:
-    """A wrap whose primitive runs ``act``, then calls the renewal it was handed, then acts."""
-
-    def _wrap(original: _Primitive) -> _Primitive:
-        async def _renewing(*args: object) -> object:
-            await act()
-            renew = cast("ClaimRenewal", args[-1])
-            await renew()
-            return await original(*args)
-
-        return _renewing
-
-    return _wrap
-
-
 @_RENEWING_PRIMITIVES
 async def test_the_renewal_a_create_hands_its_primitive_renews_the_create_s_claim(primitive: str) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
@@ -476,19 +461,14 @@ async def test_the_renewal_a_create_hands_its_primitive_renews_the_create_s_clai
     async def _lapse_the_claim() -> None:
         await _set_on_the_row(sandbox, "claim_until", "0")
 
-    def _wrap(original: _Primitive) -> _Primitive:
-        renewing = _renewed_after(_lapse_the_claim)(original)
+    async def _claim_until() -> None:
+        row = await sandbox.session_ledger.read_workspace_row(KEY)
+        assert row is not None
+        claim_untils.append(row.claim_until)
 
-        async def _read_after(*args: object) -> object:
-            answer = await renewing(*args)
-            row = await sandbox.session_ledger.read_workspace_row(KEY)
-            assert row is not None
-            claim_untils.append(row.claim_until)
-            return answer
-
-        return _read_after
-
-    with wrapped_primitive(sandbox, primitive, _wrap):
+    with wrapped_primitive(
+        sandbox, primitive, lambda original: followed_by(_claim_until)(renewed_after(_lapse_the_claim)(original))
+    ):
         await sandbox.create_session(persistent_spec())
 
     [claim_until] = claim_untils
@@ -504,7 +484,7 @@ async def test_a_create_whose_claim_another_took_stops_at_its_primitive_s_renewa
         await _set_on_the_row(sandbox, "claim", "another-worker")
 
     with (
-        wrapped_primitive(sandbox, primitive, _renewed_after(_taken_by_another)),
+        wrapped_primitive(sandbox, primitive, renewed_after(_taken_by_another)),
         pytest.raises(ClaimLostError, match=r"^the claim of the create of sbx-[0-9a-f]+ was lost at its renewal$"),
     ):
         await sandbox.create_session(persistent_spec())
