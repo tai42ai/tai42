@@ -1,6 +1,6 @@
 """The deployment's settings of the ``claude_code`` kind: the ones that do not hold refuse a template's check and an
 open, each reason under its setting's name; the engine's address among them is an engine host; and the fall-back
-credential is stored only as one of the kind's connector."""
+credential and the shared connections are stored only as values the kind can be given."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from ._claude_support import CLAUDE_CODE, claude_session, signed_in
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "process:restart", "mutable")
 
 _FALLBACK = "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL"
+_CONNECTIONS = "TAI_AGENTS_CLAUDE_CONNECTIONS"
 _BEDROCK_WAYS = '"Amazon Bedrock API key", "Amazon Bedrock with AWS access keys", "Amazon Bedrock through a gateway"'
 
 
@@ -34,13 +35,6 @@ async def test_settings_that_do_not_hold_refuse_a_template_s_check_and_an_open_e
     bare_tag = "registry.acme.test/assistant:latest"
     values = {
         "TAI_AGENTS_CLAUDE_BASE_IMAGE": bare_tag,
-        "TAI_AGENTS_CLAUDE_CONNECTIONS": json.dumps(
-            [
-                {"connection_id": "first", "env": "ANTHROPIC_API_KEY"},
-                {"connection_id": "second", "env": "ACME_TOKEN"},
-                {"connection_id": "third", "env": "ACME_TOKEN"},
-            ]
-        ),
         "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps(
             {
                 "env": {
@@ -56,8 +50,6 @@ async def test_settings_that_do_not_hold_refuse_a_template_s_check_and_an_open_e
     reasons = [
         "BASE_IMAGE: claude_code base image must be a digest reference '<name>@sha256:<64 hex>', not a bare tag: "
         f"{bare_tag}",
-        "CONNECTIONS: env ANTHROPIC_API_KEY is a variable of the engine's sign-in way; a turn runs under one way",
-        "CONNECTIONS: env ACME_TOKEN is named twice",
         "SETTINGS: env.ANTHROPIC_API_KEY: a model credential variable; a turn runs under one model credential",
         "SETTINGS: env.ANTHROPIC_VERTEX_BASE_URL: a field of the credential's way; the way carries it, never a setting",
         "SETTINGS: env.CLAUDE_CODE_USE_BEDROCK: the provider is the credential's way; connect with one of these ways "
@@ -127,3 +119,29 @@ async def test_a_fall_back_value_that_is_no_credential_of_the_connector_is_refus
     answer = await api.post("/api/config/env", json={"env": {_FALLBACK: value}}, expect=400)
     assert answer == {"error": f"{_FALLBACK}{refusal}"}
     assert _FALLBACK not in (await api.get("/api/config/env"))["env"]
+
+
+@pytest.mark.parametrize(
+    ("entries", "refusal"),
+    [
+        (
+            [{"connection_id": "first", "env": "ACME_TOKEN"}, {"connection_id": "second", "env": "ACME_TOKEN"}],
+            "env ACME_TOKEN is named twice",
+        ),
+        (
+            [{"connection_id": "first", "env": "ANTHROPIC_API_KEY"}],
+            "env ANTHROPIC_API_KEY is a variable of the engine's sign-in way; a turn runs under one way",
+        ),
+        (
+            [{"connection_id": "first", "env": "CLAUDE_CODE_USE_BEDROCK"}],
+            "env CLAUDE_CODE_USE_BEDROCK is a variable of the engine's sign-in way; a turn runs under one way",
+        ),
+    ],
+)
+async def test_a_connections_value_the_kind_cannot_place_is_refused_and_not_stored(
+    claude_agent_stack: TaiStack, entries: list[dict[str, str]], refusal: str
+) -> None:
+    api = claude_agent_stack.api()
+    answer = await api.post("/api/config/env", json={"env": {_CONNECTIONS: json.dumps(entries)}}, expect=400)
+    assert answer == {"error": f"{_CONNECTIONS}: {refusal}"}
+    assert _CONNECTIONS not in (await api.get("/api/config/env"))["env"]
