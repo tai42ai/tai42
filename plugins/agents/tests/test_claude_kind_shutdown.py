@@ -25,8 +25,8 @@ from tai42_agents.claude_code.kind.shutdown import shut_down_engine
 from tai42_agents.claude_code.settings import claude_code_settings
 
 from ._kind_engine import HELLO, LOOK, REFUSED, Hold, read, run, send
-from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
-from ._waits import let_run
+from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox, exited
+from ._waits import DEADLINE_SECONDS, let_run
 
 REWRITE = FrameError(code="transcript_redaction_failed", message="OSError: full at /home/sandbox/.claude/a")
 REMOVAL = FrameError(code="credential_removal_failed", message="PermissionError: no at /home/sandbox/.tai42/creds/K")
@@ -276,7 +276,7 @@ def test_the_relays_end_is_reported_again_after_a_shutdown() -> None:
         assert await ending is None
         (await started(hold)).exit(0)
         await hold.refuse()
-        await asyncio.wait_for(hold.delivery.wait_end(), 5)
+        await asyncio.wait_for(hold.delivery.wait_end(), DEADLINE_SECONDS)
         await let_run(10)
         assert [name for name, _ in hold.reports] == ["engine_gone"]
 
@@ -362,10 +362,6 @@ def playing(
     return on_exec
 
 
-def exited(code: int, stderr: str = "") -> ExecResult:
-    return ExecResult(exit_code=code, stdout="", stderr=stderr)
-
-
 @pytest.mark.parametrize(
     ("stderr", "failure"),
     [
@@ -397,7 +393,7 @@ def home_reader(home: Path) -> Callable[[ExecCall], ExecResult]:
     def read_home(call: ExecCall) -> ExecResult:
         assert (call.cwd, call.env, call.timeout_seconds) == (None, {"HOME": "/home/sandbox"}, 1)
         argv = [word.replace("/home/sandbox", str(home)) for word in call.argv]
-        done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=30)
+        done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=DEADLINE_SECONDS)
         return ExecResult(exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr)
 
     return read_home

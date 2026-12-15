@@ -120,8 +120,12 @@ class FakeExecHandle(SandboxExecHandle):
             self.exit(_KILLED)
 
 
+def exited(code: int, stderr: str = "") -> ExecResult:
+    return ExecResult(exit_code=code, stdout="", stderr=stderr)
+
+
 def _exits_zero(call: ExecCall) -> ExecResult:
-    return ExecResult(exit_code=0, stdout="", stderr="")
+    return exited(0)
 
 
 class FakeSessionSandbox(SessionSandbox):

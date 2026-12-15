@@ -27,7 +27,7 @@ from tai42_agents.claude_code.kind.delivery import RELAY_KILLED, DeliveryEndedEr
 
 from ._kind_engine import HELLO, REFUSED, read, send
 from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, agent_template
-from ._waits import until
+from ._waits import DEADLINE_SECONDS, until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
 
@@ -48,11 +48,11 @@ def session() -> FakeSessionRuntime:
 
 
 def run(scenario: Callable[[ClaudeCodeKind], Coroutine[Any, Any, None]]) -> None:
-    asyncio.run(asyncio.wait_for(scenario(ClaudeCodeKind()), 10))
+    asyncio.run(asyncio.wait_for(scenario(ClaudeCodeKind()), DEADLINE_SECONDS))
 
 
 async def next_relay(rt: FakeSessionRuntime) -> FakeExecHandle:
-    return await asyncio.wait_for(rt.sandbox.started.get(), 5)
+    return await asyncio.wait_for(rt.sandbox.started.get(), DEADLINE_SECONDS)
 
 
 async def started(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> FakeExecHandle:

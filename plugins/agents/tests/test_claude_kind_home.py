@@ -29,7 +29,7 @@ from tai42_agents.claude_code.kind.home import (
 )
 
 from ._session_runtime_fake import ExecCall, FakeSessionSandbox
-from ._waits import wait_until
+from ._waits import DEADLINE_SECONDS, wait_until
 
 ENGINE_DIRECTORY = Path(home.__file__).parents[1] / "engine"
 
@@ -80,7 +80,7 @@ def test_a_path_with_a_shells_characters_stays_one_path() -> None:
 
 
 def _run_here(call: ExecCall) -> ExecResult:
-    done = subprocess.run(call.argv, input=call.stdin, capture_output=True, check=False, timeout=30)
+    done = subprocess.run(call.argv, input=call.stdin, capture_output=True, check=False, timeout=DEADLINE_SECONDS)
     return ExecResult(exit_code=done.returncode, stdout=done.stdout.decode(), stderr=done.stderr.decode())
 
 

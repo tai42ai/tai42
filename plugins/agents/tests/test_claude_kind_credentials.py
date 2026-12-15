@@ -16,8 +16,7 @@ from tai42_contract.sandbox import ExecResult
 
 from tai42_agents.claude_code.composition import compose_options
 from tai42_agents.claude_code.connector import CONNECTOR
-from tai42_agents.claude_code.engine.codec import write_up_frame
-from tai42_agents.claude_code.engine.protocol import AttachFrame, HelloFrame, TakenFrame, UpFrame
+from tai42_agents.claude_code.engine.protocol import AttachFrame, HelloFrame, TakenFrame
 from tai42_agents.claude_code.kind.credentials import CredentialPlacementError, place_credentials
 from tai42_agents.claude_code.kind.delivery import (
     Delivery,
@@ -31,7 +30,9 @@ from tai42_agents.claude_code.kind.relay import RelaySettings
 from tai42_agents.claude_code.settings import claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
+from ._kind_engine import REFUSED, read, send
 from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime
+from ._waits import DEADLINE_SECONDS
 
 DEPLOYMENT = "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL"
 KEY_PATH = "/home/sandbox/.tai42/creds/files/GOOGLE_APPLICATION_CREDENTIALS"
@@ -252,7 +253,7 @@ class Hold:
         attach = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
         settings = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
         opening = asyncio.create_task(self.delivery.open(attach, settings))
-        handle = await asyncio.wait_for(self.runtime.sandbox.started.get(), 5)
+        handle = await asyncio.wait_for(self.runtime.sandbox.started.get(), DEADLINE_SECONDS)
         send(handle, HelloFrame(engine_id="life", sdk_version="1", state="idle", unanswered=[]))
         await opening
         assert (await read(handle))["type"] == "attach"
@@ -264,7 +265,7 @@ class Hold:
         placing = asyncio.create_task(place_credentials(self.runtime, self.delivery))
         frame = await read(handle)
         send(handle, TakenFrame(id=frame.pop("id")))
-        await asyncio.wait_for(placing, 5)
+        await asyncio.wait_for(placing, DEADLINE_SECONDS)
         return self.files(), frame
 
     def files(self) -> dict[str, str]:
@@ -272,17 +273,6 @@ class Hold:
         with tarfile.open(fileobj=io.BytesIO(call.stdin or b"")) as tar:
             contents = {member.name: tar.extractfile(member) for member in tar}
         return {name: content.read().decode() for name, content in contents.items() if content is not None}
-
-
-def send(handle: FakeExecHandle, frame: UpFrame) -> None:
-    handle.send(write_up_frame(frame, max_body_bytes=10_000, store=lambda path, data: None))
-
-
-async def read(handle: FakeExecHandle) -> dict[str, Any]:
-    data = await asyncio.wait_for(handle.written.get(), 5)
-    body = json.loads(data.split(b"\n", 1)[1])
-    assert body.pop("v") == 2
-    return body
 
 
 def run(
@@ -439,8 +429,8 @@ def test_an_engine_that_ends_before_it_read_the_files_leaves_them_placed() -> No
         placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery))
         await read(handle)
         handle.exit(0)
-        (await asyncio.wait_for(hold.runtime.sandbox.started.get(), 5)).exit(3)
-        await asyncio.wait_for(placing, 5)
+        (await asyncio.wait_for(hold.runtime.sandbox.started.get(), DEADLINE_SECONDS)).exit(REFUSED)
+        await asyncio.wait_for(placing, DEADLINE_SECONDS)
         assert isinstance(await hold.delivery.wait_end(), EngineGoneError)
 
     run(SIGNED_IN, scenario)
@@ -453,7 +443,7 @@ def test_relays_that_fail_before_the_files_are_read_raise() -> None:
         await read(handle)
         handle.send(b"no frame\n")
         with pytest.raises(DeliveryEndedError) as raised:
-            await asyncio.wait_for(placing, 5)
+            await asyncio.wait_for(placing, DEADLINE_SECONDS)
         assert isinstance(raised.value.cause, RelayFailedError)
 
     run(SIGNED_IN, scenario)

@@ -21,8 +21,8 @@ from tai42_agents.claude_code.kind.relay import RelaySettings
 from tai42_agents.claude_code.settings import claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
-from ._kind_engine import HELLO, LOOK, Hold, read, run, send
-from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template
+from ._kind_engine import HELLO, LOOK, REFUSED, Hold, read, run, send
+from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template, exited
 
 EMPTY_ATTACH = {"type": "attach", "acknowledged": None, "turn": None, "asks": [], "held": []}
 REPLAY_TEXT = (
@@ -85,7 +85,7 @@ def failing(step: Callable[[ExecCall], bool], end: ExecResult | SandboxError) ->
 
     def on_exec(call: ExecCall) -> ExecResult:
         if not step(call):
-            return ExecResult(exit_code=0, stdout="", stderr="")
+            return exited(0)
         if isinstance(end, SandboxError):
             raise end
         return end
@@ -103,10 +103,6 @@ def is_write(call: ExecCall) -> bool:
 
 def is_look(call: ExecCall) -> bool:
     return call.argv == LOOK
-
-
-def exited(code: int, stderr: str) -> ExecResult:
-    return ExecResult(exit_code=code, stdout="", stderr=stderr)
 
 
 def timed_out() -> SandboxExecTimeoutError:
@@ -260,7 +256,7 @@ def test_an_engine_that_ends_before_its_hello_is_the_starts_failure(frames: list
     async def scenario(hold: Hold) -> None:
         starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
         await hold.refuse()
-        (await hold.relay(*frames)).exit(3)
+        (await hold.relay(*frames)).exit(REFUSED)
         await starting
         assert hold.runtime.failures == [("engine_start_failed", message)]
         assert hold.reports == []

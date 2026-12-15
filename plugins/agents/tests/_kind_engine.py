@@ -14,6 +14,7 @@ from tai42_agents.claude_code.engine.protocol import CLAUDE_AGENT_SDK_VERSION, F
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
 
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
+from ._waits import DEADLINE_SECONDS
 
 HELLO = HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state="idle", unanswered=[])
 #: The exec that looks for an engine's socket before the first relay to it.
@@ -70,7 +71,7 @@ class Hold:
 
     async def relay(self, *frames: UpFrame) -> FakeExecHandle:
         """The next relay the holder starts, with ``frames`` sent on it."""
-        handle = await asyncio.wait_for(self.sandbox.started.get(), 5)
+        handle = await asyncio.wait_for(self.sandbox.started.get(), DEADLINE_SECONDS)
         send(handle, *frames)
         return handle
 
@@ -86,7 +87,7 @@ def send(handle: FakeExecHandle, *frames: UpFrame) -> None:
 
 async def read(handle: FakeExecHandle) -> dict[str, Any]:
     """The next down frame the holder wrote, its version apart."""
-    data = await asyncio.wait_for(handle.written.get(), 5)
+    data = await asyncio.wait_for(handle.written.get(), DEADLINE_SECONDS)
     body = json.loads(data.split(b"\n", 1)[1])
     assert body.pop("v") == 2
     return body
@@ -96,7 +97,7 @@ def run(runtime: FakeSessionRuntime, scenario: Callable[[Hold], Coroutine[Any, A
     async def main() -> None:
         hold = Hold(runtime)
         try:
-            await asyncio.wait_for(scenario(hold), 10)
+            await asyncio.wait_for(scenario(hold), DEADLINE_SECONDS)
         finally:
             await hold.delivery.close()
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import gc
-import json
 from collections.abc import Callable, Coroutine
 from typing import Any
 
@@ -12,7 +11,7 @@ import pytest
 from tai42_contract.agent_kinds import SessionRuntime
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError
 
-from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_bytes, frame_id, write_up_frame
+from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_bytes, frame_id
 from tai42_agents.claude_code.engine.protocol import (
     AnswerFrame,
     AskFrame,
@@ -56,8 +55,9 @@ from tai42_agents.claude_code.kind.delivery import (
 )
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
+from ._kind_engine import REFUSED, read, send
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime
-from ._waits import let_run, until
+from ._waits import DEADLINE_SECONDS, let_run, until
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
 ATTACH = AttachFrame(acknowledged="life/3", turn=None, asks=[], held=[])
@@ -135,7 +135,7 @@ class Hold:
 
     async def relay(self, *frames: UpFrame) -> FakeExecHandle:
         """The next relay the holder started, its ``attach`` read and ``frames`` sent on it."""
-        handle = await asyncio.wait_for(self.sandbox.started.get(), 5)
+        handle = await asyncio.wait_for(self.sandbox.started.get(), DEADLINE_SECONDS)
         assert (await read(handle))["type"] == "attach"
         send(handle, *frames)
         return handle
@@ -148,25 +148,12 @@ class Hold:
 
     async def refuse(self) -> None:
         """The next relay's join is refused."""
-        (await self.relay()).exit(3)
+        (await self.relay()).exit(REFUSED)
 
     async def wait_closed(self) -> None:
         """The relays ended for good and the end's report was made."""
-        await asyncio.wait_for(self.delivery.wait_end(), 5)
+        await asyncio.wait_for(self.delivery.wait_end(), DEADLINE_SECONDS)
         await let_run(10)
-
-
-def send(handle: FakeExecHandle, *frames: UpFrame) -> None:
-    for frame in frames:
-        handle.send(write_up_frame(frame, max_body_bytes=10_000, store=lambda path, data: None))
-
-
-async def read(handle: FakeExecHandle) -> dict[str, Any]:
-    """The next down frame the holder wrote, its version apart."""
-    data = await asyncio.wait_for(handle.written.get(), 5)
-    body = json.loads(data.split(b"\n", 1)[1])
-    assert body.pop("v") == 2
-    return body
 
 
 def hello(*unanswered: str) -> HelloFrame:
@@ -204,7 +191,7 @@ def run(scenario: Callable[[Hold], Coroutine[Any, Any, None]]) -> None:
 
 async def cause_of(waiting: asyncio.Task[Any]) -> Exception:
     with pytest.raises(DeliveryEndedError) as raised:
-        await asyncio.wait_for(waiting, 5)
+        await asyncio.wait_for(waiting, DEADLINE_SECONDS)
     assert str(raised.value) == str(raised.value.cause)
     return raised.value.cause
 
@@ -216,7 +203,7 @@ def test_the_attach_is_the_relays_first_frame_and_the_hello_is_given() -> None:
     async def scenario(hold: Hold) -> None:
         assert not hold.delivery.is_open
         opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
-        handle = await asyncio.wait_for(hold.sandbox.started.get(), 5)
+        handle = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
         assert await read(handle) == {"type": "attach", "acknowledged": "life/3", "turn": None, "asks": [], "held": []}
         send(handle, HELLO)
         assert await opening == HELLO
@@ -931,7 +918,7 @@ def test_a_frame_sent_between_two_relays_is_dropped_with_the_engine_whose_join_i
         second = await hold.relay()
         waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
         await asyncio.sleep(0)
-        second.exit(3)
+        second.exit(REFUSED)
         assert isinstance(await cause_of(waiting), EngineGoneError)
         third = await hold.opened(event(1))
         assert await read(third) == ack(1)
@@ -1074,7 +1061,7 @@ def test_each_runtime_has_its_own_delivery_until_the_platform_drops_it() -> None
         assert await read(handle) == ack(1)
         del runtime
         gc.collect()
-        assert str(await asyncio.wait_for(delivery.wait_end(), 5)) == "the engine's relay was closed"
+        assert str(await asyncio.wait_for(delivery.wait_end(), DEADLINE_SECONDS)) == "the engine's relay was closed"
         assert handle.killed
         with pytest.raises(HoldDroppedError, match=r"^the session's hold ended$"):
             await delivery.open(ATTACH, SETTINGS)
@@ -1084,7 +1071,7 @@ def test_each_runtime_has_its_own_delivery_until_the_platform_drops_it() -> None
 
 async def joined(hold: Hold) -> tuple[FakeExecHandle, dict[str, Any]]:
     """The next relay the holder started, and its ``attach``."""
-    handle = await asyncio.wait_for(hold.sandbox.started.get(), 5)
+    handle = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
     return handle, await read(handle)
 
 
