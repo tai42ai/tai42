@@ -42,7 +42,7 @@ from tai42_kit.sandbox.conformance_holds import (
     check_two_creates_on_one_new_key,
     check_two_wakes_of_one_asleep_row,
 )
-from tai42_kit.sandbox.ledger import ActOutcome, SessionRow
+from tai42_kit.sandbox.ledger import ActOutcome, BegunEnd, SessionRow
 
 from .broken_fakes import (
     CreateEndingRecoverySandbox,
@@ -228,6 +228,10 @@ async def test_a_recovery_that_ends_a_create_under_way_is_caught() -> None:
         await _drive(check_a_recovery_and_a_create_on_one_key, CreateEndingRecoverySandbox())
 
 
+# A mark answered as written that the ledger never stored.
+_MARK_WRITTEN = BegunEnd(ActOutcome.WRITTEN, "0")
+
+
 def _ledger_answering(sandbox: FakeSandbox, write: str, answer: object) -> FakeSandbox:
     """``sandbox`` with the ledger's ``write`` answering ``answer`` and writing nothing."""
 
@@ -242,14 +246,14 @@ async def test_a_sleep_that_marks_no_end_is_caught() -> None:
     with pytest.raises(AssertionError, match="a session slept during a recovery does not read as slept"):
         await _drive(
             check_a_sleep_and_a_recovery_on_one_key,
-            _ledger_answering(FakeSandbox(), "begin_end", ActOutcome.WRITTEN),
+            _ledger_answering(FakeSandbox(), "begin_end", _MARK_WRITTEN),
         )
 
 
 async def test_a_reap_that_marks_no_end_is_caught() -> None:
     with pytest.raises(AssertionError, match="a reap during a recovery did not name the session it ended"):
         await _drive(
-            check_a_reap_and_a_recovery_on_one_key, _ledger_answering(FakeSandbox(), "begin_end", ActOutcome.WRITTEN)
+            check_a_reap_and_a_recovery_on_one_key, _ledger_answering(FakeSandbox(), "begin_end", _MARK_WRITTEN)
         )
 
 

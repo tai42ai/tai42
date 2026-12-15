@@ -12,7 +12,8 @@ its claimant's (:mod:`~tai42_kit.sandbox.claims`): each write of the claimant co
 token, and only a lapsed claim is taken from it. A row with no claim is written on the row as read:
 its state unwritten since, or its TTL for a touch. ``ending_until`` on a ``running`` row says that its
 compute is being ended, by a verb or by the create that wrote the row, until that instant of the
-Redis server's clock; it refuses no verb, and only a write asked to heed it does. A row and its
+Redis server's clock; it refuses no verb, and only a write asked to heed it does. The end that wrote
+it ends it where that end fails; one a worker left as it died passes at its instant. A row and its
 index entry come and go in one script, and the kept-disks entry changes in the script that makes it
 true or false. The prepared environments' rows are
 :mod:`~tai42_kit.sandbox.environment_ledger`'s, over the same :class:`LedgerStore`.
@@ -155,10 +156,17 @@ local row = redis.call('hmget', KEYS[1], 'state', 'updated_at')
 if not row[1] then return 'gone' end
 if row[1] ~= 'running' then return row[1] end
 if row[2] ~= ARGV[1] then return 'changed' end
-redis.call('hset', KEYS[1], 'ending_until', string.format('%.0f', now_ms() + tonumber(ARGV[2])))
-return 'written'
+local mark = string.format('%.0f', now_ms() + tonumber(ARGV[2]))
+redis.call('hset', KEYS[1], 'ending_until', mark)
+return {'written', mark}
 """
 )
+
+_END_MARK_SCRIPT: Final[str] = """
+if redis.call('hget', KEYS[1], 'ending_until') ~= ARGV[1] then return 0 end
+redis.call('hdel', KEYS[1], 'ending_until')
+return 1
+"""
 
 _ENDING_LUA: Final[str] = (
     CLAIM_LUA
@@ -249,6 +257,14 @@ class ActOutcome(StrEnum):
     CHANGED = "changed"
     # A verb is ending the row's compute; nothing was written.
     ENDING = "ending"
+
+
+@dataclass(frozen=True)
+class BegunEnd:
+    """What the mark of an end found, and the mark it wrote: ``None`` where it wrote none."""
+
+    outcome: ActOutcome
+    mark: str | None
 
 
 @dataclass(frozen=True)
@@ -550,16 +566,25 @@ class SessionLedger:
             await self._store.eval(_TOUCH_SCRIPT, [self._row_key(row.id)], [str(row.ttl_seconds), expires_at])
         )
 
-    async def begin_end(self, row: SessionRow, *, timeout_seconds: float) -> ActOutcome:
+    async def begin_end(self, row: SessionRow, *, timeout_seconds: float) -> BegunEnd:
         """Mark that the compute of the ``running`` ``row`` is being ended, for at most ``timeout_seconds``.
 
         Written where the row's state is unwritten since ``row`` was read.
         """
-        return ActOutcome(
-            await self._store.eval(
-                _BEGIN_END_SCRIPT, [self._row_key(row.id)], [str(row.updated_at), str(int(timeout_seconds * 1000))]
-            )
+        found = await self._store.eval(
+            _BEGIN_END_SCRIPT, [self._row_key(row.id)], [str(row.updated_at), str(int(timeout_seconds * 1000))]
         )
+        if isinstance(found, list):
+            outcome, mark = found
+            return BegunEnd(ActOutcome(outcome), mark)
+        return BegunEnd(ActOutcome(found), None)
+
+    async def end_mark(self, row_id: str, mark: str) -> bool:
+        """End the mark :meth:`begin_end` wrote on the row ``row_id``; ``False`` where the row holds another or none.
+
+        The row's state and its ``updated_at`` stay as they are.
+        """
+        return int(await self._store.eval(_END_MARK_SCRIPT, [self._row_key(row_id)], [mark])) == 1
 
     async def write_asleep(
         self, row: SessionRow, *, cause: SandboxSleepCause, detail: str | None = None, unless_ending: bool = False

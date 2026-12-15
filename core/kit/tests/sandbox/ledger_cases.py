@@ -19,6 +19,7 @@ from tai42_contract.sandbox import SandboxDurability
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.ledger import (
     ActOutcome,
+    BegunEnd,
     CreateOutcome,
     LapsedTakeOutcome,
     LedgerStore,
@@ -540,11 +541,11 @@ async def an_end_begun_marks_the_row_for_the_writes_that_heed_it_alone(store: Le
     ledger = _ledger(store)
     slept, removed = await _running(ledger, "slept"), await _running(ledger, "removed")
     for row in (slept, removed):
-        assert await ledger.begin_end(row, timeout_seconds=60) is ActOutcome.WRITTEN
+        assert (await ledger.begin_end(row, timeout_seconds=60)).outcome is ActOutcome.WRITTEN
         assert await ledger.write_asleep(row, cause="recovered", unless_ending=True) is ActOutcome.ENDING
         assert await ledger.remove_ended(row, disks_removed=False, unless_ending=True) is ActOutcome.ENDING
         assert await _read(ledger, row.id) == row
-        assert await ledger.begin_end(row, timeout_seconds=60) is ActOutcome.WRITTEN
+        assert (await ledger.begin_end(row, timeout_seconds=60)).outcome is ActOutcome.WRITTEN
     assert await ledger.write_asleep(slept, cause="sleep") is ActOutcome.WRITTEN
     assert await ledger.remove_ended(removed, disks_removed=False) is ActOutcome.WRITTEN
 
@@ -553,7 +554,7 @@ async def the_mark_of_an_end_passes_by_itself(store: LedgerStore) -> None:
     ledger = _ledger(store)
     slept, removed = await _running(ledger, "slept"), await _running(ledger, "removed")
     for row in (slept, removed):
-        assert await ledger.begin_end(row, timeout_seconds=_SHORT_SECONDS) is ActOutcome.WRITTEN
+        assert (await ledger.begin_end(row, timeout_seconds=_SHORT_SECONDS)).outcome is ActOutcome.WRITTEN
     await asyncio.sleep(_PAST_SHORT_SECONDS)
     assert await ledger.write_asleep(slept, cause="recovered", unless_ending=True) is ActOutcome.WRITTEN
     assert await ledger.remove_ended(removed, disks_removed=False, unless_ending=True) is ActOutcome.WRITTEN
@@ -568,20 +569,69 @@ async def a_session_brought_up_again_carries_no_mark_of_its_last_end(store: Ledg
     await ledger.take_for_create(a_creating_row("again"), claim)
     await ledger.write_running(ended, claim)
     again = await _read(ledger, ended.id)
-    assert await ledger.begin_end(ended, timeout_seconds=60) is ActOutcome.CHANGED
+    assert await ledger.begin_end(ended, timeout_seconds=60) == BegunEnd(ActOutcome.CHANGED, None)
     assert await ledger.write_asleep(again, cause="recovered", unless_ending=True) is ActOutcome.WRITTEN
 
 
 async def an_end_of_a_row_that_is_not_running_is_not_begun_and_names_what_it_found(store: LedgerStore) -> None:
     ledger = _ledger(store)
     asleep = await _asleep(ledger, "asleep")
-    assert await ledger.begin_end(asleep, timeout_seconds=60) is ActOutcome.ASLEEP
+    assert await ledger.begin_end(asleep, timeout_seconds=60) == BegunEnd(ActOutcome.ASLEEP, None)
     assert await _read(ledger, asleep.id) == asleep
     creating = await _creating(ledger, "creating", _claim())
-    assert await ledger.begin_end(creating, timeout_seconds=60) is ActOutcome.CREATING
+    assert await ledger.begin_end(creating, timeout_seconds=60) == BegunEnd(ActOutcome.CREATING, None)
     gone = a_creating_row("gone")
-    assert await ledger.begin_end(gone, timeout_seconds=60) is ActOutcome.GONE
+    assert await ledger.begin_end(gone, timeout_seconds=60) == BegunEnd(ActOutcome.GONE, None)
     assert await ledger.read_row(gone.id) is None
+
+
+async def stored_mark(store: LedgerStore, row_id: str) -> str | None:
+    """The mark of an end the row ``row_id`` holds, ``None`` where it holds none."""
+    async with store.client() as redis:
+        return await cast("Any", redis.hget(store.key("session", row_id), "ending_until"))
+
+
+async def an_end_begun_returns_the_mark_it_wrote(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    row = await _running(ledger, "marked")
+    begun = await ledger.begin_end(row, timeout_seconds=60)
+    assert begun.outcome is ActOutcome.WRITTEN
+    assert begun.mark is not None
+    assert begun.mark == await stored_mark(store, row.id)
+
+
+async def the_end_of_its_own_mark_clears_it_and_leaves_the_row_as_read(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    row = await _running(ledger, "cleared")
+    mark = (await ledger.begin_end(row, timeout_seconds=60)).mark
+    assert mark is not None
+    assert await ledger.end_mark(row.id, mark)
+    assert await stored_mark(store, row.id) is None
+    assert await _read(ledger, row.id) == row
+    assert not await ledger.end_mark(row.id, mark)
+    assert await ledger.write_asleep(row, cause="recovered", unless_ending=True) is ActOutcome.WRITTEN
+
+
+async def the_end_of_another_mark_leaves_the_row_s_mark(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    row = await _running(ledger, "kept-mark")
+    mark = (await ledger.begin_end(row, timeout_seconds=60)).mark
+    assert mark is not None
+    assert not await ledger.end_mark(row.id, str(int(mark) - 1))
+    assert await stored_mark(store, row.id) == mark
+    assert await ledger.write_asleep(row, cause="recovered", unless_ending=True) is ActOutcome.ENDING
+
+
+async def the_end_of_a_mark_on_a_gone_row_writes_nothing(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    row = await _running(ledger, "gone-mark")
+    mark = (await ledger.begin_end(row, timeout_seconds=60)).mark
+    assert mark is not None
+    assert await ledger.remove_ended(row, disks_removed=False) is ActOutcome.WRITTEN
+    assert not await ledger.end_mark(row.id, mark)
+    assert await ledger.read_row(row.id) is None
+    async with store.client() as redis:
+        assert not await cast("Any", redis.exists(store.key("session", row.id)))
 
 
 # -- the kept disks' removal ---------------------------------------------------
@@ -640,6 +690,10 @@ LEDGER_CASES: tuple[Callable[[LedgerStore], Awaitable[None]], ...] = (
     the_mark_of_an_end_passes_by_itself,
     a_session_brought_up_again_carries_no_mark_of_its_last_end,
     an_end_of_a_row_that_is_not_running_is_not_begun_and_names_what_it_found,
+    an_end_begun_returns_the_mark_it_wrote,
+    the_end_of_its_own_mark_clears_it_and_leaves_the_row_as_read,
+    the_end_of_another_mark_leaves_the_row_s_mark,
+    the_end_of_a_mark_on_a_gone_row_writes_nothing,
     the_kept_entry_is_cleared_where_no_row_holds_the_key,
     the_kept_entry_stays_where_a_row_holds_the_key_and_the_holder_is_named,
 )

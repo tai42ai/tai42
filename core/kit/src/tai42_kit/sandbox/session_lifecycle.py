@@ -143,8 +143,8 @@ async def _end_compute_of(sandbox: ManagedSandbox, row: SessionRow) -> ActOutcom
     if row.state == "running":
         timeout_seconds = sandbox.sandbox_settings().create_timeout_seconds
         begun = await sandbox.session_ledger.begin_end(row, timeout_seconds=timeout_seconds)
-        if begun is not ActOutcome.WRITTEN:
-            return begun
+        if begun.outcome is not ActOutcome.WRITTEN:
+            return begun.outcome
     if row.provider_ref is not None:
         await sandbox._destroy_compute(row.provider_ref)
     return ActOutcome.WRITTEN
