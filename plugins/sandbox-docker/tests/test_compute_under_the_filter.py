@@ -223,6 +223,24 @@ async def test_the_end_of_a_container_with_way_hosts_removes_their_accepts_by_on
     assert deleted_at_removal == [True]
 
 
+async def test_the_end_removes_the_accepts_only_once_it_holds_the_filter_s_lock(fake_docker: FakeDocker) -> None:
+    sandbox = _provider(fake_docker)
+    ref = await _create_with_way_hosts(fake_docker, sandbox)
+    container = _container(fake_docker, ref)
+    helpers = len(fake_docker.helpers)
+    held = await installed_filter(_ENGINE)
+    async with held.lock:
+        ending = asyncio.create_task(sandbox._destroy_compute(ref))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert container.deleted
+        assert len(fake_docker.helpers) == helpers
+    assert await ending is True
+    assert fake_docker.helper_scripts[-1] == own_accepts_removal_script(
+        container.config["Labels"][MARKER_MAC], _WAY_HOSTS
+    )
+
+
 async def test_accepts_whose_removal_fails_are_logged_and_the_end_stands(
     fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
 ) -> None:
