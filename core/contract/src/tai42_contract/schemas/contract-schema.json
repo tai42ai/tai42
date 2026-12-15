@@ -199,11 +199,11 @@
                         },
                         "origin": "client",
                         "outcome": {
-                          "answer": "Sorry, something went wrong handling your message. Please try again.",
+                          "answer": "This line is not available right now.",
                           "parts": null,
                           "status": "error"
                         },
-                        "target_action": "started",
+                        "target_action": "none",
                         "target_kind": "agent",
                         "target_name": "assistant"
                       }
@@ -704,11 +704,11 @@
                         },
                         "origin": "client",
                         "outcome": {
-                          "answer": "Sorry, something went wrong handling your message. Please try again.",
+                          "answer": "This line is not available right now.",
                           "parts": null,
                           "status": "error"
                         },
-                        "target_action": "started",
+                        "target_action": "none",
                         "target_kind": "agent",
                         "target_name": "assistant"
                       }
@@ -1145,11 +1145,11 @@
                         },
                         "origin": "client",
                         "outcome": {
-                          "answer": "Sorry, something went wrong handling your message. Please try again.",
+                          "answer": "This line is not available right now.",
                           "parts": null,
                           "status": "error"
                         },
-                        "target_action": "started",
+                        "target_action": "none",
                         "target_kind": "agent",
                         "target_name": "assistant"
                       }
@@ -1643,11 +1643,11 @@
                         },
                         "origin": "client",
                         "outcome": {
-                          "answer": "Sorry, something went wrong handling your message. Please try again.",
+                          "answer": "This line is not available right now.",
                           "parts": null,
                           "status": "error"
                         },
-                        "target_action": "started",
+                        "target_action": "none",
                         "target_kind": "agent",
                         "target_name": "assistant"
                       }
@@ -5329,7 +5329,7 @@
       "type": "object"
     },
     "TargetConversationConfig": {
-      "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
+      "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent template, session or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
       "properties": {
         "greeting_template": {
           "anyOf": [

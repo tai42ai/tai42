@@ -1349,11 +1349,11 @@
                           },
                           "origin": "client",
                           "outcome": {
-                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "answer": "This line is not available right now.",
                             "parts": null,
                             "status": "error"
                           },
-                          "target_action": "started",
+                          "target_action": "none",
                           "target_kind": "agent",
                           "target_name": "assistant"
                         }
@@ -1793,11 +1793,11 @@
                           },
                           "origin": "client",
                           "outcome": {
-                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "answer": "This line is not available right now.",
                             "parts": null,
                             "status": "error"
                           },
-                          "target_action": "started",
+                          "target_action": "none",
                           "target_kind": "agent",
                           "target_name": "assistant"
                         }
@@ -3178,11 +3178,11 @@
                           },
                           "origin": "client",
                           "outcome": {
-                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "answer": "This line is not available right now.",
                             "parts": null,
                             "status": "error"
                           },
-                          "target_action": "started",
+                          "target_action": "none",
                           "target_kind": "agent",
                           "target_name": "assistant"
                         }
@@ -3615,11 +3615,11 @@
                           },
                           "origin": "client",
                           "outcome": {
-                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "answer": "This line is not available right now.",
                             "parts": null,
                             "status": "error"
                           },
-                          "target_action": "started",
+                          "target_action": "none",
                           "target_kind": "agent",
                           "target_name": "assistant"
                         }
@@ -5872,6 +5872,17 @@
           "inbound_text": {
             "title": "Inbound Text",
             "type": "string"
+          },
+          "memory_appended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryAppended"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "message_id": {
             "minLength": 1,
@@ -11457,6 +11468,45 @@
           "provider_name"
         ],
         "title": "MemberRow",
+        "type": "object"
+      },
+      "MemoryAppended": {
+        "description": "The thread lines one turn handed to a session, and that session.\n\n``target_kind``/``target_name`` name the session that took them; ``lines`` maps each record's ``message_id`` to\nthe roles handed for it.",
+        "properties": {
+          "lines": {
+            "additionalProperties": {
+              "items": {
+                "enum": [
+                  "user",
+                  "assistant"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Lines",
+            "type": "object"
+          },
+          "target_kind": {
+            "enum": [
+              "agent",
+              "tool",
+              "session"
+            ],
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "target_name": {
+            "title": "Target Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_kind",
+          "target_name",
+          "lines"
+        ],
+        "title": "MemoryAppended",
         "type": "object"
       },
       "MessageSearchEnvelope": {
@@ -23234,7 +23284,7 @@
         "type": "object"
       },
       "TargetConversationConfig-Input": {
-        "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
+        "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent template, session or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
         "properties": {
           "greeting_template": {
             "anyOf": [
@@ -23287,7 +23337,7 @@
         "type": "object"
       },
       "TargetConversationConfig-Output": {
-        "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
+        "description": "Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.\n\nThe key names the agent template, session or tool an inbound turn is routed to.\n``multichannel`` opts the target into person linking; ``greeting_template`` is the\nfirst-contact greeting, which may reference at most the ``{pairing_code}`` placeholder\n(minted at greeting time). The row carries no server-derived fields, so it IS its own\ncreate payload — no Create/stored split. An unknown ``{...}`` placeholder is refused so\na typo cannot render literally; a blank template string is refused, because ``None`` is\nthe explicit spelling for \"no greeting\". Frozen.",
         "properties": {
           "greeting_template": {
             "anyOf": [

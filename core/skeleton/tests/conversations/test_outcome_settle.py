@@ -385,3 +385,45 @@ async def test_an_unreadable_landing_settles_nothing_and_says_so(
         assert await lua_env.store.mark_unreadable("m-1", time.time()) == 1
     assert settled == []
     assert "settles no held state writes" in caplog.text
+
+
+# -- a turn whose writes were held after its replies went out ----------------------------------------------------
+
+
+def _session_reply(message_id: str, status: DeliveryStatus) -> ConversationRecord:
+    return _completion().model_copy(update={"message_id": message_id, "delivery_status": status})
+
+
+async def test_a_replied_turn_releases_on_its_oldest_landed_reply(verbs: _Verbs) -> None:
+    replies = [
+        _session_reply("r-1", DeliveryStatus.PENDING_DELIVERY),
+        _session_reply("r-2", DeliveryStatus.DELIVERED),
+        _session_reply("r-3", DeliveryStatus.FAILED),
+    ]
+
+    await settle_mod.settle_replied_turn_writes("m-1", replies)
+
+    assert verbs.calls == [("release", "m-1", "delivered")]
+
+
+async def test_a_replied_turn_none_of_whose_replies_landed_is_left_to_the_first_landing(verbs: _Verbs) -> None:
+    await settle_mod.settle_replied_turn_writes("m-1", [_session_reply("r-1", DeliveryStatus.PENDING_DELIVERY)])
+
+    assert verbs.calls == []
+
+
+async def test_a_turn_that_sent_no_reply_finishes_its_writes_unmade(verbs: _Verbs) -> None:
+    await settle_mod.settle_replied_turn_writes("m-1", [])
+
+    assert verbs.calls == [("unmade", "m-1")]
+
+
+async def test_a_replied_turn_s_failed_settle_is_logged_never_raised(
+    verbs: _Verbs, caplog: pytest.LogCaptureFixture
+) -> None:
+    verbs.raises = ConnectionError("states store down")
+
+    with caplog.at_level(logging.ERROR):
+        await settle_mod.settle_replied_turn_writes("m-1", [_session_reply("r-1", DeliveryStatus.DELIVERED)])
+
+    assert "were not settled" in caplog.text

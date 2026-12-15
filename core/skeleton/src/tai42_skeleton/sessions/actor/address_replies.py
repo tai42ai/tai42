@@ -30,7 +30,11 @@ def input_address(row: InputRecord) -> TurnAddress | None:
     """The address an input's turn answers to: its ``reply_to``, ``None`` for an input from no route."""
     if row.reply_to is None:
         return None
-    return TurnAddress(route=str(row.reply_to["route"]), address=str(row.reply_to["address"]))
+    return TurnAddress(
+        route=str(row.reply_to["route"]),
+        address=str(row.reply_to["address"]),
+        message_id=str(row.reply_to["message_id"]),
+    )
 
 
 def origin_address(record: SessionRecord) -> TurnAddress | None:
@@ -45,25 +49,29 @@ def _final_text(event: LoggedEvent) -> str | None:
     return text if isinstance(text, str) and text.strip() else None
 
 
-async def _send(
-    reply_id: str, address: TurnAddress, *, text: str | None, line: Literal["unavailable", "error"] | None = None
-) -> None:
-    await send_address_reply(
-        SessionReply(
-            reply_id=reply_id,
-            route_name=address.route,
-            address=address.address,
-            text=text,
-            line=line,
-            engine_originated=address.engine,
-        )
-    )
+def _final_reply_id(session_id: str, event: LoggedEvent) -> str:
+    return f"session-{session_id}-{event.seq}"
 
 
 async def _send_final(session_id: str, address: TurnAddress, event: LoggedEvent) -> None:
     text = _final_text(event)
     if text is not None:
-        await _send(f"session-{session_id}-{event.seq}", address, text=text)
+        await send_address_reply(
+            SessionReply(
+                reply_id=_final_reply_id(session_id, event),
+                route_name=address.route,
+                address=address.address,
+                text=text,
+                engine_originated=address.engine,
+                session_id=None if address.message_id is None else session_id,
+                turn_message_id=address.message_id,
+            )
+        )
+
+
+async def turn_reply_ids(session_id: str, turn: int) -> list[str]:
+    """The ids of the replies ``turn``'s own finals with a text are sent as, oldest first."""
+    return [_final_reply_id(session_id, final) for final in await turn_finals(session_id, turn) if _final_text(final)]
 
 
 async def _send_turn_finals(session_id: str, address: TurnAddress, turn: int) -> bool:
@@ -90,7 +98,16 @@ async def resend_resumed_finals(held: HeldSession, turn: RunningTurn) -> None:
 async def _send_line(
     session_id: str, row: InputRecord, address: TurnAddress, line: Literal["unavailable", "error"]
 ) -> None:
-    await _send(f"session-{session_id}-input-{row.input_id}", address, text=None, line=line)
+    await send_address_reply(
+        SessionReply(
+            reply_id=f"session-{session_id}-input-{row.input_id}",
+            route_name=address.route,
+            address=address.address,
+            text=None,
+            line=line,
+            engine_originated=address.engine,
+        )
+    )
 
 
 async def _answer_input(session_id: str, row: InputRecord, finals_sent: bool | None) -> None:
@@ -143,4 +160,5 @@ __all__ = [
     "origin_address",
     "resend_resumed_finals",
     "send_turn_final",
+    "turn_reply_ids",
 ]

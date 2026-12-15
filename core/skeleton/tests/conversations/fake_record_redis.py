@@ -589,6 +589,18 @@ class FakeRecordRedis:
             _Writers(self, argv[17]).stamp(thread_id, argv[16], record_key)
         return self._landed(record_key, indexed, message_id)
 
+    def _turn_handed_script(self, keys: list[str], argv: list[str]) -> int:
+        if "data" not in self._hashes.get(keys[0], {}):
+            return -1
+        self._hset(keys[0], "turn_handed", argv[0])
+        return 1
+
+    def _turn_taken_back_script(self, keys: list[str], argv: list[str]) -> int:
+        if "data" not in self._hashes.get(keys[0], {}):
+            return -1
+        self._hdel(keys[0], "turn_handed")
+        return 1
+
     def _delete_script(self, keys: list[str], argv: list[str]) -> int:
         removed = self._delete_row(keys, keys[0], argv[0])
         thread_key, route_threads_key = keys[_N + 1], keys[_N + 2]
@@ -945,6 +957,8 @@ class FakeRecordRedis:
         scripted = {
             "conversations:record:create": self._create_script,
             "conversations:record:delete": self._delete_script,
+            "conversations:record:turn_handed": self._turn_handed_script,
+            "conversations:record:turn_taken_back": self._turn_taken_back_script,
             "conversations:record:begin_send": self._begin_send_script,
             "conversations:record:complete_send": self._complete_send_script,
             "conversations:record:end_send": self._end_send_script,

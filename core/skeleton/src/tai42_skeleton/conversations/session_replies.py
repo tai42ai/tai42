@@ -2,8 +2,10 @@
 
 A reply is a text of the session's — a turn's ``message.final`` — or a line of the route's catalogue the session owes
 the address — ``unavailable`` for an input it dropped, ``error`` for an input whose turn ended with no reply. It is
-minted as an ``operator`` record of the address's conversation, keyed by what it answers, and driven through the
-delivery machine before the call returns: a send made again for the same key finds the record and drives the delivery
+minted as an ``operator`` record of the address's conversation, keyed by what it answers — a text of a turn on a
+route's message names that message's record and the session as its turn and target, so the thread reads it as the
+session's own and the message's held state writes settle on it — and driven through the delivery machine before the
+call returns: a send made again for the same key finds the record and drives the delivery
 it began, so the address reads a reply twice only where the medium accepted it twice. A route that no longer exists
 carries no reply: the reply is logged at ERROR and nothing is sent.
 """
@@ -50,13 +52,14 @@ async def send_session_reply(reply: SessionReply) -> None:
             inbound_text="",
             origin="operator",
             engine_originated=reply.engine_originated,
+            turn_message_id=reply.turn_message_id,
             **_outcome_fields(
                 route.door,
                 _ResolvedOutcome(parts=[_text_part(text)]),
                 route,
                 inbound_kind="message",
                 target_action=None,
-                target=None,
+                target=None if reply.session_id is None else ("session", reply.session_id),
                 unseen_pending=None,
             ),
         )

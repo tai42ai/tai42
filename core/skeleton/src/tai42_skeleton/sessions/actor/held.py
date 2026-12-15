@@ -27,6 +27,7 @@ from tai42_skeleton.sessions.writes import SessionWrite, fenced_write
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.bridge import InFlightCall
     from tai42_skeleton.sessions.actor.engine_step import EngineStep
+    from tai42_skeleton.sessions.route_turn import OpenedRouteTurn
 
 logger = logging.getLogger(__name__)
 
@@ -54,11 +55,15 @@ class WorkerStoppedError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class TurnAddress:
-    """The address of a conversation route a turn answers to: ``engine`` where the turn's engine opened it."""
+    """The address of a conversation route a turn answers to: ``engine`` where the turn's engine opened it.
+
+    ``message_id`` names the route's record of the message an input's turn answers; an engine's turn answers none.
+    """
 
     route: str
     address: str
     engine: bool = False
+    message_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +89,8 @@ class RunningTurn:
     no stop step runs on it then. ``end_writing`` is set as the end write takes the hold's writes lock, before it reads
     the turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
     ``turn.started`` carries no origin kind, and ``ended_origin_kind`` the kind its end then names, written on its
-    ``turn.ended``.
+    ``turn.ended``. ``route_turn`` is the route's turn opened around an input turn the route delivered, until the
+    turn's end closes it.
     """
 
     number: int
@@ -104,6 +110,7 @@ class RunningTurn:
     failure: BaseException | None = None
     address: TurnAddress | None = None
     answered: bool = False
+    route_turn: OpenedRouteTurn | None = None
     engine_gone_message: str | None = None
     events_ended: bool = False
     end_writing: bool = False

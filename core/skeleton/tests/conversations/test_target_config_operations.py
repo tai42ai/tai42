@@ -157,15 +157,21 @@ async def test_set_refuses_an_unknown_target_kind(wired):
         await ops.set_conversation_config("robot", "assistant")
 
 
-async def test_set_refuses_a_state_binding_on_an_agent_target(wired):
-    # A door binding applies around a tool DISPATCH; an agent turn deposits none. An agent
-    # config carrying one is refused at save (a 400), so the read path never serves a binding
-    # an agent turn would silently ignore.
+@pytest.mark.parametrize(("target_kind", "target_name"), [("agent", "assistant"), ("session", "s-1")])
+async def test_set_stores_a_state_binding_on_a_session_kind_target_and_reads_it_back(
+    wired, monkeypatch, target_kind, target_name
+):
     from tai42_contract.states import StateBinding
 
-    binding = StateBinding.model_validate({"states": [{"state": "status", "subject_expr": {"content": ".x"}}]})
-    with pytest.raises(BadRequestError, match="state_binding"):
-        await ops.set_conversation_config("agent", "assistant", state_binding=binding)
+    sessions_owned_by(monkeypatch, "alice")
+    calls = patch_saved_binding(monkeypatch, None)
+    binding = StateBinding.model_validate({"states": [{"state": "status"}]})
+    with bound_caller_identity("alice"):
+        result = await ops.set_conversation_config(target_kind, target_name, state_binding=binding)
+        read = await ops.get_conversation_config(target_kind, target_name)
+    assert result["created"] is True
+    assert [saved for saved, _holder in calls] == [binding]
+    assert read["state_binding"] == binding.model_dump(mode="json")
 
 
 async def test_get_unknown_is_404(wired):

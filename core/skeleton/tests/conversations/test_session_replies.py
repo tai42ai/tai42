@@ -110,3 +110,30 @@ def test_a_reply_carries_its_text_or_a_line_exactly() -> None:
         _reply(text=None)
     with pytest.raises(ValueError, match="exactly one"):
         _reply(line="error")
+
+
+async def test_a_text_of_a_turn_on_a_route_s_message_names_that_message_and_the_session(monkeypatch):
+    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+
+    await send_session_reply(_reply(session_id="s1", turn_message_id="m-1"))
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert (record.turn_message_id, record.target_kind, record.target_name, record.target_action) == (
+        "m-1",
+        "session",
+        "s1",
+        None,
+    )
+
+
+async def test_a_line_and_an_engine_turn_s_reply_name_no_turn(monkeypatch):
+    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+
+    await send_session_reply(_reply("session-s1-input-i1", text=None, line="error"))
+    await send_session_reply(_reply("session-s1-9", engine_originated=True))
+
+    for reply_id in ("session-s1-input-i1", "session-s1-9"):
+        record = await _store().get_record(reply_id)
+        assert record is not None
+        assert (record.turn_message_id, record.target_kind, record.target_name) == (None, None, None)

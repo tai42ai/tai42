@@ -1,6 +1,11 @@
-"""``ResolvedInput`` — what a kind's ``turn`` receives: the turn's number and text, at its first run its files."""
+"""``ResolvedInput`` — what a kind's ``turn`` receives.
+
+The turn's number and its text and, at its first run, its files and the thread's lines the session has not seen.
+"""
 
 from __future__ import annotations
+
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,11 +22,27 @@ class ResolvedAttachment(BaseModel):
     kind: MediaKind
 
 
+#: Who said a thread line: the participant (``user``) or a line the participant read (``assistant``).
+MemoryRole = Literal["user", "assistant"]
+
+
+class MemoryLine(BaseModel):
+    """One line of the conversation thread a session neither wrote nor was handed: its record, its role, its text."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    record_id: str = Field(min_length=1)
+    role: MemoryRole
+    text: str
+
+
 class ResolvedInput(BaseModel):
     """An input's turn: its number and its text, with its attachments as files at the turn's first run.
 
-    A turn taken up after a lost holder (``attach`` reported ``mid_turn``) carries its text as recorded and no
-    attachment: its files were placed at its first run, and the kind sends a taken-up input nothing again.
+    ``unseen`` holds, oldest first, the lines of the conversation thread the input came from that the session has not
+    seen since its last turn there; the kind places them in its engine's conversation before the input. A turn taken up
+    after a lost holder (``attach`` reported ``mid_turn``) carries its text as recorded, no attachment and no unseen
+    line: its files and those lines were placed at its first run, and the kind sends a taken-up input nothing again.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -29,6 +50,7 @@ class ResolvedInput(BaseModel):
     turn: int = Field(ge=1)
     text: str | None = None
     attachments: list[ResolvedAttachment] = Field(default_factory=list[ResolvedAttachment])
+    unseen: list[MemoryLine] = Field(default_factory=list[MemoryLine])
 
 
-__all__ = ["ResolvedAttachment", "ResolvedInput"]
+__all__ = ["MemoryLine", "MemoryRole", "ResolvedAttachment", "ResolvedInput"]

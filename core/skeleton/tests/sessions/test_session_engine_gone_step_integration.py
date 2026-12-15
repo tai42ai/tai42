@@ -39,7 +39,7 @@ pytestmark = pytest.mark.integration
 #: What the kind reports as its engine's end in these tests.
 GONE = "process exited"
 
-_REPLY_TO = {"route": "line", "address": "alice"}
+_REPLY_TO = {"route": "line", "address": "alice", "message_id": "m-1"}
 
 
 async def _delivered(session_id: str, text: str) -> dict[str, Any]:
