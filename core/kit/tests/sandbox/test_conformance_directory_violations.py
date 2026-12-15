@@ -5,9 +5,9 @@ These drive the checks of :mod:`tai42_kit.sandbox.conformance_directories` again
 non-conformant fakes: one that lists nothing, lists a link to a directory as a directory or miscounts a
 file's bytes, answers a listing of nothing or of a file otherwise than refused by its class; one whose
 directory get carries nothing, loses the modes or names its members otherwise than from inside, whose
-put back loses a hard link or a fifo, or that cannot make a fifo; one that takes a tar member landing
-outside the workspace, refuses it by another class or text, or leaves the member before it; and one
-that offers a verb its config names refused.
+put back loses a fifo, or that cannot make a fifo; one that takes a tar member landing outside the
+workspace, a device or a hard link, refuses it by another class or text, or leaves the member before it;
+and one that offers a verb its config names refused.
 """
 
 from __future__ import annotations
@@ -167,13 +167,6 @@ class _NamedFromOutsideSession(FakeSandboxSession):
         return _retarred(await super()._get_directory(path), outside)
 
 
-class _HardLinkLostOnPutSession(FakeSandboxSession):
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
-        await super()._put_directory(path, tar_stream)
-        for name in [name for name, member in self._members.items() if member.islnk()]:
-            del self._members[name]  # a hard link landed as a file of its own
-
-
 class _FifoLostOnPutSession(FakeSandboxSession):
     async def _put_directory(self, path: str, tar_stream: bytes) -> None:
         await super()._put_directory(path, tar_stream)
@@ -186,10 +179,6 @@ class _FifoLostOnPutSession(FakeSandboxSession):
     [
         (_ModesLostSession, r"^a directory get does not carry the directory as it was: \. as "),
         (_NamedFromOutsideSession, r"^a directory get does not carry the directory as it was: \. as None"),
-        (
-            _HardLinkLostOnPutSession,
-            r"^a directory got and put back at its path does not carry the directory as it was: \./note\.txt as ",
-        ),
         (
             _FifoLostOnPutSession,
             r"^a directory got and put back at its path does not carry the directory as it was: \./pipe as None",
@@ -228,24 +217,21 @@ class _MemberTakenSession(KitSandboxSession):
 
 
 @pytest.mark.parametrize(
-    ("taken", "shape"),
+    ("taken", "what"),
     [
-        ("../../conf-escape.txt", "by its name"),
-        ("/conf-escape.txt", "by an absolute name"),
-        ("../outside/conf-escape.txt", "through the workspace's link"),
-        ("out/conf-escape.txt", "through the tar's link"),
-        ("passwd", "as a hard link to a file there"),
-        ("device", None),
+        ("../../conf-escape.txt", "a member landing outside by its name"),
+        ("/conf-escape.txt", "a member landing outside by an absolute name"),
+        ("../outside/conf-escape.txt", "a member landing outside through the workspace's link"),
+        ("out/conf-escape.txt", "a member landing outside through the tar's link"),
+        ("device", "a device"),
+        ("same", "a hard link"),
     ],
 )
 async def test_a_directory_put_that_takes_a_member_it_must_refuse_is_caught(
-    taken: str, shape: str | None, monkeypatch: pytest.MonkeyPatch
+    taken: str, what: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(_MemberTakenSession, "taken", taken, raising=False)
-    what = (
-        "a directory put with a device" if shape is None else f"a directory put with a member landing outside {shape}"
-    )
-    with pytest.raises(AssertionError, match=rf"^{what} was not refused$"):
+    with pytest.raises(AssertionError, match=rf"^a directory put with {what} was not refused$"):
         await check_directory_put_containment(permissive_sandbox_handing(_MemberTakenSession), FAKE_CONFORMANCE_CONFIG)
 
 

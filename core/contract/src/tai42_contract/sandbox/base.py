@@ -176,14 +176,11 @@ class SessionSandbox(ABC):
 
         With ``directory``, a path at something that is not a directory is refused with
         :class:`SandboxNotADirectoryError`, ``data`` that is no tar stream with
-        :class:`SandboxNotATarStreamError`, a member that lands outside the workspace, is named by an
-        absolute path or is a hard link to a path outside with
-        :class:`SandboxTarMemberOutsideWorkspaceError`, and one that is no directory, regular file,
-        link or fifo with :class:`SandboxRefusedError`, each before anything is unpacked. A
-        symbolic-link member is written with its target as given. A hard-link member is carried as
-        a second name of a regular file in the workspace, there before the put or laid by an
-        earlier member, its target named with no ``..`` component and ending in a name; any other
-        hard link, and a link member whose own name ends in ``.`` or ``..``, is refused with
+        :class:`SandboxNotATarStreamError`, a member that lands outside the workspace or is named by
+        an absolute path with :class:`SandboxTarMemberOutsideWorkspaceError`, and one that is no
+        directory, regular file, symbolic link or fifo, a hard link among them, with
+        :class:`SandboxRefusedError`, each before anything is unpacked. A symbolic-link member is
+        written with its target as given; one whose own name ends in ``.`` or ``..`` is refused with
         :class:`SandboxRefusedError` before anything is unpacked.
         """
 

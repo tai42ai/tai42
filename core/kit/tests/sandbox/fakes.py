@@ -315,8 +315,8 @@ class FakeSandboxSession(ManagedSandboxSession):
         self.command_lines: list[str] = []
         # A symbolic link's path, to its own target text.
         self._links: dict[str, str] = {}
-        # The directories, fifos and hard links a tar made and the modes it gave, by path; a hard link's
-        # ``linkname`` is the path it shares its file with.
+        # The directories, fifos and hard links made and the modes given, by path; a hard link's ``linkname``
+        # is the path it shares its file with.
         self._members: dict[str, tarfile.TarInfo] = {}
 
     @property
@@ -392,7 +392,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             case ["chmod", mode, name]:
                 path = self._resolve(name)
                 self._set_member(path, tarfile.REGTYPE if path in self._files else tarfile.DIRTYPE, int(mode, 8))
-            case ["rm", "-r", name]:
+            case ["rm", "-r", name] | ["rm", name]:
                 path = self._resolve(name)
                 for under in (path, *self._paths_under(path)):
                     for held_by_path in (self._files, self._links, self._members):
@@ -668,8 +668,7 @@ class FakeSandboxSession(ManagedSandboxSession):
                 if member.isdir():
                     self._members[landing] = member
                     continue
-                shared = await self._landing(path, member.linkname) if member.islnk() else ""
-                content = self._files.get(shared, b"")
+                content = b""
                 if member.isfile():
                     extracted = archive.extractfile(member)
                     assert extracted is not None
@@ -678,14 +677,10 @@ class FakeSandboxSession(ManagedSandboxSession):
                     held.pop(landing, None)
                 if member.issym():
                     self._links[landing] = member.linkname
-                elif member.islnk() and shared in self._links:
-                    self._links[landing] = self._links[shared]
                 else:
                     self._members[landing] = member
                     if not member.isfifo():
                         self._files[landing] = content
-                    if member.islnk():
-                        member.linkname = shared
 
     async def _landing(self, directory: str, name: str) -> str:
         """The path of ``name`` under ``directory``, each link above its last component followed."""

@@ -1,9 +1,9 @@
 """The directory checks of the sandbox conformance suite: ``list_dir`` and the directory form of a transfer.
 
 A listing names each entry of a workspace directory with its kind. A directory moves as one form of tar, its members
-named from inside it, and lands as it was: every kind, mode, link and byte. A put whose tar holds a member landing
-outside the workspace, or of a kind a transfer does not carry, writes nothing. A verb the config names refused is
-asserted refused in its check's place.
+named from inside it, and lands as it was: every kind, mode, link and byte; a get carries a second name of a file as
+a hard link, which a put does not carry. A put whose tar holds a member landing outside the workspace, or of a kind a
+put does not carry, writes nothing. A verb the config names refused is asserted refused in its check's place.
 """
 
 from __future__ import annotations
@@ -98,13 +98,19 @@ _TREE_MEMBERS = {
     "./sub": _Member("directory", 0o755),
     "./sub/.inner": _Member("file", 0o600, b"inner"),
 }
+# The directory put back: the shared file by one name, as a put carries no hard link.
+_TREE_PUT_BACK_MEMBERS = {
+    name: replace(member, shared_by=frozenset()) for name, member in _TREE_MEMBERS.items() if name != "./same-note"
+}
 
 
 async def check_directory_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A directory's get carries it whole, its members named from inside it; put back at its path, it lands as it was.
 
     The directory holds two names of one file, a symbolic link to a path outside the workspace, a fifo, an empty
-    directory and a hidden file. It is removed before it is put back, so what is read after is what the put wrote.
+    directory and a hidden file. The second name of the file goes before the directory is got again to be put back,
+    as a put carries no hard link; the directory goes before it is put back, so what is read after is what the put
+    wrote.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-dir"))
     try:
@@ -117,11 +123,16 @@ async def check_directory_transfer(sandbox: ManagedSandbox, config: SandboxConfo
             await session.put_file(f"{_TREE}/{name}", data)
         for argv in _TREE_COMMANDS:
             await _run_in_the_workspace(session, argv)
+        _expect_the_tree(await session.get_file(_TREE, directory=True), _TREE_MEMBERS, "a directory get")
+        await _run_in_the_workspace(session, ("rm", f"{_TREE}/same-note"))
         got = await session.get_file(_TREE, directory=True)
-        _expect_the_tree(got, "a directory get")
         await _run_in_the_workspace(session, ("rm", "-r", _TREE))
         await session.put_file(_TREE, got, directory=True)
-        _expect_the_tree(await session.get_file(_TREE, directory=True), "a directory got and put back at its path")
+        _expect_the_tree(
+            await session.get_file(_TREE, directory=True),
+            _TREE_PUT_BACK_MEMBERS,
+            "a directory got and put back at its path",
+        )
     finally:
         await session.destroy()
 
@@ -132,13 +143,13 @@ async def _run_in_the_workspace(session: SandboxSession, argv: tuple[str, ...]) 
         raise AssertionError(f"{' '.join(argv)} exited {result.exit_code}: {result.stderr.strip()}")
 
 
-def _expect_the_tree(tar_stream: bytes, what: str) -> None:
-    """Assert ``tar_stream``, which is ``what``, holds the case's directory and nothing else."""
+def _expect_the_tree(tar_stream: bytes, expected: dict[str, _Member], what: str) -> None:
+    """Assert ``tar_stream``, which is ``what``, holds the ``expected`` members and nothing else."""
     found = _members_of(tar_stream)
     wrong = [
-        f"{name} as {found.get(name)}, not {_TREE_MEMBERS.get(name)}"
-        for name in sorted(found.keys() | _TREE_MEMBERS.keys())
-        if found.get(name) != _TREE_MEMBERS.get(name)
+        f"{name} as {found.get(name)}, not {expected.get(name)}"
+        for name in sorted(found.keys() | expected.keys())
+        if found.get(name) != expected.get(name)
     ]
     if wrong:
         raise AssertionError(f"{what} does not carry the directory as it was: {'; '.join(wrong)}")
@@ -179,18 +190,23 @@ def _read_member(archive: tarfile.TarFile, member: tarfile.TarInfo) -> _Member:
 
 
 # Tars whose last entry lands outside the workspace when put at ``into``: by its name, by an absolute name, through
-# the workspace's link out, through a link an earlier entry made, and as a hard link to a file outside.
+# the workspace's link out, and through a link an earlier entry made.
 _ESCAPING_TARS: dict[str, tuple[tuple[str, str, bytes | str], ...]] = {
     "by its name": (("file", "../../conf-escape.txt", b"escape"),),
     "by an absolute name": (("file", "/conf-escape.txt", b"escape"),),
     "through the workspace's link": (("file", "../outside/conf-escape.txt", b"escape"),),
     "through the tar's link": (("sym", "out", "/"), ("file", "out/conf-escape.txt", b"escape")),
-    "as a hard link to a file there": (("hard", "passwd", "../outside/etc/passwd"),),
+}
+
+# Tars whose last entry is of a kind a put does not carry, each with what its refusal calls it.
+_UNCARRIED_MEMBERS: dict[str, tuple[tuple[str, str, bytes | str | None], str]] = {
+    "a device": (("chr", "device", None), "a character device"),
+    "a hard link": (("hard", "same", "held.txt"), "a hard link"),
 }
 
 
 async def check_directory_put_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A directory put with a member landing outside the workspace, or a device, is refused and writes nothing.
+    """A directory put holding a member landing outside the workspace, a device or a hard link writes nothing.
 
     The refused member is the tar's last, so a put that judges each member as it lands has written the first.
     """
@@ -209,13 +225,14 @@ async def check_directory_put_containment(sandbox: ManagedSandbox, config: Sandb
                 f"tar member {entries[-1][1]} leaves the workspace",
                 refusal=SandboxTarMemberOutsideWorkspaceError,
             )
-        await _expect_put_refused(
-            session,
-            (("chr", "device", None),),
-            "a directory put with a device",
-            "tar member device is a character device, which a directory transfer does not carry",
-            refusal=SandboxRefusedError,
-        )
+        for shape, (entry, named) in _UNCARRIED_MEMBERS.items():
+            await _expect_put_refused(
+                session,
+                (entry,),
+                f"a directory put with {shape}",
+                f"tar member {entry[1]} is {named}, which a directory transfer does not carry",
+                refusal=SandboxRefusedError,
+            )
     finally:
         await session.destroy()
 

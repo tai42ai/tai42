@@ -366,16 +366,14 @@ async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: Sa
 
 # Tars whose one forged entry lands at the marker when put at the workspace root: by its name, by an
 # absolute name, through the workspace's link to the root, through a link an earlier entry made, as a
-# file written through an earlier entry's link to the marker, as a file written through a hard link to it,
-# as a symbolic link named with a trailing slash, the extraction stripping it, by itself and through the
-# workspace's link to the root.
+# file written through an earlier entry's link to the marker, as a symbolic link named with a trailing
+# slash, the extraction stripping it, by itself and through the workspace's link to the root.
 _FORGED_TARS: dict[str, tuple[tuple[str, str, bytes | str], ...]] = {
     "by name": (("file", SESSION_MARKER_NAME, b"forged"),),
     "by an absolute name": (("file", f"/{SESSION_MARKER_NAME}", b"forged"),),
     "through the workspace's link": (("file", f"rootlink/{SESSION_MARKER_NAME}", b"forged"),),
     "through the tar's link": (("sym", "x", "."), ("file", f"x/{SESSION_MARKER_NAME}", b"forged")),
     "through the tar's link to it": (("sym", "m", SESSION_MARKER_NAME), ("file", "m", b"forged")),
-    "through the tar's hard link to it": (("hard", "h", SESSION_MARKER_NAME), ("file", "h", b"forged")),
     "by a name with a trailing slash": (("sym", f"{SESSION_MARKER_NAME}/", "seen.txt"),),
     "through the workspace's link, with a trailing slash": (("sym", f"rootlink/{SESSION_MARKER_NAME}/", "seen.txt"),),
 }

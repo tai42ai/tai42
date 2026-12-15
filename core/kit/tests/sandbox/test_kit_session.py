@@ -103,11 +103,11 @@ async def test_a_directory_put_carrying_the_marker_as_an_entry_is_refused_and_la
         (("file", "../../out.txt", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member ../../out.txt leaves"),
         (("file", "/etc/x", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member /etc/x leaves the workspace"),
         (("file", "outside/x", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member outside/x leaves"),
-        (("hard", "h", "../../out.txt"), SandboxTarMemberOutsideWorkspaceError, "tar member h leaves the workspace"),
+        (("hard", "h", "kept.txt"), SandboxRefusedError, "tar member h is a hard link, which a directory transfer"),
     ],
-    ids=["stepping-out", "absolute", "through-a-link-out", "a-hard-link-out"],
+    ids=["stepping-out", "absolute", "through-a-link-out", "a-hard-link"],
 )
-async def test_a_directory_put_with_a_member_landing_outside_is_refused_before_the_runtime_unpacks_it(
+async def test_a_directory_put_with_a_member_it_refuses_is_refused_before_the_runtime_unpacks_it(
     monkeypatch: pytest.MonkeyPatch, member: tuple[str, str, bytes | str], refusal: type[Exception], text: str
 ) -> None:
     _, session = await _session("member-out")
@@ -150,7 +150,6 @@ def _a_member_of_every_kind() -> bytes:
             ("./fifo", tarfile.FIFOTYPE, 0o640, ""),
             ("./tool", tarfile.REGTYPE, 0o4755, ""),
             ("./venv", tarfile.SYMTYPE, 0o777, "/usr/bin/python3"),
-            ("./z-hard", tarfile.LNKTYPE, 0o4755, "./tool"),
         ):
             member = tarfile.TarInfo(name)
             member.type, member.mode, member.linkname = kind, mode, linkname
@@ -177,7 +176,6 @@ async def test_a_directory_got_and_put_back_keeps_every_member_s_kind_mode_and_t
         ("fifo", "file"),
         ("tool", "file"),
         ("venv", "file"),
-        ("z-hard", "file"),
     ]
 
 

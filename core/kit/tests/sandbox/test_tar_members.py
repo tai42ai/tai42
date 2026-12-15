@@ -110,16 +110,13 @@ _OUTSIDE = [
     pytest.param([("..", _SYM, "y")], id="a-symbolic-link-named-by-the-parent"),
     pytest.param([("sub/../..", _SYM, "y")], id="a-symbolic-link-named-by-a-parent-step-past-a-directory"),
     pytest.param([("../.", _SYM, "y")], id="a-symbolic-link-named-by-the-parent-and-a-dot"),
-    pytest.param([("../..", _HARD, "inside.txt")], id="a-hard-link-named-by-a-parent-s-parent"),
     pytest.param([("/", _SYM, "y")], id="a-symbolic-link-named-by-the-absolute-root"),
     pytest.param([("/.", _SYM, "y")], id="a-symbolic-link-named-by-the-absolute-root-and-a-dot"),
-    pytest.param([("/sub/..", _HARD, "inside.txt")], id="a-hard-link-named-by-an-absolute-parent-step"),
     pytest.param([("out/x", _FILE, "x")], id="through-the-workspace-s-link"),
     pytest.param([("out", _DIR, "")], id="a-directory-at-the-workspace-s-link"),
     pytest.param([("out/.", _SYM, "y")], id="a-symbolic-link-named-by-the-workspace-s-link-and-a-dot"),
     pytest.param([("out/./.", _SYM, "y")], id="a-symbolic-link-named-by-the-workspace-s-link-and-two-dots"),
     pytest.param([("out/./", _SYM, "y")], id="a-symbolic-link-named-by-the-workspace-s-link-a-dot-and-a-slash"),
-    pytest.param([("h", _HARD, "out/.")], id="a-hard-link-to-the-workspace-s-link-and-a-dot"),
     pytest.param([("l", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-the-tar-s-link"),
     pytest.param([("l", _SYM, "../x"), ("l", _FILE, "x")], id="a-file-at-the-tar-s-link"),
     pytest.param([("l", _SYM, "sub"), ("l", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-the-last-link-of-a-name"),
@@ -127,10 +124,6 @@ _OUTSIDE = [
     pytest.param(
         [("new/deep/l", _SYM, "../.."), ("new/deep/l/../x", _FILE, "x")], id="stepping-up-from-a-link-the-tar-makes"
     ),
-    pytest.param([("h", _HARD, "../beside/secret")], id="a-hard-link-to-a-file-outside"),
-    pytest.param([("h", _HARD, "/etc/passwd")], id="a-hard-link-to-an-absolute-path-outside"),
-    pytest.param([("h", _HARD, "out/secret")], id="a-hard-link-through-the-workspace-s-link"),
-    pytest.param([("out", _HARD, "inside.txt")], id="a-hard-link-at-the-workspace-s-link"),
 ]
 
 
@@ -156,9 +149,6 @@ _AT_THE_MARKER = [
     pytest.param([("mark", _FILE, "forged")], id="at-the-workspace-s-link-to-it"),
     pytest.param([("x", _SYM, "."), (f"x/{SESSION_MARKER_NAME}", _FILE, "forged")], id="through-the-tar-s-link"),
     pytest.param([("m", _SYM, SESSION_MARKER_NAME), ("m", _FILE, "forged")], id="at-the-tar-s-link-to-it"),
-    pytest.param([("h", _HARD, SESSION_MARKER_NAME)], id="a-hard-link-to-it"),
-    pytest.param([("h", _HARD, f"rootlink/{SESSION_MARKER_NAME}")], id="a-hard-link-to-it-through-a-link"),
-    pytest.param([("h", _HARD, f"{SESSION_MARKER_NAME}/.")], id="a-hard-link-to-it-and-a-dot"),
     pytest.param([("mark/.", _SYM, "x")], id="a-link-named-by-the-workspace-s-link-to-it-and-a-dot"),
 ]
 
@@ -191,93 +181,14 @@ async def test_a_symbolic_link_is_carried_whatever_it_points_at(workspace: _Work
 @pytest.mark.parametrize(
     "name", ["x/..", "x/../", "..", "x/.", "x/./", ".", "./", "sub/x/y/../.."], ids=lambda name: repr(name)
 )
-@pytest.mark.parametrize("kind", [_SYM, _HARD], ids=["symbolic", "hard"])
-async def test_a_link_with_no_name_of_its_own_is_refused(workspace: _Workspace, name: str, kind: bytes) -> None:
+async def test_a_symbolic_link_with_no_name_of_its_own_is_refused(workspace: _Workspace, name: str) -> None:
     (workspace.root / "d").mkdir()
     (workspace.root / "sub/x/y").mkdir(parents=True)
     (workspace.root / "sub/x/y/l").symlink_to("..")
     with pytest.raises(SandboxRefusedError) as refused:
-        await workspace.put(_tar(_FIRST, (name, kind, "sub/x/y/l"), ("after.txt", _FILE, "after")), at="d")
+        await workspace.put(_tar(_FIRST, (name, _SYM, "sub/x/y/l"), ("after.txt", _FILE, "after")), at="d")
     assert str(refused.value) == f"tar member {name} is a link with no name of its own, which no unpack lays"
     assert not (workspace.root / "d/first.txt").exists()
-
-
-@pytest.mark.parametrize(
-    ("links", "target"),
-    [
-        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/.", id="a-dot"),
-        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/./.", id="two-dots"),
-        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/./", id="a-dot-and-a-slash"),
-        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/nope/..", id="a-parent-step-past-nothing"),
-        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/sub/..", id="a-parent-step-past-a-directory"),
-        pytest.param([("x/f", _SYM, ".."), ("x/nl", _SYM, "../d/e")], "x/nl/../f", id="a-parent-step-inside-the-name"),
-        pytest.param([("x/f", _FILE, "f")], "x/f/", id="a-slash-after-a-file-s-name"),
-    ],
-)
-async def test_a_hard_link_to_a_target_with_a_parent_step_or_no_name_of_its_own_is_refused(
-    workspace: _Workspace, links: list[_Entry], target: str
-) -> None:
-    (workspace.root / "d/e").mkdir(parents=True)
-    # Not unpacked: a tar accepted in error writes above the test's own directory.
-    with pytest.raises(SandboxRefusedError) as refused:
-        await workspace.check(*links, ("h", _HARD, target), ("h/escaped.txt", _FILE, "outside"))
-    assert type(refused.value) is SandboxRefusedError
-    assert str(refused.value) == (
-        f"tar member h is a hard link to {target}, a target with a parent step or no name of its own"
-    )
-
-
-_NOT_TO_A_FILE = [
-    pytest.param([("s", _SYM, "../beside/secret"), ("h", _HARD, "s")], id="to-a-link-pointing-outside"),
-    pytest.param([("s", _SYM, SESSION_MARKER_NAME), ("h", _HARD, "s")], id="to-a-link-pointing-at-the-marker"),
-    pytest.param([("h", _HARD, "mark"), ("h", _FILE, "forged")], id="to-the-workspace-s-link-to-the-marker"),
-    pytest.param(
-        [("sub/l", _SYM, "../x"), ("h", _HARD, "sub/l"), ("h/y", _FILE, "y")],
-        id="to-a-link-read-from-another-directory",
-    ),
-    pytest.param([("h", _HARD, "sub")], id="to-a-directory"),
-    pytest.param([("h", _HARD, "missing")], id="to-nothing"),
-    pytest.param([("h", _HARD, "later.txt"), ("later.txt", _FILE, "later")], id="to-a-later-member"),
-    pytest.param(
-        [
-            ("a", _DIR, ""),
-            ("b", _DIR, ""),
-            ("x", _SYM, "a"),
-            ("x/f", _SYM, ".."),
-            ("x", _SYM, "b"),
-            ("h", _HARD, "x/f"),
-            ("h/escaped.txt", _FILE, "outside"),
-        ],
-        id="to-a-member-a-later-link-moves-away",
-    ),
-]
-
-
-@pytest.mark.parametrize("entries", _NOT_TO_A_FILE)
-async def test_a_hard_link_to_anything_but_a_regular_file_is_refused(
-    workspace: _Workspace, entries: list[_Entry]
-) -> None:
-    (workspace.root / SESSION_MARKER_NAME).chmod(0o600)
-    (workspace.beside / "secret").chmod(0o600)
-    with pytest.raises(SandboxRefusedError) as refused:
-        await workspace.put(_tar(_FIRST, *entries))
-    assert type(refused.value) is SandboxRefusedError
-    hard_link = next(entry for entry in entries if entry[1] == _HARD)
-    assert str(refused.value) == (
-        f"tar member {hard_link[0]} is a hard link to {hard_link[2]}, which is not a regular file there"
-    )
-    assert not (workspace.root / "first.txt").exists()
-    assert not (workspace.root.parent / "escaped.txt").exists()
-    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
-    assert (workspace.root / SESSION_MARKER_NAME).stat().st_mode & 0o777 == 0o600
-    assert (workspace.beside / "secret").stat().st_mode & 0o777 == 0o600
-
-
-async def test_a_hard_link_to_an_earlier_member_named_from_the_put_s_directory_lands_as_a_hard_link(
-    workspace: _Workspace,
-) -> None:
-    await workspace.put(_tar(("./a/f", _FILE, "f"), ("./h", _HARD, "./a/f")))
-    assert (workspace.root / "h").samefile(workspace.root / "a/f")
 
 
 @pytest.mark.parametrize(
@@ -306,6 +217,7 @@ async def test_a_member_after_a_link_named_by_its_parent_lands_nowhere(
     [
         (tarfile.CHRTYPE, "a character device"),
         (tarfile.BLKTYPE, "a block device"),
+        (tarfile.LNKTYPE, "a hard link"),
         (tarfile.CONTTYPE, "of type b'7'"),
     ],
 )
@@ -316,6 +228,47 @@ async def test_a_member_of_a_type_no_directory_transfer_carries_is_refused(
         await workspace.check(_FIRST, ("dev", kind, ""))
     assert str(refused.value) == f"tar member dev is {named}, which a directory transfer does not carry"
     assert workspace.asked == [str(workspace.root / "first.txt")]
+
+
+_HARD_LINKS = [
+    pytest.param([("./a/f", _FILE, "f"), ("./h", _HARD, "./a/f")], id="to-an-earlier-member"),
+    pytest.param([("h", _HARD, "inside.txt")], id="to-the-workspace-s-file"),
+    pytest.param([("h", _HARD, "../beside/secret")], id="to-a-file-outside"),
+    pytest.param([("h", _HARD, "/etc/passwd")], id="to-an-absolute-path-outside"),
+    pytest.param([("h", _HARD, "out/secret")], id="through-the-workspace-s-link"),
+    pytest.param([("out", _HARD, "inside.txt")], id="at-the-workspace-s-link"),
+    pytest.param([("../..", _HARD, "inside.txt")], id="named-by-a-parent-s-parent"),
+    pytest.param([("h", _HARD, SESSION_MARKER_NAME)], id="to-the-marker"),
+    pytest.param([("h", _HARD, f"rootlink/{SESSION_MARKER_NAME}")], id="to-the-marker-through-a-link"),
+    pytest.param([("h", _HARD, "sub")], id="to-a-directory"),
+    pytest.param([("h", _HARD, "missing")], id="to-nothing"),
+    pytest.param(
+        [
+            ("a", _DIR, ""),
+            ("b", _DIR, ""),
+            ("b/f", _FILE, "f"),
+            ("x", _SYM, "a"),
+            ("x/f", _SYM, ".."),
+            ("x", _SYM, "b"),
+            ("h", _FILE, "h"),
+            ("h", _HARD, "x/f"),
+            ("h/escaped.txt", _FILE, "outside"),
+        ],
+        id="over-a-file-to-a-member-a-later-link-moves-away",
+    ),
+]
+
+
+@pytest.mark.parametrize("entries", _HARD_LINKS)
+async def test_a_hard_link_is_refused_whatever_it_links_to(workspace: _Workspace, entries: list[_Entry]) -> None:
+    with pytest.raises(SandboxRefusedError) as refused:
+        await workspace.put(_tar(_FIRST, *entries))
+    assert type(refused.value) is SandboxRefusedError
+    hard_link = next(entry for entry in entries if entry[1] == _HARD)
+    assert str(refused.value) == f"tar member {hard_link[0]} is a hard link, which a directory transfer does not carry"
+    assert not (workspace.root / "first.txt").exists()
+    assert not (workspace.root.parent / "escaped.txt").exists()
+    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
 
 
 async def test_a_loop_of_the_tar_s_links_is_refused(workspace: _Workspace) -> None:
@@ -340,20 +293,16 @@ async def test_a_directory_got_as_a_tar_and_put_back_lands_as_it_was(tmp_path: P
     (source / "d/shared").chmod(0o664)
     (source / "tool").write_text("tool")
     (source / "tool").chmod(0o4755)
-    (source / "hard").hardlink_to(source / "d/shared")
     (source / "venv-python").symlink_to("/usr/bin/python3")
     os.mkfifo(source / "fifo", 0o640)
     stream = subprocess.run(
         ["tar", "-c", "-C", str(source), "."], capture_output=True, check=True, timeout=WAIT_TIMEOUT_S
     ).stdout
-    # The tar holds the second name of the shared file as a hard link.
-    assert sum(member.islnk() for member in tar_members(stream)) == 1
     target = Path(os.path.realpath(tmp_path)) / "target"
     target.mkdir()
     await check_tar_members(tar_members(stream), path=str(target), root=str(target), stat=_host_stat)
     _unpack(stream, str(target))
     assert _tree(target) == _tree(source)
-    assert (target / "hard").samefile(target / "d/shared")
 
 
 async def _host_stat(path: str) -> PathEntry | None:
