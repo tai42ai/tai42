@@ -7,7 +7,7 @@ plain host subprocess in a temp workspace directory. The deep agent's
 :class:`~tai42_agents.langchain_deep_agent.sandbox_backend.SandboxSessionBackend`
 derives ls/read/glob/grep/edit/write from real ``sh``/``python3`` scripts run over
 ``exec``, so the fake must ACTUALLY execute — an in-memory stub could not exercise
-those shell-derived file ops. Modeled on the direct-host provider but permissive
+those shell-derived file ops. It is permissive
 (it accepts every policy-resolved geometry) so a spec built from
 ``build_policied_spec`` always creates.
 

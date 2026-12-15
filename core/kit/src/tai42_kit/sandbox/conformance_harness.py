@@ -1,8 +1,7 @@
 """The conformance harness: what a provider tells the suite, the policy it binds, the specs, stops, file looks and tars.
 
-Two harness rules: every spec pins ``network="egress"`` explicitly, the one tier a direct-host
-provider accepts, and the suite binds a permissive :class:`SandboxPolicy` before driving
-``create_session`` (an unbound policy is a loud programming error). The
+Two harness rules: every spec pins ``network="egress"`` explicitly, and the suite binds a permissive
+:class:`SandboxPolicy` before driving ``create_session`` (an unbound policy is a loud programming error). The
 spec-reject case is PARAMETERIZED per provider — what one provider cannot honor
 (an unenforceable cap, an unsupported durability tier) differs from the next.
 A case whose command starts a process that leaves its process group stops it
@@ -210,7 +209,7 @@ def conformance_spec(
     labels: dict[str, str] | None = None,
     home_path: str = "/home/conformance",
 ) -> SandboxSessionSpec:
-    """A conformance spec with ``network`` pinned to ``egress``, the tier a direct-host provider accepts."""
+    """A conformance spec with ``network`` pinned to ``egress``."""
     return SandboxSessionSpec(
         image=config.image,
         workspace_key=workspace_key,

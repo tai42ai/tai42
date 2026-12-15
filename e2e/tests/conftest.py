@@ -1038,8 +1038,8 @@ def sandbox_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Ite
 
 @pytest.fixture(scope="module")
 def sandbox_local_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """MULTIWORKER(1), no backend — the REAL direct/host ``sandbox-local`` provider (host-subprocess
-    exec, host-dir workspaces, no docker). The sandbox-kind doors against the real provider."""
+    """MULTIWORKER(1), no backend — the REAL ``sandbox-local`` provider (a namespace per session on
+    the host over host-directory disks, no docker). The sandbox-kind doors against the real provider."""
     yield from _boot(infra, tmp_path_factory.mktemp("sandbox-local"), build_sandbox_local_stack)
 
 
@@ -1048,7 +1048,7 @@ def sandbox_local_deep_stack(
     infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
 ) -> Iterator[TaiStack]:
     """The ``sandbox-local`` provider plus the ``langchain_deep_agent`` entry — the deep agent runs
-    end to end under the direct/host provider on the scripted LLM stub (deterministic)."""
+    end to end under the local provider on the scripted LLM stub (deterministic)."""
     resource_kwargs = {"llm_base_url": llm_stub.base_url}
     yield from _boot(
         infra,
@@ -1062,7 +1062,7 @@ def sandbox_local_deep_stack(
 def sandbox_local_claude_stack(
     infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
 ) -> Iterator[TaiStack]:
-    """The ``sandbox-local`` provider plus the ``claude_code`` entry — the direct-mode claude leg,
+    """The ``sandbox-local`` provider plus the ``claude_code`` entry — the local claude leg,
     which runs its one real turn only under TAI_E2E_REAL (gated on ``ANTHROPIC_API_KEY``)."""
     resource_kwargs = {"llm_base_url": llm_stub.base_url}
     yield from _boot(

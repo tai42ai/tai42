@@ -1,4 +1,4 @@
-"""Session-level tests for the host-subprocess runtime — real subprocesses, no engine.
+"""Session-level tests for the local runtime — real sessions in namespaces of their own, no engine.
 
 Each test drives a genuine ``LocalSandbox`` session over a temp workspace root and
 exercises a runtime-I/O behavior of :class:`LocalSandboxSession` /
