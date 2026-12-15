@@ -112,7 +112,7 @@ async def test_reaper_ticks_at_the_bound_providers_reap_interval(bound_app, monk
         if len(slept) > 1:
             raise asyncio.CancelledError
 
-    monkeypatch.setattr(reaper_mod.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     with pytest.raises(asyncio.CancelledError):
         await run_sandbox_reap_loop()
     assert slept == [7, 7]
