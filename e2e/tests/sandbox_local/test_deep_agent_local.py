@@ -3,12 +3,11 @@
 The deep agent's durable scratch backend roots its file tree at
 ``{session.workspace_path}/project``, so a run drives the built-in ``write_file`` /
 ``read_file`` tools straight onto the local session's workspace. A write-then-read round-trip
-proves the deep agent's file ops resolve workspace-relative against ``sandbox-local``. Fully
+shows the deep agent's write and its read reach the same file over ``sandbox-local``. Fully
 deterministic (the scripted LLM stub drives the two file-tool turns; no extra host runtime).
 
 This deterministic leg drives a TOOL-FACE run (no ``thread_id``): its scratch is a fresh
-ephemeral session's workspace, which is all that is needed to exercise the workspace-relative
-resolution over the local provider. The cross-session DURABILITY of a persistent
+ephemeral session's workspace. The cross-session DURABILITY of a persistent
 workspace is proven directly against the provider in ``test_sandbox_local_durability.py``.
 """
 

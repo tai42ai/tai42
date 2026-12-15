@@ -539,7 +539,7 @@ async def test_an_unwritable_control_directory_names_root(sandbox: LocalSandbox,
         os.chmod(control, 0o700)
 
 
-# -- absolute-path containment pins (host-provider tightening) -------------------
+# -- absolute-path containment (the contract's, every provider's) ----------------
 
 
 async def test_absolute_path_under_workspace_round_trips(sandbox: LocalSandbox) -> None:
@@ -556,8 +556,8 @@ async def test_absolute_path_under_workspace_round_trips(sandbox: LocalSandbox) 
 
 async def test_absolute_path_outside_workspace_refused(sandbox: LocalSandbox, tmp_path: Path) -> None:
     """An ABSOLUTE path resolving OUTSIDE the workspace is refused LOUDLY on both
-    transfers — on this host provider it would be a real host read/write (the permitted
-    host-provider containment tightening)."""
+    transfers — the contract's every-provider refusal, which on this host provider keeps
+    a transfer off the host's own files."""
     session = await sandbox.create_session(session_spec())
     try:
         outside = str(tmp_path / "outside.txt")
