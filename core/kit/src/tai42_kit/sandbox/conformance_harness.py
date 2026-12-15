@@ -235,15 +235,25 @@ def environment_template_of(config: SandboxConformanceConfig) -> EnvironmentTemp
     return template
 
 
+async def moment_past_retention(sandbox: ManagedSandbox, cache_key: str) -> datetime:
+    """Two retentions past the last use ``cache_key``'s row records, or past now where that is later.
+
+    A key no row names raises.
+    """
+    row = next((row for row in await sandbox.environment_ledger.list_rows() if row.cache_key == cache_key), None)
+    if row is None:
+        raise AssertionError(f"no row names the prepared environment {cache_key}")
+    retention = timedelta(seconds=sandbox.sandbox_settings().prepared_environment_retention_seconds)
+    used = [datetime.fromisoformat(row.last_used_at)] if row.last_used_at else []
+    return max([sandbox._now(), *used]) + retention * 2
+
+
 async def free_environment_key(sandbox: ManagedSandbox, definition: PreparedEnvironment) -> None:
     """Free ``definition``'s key through the retention run past its last use; a key still holding a row raises."""
     environments = sandbox.environment_ledger
-    row = next((row for row in await environments.list_rows() if row.cache_key == definition.cache_key), None)
-    if row is None:
+    if definition.cache_key not in {row.cache_key for row in await environments.list_rows()}:
         return
-    retention = timedelta(seconds=sandbox.sandbox_settings().prepared_environment_retention_seconds)
-    used = [datetime.fromisoformat(row.last_used_at)] if row.last_used_at else []
-    with moved_clock(sandbox, max([sandbox._now(), *used]) + retention * 2):
+    with moved_clock(sandbox, await moment_past_retention(sandbox, definition.cache_key)):
         await sandbox.remove_expired_prepared_environments()
     if definition.cache_key in {row.cache_key for row in await environments.list_rows()}:
         raise AssertionError(

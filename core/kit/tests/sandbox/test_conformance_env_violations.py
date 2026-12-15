@@ -6,18 +6,19 @@ command line, where a reader reads nothing and where the process listing fails. 
 prepared-environment item fails against a fake whose prepare's hit keeps ``last_used_at``, whose
 create naming the environment keeps it, that prepares a definition anew on each call, lists nothing,
 keeps an environment past the retention, or reports a prepare whose primitive raised done or as
-another failure. The package items fail where an environment's commands are not on ``PATH``, before
-a sleep or after the wake.
+another failure, and passes a provider whose create outlasts the retention. The package items fail
+where an environment's commands are not on ``PATH``, before a sleep or after the wake.
 """
 
 from __future__ import annotations
 
 import dataclasses
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import timedelta
 from typing import Any, ClassVar, cast
 
 import pytest
-from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError
+from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError, SandboxSessionSpec
 
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.base import ManagedSandbox
@@ -27,8 +28,9 @@ from tai42_kit.sandbox.conformance_env import (
     check_prepared_environment,
     check_the_environment_is_rebuilt_on_a_wake,
 )
-from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, overridden_settings, with_permissive_policy
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentUse
+from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.prepared import PreparedEnvironments
 
@@ -40,6 +42,8 @@ from .fakes import (
     FakeSandboxSession,
     fake_config,
 )
+
+_SHORT_RETENTION_SECONDS = 10
 
 
 async def _keeping_last_used_at[T](ledger: EnvironmentLedger, cache_key: str, act: Callable[[], Awaitable[T]]) -> T:
@@ -170,6 +174,23 @@ async def test_a_prepare_whose_primitive_raised_reported_done_is_caught() -> Non
 async def test_a_prepare_whose_primitive_raised_raising_another_failure_is_caught() -> None:
     with pytest.raises(AssertionError, match="a prepare that raised after its claim did not keep its class"):
         await check_prepared_environment(_with_environments(_FailureReplacingEnvironments), FAKE_CONFORMANCE_CONFIG)
+
+
+class _SlowCreateSandbox(FakeSandbox):
+    """A provider whose create of a session on a prepared environment takes longer than the retention."""
+
+    create_takes = timedelta(seconds=_SHORT_RETENTION_SECONDS * 1.5)
+
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        if spec.prepared_environment is not None:
+            self.clock += self.create_takes
+        return await super().create_session(spec)
+
+
+async def test_a_provider_whose_create_outlasts_the_retention_passes_the_prepared_environment_item() -> None:
+    sandbox = with_permissive_policy(_SlowCreateSandbox())
+    with overridden_settings(sandbox, prepared_environment_retention_seconds=_SHORT_RETENTION_SECONDS):
+        await check_prepared_environment(sandbox, FAKE_CONFORMANCE_CONFIG)
 
 
 # -- the credential channels -----------------------------------------------------------------

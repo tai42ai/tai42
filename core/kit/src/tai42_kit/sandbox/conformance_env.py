@@ -41,6 +41,7 @@ from tai42_kit.sandbox.conformance_harness import (
     environment_template_of,
     expect_refused,
     free_environment_key,
+    moment_past_retention,
     moved_clock,
     overridden_settings,
     persistent_spec,
@@ -94,10 +95,9 @@ async def check_prepared_environment(sandbox: ManagedSandbox, config: SandboxCon
     if ref.cache_key != environment.cache_key:
         raise AssertionError("a prepare after a lapsed claim did not prepare the definition")
 
-    retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
-    past_retention = sandbox._now() + timedelta(seconds=retention * 2)
     session = await sandbox.create_session(_spec_on(config, ref, workspace_key="conf-env"))
     try:
+        past_retention = await moment_past_retention(sandbox, ref.cache_key)
         with moved_clock(sandbox, past_retention):
             if ref.cache_key in await sandbox.remove_expired_prepared_environments():
                 raise AssertionError("the retention removed an environment a row names")
