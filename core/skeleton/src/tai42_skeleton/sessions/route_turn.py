@@ -2,8 +2,9 @@
 
 Before the kind runs a route-delivered input, the route's turn is opened on it: the route's state binding injects into
 the input, and the thread's lines the session has not seen are read; the turn is handed them as the last act before
-the kind runs. At the turn's end the route's turn is closed over the turn's value. The conversations bridge carries
-it; the app sets the carrier when it is built, so a route turn opened before it is set is an error.
+the kind runs. At the turn's end the route's turn is closed over the turn's value. A turn another holder takes up
+resumes the route's turn from its handing. The conversations bridge carries it; the app sets the carrier when it is
+built, so a route turn opened before it is set is an error.
 """
 
 from __future__ import annotations
@@ -31,7 +32,27 @@ class RouteTurnOpening:
     body: SessionInput
 
 
-class OpenedRouteTurn(Protocol):
+@dataclass(frozen=True, slots=True)
+class RouteTurnResuming:
+    """A route-delivered input's turn another holder takes up: its session and the route's record of the message."""
+
+    session_id: str
+    route_name: str
+    message_id: str
+
+
+class RouteTurn(Protocol):
+    """A route's turn open around a session's turn, until :meth:`close` ends it."""
+
+    async def close(self, value: JsonValue | None, reply_ids: Sequence[str]) -> None:
+        """End the route's turn: ``value`` the turn's on a clean end, ``None`` on any other; ``reply_ids`` its replies.
+
+        A failed update raises :class:`RouteBindingError`.
+        """
+        ...
+
+
+class OpenedRouteTurn(RouteTurn, Protocol):
     """A route's turn opened on a session's turn: the input its binding left and the lines the session is owed."""
 
     @property
@@ -48,19 +69,16 @@ class OpenedRouteTurn(Protocol):
         """Record that the session's turn is handed the message and the lines; the last act before the kind runs."""
         ...
 
-    async def close(self, value: JsonValue | None, reply_ids: Sequence[str]) -> None:
-        """End the route's turn: ``value`` the turn's on a clean end, ``None`` on any other; ``reply_ids`` its replies.
-
-        A failed update raises :class:`RouteBindingError`.
-        """
-        ...
-
 
 class RouteTurnHooks(Protocol):
     """The route's side of a session's turn on a route-delivered input."""
 
     async def open(self, opening: RouteTurnOpening) -> OpenedRouteTurn:
         """Open the route's turn; a binding's failure raises :class:`RouteBindingError`, any other failure as it is."""
+        ...
+
+    async def resume(self, resuming: RouteTurnResuming) -> RouteTurn:
+        """Open again the route's turn its handing recorded, for the turn's end; a message never handed raises."""
         ...
 
     async def take_back(self, message_id: str) -> None:
@@ -87,8 +105,10 @@ def route_turn_hooks() -> RouteTurnHooks:
 __all__ = [
     "OpenedRouteTurn",
     "RouteBindingError",
+    "RouteTurn",
     "RouteTurnHooks",
     "RouteTurnOpening",
+    "RouteTurnResuming",
     "route_turn_hooks",
     "set_route_turn_hooks",
 ]

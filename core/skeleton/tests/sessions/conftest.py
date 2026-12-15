@@ -67,7 +67,7 @@ from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kin
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.reaper import walk_session
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening, RouteTurnResuming
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -167,11 +167,17 @@ SESSIONS_DOOR = StateContext(door=API_SESSIONS_DOOR.name, candidates=None, threa
 _REDIS_OPT_IN = "TAI42_SKELETON_REAL_REDIS_URL"
 
 
+def _set_event() -> asyncio.Event:
+    event = asyncio.Event()
+    event.set()
+    return event
+
+
 @dataclass
 class RecordedRouteTurn:
-    """One route's turn the holder opened: what it opened on, the input and lines it gave, how the holder used it."""
+    """One route's turn the holder opened or resumed: what on, the input and lines it gave, how the holder used it."""
 
-    opening: RouteTurnOpening
+    opening: RouteTurnOpening | RouteTurnResuming
     turns: RecordedRouteTurns
     input: SessionInput
     unseen: list[MemoryLine]
@@ -194,18 +200,24 @@ class RecordedRouteTurns:
     """The route's side of each route-delivered turn, recorded in place of the conversations bridge.
 
     Each opened turn gives ``injected`` (else the input as written) and ``lines``; ``open_raises``, ``hand_raises`` and
-    ``close_raises`` have the step raise.
+    ``close_raises`` have the step raise. An opening sets ``opening_reached``, then waits for ``hold_open``. A resumed
+    turn gives the input as written and no line.
     """
 
     opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
+    resumed: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
     taken_back: list[str] = field(default_factory=list[str])
     injected: SessionInput | None = None
     lines: list[MemoryLine] = field(default_factory=list[MemoryLine])
     open_raises: BaseException | None = None
     hand_raises: BaseException | None = None
     close_raises: BaseException | None = None
+    opening_reached: asyncio.Event = field(default_factory=asyncio.Event)
+    hold_open: asyncio.Event = field(default_factory=_set_event)
 
     async def open(self, opening: RouteTurnOpening) -> RecordedRouteTurn:
+        self.opening_reached.set()
+        await park_until(self.hold_open)
         if self.open_raises is not None:
             raise self.open_raises
         opened = RecordedRouteTurn(
@@ -213,6 +225,11 @@ class RecordedRouteTurns:
         )
         self.opened.append(opened)
         return opened
+
+    async def resume(self, resuming: RouteTurnResuming) -> RecordedRouteTurn:
+        resumed = RecordedRouteTurn(opening=resuming, turns=self, input=SessionInput(text=None), unseen=[])
+        self.resumed.append(resumed)
+        return resumed
 
     async def take_back(self, message_id: str) -> None:
         self.taken_back.append(message_id)

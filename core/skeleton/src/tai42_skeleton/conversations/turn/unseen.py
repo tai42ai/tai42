@@ -64,16 +64,22 @@ def _target_of(record: ConversationRecord) -> TurnTarget | None:
     return record.target_kind, record.target_name
 
 
+def _awaits_own_turn(record: ConversationRecord, *, own_target: bool) -> bool:
+    """Whether ``record``'s message was taken by the target, its reply a later record's, and its turn not yet handed."""
+    return own_target and record.target_action == "none" and record.reply_pending
+
+
 def _classify(
     record: ConversationRecord, *, target: TurnTarget, skip: frozenset[str], after: tuple[float, str]
 ) -> _Class:
     """Where a record that rides with no other record stands for ``target``'s turn reading the unseen.
 
-    ``"stop"`` is ``target``'s completed turn: a participant turn that started or resumed ``target``
-    and ended answered or silent (a parked turn included), so it read the unseen and handed it to
-    ``target``. ``"own"`` is ``target``'s output that is not a turn: a late completion that
-    answered, delivered when a parked run resumed. Neither is owed. A completed turn or a late
-    completion of another target is unseen.
+    ``"queued"`` is a participant message newer than the turn's batch that awaits its own turn: still
+    pending, or taken by ``target`` for a turn not yet handed it. ``"stop"`` is ``target``'s completed
+    turn: a participant turn that started or resumed ``target`` and ended answered or silent (a parked
+    turn included), so it read the unseen and handed it to ``target``. ``"own"`` is ``target``'s output
+    that is not a turn: a late completion that answered, delivered when a parked run resumed. Neither is
+    owed. A completed turn or a late completion of another target is unseen.
     """
     if record.message_id in skip:
         return "skip"
@@ -85,8 +91,7 @@ def _classify(
             return "own"
         return "unseen"
     if record.origin == "client":
-        if status is None and _key(record) > after:
-            # A queued message accepted after this turn's batch awaits its own turn.
+        if _key(record) > after and (status is None or _awaits_own_turn(record, own_target=own_target)):
             return "queued"
         if own_target and record.target_action in ("started", "resumed") and status in ("answered", "silent"):
             return "stop"

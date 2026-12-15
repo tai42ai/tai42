@@ -232,9 +232,9 @@ async def _write_engine_found_gone(held: HeldSession, reported: str | None) -> b
 async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: ResolvedInput | None) -> bool:
     """Go on with the held turn where the engine still runs it; else end it ``worker lost``.
 
-    An input turn gone on with is launched on ``resumed``; one ended has its route's handing of its message taken back
-    first. Whether its ``worker lost`` end was written. A turn not gone
-    on with is no longer held, however its end went.
+    An input turn gone on with is launched on ``resumed``, its route's turn resumed for its end; one ended has its
+    route's handing of its message taken back first. Whether its ``worker lost`` end was written. A turn not gone on
+    with is no longer held, however its end went.
     """
     held = holder.held
     turn = held.turn

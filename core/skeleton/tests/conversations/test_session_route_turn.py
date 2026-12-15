@@ -10,6 +10,7 @@ conversation context.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -21,10 +22,11 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
+from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn import unseen as unseen_module
-from tai42_skeleton.sessions.route_turn import RouteBindingError, RouteTurnOpening
+from tai42_skeleton.sessions.route_turn import RouteBindingError, RouteTurnOpening, RouteTurnResuming
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.door_run import outermost_run
 
@@ -269,6 +271,17 @@ async def test_a_route_moved_to_a_session_hands_it_the_whole_thread(route):
     assert _said(await _handed("m2")) == _lines(("m1", "user"), ("m1", "assistant"))
 
 
+async def test_a_newer_message_the_session_took_awaits_its_own_turn(route):
+    await _seed(
+        _client("m1", T, target_action="started"),
+        _client("m2", T + 1, status="pending", target=None),
+        _client("m3", T + 2, target_action="none", reply_pending=True),
+    )
+
+    assert await _handed("m2") == []
+    assert (await _record("m2")).unseen_pending == []
+
+
 async def test_a_handing_taken_back_leaves_the_lines_owed(route):
     await _seed(
         _client("m1", T, target_action="started"),
@@ -462,8 +475,8 @@ async def test_a_bound_turn_settles_what_it_held_on_its_replies(conversations_en
     await _seed(_client("m1", T, status="pending", target=None), _reply("r1", T + 1, turn="m1"))
     settled: list[tuple[str, list[str]]] = []
 
-    async def settle(turn_id: str, replies: list[ConversationRecord]) -> None:
-        settled.append((turn_id, [reply.message_id for reply in replies]))
+    async def settle(turn_id: str, read_replies: Callable[[], Awaitable[list[ConversationRecord]]]) -> None:
+        settled.append((turn_id, [reply.message_id for reply in await read_replies()]))
 
     monkeypatch.setattr(route_turn_module, "settle_replied_turn_writes", settle)
 
@@ -479,7 +492,7 @@ async def test_an_unbound_or_unclean_turn_settles_nothing(conversations_env, mon
     await _seed(_client("m1", T, status="pending", target=None))
     settled: list[str] = []
 
-    async def settle(turn_id: str, replies: list[ConversationRecord]) -> None:
+    async def settle(turn_id: str, read_replies: Callable[[], Awaitable[list[ConversationRecord]]]) -> None:
         settled.append(turn_id)
 
     monkeypatch.setattr(route_turn_module, "settle_replied_turn_writes", settle)
@@ -488,6 +501,96 @@ async def test_an_unbound_or_unclean_turn_settles_nothing(conversations_env, mon
     await opened.close(None, [])
 
     assert settled == []
+
+
+async def _failing_load(self: ConversationRecordStore, message_ids: Any) -> list[ConversationRecord]:
+    raise ConnectionError("the record store went away")
+
+
+async def test_a_settle_whose_replies_cannot_be_read_is_logged_and_the_close_goes_on(
+    conversations_env, monkeypatch, caplog
+):
+    conversations_env.seed_route("line")
+    states = _wired(monkeypatch, _binding(updates=[_LAST]))
+    await _seed(_client("m1", T, status="pending", target=None), _reply("r1", T + 1, turn="m1"))
+    opened = await RouteTurns().open(_opening("m1", "hi"))
+    monkeypatch.setattr(ConversationRecordStore, "load_records", _failing_load)
+
+    with caplog.at_level(logging.ERROR):
+        await opened.close("the answer", ["r1"])
+
+    assert len(states.apply_calls) == 1
+    assert "were not settled" in caplog.text
+    assert (outermost_run(), current_state_context()) == (True, None)
+
+
+async def test_a_failed_update_stays_the_close_s_failure_when_its_replies_cannot_be_read(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _binding(updates=[StateUpdate(jq=TemplatedText(content="error"))]))
+    await _seed(_client("m1", T, status="pending", target=None))
+    opened = await RouteTurns().open(_opening("m1", "hi"))
+    monkeypatch.setattr(ConversationRecordStore, "load_records", _failing_load)
+
+    with pytest.raises(RouteBindingError, match="update failed"):
+        await opened.close("the answer", ["r1"])
+    assert (outermost_run(), current_state_context()) == (True, None)
+
+
+# -- a turn another holder takes up ------------------------------------------------------------------
+
+
+def _resuming(message_id: str) -> RouteTurnResuming:
+    return RouteTurnResuming(session_id=SESSION, route_name="line", message_id=message_id)
+
+
+async def test_a_turn_taken_up_applies_the_binding_and_input_its_handing_captured(conversations_env, monkeypatch):
+    conversations_env.seed_route("line")
+    configs = _Configs(
+        _binding(input_injections=[StateInjection(jq=TemplatedText(content=".note"), into="text")], updates=[_LAST])
+    )
+    states = _TurnStates(record={"note": "n1"})
+    _wire(monkeypatch, serve_stores(FakeManager(_session_route()), target_configs=configs))
+    monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
+    await _seed(_client("m1", T, status="pending", target=None))
+    opened = await RouteTurns().open(_opening("m1", "hi"))
+    await opened.hand()
+    await opened.close(None, [])
+    configs._binding = None
+    states._record = {"note": "n2"}
+
+    resumed = await RouteTurns().resume(_resuming("m1"))
+    context = current_state_context()
+    nested = outermost_run()
+    await resumed.close({"status": "open"}, [])
+
+    ((state, subject, ops, _op_id, _origin),) = states.apply_calls
+    assert (state, subject.kind, subject.key) == ("status", "thread", THREAD)
+    assert ops == [{"op": "set", "path": ["last"], "value": {"out": {"status": "open"}, "said": "n1"}}]
+    assert context is not None
+    assert (context.door, context.thread, context.turn_id) == ("channel:twilio", THREAD, "m1")
+    assert nested is False
+    assert (outermost_run(), current_state_context()) == (True, None)
+
+
+async def test_a_turn_taken_up_on_an_unbound_route_applies_nothing(route):
+    await _seed(_client("m1", T, status="pending", target=None))
+    await _handed("m1")
+
+    resumed = await RouteTurns().resume(_resuming("m1"))
+    await resumed.close("the answer", [])
+
+    assert route.apply_calls == []
+    assert (outermost_run(), current_state_context()) == (True, None)
+
+
+async def test_taking_up_a_turn_whose_message_was_never_handed_raises(route):
+    await _seed(_client("m1", T, status="pending", target=None))
+
+    with pytest.raises(LookupError, match="never handed"):
+        await RouteTurns().resume(_resuming("m1"))
+    assert (outermost_run(), current_state_context()) == (True, None)
 
 
 def test_the_memory_line_of_a_record_reads_as_the_participant_saw_it():

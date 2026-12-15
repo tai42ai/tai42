@@ -19,8 +19,10 @@ _F_GRACE = "grace_deadline"
 _F_UPDATED = "updated_at"
 _F_INTAKE = "intake_claim"
 _F_ASK_REPLY = "ask_reply"
-# The handing of a record's message to the session that took it: ``{unseen_pending, memory_appended}``, present from
-# the write right before that session's turn runs until a take-over takes it back.
+# The handing of a record's message to the session that took it — ``{target, unseen_pending, memory_appended,
+# binding}`` — present from the write right before that session's turn runs until a take-over takes it back. While
+# present the record reads ``target_action`` ``"started"`` and the handing's target, ``unseen_pending`` and
+# ``memory_appended`` over the ``data`` blob's.
 _F_TURN_HANDED = "turn_handed"
 
 # Every record-mutating script takes the same key layout: KEYS[1]=record key, then one

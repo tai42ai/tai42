@@ -26,12 +26,15 @@ from tai42_contract.agent_kinds import (
     SessionRuntime,
 )
 from tai42_contract.sessions import SessionInput
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 
-from tai42_skeleton.operations.sessions import close_session
+from tai42_skeleton.operations.sessions import close_session, stop_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
+from tai42_skeleton.sessions.actor import route_turns
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
-from tai42_skeleton.sessions.route_turn import RouteBindingError, RouteTurnOpening
+from tai42_skeleton.sessions.log import LoggedEvent
+from tai42_skeleton.sessions.route_turn import RouteBindingError, RouteTurnOpening, RouteTurnResuming
 
 from .conftest import (
     SESSIONS_DOOR,
@@ -229,3 +232,95 @@ async def test_a_turn_a_take_over_ends_worker_lost_has_its_handing_taken_back(
     assert world.route_turns.taken_back == [_MESSAGE]
     (ended,) = await world.events_named(session_id, "turn.ended")
     assert ended.data["cause"] == "worker lost"
+
+
+async def _attached_mid_turn(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+    return "mid_turn"
+
+
+async def test_a_turn_another_holder_takes_up_mid_turn_closes_its_resumed_route_turn_over_its_value(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        world.kind.inputs.append(turn_input)
+        if len(world.kind.inputs) == 1:
+            await park_until(world.kind.hold_turn)
+        yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="the answer"))
+
+    world.kind.turn = turn  # type: ignore[method-assign]
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    await _delivered(session_id, "hi")
+    await world.until_event(session_id, "turn.started")
+    await poll_until(lambda: len(world.kind.inputs) == 1)
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    await hold_ended(task)
+
+    world.kind.attach = _attached_mid_turn  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    await _turn_ended(world, session_id)
+
+    (resumed,) = world.route_turns.resumed
+    assert resumed.opening == RouteTurnResuming(session_id=session_id, route_name="line", message_id=_MESSAGE)
+    (final,) = await world.events_named(session_id, "message.final")
+    assert resumed.closed == [("the answer", [f"session-{session_id}-{final.seq}"])]
+    assert world.route_turns.taken_back == []
+
+
+async def test_a_turn_whose_hold_ends_mid_turn_closes_its_route_turn_with_no_value(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    await _delivered(session_id, "hi")
+    await poll_until(lambda: len(world.kind.inputs) == 1)
+    _, task = _HOLDERS[session_id]
+
+    await holder_lost(session_id)
+    await hold_ended(task)
+
+    (opened,) = world.route_turns.opened
+    assert opened.closed == [(None, [])]
+    world.kind.hold_turn.set()
+
+
+async def test_a_route_turn_whose_end_reads_fail_is_closed_with_no_value(
+    world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def failing(session_id: str, turn: int) -> list[LoggedEvent]:
+        raise ConnectionError("the session store went away")
+
+    monkeypatch.setattr(route_turns, "turn_finals", failing)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "hi")
+    await world.until_holder_failed(caplog, session_id)
+
+    (opened,) = world.route_turns.opened
+    assert opened.closed == [(None, [])]
+
+
+async def test_a_turn_stopped_while_its_route_turn_opens_never_reaches_the_kind(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.route_turns.hold_open.clear()
+    await _delivered(session_id, "hi")
+    await wait_reached(world.route_turns.opening_reached, "the route turn's opening")
+
+    await stop_session(session_id)
+    await until_commands_done(world, session_id, "stop")
+    world.route_turns.hold_open.set()
+    await _turn_ended(world, session_id)
+
+    assert world.kind.inputs == []
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert ended.data["stopped"] is True
+    assert await world.events_named(session_id, "message.final") == []
+    assert world.route_turns.taken_back == [_MESSAGE]
+    (opened,) = world.route_turns.opened
+    assert opened.closed == [(None, [])]

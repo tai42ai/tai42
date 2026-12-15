@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -394,6 +395,13 @@ def _session_reply(message_id: str, status: DeliveryStatus) -> ConversationRecor
     return _completion().model_copy(update={"message_id": message_id, "delivery_status": status})
 
 
+def _read(*replies: ConversationRecord) -> Callable[[], Awaitable[list[ConversationRecord]]]:
+    async def read() -> list[ConversationRecord]:
+        return list(replies)
+
+    return read
+
+
 async def test_a_replied_turn_releases_on_its_oldest_landed_reply(verbs: _Verbs) -> None:
     replies = [
         _session_reply("r-1", DeliveryStatus.PENDING_DELIVERY),
@@ -401,19 +409,19 @@ async def test_a_replied_turn_releases_on_its_oldest_landed_reply(verbs: _Verbs)
         _session_reply("r-3", DeliveryStatus.FAILED),
     ]
 
-    await settle_mod.settle_replied_turn_writes("m-1", replies)
+    await settle_mod.settle_replied_turn_writes("m-1", _read(*replies))
 
     assert verbs.calls == [("release", "m-1", "delivered")]
 
 
 async def test_a_replied_turn_none_of_whose_replies_landed_is_left_to_the_first_landing(verbs: _Verbs) -> None:
-    await settle_mod.settle_replied_turn_writes("m-1", [_session_reply("r-1", DeliveryStatus.PENDING_DELIVERY)])
+    await settle_mod.settle_replied_turn_writes("m-1", _read(_session_reply("r-1", DeliveryStatus.PENDING_DELIVERY)))
 
     assert verbs.calls == []
 
 
 async def test_a_turn_that_sent_no_reply_finishes_its_writes_unmade(verbs: _Verbs) -> None:
-    await settle_mod.settle_replied_turn_writes("m-1", [])
+    await settle_mod.settle_replied_turn_writes("m-1", _read())
 
     assert verbs.calls == [("unmade", "m-1")]
 
@@ -424,6 +432,6 @@ async def test_a_replied_turn_s_failed_settle_is_logged_never_raised(
     verbs.raises = ConnectionError("states store down")
 
     with caplog.at_level(logging.ERROR):
-        await settle_mod.settle_replied_turn_writes("m-1", [_session_reply("r-1", DeliveryStatus.DELIVERED)])
+        await settle_mod.settle_replied_turn_writes("m-1", _read(_session_reply("r-1", DeliveryStatus.DELIVERED)))
 
     assert "were not settled" in caplog.text

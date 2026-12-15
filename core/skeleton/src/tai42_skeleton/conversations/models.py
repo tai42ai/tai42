@@ -304,9 +304,10 @@ class ConversationRecord(BaseModel):
     # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
     # left pending. Admin read door only; the caller read door withholds it.
     target_action: TargetAction | None = None
-    # ``True`` on the intake record of a turn whose visit left the target parked: the turn's reply is
-    # the record of the run's later answer (the resuming turn's, or the park's completion record),
-    # never this one. Admin read door only.
+    # ``True`` on the intake record of a turn whose reply is a later record, never this one: a turn
+    # whose visit left the target parked (the resuming turn's answer, or the park's completion
+    # record), and a message a session took (the session's replies in its turn on it). Admin read
+    # door only.
     reply_pending: bool = False
     # The target the record's turn belongs to: the route's target on every turn that set
     # ``target_action``, the parked turn's target on a late completion record, which makes that

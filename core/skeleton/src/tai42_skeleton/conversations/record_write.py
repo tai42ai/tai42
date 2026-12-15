@@ -18,9 +18,7 @@ from tai42_skeleton.conversations.models import (
     TERMINAL_STATUSES,
     ConversationRecord,
     DeliveryStatus,
-    MemoryAppended,
     PersonThreadClosedError,
-    TurnTarget,
 )
 from tai42_skeleton.conversations.persons import thread_door
 from tai42_skeleton.conversations.record_scripts import (
@@ -45,6 +43,7 @@ from tai42_skeleton.conversations.record_scripts import (
 )
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase, decode_landing
 from tai42_skeleton.conversations.thread_ids import person_id_of
+from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.utils.finite_json import finite_model_json
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
@@ -395,31 +394,23 @@ class RecordWriteMixin(RecordStoreBase):
                 )
             )
 
-    async def mark_turn_handed(
-        self,
-        message_id: str,
-        *,
-        target: TurnTarget,
-        unseen_pending: list[str],
-        memory_appended: MemoryAppended | None,
-    ) -> None:
-        """Record that ``message_id``'s message is handed to ``target``, the session that took it, its turn to run.
+    async def mark_turn_handed(self, message_id: str, handing: TurnHanding) -> None:
+        """Record ``handing`` of ``message_id``'s message, the session's turn on it to run.
 
-        The record reads ``target_action`` ``"started"``, ``target``, ``unseen_pending`` and ``memory_appended`` as
-        given from then on, whatever later writes of the record carry. A record that is gone raises.
+        The record reads ``target_action`` ``"started"`` and the handing's target, ``unseen_pending`` and
+        ``memory_appended`` from then on, whatever later writes of the record carry. A record that is gone raises.
         """
-        handed = json.dumps(
-            {
-                "target": list(target),
-                "unseen_pending": unseen_pending,
-                "memory_appended": None if memory_appended is None else memory_appended.model_dump(mode="json"),
-            }
-        )
         key = self.settings.keyspace.record_key(message_id)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            written = int(await eval_script(r, _TURN_HANDED_LUA, 1, key, handed))
+            written = int(await eval_script(r, _TURN_HANDED_LUA, 1, key, handing.model_dump_json()))
         if written != 1:
             raise RuntimeError(f"conversations: record {message_id!r} is gone; its turn's handing cannot be recorded")
+
+    async def turn_handing(self, message_id: str) -> TurnHanding | None:
+        """The handing of ``message_id``'s message, ``None`` where none is recorded or the record is gone."""
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            handed = await awaited(r.hget(self.settings.keyspace.record_key(message_id), _F_TURN_HANDED))
+        return TurnHanding.model_validate_json(handed) if handed else None
 
     async def take_back_turn_handed(self, message_id: str) -> bool:
         """Take back the handing of ``message_id``'s message; ``False`` where the record is gone.
@@ -469,11 +460,11 @@ class RecordWriteMixin(RecordStoreBase):
         data["route_missing"] = hashed.get("route_missing") == "1"
         handed = hashed.get(_F_TURN_HANDED)
         if handed:
-            facts = json.loads(handed)
+            handing = TurnHanding.model_validate_json(handed)
             data["target_action"] = "started"
-            data["target_kind"], data["target_name"] = facts["target"]
-            data["unseen_pending"] = facts["unseen_pending"]
-            data["memory_appended"] = facts["memory_appended"]
+            data["target_kind"], data["target_name"] = handing.target
+            data["unseen_pending"] = handing.unseen_pending
+            data["memory_appended"] = handing.memory_appended
 
         parked = hashed.get("pending_receipt")
         data["pending_receipt"] = DeliveryStatus(parked) if parked else None

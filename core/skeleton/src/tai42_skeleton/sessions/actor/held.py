@@ -27,7 +27,7 @@ from tai42_skeleton.sessions.writes import SessionWrite, fenced_write
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.bridge import InFlightCall
     from tai42_skeleton.sessions.actor.engine_step import EngineStep
-    from tai42_skeleton.sessions.route_turn import OpenedRouteTurn
+    from tai42_skeleton.sessions.route_turn import RouteTurn
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +89,8 @@ class RunningTurn:
     no stop step runs on it then. ``end_writing`` is set as the end write takes the hold's writes lock, before it reads
     the turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
     ``turn.started`` carries no origin kind, and ``ended_origin_kind`` the kind its end then names, written on its
-    ``turn.ended``. ``route_turn`` is the route's turn opened around an input turn the route delivered, until the
-    turn's end closes it.
+    ``turn.ended``. ``route_turn`` is the route's turn opened or resumed around an input turn the route delivered,
+    until the turn's end closes it.
     """
 
     number: int
@@ -110,7 +110,7 @@ class RunningTurn:
     failure: BaseException | None = None
     address: TurnAddress | None = None
     answered: bool = False
-    route_turn: OpenedRouteTurn | None = None
+    route_turn: RouteTurn | None = None
     engine_gone_message: str | None = None
     events_ended: bool = False
     end_writing: bool = False

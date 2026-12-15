@@ -21,6 +21,7 @@ on those replies as they stand.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
 from tai42_skeleton.conversations.delivery_events import ANNOUNCED_STATUSES, turn_id_of
 from tai42_skeleton.conversations.models import (
@@ -113,14 +114,18 @@ async def settle_outcome_writes(record: ConversationRecord) -> None:
         )
 
 
-async def settle_replied_turn_writes(turn_id: str, replies: list[ConversationRecord]) -> None:
-    """Settle what ``turn_id`` held after its ``replies`` (oldest first) were sent; a failure is logged, never raised.
+async def settle_replied_turn_writes(
+    turn_id: str, read_replies: Callable[[], Awaitable[list[ConversationRecord]]]
+) -> None:
+    """Settle what ``turn_id`` held after its replies were sent, as ``read_replies`` reads them (oldest first).
 
     Released with the first status the oldest reply that has one landed on; left to the first landing where none has
-    one yet; finished unmade where the turn sent no reply: the participant never read one. A failure leaves the
-    rows listed as awaiting, as :func:`settle_outcome_writes` leaves them.
+    one yet; finished unmade where the turn sent no reply: the participant never read one. A failure, the read's
+    included, is logged and never raised: the rows stay listed as awaiting, as :func:`settle_outcome_writes` leaves
+    them.
     """
     try:
+        replies = await read_replies()
         if not replies:
             unmade = await finish_outcome_writes_unmade(turn_id)
             if unmade:
