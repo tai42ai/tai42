@@ -19,7 +19,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 import aiohttp  # pyright: ignore[reportMissingImports]
@@ -84,7 +84,7 @@ from tai42_sandbox_docker.environment_image import (
     environment_tag,
     read_build_output,
 )
-from tai42_sandbox_docker.installed_filter import forget_installed_filter, installed_filter, run_helper
+from tai42_sandbox_docker.installed_filter import FilterWriter, forget_installed_filter, installed_filter
 from tai42_sandbox_docker.netfilter import own_accepts_removal_script, own_accepts_script
 from tai42_sandbox_docker.sessions import DockerSandboxSession
 from tai42_sandbox_docker.settings import DockerSandboxSettings, docker_sandbox_settings
@@ -233,31 +233,16 @@ class DockerSandbox(ManagedSandbox):
             default_cpu=settings.default_cpu,
             default_memory_mb=settings.default_memory_mb,
         )
-        held = await installed_filter(settings.host)
         container: Any = None
         try:
-            async with held.lock:
-                reach = reach_in_force()
-                await held.ensure_installed(
-                    docker,
-                    self._engine,
-                    settings.netfilter_image,
-                    self.sandbox_settings().internal_cidrs,
-                    reach,
-                    forked=os.getpid() != self._pid,
-                )
+            async with self._filter_installed(docker) as reach:
                 check_reach(spec, reach)
                 async with self._engine.typed_errors():
                     container = await self._create_container(
                         docker, config, container_name(row.workspace_key, spec.durability), renew
                     )
                     if way_host_addresses:
-                        await run_helper(
-                            docker,
-                            self._engine,
-                            settings.netfilter_image,
-                            own_accepts_script(mac_address, way_host_addresses),
-                        )
+                        await self._filter_writer(docker).run(own_accepts_script(mac_address, way_host_addresses))
                     await container.start()
         except (asyncio.CancelledError, Exception) as failed:
             if container is None:
@@ -269,6 +254,23 @@ class DockerSandbox(ManagedSandbox):
                 what=f"the removal of the half-made container {container.id}",
             )
         return {"container": container.id}
+
+    def _filter_writer(self, docker: Any) -> FilterWriter:
+        return FilterWriter(
+            docker, self._engine, self._settings().netfilter_image, self.sandbox_settings().internal_cidrs
+        )
+
+    @contextlib.asynccontextmanager
+    async def _filter_installed(self, docker: Any) -> AsyncIterator[ReachPolicy]:
+        """Hold the filter's lock, the filter installed where it is not known to stand; yield the reach in force.
+
+        The reach is read inside the hold, so the act under it is checked against the reach its filter holds.
+        """
+        held = await installed_filter(self._settings().host)
+        async with held.lock:
+            reach = reach_in_force()
+            await held.ensure_installed(self._filter_writer(docker), reach, forked=os.getpid() != self._pid)
+            yield reach
 
     async def _create_container(self, docker: Any, config: dict[str, Any], name: str, renew: ClaimRenewal) -> Any:
         """Create the container ``name`` of ``config``; one standing under the name is removed, once, after ``renew``.
@@ -445,24 +447,13 @@ class DockerSandbox(ManagedSandbox):
         The filter's check, the reach's second read and the build's post run in one hold of the
         filter's lock, released once the engine has accepted the build.
         """
-        settings = self._settings()
         base_image = str(definition.base_image)
         await self._ready_engine("egress", base_image)
         async with self._engine.typed_errors():
             base_user = (await docker.images.inspect(base_image))["Config"]["User"]
         context = build_context(environment_dockerfile(definition, base_user))
-        held = await installed_filter(settings.host)
         async with contextlib.AsyncExitStack() as build:
-            async with held.lock:
-                reach = reach_in_force()
-                await held.ensure_installed(
-                    docker,
-                    self._engine,
-                    settings.netfilter_image,
-                    self.sandbox_settings().internal_cidrs,
-                    reach,
-                    forked=os.getpid() != self._pid,
-                )
+            async with self._filter_installed(docker) as reach:
                 check_prepare_reach(definition, reach)
                 async with self._engine.typed_errors():
                     response = await build.enter_async_context(
@@ -513,9 +504,7 @@ class DockerSandbox(ManagedSandbox):
             docker = await self._engine.client()
             await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
             async with held.lock:
-                await held.install(
-                    docker, self._engine, settings.netfilter_image, self.sandbox_settings().internal_cidrs, reach
-                )
+                await held.install(self._filter_writer(docker), reach)
         except SandboxError as failed:
             held.installed = False
             try:
@@ -587,12 +576,7 @@ class DockerSandbox(ManagedSandbox):
             return
         mac_address = labels[MARKER_MAC]
         try:
-            await run_helper(
-                docker,
-                self._engine,
-                self._settings().netfilter_image,
-                own_accepts_removal_script(mac_address, addresses),
-            )
+            await self._filter_writer(docker).run(own_accepts_removal_script(mac_address, addresses))
         except SandboxError:
             logger.exception(
                 "the accepts of the removed container %s (MAC address %s) stand in the engine's filter: %s",

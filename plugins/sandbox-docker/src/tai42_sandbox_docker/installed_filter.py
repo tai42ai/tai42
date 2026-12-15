@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp  # pyright: ignore[reportMissingImports]
@@ -78,6 +79,20 @@ async def run_helper(docker: Any, engine: EngineConnection, image: str, script: 
     return stdout
 
 
+@dataclass(frozen=True)
+class FilterWriter:
+    """What writes one engine's filter: the engine's client and connection, the helper image, the internal ranges."""
+
+    docker: Any
+    engine: EngineConnection
+    image: str
+    internal_cidrs: Sequence[str]
+
+    async def run(self, script: str) -> str:
+        """Run ``script`` in a helper container on the engine; see :func:`run_helper`."""
+        return await run_helper(self.docker, self.engine, self.image, script)
+
+
 class InstalledFilter:
     """One engine's filter as one event loop's generation holds it: its lock, its event stream, its flag.
 
@@ -98,15 +113,8 @@ class InstalledFilter:
         """Whether the engine's event stream is open."""
         return self._stream is not None and not self._stream.done()
 
-    async def install(
-        self,
-        docker: Any,
-        engine: EngineConnection,
-        image: str,
-        internal_cidrs: Sequence[str],
-        reach: ReachPolicy,
-    ) -> None:
-        """Write the whole filter for ``reach`` by the helper image ``image``; the caller holds :attr:`lock`.
+    async def install(self, writer: FilterWriter, reach: ReachPolicy) -> None:
+        """Write the whole filter for ``reach`` by ``writer``; the caller holds :attr:`lock`.
 
         The stream is opened first where it has ended. The filter is taken to stand only where the
         stream is still open after the write: an engine that restarted meanwhile is written once
@@ -114,24 +122,15 @@ class InstalledFilter:
         """
         self.installed = False
         for _ in range(2):
-            await self._open_stream_where_ended(docker, engine)
-            resolvers = parse_resolvers(await run_helper(docker, engine, image, RESOLVERS_SCRIPT))
-            await run_helper(docker, engine, image, install_script(resolvers, internal_cidrs, reach))
+            await self._open_stream_where_ended(writer)
+            resolvers = parse_resolvers(await writer.run(RESOLVERS_SCRIPT))
+            await writer.run(install_script(resolvers, writer.internal_cidrs, reach))
             if self.stream_open:
                 self.installed = True
                 return
         raise SandboxError(f"{_FAILED}: the engine restarted during the install")
 
-    async def ensure_installed(
-        self,
-        docker: Any,
-        engine: EngineConnection,
-        image: str,
-        internal_cidrs: Sequence[str],
-        reach: ReachPolicy,
-        *,
-        forked: bool,
-    ) -> None:
+    async def ensure_installed(self, writer: FilterWriter, reach: ReachPolicy, *, forked: bool) -> None:
         """Install the filter where it is not known to stand; the caller holds :attr:`lock`.
 
         A process ``forked`` from the one its provider was made in may hold a reach older than the
@@ -140,11 +139,11 @@ class InstalledFilter:
         if self.installed:
             return
         if forked:
-            await self._open_stream_where_ended(docker, engine)
-            if jumps_stand(await run_helper(docker, engine, image, JUMPS_SCRIPT)) and self.stream_open:
+            await self._open_stream_where_ended(writer)
+            if jumps_stand(await writer.run(JUMPS_SCRIPT)) and self.stream_open:
                 self.installed = True
                 return
-        await self.install(docker, engine, image, internal_cidrs, reach)
+        await self.install(writer, reach)
 
     async def close(self) -> None:
         """End the event stream; an end made here is no sign of the engine and is not logged."""
@@ -154,14 +153,16 @@ class InstalledFilter:
             stream.cancel()
             await asyncio.wait([stream])
 
-    async def _open_stream_where_ended(self, docker: Any, engine: EngineConnection) -> None:
+    async def _open_stream_where_ended(self, writer: FilterWriter) -> None:
         """Open the engine's event stream unless it is open; it is open once the engine has answered."""
         if self.stream_open:
             return
         opened: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self._stream = asyncio.create_task(self._read_stream(docker, opened), name=f"engine events {self._engine_name}")
+        self._stream = asyncio.create_task(
+            self._read_stream(writer.docker, opened), name=f"engine events {self._engine_name}"
+        )
         try:
-            async with engine.typed_errors():
+            async with writer.engine.typed_errors():
                 await opened
         except BaseException:
             self._stream.cancel()

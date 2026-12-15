@@ -16,7 +16,7 @@ from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.settings import SandboxSettings
 
 from tai42_sandbox_docker import installed_filter as installed_filter_module
-from tai42_sandbox_docker.installed_filter import InstalledFilter, installed_filter, run_helper
+from tai42_sandbox_docker.installed_filter import FilterWriter, InstalledFilter, installed_filter, run_helper
 from tai42_sandbox_docker.netfilter import JUMPS_SCRIPT, RESOLVERS_SCRIPT, install_script
 from tai42_sandbox_docker.provider import DockerSandbox
 
@@ -51,7 +51,7 @@ async def _install(
     fake_docker: FakeDocker, held: InstalledFilter, sandbox: DockerSandbox, reach: ReachPolicy = _OPEN_REACH
 ) -> None:
     async with held.lock:
-        await held.install(fake_docker, sandbox._engine, NETFILTER_IMAGE, ["10.10.0.0/16"], reach)
+        await held.install(FilterWriter(fake_docker, sandbox._engine, NETFILTER_IMAGE, ["10.10.0.0/16"]), reach)
 
 
 def _running_session(fake_docker: FakeDocker, row_id: str, *, running: bool = True) -> FakeContainer:
@@ -318,7 +318,9 @@ async def test_an_engine_error_of_a_lost_connection_clears_the_loop_s_flag(fake_
 
 async def _ensure(fake_docker: FakeDocker, held: InstalledFilter, sandbox: DockerSandbox, *, forked: bool) -> None:
     async with held.lock:
-        await held.ensure_installed(fake_docker, sandbox._engine, NETFILTER_IMAGE, [], _OPEN_REACH, forked=forked)
+        await held.ensure_installed(
+            FilterWriter(fake_docker, sandbox._engine, NETFILTER_IMAGE, []), _OPEN_REACH, forked=forked
+        )
 
 
 async def test_a_start_over_an_installed_filter_runs_no_helper(fake_docker: FakeDocker) -> None:
