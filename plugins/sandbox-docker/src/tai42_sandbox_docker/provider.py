@@ -264,7 +264,7 @@ class DockerSandbox(ManagedSandbox):
 
     @contextlib.asynccontextmanager
     async def _filter_installed(self, docker: Any) -> AsyncIterator[ReachPolicy]:
-        """Hold the filter's lock, the filter installed where it is not known to stand; yield the reach in force.
+        """Hold the filter's lock, the filter installed where it does not stand with the reach in force; yield it.
 
         The reach is read inside the hold, so the act under it is checked against the reach its filter holds.
         """
@@ -506,7 +506,6 @@ class DockerSandbox(ManagedSandbox):
             async with held.lock:
                 await held.install(self._filter_writer(docker), reach)
         except SandboxError as failed:
-            held.installed = False
             try:
                 row_ids = await self._running_session_rows()
             except SandboxError as unlisted:

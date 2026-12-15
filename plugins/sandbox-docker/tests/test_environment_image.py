@@ -24,6 +24,7 @@ from tai42_kit.sandbox import ListedEnvironment, ReadyEnvironment, put_reach_in_
 from tai42_kit.sandbox.claims import ClaimLostError
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.reach_in_force import reach_in_force
 
 from tai42_sandbox_docker.environment_image import (
     build_context,
@@ -218,7 +219,7 @@ async def test_a_build_installs_the_filter_first_where_it_is_not_installed(fake_
     await _prepare(sandbox, _definition(pip=("six",)))
     assert fake_docker.helper_scripts[0] == RESOLVERS_SCRIPT
     assert len(fake_docker.helpers) == 2
-    assert (await installed_filter(_ENGINE)).installed
+    assert (await installed_filter(_ENGINE)).installed_reach == reach_in_force()
 
 
 async def test_the_base_image_and_the_helper_s_are_pulled_before_the_filter_s_lock_is_taken(
@@ -348,7 +349,7 @@ async def test_an_engine_gone_while_the_build_streams_is_the_engine_unreachable(
     fake_docker.build_answer = _dropped
     with pytest.raises(SandboxError, match="cannot reach the Docker engine"):
         await _prepare(sandbox, _definition(pip=("six",)))
-    assert not (await installed_filter(_ENGINE)).installed
+    assert (await installed_filter(_ENGINE)).installed_reach is None
 
 
 async def test_an_engine_refusing_the_base_image_s_inspect_is_its_error(fake_docker: FakeDocker) -> None:

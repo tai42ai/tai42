@@ -2,8 +2,8 @@
 
 The filter lives in the engine daemon's network namespace, which an engine restart recreates
 empty. The engine's event stream is held open, and its end is read as the filter gone. A loop's
-generation holds, per engine, one lock its acts take once each, the stream, and whether the filter
-stands as its last install wrote it. The helper is a one-shot container on the daemon's own network
+generation holds, per engine, one lock its acts take once each, the stream, and the reach the
+filter stands with as its last install wrote it. The helper is a one-shot container on the daemon's own network
 namespace, root and holding ``NET_ADMIN``, that runs one script.
 """
 
@@ -94,17 +94,18 @@ class FilterWriter:
 
 
 class InstalledFilter:
-    """One engine's filter as one event loop's generation holds it: its lock, its event stream, its flag.
+    """One engine's filter as one event loop's generation holds it: its lock, its event stream, its reach.
 
-    ``installed`` is whether the filter stands as an install of this holder wrote it or found it; it
-    is cleared by the stream's end, by a call that finds the daemon gone and by an install that fails.
+    ``installed_reach`` is the reach the filter stands with as an install of this holder wrote it or
+    found it, ``None`` where it is not known to stand; it is cleared by the stream's end, by a call
+    that finds the daemon gone and by an install's start, and set only by an install that holds.
     """
 
     def __init__(self, engine_name: str) -> None:
         """Hold nothing yet for the engine ``engine_name``: no stream, the filter not known to stand."""
         self._engine_name = engine_name
         self.lock = asyncio.Lock()
-        self.installed = False
+        self.installed_reach: ReachPolicy | None = None
         self._stream: asyncio.Task[None] | None = None
         self._closing = False
 
@@ -120,28 +121,28 @@ class InstalledFilter:
         stream is still open after the write: an engine that restarted meanwhile is written once
         more, and a second restart fails the install.
         """
-        self.installed = False
+        self.installed_reach = None
         for _ in range(2):
             await self._open_stream_where_ended(writer)
             resolvers = parse_resolvers(await writer.run(RESOLVERS_SCRIPT))
             await writer.run(install_script(resolvers, writer.internal_cidrs, reach))
             if self.stream_open:
-                self.installed = True
+                self.installed_reach = reach
                 return
         raise SandboxError(f"{_FAILED}: the engine restarted during the install")
 
     async def ensure_installed(self, writer: FilterWriter, reach: ReachPolicy, *, forked: bool) -> None:
-        """Install the filter where it is not known to stand; the caller holds :attr:`lock`.
+        """Install the filter for ``reach`` where it is not known to stand with it; the caller holds :attr:`lock`.
 
         A process ``forked`` from the one its provider was made in may hold a reach older than the
         filter standing: where every tier's jump stands, it is taken as it is and nothing is written.
         """
-        if self.installed:
+        if self.installed_reach == reach:
             return
         if forked:
             await self._open_stream_where_ended(writer)
             if jumps_stand(await writer.run(JUMPS_SCRIPT)) and self.stream_open:
-                self.installed = True
+                self.installed_reach = reach
                 return
         await self.install(writer, reach)
 
@@ -170,7 +171,7 @@ class InstalledFilter:
             raise
 
     async def _read_stream(self, docker: Any, opened: asyncio.Future[None]) -> None:
-        """Read the event stream to its end and clear :attr:`installed` there; ``opened`` takes its open's outcome."""
+        """Read the event stream to its end and clear :attr:`installed_reach`; ``opened`` takes its open's outcome."""
         try:
             async with engine_response(
                 docker,
@@ -188,7 +189,7 @@ class InstalledFilter:
             ended = repr(exc)
         else:
             ended = "the engine closed it"
-        self.installed = False
+        self.installed_reach = None
         if not self._closing:
             logger.warning(
                 "the event stream of the Docker engine %s ended (%s): its filter is taken as gone and the next "
@@ -226,9 +227,9 @@ async def installed_filter(engine_name: str) -> InstalledFilter:
 
 def forget_installed_filter(engine_name: str) -> None:
     """Take the running loop's filter of the engine ``engine_name`` as gone, where one is held."""
-    # A loop its end has marked closing serves no lease again, so no act reads its flag.
+    # A loop its end has marked closing serves no lease again, so no act reads its installed reach.
     if loop_is_closing(asyncio.get_running_loop()):
         return
     held = _registries.current().standing(engine_name)
     if held is not None:
-        held.installed = False
+        held.installed_reach = None

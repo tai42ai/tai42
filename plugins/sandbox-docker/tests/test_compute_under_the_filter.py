@@ -74,7 +74,7 @@ async def test_a_create_with_the_filter_not_installed_installs_it_before_its_con
 
     assert fake_docker.helper_scripts == [RESOLVERS_SCRIPT, install_script(["10.0.2.3"], [], _OPEN_REACH)]
     assert helpers_at_create == [2]
-    assert (await installed_filter(_ENGINE)).installed
+    assert (await installed_filter(_ENGINE)).installed_reach == _OPEN_REACH
 
 
 async def test_a_create_over_the_installed_filter_runs_no_helper(fake_docker: FakeDocker) -> None:

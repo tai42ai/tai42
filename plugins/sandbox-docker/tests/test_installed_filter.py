@@ -12,7 +12,7 @@ from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImp
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
-from tai42_kit.sandbox import MARKER_NETWORK, MARKER_ROW, MARKER_SANDBOX
+from tai42_kit.sandbox import MARKER_NETWORK, MARKER_ROW, MARKER_SANDBOX, put_reach_in_force
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.settings import SandboxSettings
 
@@ -145,7 +145,7 @@ async def test_an_install_opens_the_stream_reads_the_resolvers_then_writes_the_r
         RESOLVERS_SCRIPT,
         install_script(["192.168.65.1"], ["10.10.0.0/16"], _LISTED_REACH),
     ]
-    assert held.installed
+    assert held.installed_reach == _LISTED_REACH
     assert held.stream_open
 
 
@@ -175,7 +175,7 @@ async def test_an_engine_that_restarts_during_the_install_is_written_once_more_o
     await _install(fake_docker, held, sandbox)
     assert len(fake_docker.event_streams) == 2
     assert len(fake_docker.helpers) == 4
-    assert held.installed
+    assert held.installed_reach == _OPEN_REACH
 
 
 async def test_the_event_stream_s_response_is_released_at_the_engine_s_end_and_at_the_filter_s_close(
@@ -209,7 +209,7 @@ async def test_an_engine_that_restarts_during_both_installs_fails_the_install(fa
     ):
         await _install(fake_docker, held, sandbox)
     assert len(fake_docker.helpers) == 4
-    assert not held.installed
+    assert held.installed_reach is None
 
 
 async def test_a_stream_that_cannot_be_opened_fails_the_install_before_any_helper_runs(
@@ -222,24 +222,24 @@ async def test_a_stream_that_cannot_be_opened_fails_the_install_before_any_helpe
         await _install(fake_docker, held, sandbox)
     assert fake_docker.helpers == []
     assert not held.stream_open
-    assert not held.installed
+    assert held.installed_reach is None
 
 
-async def test_a_failed_install_clears_the_flag_an_earlier_one_set(fake_docker: FakeDocker) -> None:
+async def test_a_failed_install_clears_the_reach_an_earlier_one_installed(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     held = await installed_filter(_ENGINE)
     await _install(fake_docker, held, sandbox)
     fake_docker.helper_answer = lambda script: (1, "", "iptables-restore: line 4 failed")
     with pytest.raises(SandboxError, match="line 4 failed"):
         await _install(fake_docker, held, sandbox)
-    assert not held.installed
+    assert held.installed_reach is None
     assert held.stream_open
 
 
 # -- the event stream --------------------------------------------------------------
 
 
-async def test_the_stream_s_end_clears_the_flag_logs_one_warning_and_runs_no_helper(
+async def test_the_stream_s_end_clears_the_installed_reach_logs_one_warning_and_runs_no_helper(
     fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
 ) -> None:
     sandbox = _provider(fake_docker)
@@ -250,7 +250,7 @@ async def test_the_stream_s_end_clears_the_flag_logs_one_warning_and_runs_no_hel
         fake_docker.end_event_streams()
         while held.stream_open:
             await asyncio.sleep(0)
-    assert not held.installed
+    assert held.installed_reach is None
     assert len(fake_docker.helpers) == 2
     [record] = caplog.records
     assert record.levelno == logging.WARNING
@@ -278,11 +278,11 @@ async def test_a_new_generation_starts_with_the_filter_not_installed_and_the_old
     retired = advance_client_epoch()
     new = await installed_filter(_ENGINE)
     assert new is not old
-    assert not new.installed
+    assert new.installed_reach is None
     await close_retired_registries(retired)
     assert not old.stream_open
     await _install(fake_docker, new, sandbox)
-    assert new.installed
+    assert new.installed_reach == _OPEN_REACH
 
 
 async def test_the_loop_s_release_ends_the_filter_s_event_stream(fake_docker: FakeDocker) -> None:
@@ -303,24 +303,24 @@ async def test_each_event_loop_holds_a_filter_of_its_own(fake_docker: FakeDocker
     assert await asyncio.to_thread(asyncio.run, elsewhere()) is not here
 
 
-async def test_a_call_that_finds_the_engine_gone_clears_the_loop_s_flag(fake_docker: FakeDocker) -> None:
+async def test_a_call_that_finds_the_engine_gone_clears_the_loop_s_installed_reach(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     held = await installed_filter(_ENGINE)
     await _install(fake_docker, held, sandbox)
     with pytest.raises(SandboxError, match="cannot reach the Docker engine"):
         async with sandbox._engine.typed_errors():
             raise OSError("connection refused")
-    assert not held.installed
+    assert held.installed_reach is None
 
 
-async def test_an_engine_error_of_a_lost_connection_clears_the_loop_s_flag(fake_docker: FakeDocker) -> None:
+async def test_an_engine_error_of_a_lost_connection_clears_the_loop_s_installed_reach(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     held = await installed_filter(_ENGINE)
     await _install(fake_docker, held, sandbox)
     sandbox._engine.engine_error(DockerError(500, "internal"))
-    assert held.installed
+    assert held.installed_reach == _OPEN_REACH
     sandbox._engine.engine_error(DockerError(900, "Cannot connect to Docker Engine"))
-    assert not held.installed
+    assert held.installed_reach is None
 
 
 # -- the install at a start --------------------------------------------------------
@@ -341,12 +341,12 @@ async def test_a_start_over_an_installed_filter_runs_no_helper(fake_docker: Fake
     assert len(fake_docker.helpers) == 2
 
 
-async def test_a_start_with_the_flag_clear_installs(fake_docker: FakeDocker) -> None:
+async def test_a_start_with_no_installed_reach_installs(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     held = await installed_filter(_ENGINE)
     await _ensure(fake_docker, held, sandbox, forked=False)
     assert fake_docker.helper_scripts == [RESOLVERS_SCRIPT, install_script(["10.0.2.3"], [], _OPEN_REACH)]
-    assert held.installed
+    assert held.installed_reach == _OPEN_REACH
 
 
 async def test_a_forked_process_takes_a_standing_filter_as_it_is(fake_docker: FakeDocker) -> None:
@@ -356,7 +356,7 @@ async def test_a_forked_process_takes_a_standing_filter_as_it_is(fake_docker: Fa
     await _ensure(fake_docker, held, sandbox, forked=True)
     assert fake_docker.helper_scripts == [JUMPS_SCRIPT]
     assert len(fake_docker.event_streams) == 1
-    assert held.installed
+    assert held.installed_reach == _OPEN_REACH
 
 
 async def test_a_forked_process_installs_a_filter_that_does_not_stand(fake_docker: FakeDocker) -> None:
@@ -369,7 +369,7 @@ async def test_a_forked_process_installs_a_filter_that_does_not_stand(fake_docke
     held = await installed_filter(_ENGINE)
     await _ensure(fake_docker, held, sandbox, forked=True)
     assert fake_docker.helper_scripts == [JUMPS_SCRIPT, RESOLVERS_SCRIPT, install_script(["10.0.2.3"], [], _OPEN_REACH)]
-    assert held.installed
+    assert held.installed_reach == _OPEN_REACH
 
 
 async def test_a_forked_process_that_cannot_read_the_filter_fails_and_writes_nothing(fake_docker: FakeDocker) -> None:
@@ -379,7 +379,7 @@ async def test_a_forked_process_that_cannot_read_the_filter_fails_and_writes_not
     with pytest.raises(SandboxError, match="you must be root"):
         await _ensure(fake_docker, held, sandbox, forked=True)
     assert fake_docker.helper_scripts == [JUMPS_SCRIPT]
-    assert not held.installed
+    assert held.installed_reach is None
 
 
 # -- the apply ---------------------------------------------------------------------
@@ -396,7 +396,7 @@ async def test_an_apply_writes_the_reach_with_the_internal_cidrs_and_returns_no_
         RESOLVERS_SCRIPT,
         install_script(["10.0.2.3"], ["10.10.0.0/16"], _LISTED_REACH),
     ]
-    assert (await installed_filter(_ENGINE)).installed
+    assert (await installed_filter(_ENGINE)).installed_reach == _LISTED_REACH
 
 
 async def test_an_apply_pulls_the_helper_image_the_engine_lacks_before_it_runs(fake_docker: FakeDocker) -> None:
@@ -418,7 +418,7 @@ async def test_a_failed_apply_returns_every_running_session_s_row_and_logs_the_e
     fake_docker.helper_answer = lambda script: (2, "", "ip6tables-restore: line 9 failed")
     with caplog.at_level(logging.ERROR):
         assert await sandbox._apply_reach_policy(_LISTED_REACH) == ["row-1", "row-2"]
-    assert not held.installed
+    assert held.installed_reach is None
     [record] = [record for record in caplog.records if record.levelno == logging.ERROR]
     assert f"the filter of the Docker engine {_ENGINE}" in record.getMessage()
     assert record.exc_info is not None
@@ -457,34 +457,117 @@ async def test_an_apply_whose_helper_image_cannot_be_had_returns_the_running_ses
     assert fake_docker.helpers == []
 
 
-async def test_an_apply_whose_helper_image_cannot_be_had_clears_the_flag_of_a_filter_installed_before(
+def _hold_helper_image_inspect(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold every image inspect until the second event is set; the first is set once one waits."""
+    real_inspect = fake_docker.images.inspect
+    reached = asyncio.Event()
+    release = asyncio.Event()
+
+    async def inspect(name: str) -> object:
+        reached.set()
+        await release.wait()
+        return await real_inspect(name)
+
+    monkeypatch.setattr(fake_docker.images, "inspect", inspect)
+    return reached, release
+
+
+async def _hold_runs_the_install_of(fake_docker: FakeDocker, sandbox: DockerSandbox, reach: ReachPolicy) -> None:
+    """Assert the next create's or build's hold installs ``reach``, the reach in force it reads."""
+    before = len(fake_docker.helper_scripts)
+    async with sandbox._filter_installed(fake_docker) as read:
+        assert read == reach
+    assert fake_docker.helper_scripts[before:] == [
+        RESOLVERS_SCRIPT,
+        install_script(["10.0.2.3"], sandbox.sandbox_settings().internal_cidrs, reach),
+    ]
+
+
+async def test_an_apply_whose_helper_image_cannot_be_had_leaves_the_next_hold_installing_the_reach_in_force(
     fake_docker: FakeDocker,
 ) -> None:
     sandbox = docker_sandbox(fake_docker, pull_policy="never")
     held = await installed_filter(_ENGINE)
     await _install(fake_docker, held, sandbox)
-    fake_docker.store_images.pop(NETFILTER_IMAGE)
+    real_image = fake_docker.store_images.pop(NETFILTER_IMAGE)
     _running_session(fake_docker, "row-1")
+    put_reach_in_force(_LISTED_REACH)
     assert await sandbox._apply_reach_policy(_LISTED_REACH) == ["row-1"]
-    assert not held.installed
+    fake_docker.store_images[NETFILTER_IMAGE] = real_image
+    await _hold_runs_the_install_of(fake_docker, sandbox, _LISTED_REACH)
 
 
 @pytest.mark.parametrize("failure", [TimeoutError(), aiohttp.ClientPayloadError("cut")])
-async def test_an_apply_whose_helper_image_inspect_fails_on_the_wire_clears_the_flag_and_raises_typed(
+async def test_an_apply_whose_helper_image_inspect_fails_on_the_wire_raises_typed_and_the_next_hold_installs(
     fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, failure: Exception
 ) -> None:
     sandbox = _provider(fake_docker)
     held = await installed_filter(_ENGINE)
     await _install(fake_docker, held, sandbox)
+    real_inspect = fake_docker.images.inspect
 
     async def inspect(name: str) -> None:
         raise failure
 
     monkeypatch.setattr(fake_docker.images, "inspect", inspect)
+    put_reach_in_force(_LISTED_REACH)
     with pytest.raises(SandboxError, match="cannot reach the Docker engine") as raised:
         await sandbox._apply_reach_policy(_LISTED_REACH)
     assert raised.value.__cause__ is failure
-    assert not held.installed
+    monkeypatch.setattr(fake_docker.images, "inspect", real_inspect)
+    await _hold_runs_the_install_of(fake_docker, sandbox, _LISTED_REACH)
+
+
+async def test_an_apply_cancelled_before_its_install_leaves_the_next_hold_installing_the_reach_in_force(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _provider(fake_docker)
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+    reached, _ = _hold_helper_image_inspect(fake_docker, monkeypatch)
+    put_reach_in_force(_LISTED_REACH)
+    apply = asyncio.create_task(sandbox._apply_reach_policy(_LISTED_REACH))
+    await reached.wait()
+    apply.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await apply
+    await _hold_runs_the_install_of(fake_docker, sandbox, _LISTED_REACH)
+
+
+async def test_an_apply_failing_with_no_sandbox_error_before_its_install_leaves_the_next_hold_installing(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _provider(fake_docker)
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+    real_inspect = fake_docker.images.inspect
+
+    async def inspect(name: str) -> None:
+        raise ValueError("the engine's answer is no JSON")
+
+    monkeypatch.setattr(fake_docker.images, "inspect", inspect)
+    put_reach_in_force(_LISTED_REACH)
+    with pytest.raises(ValueError, match="no JSON"):
+        await sandbox._apply_reach_policy(_LISTED_REACH)
+    monkeypatch.setattr(fake_docker.images, "inspect", real_inspect)
+    await _hold_runs_the_install_of(fake_docker, sandbox, _LISTED_REACH)
+
+
+async def test_a_hold_while_an_apply_waits_on_its_helper_image_installs_the_reach_in_force(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _provider(fake_docker)
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+    reached, release = _hold_helper_image_inspect(fake_docker, monkeypatch)
+    put_reach_in_force(_LISTED_REACH)
+    apply = asyncio.create_task(sandbox._apply_reach_policy(_LISTED_REACH))
+    await reached.wait()
+    await _hold_runs_the_install_of(fake_docker, sandbox, _LISTED_REACH)
+    release.set()
+    assert await apply == []
 
 
 async def test_an_apply_waits_for_an_act_holding_the_lock(fake_docker: FakeDocker) -> None:
