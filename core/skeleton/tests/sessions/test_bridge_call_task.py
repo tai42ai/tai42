@@ -15,8 +15,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import bridge as bridge_module
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, SessionBridge, end_call
 from tai42_skeleton.sessions.actor.held import TurnBind
 

@@ -263,6 +263,17 @@ async def test_delete_file_keeps_non_empty_parent(tmp_path):
     assert (tmp_path / "a" / "keep.txt").read_text() == "y"
 
 
+async def test_delete_file_of_a_store_making_no_directories_keeps_the_operator_s_directory(tmp_path):
+    driver = _driver(tmp_path, create_dirs=False)
+    (tmp_path / "a").mkdir()
+    await driver.write_file("a/x.txt", "x")
+    await driver.delete_file("a/x.txt")
+    # The directory the operator made outlives its last file, and the next write under it lands.
+    assert (tmp_path / "a").is_dir()
+    await driver.write_file("a/y.txt", "y")
+    assert (tmp_path / "a" / "y.txt").read_text() == "y"
+
+
 async def test_upload_over_empty_leftover_directory_succeeds(tmp_path):
     driver = _driver(tmp_path)
     # An id left as an empty directory tree is free to become a file.

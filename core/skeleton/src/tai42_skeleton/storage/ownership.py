@@ -121,6 +121,10 @@ class StoredFileOwnershipStore(Protocol):
         """
         ...
 
+    async def prove_home(self) -> None:
+        """Prove the records' home holds a record; raise where the deployment cannot keep them."""
+        ...
+
 
 class _PostgresHeldRecords:
     """The rows a :meth:`PostgresStoredFileOwnership.held` or ``claim_or_hold`` block locked, written on its cursor."""
@@ -259,6 +263,9 @@ class PostgresStoredFileOwnership:
                 raise RuntimeError(f"stored file record {resource_id!r} neither claimed nor held")
             yield _PostgresHeldRecords(cur, {resource_id: StoredFileOwnership.model_validate(row[0])})
 
+    async def prove_home(self) -> None:
+        """Nothing to prove: the home is the skeleton database, whose readiness its own boot check holds."""
+
 
 class _RecordedLockWaits:
     """``store`` whose ``held`` and ``claim_or_hold`` wait for the records lock as a recorded wait."""
@@ -289,6 +296,9 @@ class _RecordedLockWaits:
     ) -> AsyncIterator[HeldStoredFileRecords]:
         async with hold_recorded(self._store.claim_or_hold(resource_id, ownership)) as (_party, held):
             yield held
+
+    async def prove_home(self) -> None:
+        await self._store.prove_home()
 
 
 @dataclass(frozen=True)
@@ -333,15 +343,37 @@ def choose_stored_file_store(*, workers: int, execution_backend: bool) -> None:
         _choice = _Choice(None)
 
 
-def stored_file_ownership() -> StoredFileOwnershipStore:
-    """The stored files' ownership store the process chose; none (no database, more than one writer) is a ``501``."""
+def _chosen() -> _Choice:
     if _choice is None:
         raise RuntimeError(
             "the stored files' records store is chosen as the process starts; this process has not chosen yet"
         )
-    if _choice.store is None:
+    return _choice
+
+
+def stored_file_ownership() -> StoredFileOwnershipStore:
+    """The stored files' ownership store the process chose; none (no database, more than one writer) is a ``501``."""
+    store = _chosen().store
+    if store is None:
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN))
-    return _RecordedLockWaits(_choice.store)
+    return _RecordedLockWaits(store)
+
+
+async def prove_stored_file_records_home() -> None:
+    """Prove, as the process starts, that the chosen store's home holds a record; raise where it cannot.
+
+    Nothing to prove where the process chose no store, or where no storage provider is registered
+    (every stored-file door is a ``501`` then).
+    """
+    store = _chosen().store
+    if store is None:
+        return
+    # The provider's module reads the app instance, which imports this module.
+    from tai42_skeleton.operations.storage_provider import storage_provider
+
+    if storage_provider() is None:
+        return
+    await store.prove_home()
 
 
 async def reached_file(resource_id: str, act: OwnershipAct) -> StoredFileOwnership:
@@ -408,6 +440,7 @@ __all__ = [
     "StoredFileOwnershipStore",
     "choose_stored_file_store",
     "file_in_reach",
+    "prove_stored_file_records_home",
     "reached_file",
     "reached_files",
     "stored_file_ownership",

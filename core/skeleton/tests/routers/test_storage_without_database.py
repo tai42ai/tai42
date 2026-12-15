@@ -24,6 +24,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupMode, import_mode
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -41,6 +42,7 @@ from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_json
+from .._stopped_boot import boot_stopped_at
 
 
 @pytest.fixture
@@ -239,6 +241,63 @@ async def test_an_upload_under_a_missing_directory_of_a_store_making_none_is_ref
         {"error": "No directory for notes/a.txt: a parent is missing and the store does not create directories"},
     )
     assert await _listed() == []
+
+
+_HOME_PROOF_KEY = f"{STORED_FILE_RECORDS_PREFIX}{STORED_FILE_RECORDS_PREFIX.rstrip('/')}"
+
+
+async def test_a_boot_whose_provider_refuses_a_record_under_the_reserved_prefix_fails_in_the_provider_s_words(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "false")
+    reset_all_settings()
+
+    with pytest.raises(RuntimeError) as refused:
+        await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+
+    assert str(refused.value) == (
+        f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
+        "(no skeleton database is configured), and the provider refuses to hold a record there: "
+        f"No directory for {_HOME_PROOF_KEY}: a parent is missing and the store does not create directories"
+    )
+    assert await provider.list() == []
+
+
+async def test_a_boot_whose_provider_holds_a_record_under_the_reserved_prefix_leaves_nothing_there_and_serves(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+
+    assert await provider.list(STORED_FILE_RECORDS_PREFIX.rstrip("/")) == []
+    assert (await _upload("a.txt", "hello")).status_code == 200
+    assert await _listed() == ["a.txt"]
+    assert sorted(await provider.list()) == [f"{STORED_FILE_RECORDS_PREFIX}a.txt", "a.txt"]
+
+
+async def test_a_boot_removes_the_proof_an_interrupted_start_left_under_the_reserved_prefix(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await provider.upload_bytes(_HOME_PROOF_KEY, b"left by an interrupted start", "application/json")
+
+    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+
+    assert await provider.list() == []
+
+
+async def test_a_store_making_no_directories_whose_operator_made_the_records_directory_boots_and_serves_past_a_delete(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "false")
+    reset_all_settings()
+    (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/")).mkdir()
+
+    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+
+    assert (await _upload("a.txt", "hello")).status_code == 200
+    assert await _listed() == ["a.txt"]
+    assert (await router.delete_resource(path_params_request(resource_id="a.txt"))).status_code == 200
+    assert await _listed() == []
+    assert (await _upload("a.txt", "hello")).status_code == 200
 
 
 _NESTED = "a.txt/x"

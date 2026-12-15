@@ -30,7 +30,7 @@ from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
-from tai42_skeleton.storage.ownership import choose_stored_file_store
+from tai42_skeleton.storage.ownership import choose_stored_file_store, prove_stored_file_records_home
 from tai42_skeleton.tools import mcp_start
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
@@ -175,6 +175,9 @@ class LifespanMixin(LifecycleState):
             # Start the async-park expiry reaper so a parked ask's continuation
             # fires once its expiry passes even with no blocking waiter to trip it.
             self._spawn_interactions_reaper()
+            # Prove the stored files' records home holds a record before anything is stored on its
+            # strength; a home that cannot fails the start loudly.
+            await prove_stored_file_records_home()
             # Reconcile the registered sandbox provider's ledger with its objects before its
             # reaper starts; a failed recovery fails the start loudly.
             await self._recover_sandbox_orphans()

@@ -38,7 +38,7 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.held import HoldEndedError, TurnBind
 from tai42_skeleton.sessions.settings import tool_search_settings
 from tai42_skeleton.sessions.writes import LeaseLostError

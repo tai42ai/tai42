@@ -21,7 +21,7 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.interactions.models.formats import AnswerFormat
 
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.engine_gone import REPORTED_DURING_START
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder

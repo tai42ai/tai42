@@ -34,10 +34,12 @@ from tai42_skeleton.template import ResourceManager
 from .._fakes.bus import FakeBus
 from .._fakes.local_storage import install_local_storage
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_json
+from .._stopped_boot import boot_stopped_at
 
 _NOT_CONFIGURED = "the stored file store is not configured: set TAI_DATABASE_DEFAULT_PG_PASSWORD"
 _BACKEND = "pkg.backend"
@@ -68,24 +70,9 @@ def _records_home_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [record.getMessage() for record in caplog.records if record.name == _CHOOSER]
 
 
-class _BootStoppedError(Exception):
-    """Raised by the boot in place of its steps, once the choice before it was made."""
-
-
 async def _chosen_at_boot(monkeypatch: pytest.MonkeyPatch, backend: str | None) -> StoredFileOwnershipStore | None:
     """The store the process's boot chooses for a manifest registering ``backend``, its boot stopped at its start."""
-    monkeypatch.setattr(lifespan, "_require_deployment_invariants", lambda _manifest: None)
-
-    async def _start(_app: object, _manifest: Manifest) -> None:
-        raise _BootStoppedError
-
-    # Patched on the class: an instance patch's undo leaves the bound method on the instance,
-    # shadowing every later patch of the class's `start`.
-    monkeypatch.setattr(type(instance.app), "start", _start)
-    monkeypatch.setattr(instance.app, "_bus", FakeBus())
-    with pytest.raises(_BootStoppedError):
-        async with instance.app.app_context(Manifest(backend_module=backend)):
-            pytest.fail("the boot ran past its start")
+    await boot_stopped_at(monkeypatch, "start", Manifest(backend_module=backend))
     assert ownership_module._choice is not None
     return ownership_module._choice.store
 
@@ -179,6 +166,50 @@ async def test_a_worker_stamp_that_is_no_worker_count_fails_the_choice_and_choos
         async with instance.app.app_context(Manifest()):
             pytest.fail("the boot ran past its choice")
     assert ownership_module._choice is None
+
+
+class _WritesRecorded(RecordingStorage):
+    """A provider recording each write and delete it is asked for in ``calls``."""
+
+    async def upload(self, path: str, content: str) -> None:
+        self.calls.append(("upload", path))
+        await super().upload(path, content)
+
+    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
+        self.calls.append(("upload_bytes", path))
+        await super().upload_bytes(path, data, content_type)
+
+    async def delete(self, path: str) -> None:
+        self.calls.append(("delete", path))
+        await super().delete(path)
+
+
+_WRITES = {"upload", "upload_bytes", "delete"}
+
+
+@pytest.mark.parametrize(("database", "workers"), [(True, "1"), (False, "2")], ids=["database", "no-store"])
+async def test_a_boot_whose_records_are_not_in_the_provider_writes_nothing_to_the_provider(
+    monkeypatch: pytest.MonkeyPatch, unchosen: Callable[[bool], None], database: bool, workers: str
+) -> None:
+    unchosen(database)
+    _process(monkeypatch, workers)
+    provider = _WritesRecorded()
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
+
+    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+
+    assert [call for call in provider.calls if call[0] in _WRITES] == []
+
+
+async def test_a_boot_choosing_the_provider_for_the_records_with_no_provider_registered_proves_nothing(
+    monkeypatch: pytest.MonkeyPatch, unchosen: Callable[[bool], None]
+) -> None:
+    _process(monkeypatch, "1")
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+
+    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+
+    assert isinstance(ownership_module._choice and ownership_module._choice.store, ProviderStoredFileOwnership)
 
 
 def test_the_records_store_asked_for_before_the_process_chose_one_raises(unchosen: Callable[[bool], None]) -> None:

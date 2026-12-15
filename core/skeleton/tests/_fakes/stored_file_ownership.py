@@ -113,6 +113,9 @@ class MemoryStoredFileOwnership:
                 return
             self._land(held)
 
+    async def prove_home(self) -> None:
+        """Nothing to prove: memory holds every record."""
+
     def _land(self, held: HeldMemoryRecords) -> None:
         for resource_id in held.removed:
             self.records.pop(resource_id, None)
@@ -252,6 +255,9 @@ class FailingHolds:
         async with self._store.held(resource_ids) as held:
             yield held
         raise ConnectionError(self.EXIT_ERROR)
+
+    async def prove_home(self) -> None:
+        await self._store.prove_home()
 
 
 class HeldStoredFiles(MemoryStoredFileOwnership):

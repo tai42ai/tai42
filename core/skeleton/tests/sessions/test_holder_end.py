@@ -15,10 +15,10 @@ import pytest
 from tai42_contract.agent_kinds.events import FinalMessage, MessageDeltaEvent, MessageFinalEvent, MessageText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.writes import LeaseLostError

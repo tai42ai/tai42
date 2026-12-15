@@ -36,7 +36,7 @@ from tai42_contract.interactions.models.formats import AnswerFormat
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.asks import AskSite
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.settings import sessions_settings

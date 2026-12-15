@@ -51,7 +51,12 @@ class AsyncLocalDriver:
     """Async local-filesystem storage driver rooted at a base path, refusing any escape."""
 
     def __init__(self, root_path: str, create_dirs: bool):
-        """Bind the driver to ``root_path``, creating parent dirs on write when ``create_dirs`` is set."""
+        """Bind the driver to ``root_path``; ``create_dirs`` says who makes the directories a key needs.
+
+        Set, the store makes missing parent directories on write and removes the ones a delete
+        empties. Off, the store makes and removes no directory a key needs: every such directory is
+        the operator's to make. The store's own directory of partial uploads is its own either way.
+        """
         self.root_path = root_path
         self.create_dirs = create_dirs
 
@@ -297,9 +302,9 @@ class AsyncLocalDriver:
 
     @staticmethod
     def _prune_empty_parents(root: Path, target: Path) -> None:
-        """Remove now-empty directories from ``target``'s parent up to the store root.
+        """Remove now-empty directories from ``target``'s parent up to the store root, never the root.
 
-        Never including the root, so a delete leaves no empty scaffolding.
+        They are the store's own scaffolding, made where ``create_dirs`` is set.
         """
         for parent in target.parents:
             if parent == root:
@@ -355,13 +360,14 @@ class AsyncLocalDriver:
         await self._write_whole(path, data)
 
     async def delete_file(self, path: str) -> None:
-        """Delete the file at ``path`` and prune now-empty parents."""
+        """Delete the file at ``path``; where the store makes directories, prune the parents the delete empties."""
 
         def _remove() -> None:
             root, target, _ = self._object_at(path)
             with _missing_unless_object(path):
                 target.unlink()
-            self._prune_empty_parents(root, target)
+            if self.create_dirs:
+                self._prune_empty_parents(root, target)
 
         await asyncio.to_thread(_remove)
 

@@ -17,7 +17,7 @@ from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.log import LoggedEvent, insert_event
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import lock_record_on, read_record_on

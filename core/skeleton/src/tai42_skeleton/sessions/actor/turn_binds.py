@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.inputs import input_of_turn

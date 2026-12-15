@@ -18,12 +18,16 @@ from typing import Final
 
 from tai42_contract.storage import Storage
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.storage.ownership import HeldStoredFileRecords, StoredFileOwnership
 
 #: The prefix of the storage provider's keys reserved for the stored files' records.
 STORED_FILE_RECORDS_PREFIX: Final = ".tai42-stored-file-records/"
 
 _RECORD_CONTENT_TYPE: Final = "application/json"
+
+#: The key under the prefix the home's proof writes: the prefix's own directory name, a key no stored file takes.
+_HOME_PROOF_KEY: Final = f"{STORED_FILE_RECORDS_PREFIX}{STORED_FILE_RECORDS_PREFIX.rstrip('/')}"
 
 
 def is_reserved_key(key: str) -> bool:
@@ -166,6 +170,25 @@ class ProviderStoredFileOwnership:
                 await _land({resource_id: ownership, **claim.landing})
             finally:
                 self._claiming.discard(resource_id)
+
+    async def prove_home(self) -> None:
+        """Write one record's bytes under the prefix and delete them, at the key no record takes.
+
+        The delete before the write removes a proof an interrupted start left. A provider refusing
+        the key (``ValueError``) is the deployment's configuration, raised as ``RuntimeError`` in
+        its words; any other failure propagates as raised.
+        """
+        provider = _provider()
+        await provider.delete_objects([_HOME_PROOF_KEY])
+        record = StoredFileOwnership(owner=DEPLOYMENT_PRINCIPAL).model_dump_json().encode("utf-8")
+        try:
+            await provider.upload_bytes(_HOME_PROOF_KEY, record, _RECORD_CONTENT_TYPE)
+        except ValueError as refused:
+            raise RuntimeError(
+                f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
+                f"(no skeleton database is configured), and the provider refuses to hold a record there: {refused}"
+            ) from refused
+        await provider.delete_objects([_HOME_PROOF_KEY])
 
 
 async def _land(landing: Mapping[str, StoredFileOwnership | None]) -> None:

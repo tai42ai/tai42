@@ -31,7 +31,7 @@ from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
 from tai42_skeleton.interactions.store import AskWithdrawnError
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
-from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, turn_bind
@@ -45,9 +45,6 @@ if TYPE_CHECKING:
 
 #: The refusal of the kind's ask of open work that would end it at its expiry.
 OPEN_WORK_KILL_REFUSAL = "an ask of open work takes on_expiry resume: the platform ends no work"
-
-#: The refusal of an ask raised as a session's own identity that names no user the ask's continuation can run as.
-_NO_USER_REFUSAL = "an ask runs as a user: the session's own identity names none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,8 +167,6 @@ async def raise_session_ask(
     bind = await turn_bind(holder, site.turn)
     with refused_where_unbound():
         identity = await bound_session_identity(held.record)
-    if identity.user_id is None:
-        raise ActRefusedError(_NO_USER_REFUSAL)
     channel, recipient = await _ask_address(held, site.turn)
     place = SessionAskPlace(
         session_id=held.session_id,

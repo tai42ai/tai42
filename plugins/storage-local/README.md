@@ -57,10 +57,10 @@ There is no auto-discovery — importing the package *is* the registration.
 Settings are read from the environment (or a `.env` file) with the
 `STORAGE_LOCAL_` prefix:
 
-| Variable                    | Default  | Description                                                                              |
-| --------------------------- | -------- | ---------------------------------------------------------------------------------------- |
-| `STORAGE_LOCAL_ROOT_PATH`   | required | The base directory every stored path resolves under; every call refuses until it is set. |
-| `STORAGE_LOCAL_CREATE_DIRS` | `true`   | Create missing parent directories on write.                                              |
+| Variable                    | Default  | Description                                                                                                                                                                                                                                    |
+| --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_LOCAL_ROOT_PATH`   | required | The base directory every stored path resolves under; every call refuses until it is set.                                                                                                                                                       |
+| `STORAGE_LOCAL_CREATE_DIRS` | `true`   | Make missing parent directories on write and remove the ones a delete empties. Off, the store makes and removes no directory a key needs: the operator makes every such directory; the store's own directory of partial uploads stays its own. |
 
 The root has no default: until `STORAGE_LOCAL_ROOT_PATH` is set, every storage call
 (`list` included) raises `RuntimeError`, so an unmounted or mistyped location never
