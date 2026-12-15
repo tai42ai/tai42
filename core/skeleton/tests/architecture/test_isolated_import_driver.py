@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -234,28 +237,65 @@ def test_a_warm_import_that_starts_and_finishes_no_module_for_the_bound_ends_the
 _OVERRUN_BOUND_S = 10.0
 
 
-def _running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+_HANGING_ARGUMENTS = ["--package", "isolation_overrun_pkg", "--import-timeout", "3600"]
 
 
-def test_a_driver_run_past_its_bound_fails_naming_it_and_leaves_no_process_of_it_running(tmp_path: Path) -> None:
-    pid_file = tmp_path / "hanging.pid"
-    package = tmp_path / "isolation_overrun_pkg"
+def _write_hanging_package(src: Path) -> tuple[Path, Path]:
+    """Write a package whose module holds a lock, marks itself ready, then hangs; answer the lock and the mark.
+
+    The kernel releases a process's lock when it exits, before anything reaps it, so a free lock proves the
+    hanging process ended on any host.
+    """
+    lock, ready = src / "hanging.lock", src / "hanging.ready"
+    package = src / "isolation_overrun_pkg"
     package.mkdir()
     (package / "__init__.py").write_text("")
     (package / "hangs.py").write_text(
-        f"import os\nimport time\n\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(10**6)\n"
+        f"import fcntl\nimport time\n\nlock = open({str(lock)!r}, 'w')\nfcntl.flock(lock, fcntl.LOCK_EX)\n"
+        f"open({str(ready)!r}, 'w').close()\ntime.sleep(10**6)\n"
     )
+    return lock, ready
+
+
+def _held(lock: Path) -> bool:
+    with lock.open() as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def test_a_driver_run_past_its_bound_fails_naming_it_and_leaves_no_process_of_it_running(tmp_path: Path) -> None:
+    lock, ready = _write_hanging_package(tmp_path)
 
     with pytest.raises(IsolatedImportDriverOverrunError, match="ran past its 10 s bound"):
-        run_isolated_import_driver(
-            ["--package", "isolation_overrun_pkg", "--path", str(tmp_path), "--import-timeout", "3600"],
-            bound_s=_OVERRUN_BOUND_S,
-        )
+        run_isolated_import_driver([*_HANGING_ARGUMENTS, "--path", str(tmp_path)], bound_s=_OVERRUN_BOUND_S)
 
-    hanging = int(pid_file.read_text())
-    poll_until_blocking(lambda: not _running(hanging))
+    assert ready.exists()
+    poll_until_blocking(lambda: not _held(lock))
+
+
+# Runs the driver as a test does, from a process of its own that a signal can end.
+_SIGNALLED_RUN = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from _isolated_import_run import run_isolated_import_driver
+
+run_isolated_import_driver(sys.argv[2:], bound_s=3600)
+"""
+
+
+def test_a_sigterm_to_the_running_test_s_process_group_ends_the_driver_with_it(tmp_path: Path) -> None:
+    lock, ready = _write_hanging_package(tmp_path)
+    command = [sys.executable, "-c", _SIGNALLED_RUN, str(Path(__file__).parent), *_HANGING_ARGUMENTS]
+    with subprocess.Popen([*command, "--path", str(tmp_path)], process_group=0) as test_process:
+        try:
+            poll_until_blocking(ready.exists)
+            os.killpg(test_process.pid, signal.SIGTERM)
+            assert test_process.wait(timeout=WAIT_TIMEOUT_S) == -signal.SIGTERM
+        finally:
+            test_process.kill()
+
+    poll_until_blocking(lambda: not _held(lock))
