@@ -280,6 +280,23 @@ async def test_a_changed_input_builds_and_applies_again() -> None:
     assert [reach.public_reach.is_list for reach in sandbox.applied_reaches] == [False, True]
 
 
+async def test_a_change_of_the_internal_cidrs_alone_rewrites_a_running_internal_compute() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    session = await sandbox.create_session(session_spec(network="internal"))
+    sandbox._sandbox_settings_override = SandboxSettings(internal_cidrs=["172.16.0.0/12"])
+
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    provider_ref = (await sandbox.read_session(session.id)).provider_ref
+    assert provider_ref is not None
+    rules = sandbox.sessions[str(provider_ref["id"])].network.rules
+    targets = [rule.arguments[1] for rule in rules if rule.arguments[-1] == "ACCEPT"]
+    assert "172.16.0.0/12" in targets
+    assert "10.0.0.0/8" not in targets
+
+
 async def test_a_tick_does_nothing_while_every_entry_of_the_reach_built() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()

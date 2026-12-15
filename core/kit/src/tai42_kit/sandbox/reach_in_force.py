@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 # The installed agent kinds' engine-hosts declarations, by the kind's name, as they are when it is called.
 type EngineHostsReader = Callable[[], Mapping[str, Callable[[], object]]]
 
-type _Inputs = tuple[tuple[str, ...], tuple[tuple[str, KindHosts], ...]]
+# The allow-list, the internal CIDRs and the kinds' engine hosts: every input an apply writes.
+type _Inputs = tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, KindHosts], ...]]
 
 
 @dataclass
@@ -79,9 +80,10 @@ async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, 
     async with holder.lock:
         if tick and (holder.reach is None or not holder.reach.unbuilt):
             return []
-        allow = tuple(sandbox.sandbox_settings().egress_allow)
+        settings = sandbox.sandbox_settings()
+        allow = tuple(settings.egress_allow)
         kinds = read_engine_hosts(engine_hosts())
-        inputs: _Inputs = (allow, tuple(kinds.items()))
+        inputs: _Inputs = (allow, tuple(settings.internal_cidrs), tuple(kinds.items()))
         if inputs == holder.inputs and holder.reach is not None and not holder.reach.unbuilt:
             return []
         reach = await build_reach_policy(allow, kinds)
