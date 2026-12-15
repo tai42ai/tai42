@@ -591,10 +591,8 @@ home each time it shuts down.
 
 When the platform `sandbox_scrub_transcript` flag is on, the secret values the engine was given
 (the sign-in's secret fields and every shared connection's value) are replaced with `[REDACTED]`
-wherever one stands whole, and of a service-account key's file its private key whole and line by
-line, its other fields, such as the project and the account's email, staying where the file was not
-shown whole, in the files Claude Code keeps under the home, whenever the engine shuts down: after a turn, once no
-background work is open and the session does not keep running between turns, and when the session
+wherever one stands whole in the files Claude Code keeps under the home, whenever the engine shuts
+down: after a turn, once no background work is open and the session does not keep running between turns, and when the session
 sleeps, moves to a new version, expires or is closed. An engine that ended without its shutdown
 leaves the redaction owed, and the next start or shutdown makes it; no engine starts until it is
 made. So between a reply's end and that shutdown, the transcript holds the values. A redaction that
@@ -659,7 +657,9 @@ release, `0.2.187`. The engine refuses an image whose SDK is another release: th
 `engine_version_mismatch`, saying to install the pin in the image. A template's own image must
 carry:
 
-- `python3` on `PATH`, with the Claude Agent SDK at the pin and the `mcp` package beside it;
+- `python3` on `PATH`, with the Claude Agent SDK at the pin and the `mcp` package of release 1
+  (`mcp>=1.23,<2`) beside it, as the SDK alone would install release 2, on which the engine cannot
+  start;
 - the image user's home at `/home/sandbox`, writable by that user, where the session's home disk
   mounts;
 - `/workspace`;
