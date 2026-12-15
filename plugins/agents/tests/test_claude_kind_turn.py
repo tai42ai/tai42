@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
+import re
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -176,7 +177,8 @@ def test_the_turn_an_attach_found_running_is_gone_on_with_and_a_turn_after_it_is
 def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_read_on() -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(kind, rt)
-        events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Go")))
+        events = kind.turn(rt, ResolvedInput(turn=3, text="Go"))
+        assert isinstance(events, AsyncGenerator)
         first = asyncio.ensure_future(anext(events))
         assert (await read(relay))["type"] == "turn"
         send(relay, final(1, "Half"))
@@ -413,6 +415,22 @@ def test_a_killed_relay_is_the_turns_error_and_the_next_relay_carries_the_turn_o
         send(relay, final(2, "Done"), TurnDoneFrame(seq=3, turn=3))
         assert [event async for event in events] == [final_event("Done", "life/2"), usage("life/3")]
         assert rt.failures == []
+
+    run(scenario)
+
+
+def test_a_turn_whose_relays_end_unreported_inside_a_shutdown_raises() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        events = await turn(kind, rt, relay)
+        ending = asyncio.ensure_future(anext(events))
+        shutting_down = asyncio.create_task(kind.shutdown(rt))
+        assert (await read(relay))["type"] == "shutdown"
+        relay.exit(137, output_truncated=True)
+        with pytest.raises(DeliveryEndedError, match=f"^{re.escape(RELAY_KILLED)}$"):
+            await ending
+        await shutting_down
+        assert (rt.failures, rt.gone) == ([], [])
 
     run(scenario)
 

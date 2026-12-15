@@ -923,6 +923,7 @@ def test_a_report_the_platform_refuses_is_logged_and_the_waiting_member_released
         await hold.wait_closed()
         assert hold.kind.ends == [report]
         assert hold.sandbox.started.empty()
+        assert await hold.delivery.wait_unreported_end() is None
 
     run(scenario)
     [record] = [record for record in caplog.records if record.levelname == "ERROR"]
@@ -1015,6 +1016,22 @@ def test_a_refused_join_after_the_shutdown_was_sent_is_the_shutdowns_end_and_is_
         assert cause.shut_down
         await hold.wait_closed()
         assert hold.kind.ends == []
+        assert await hold.delivery.wait_unreported_end() is cause
+
+    run(scenario)
+
+
+def test_an_end_inside_end_unreported_reaches_no_act_and_is_waited_for_as_unreported() -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        with hold.delivery.end_unreported():
+            handle.exit(1)
+            await hold.refuse()
+            await hold.wait_closed()
+        assert hold.kind.ends == []
+        cause = await hold.delivery.wait_unreported_end()
+        assert isinstance(cause, EngineGoneError)
+        assert not cause.shut_down
 
     run(scenario)
 

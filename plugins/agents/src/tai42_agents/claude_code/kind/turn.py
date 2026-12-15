@@ -46,7 +46,6 @@ from tai42_agents.claude_code.engine.protocol import (
 from tai42_agents.claude_code.kind.delivery import (
     Delivery,
     DeliveryEndedError,
-    EngineGoneError,
     HoldDroppedError,
     KeptFrame,
 )
@@ -57,13 +56,6 @@ from tai42_agents.claude_code.kind.turn_events import TurnFigures, kind_event
 logger = logging.getLogger(__name__)
 
 TurnFrameOfHold = EventFrame | FiguresFrame | TurnDoneFrame | RequestFrame | EngineTurnFrame
-
-
-def _is_reported(cause: Exception) -> bool:
-    """Whether the relays' end ``cause`` reaches the kind's reports, which end the open turn."""
-    if isinstance(cause, HoldDroppedError):
-        return False
-    return not (isinstance(cause, EngineGoneError) and cause.shut_down)
 
 
 @dataclass
@@ -112,14 +104,15 @@ class _InputTurn:
         if not self._handed.empty():
             return self._handed.get_nowait()
         getting = asyncio.ensure_future(self._handed.get())
-        ending = asyncio.ensure_future(delivery.wait_end())
+        # A reported end ends the open turn itself.
+        ending = asyncio.ensure_future(delivery.wait_unreported_end())
         try:
             await asyncio.wait([getting, ending], return_when=asyncio.FIRST_COMPLETED)
             if getting.done():
                 return getting.result()
-            cause = ending.result()
-            if cause is not None and not _is_reported(cause):
-                raise DeliveryEndedError(cause)
+            unreported = ending.result()
+            if unreported is not None:
+                raise DeliveryEndedError(unreported)
             return await getting
         finally:
             getting.cancel()
@@ -290,10 +283,10 @@ class HoldTurns:
             self._unbinding = asyncio.create_task(self._unbind())
 
     async def _unbind(self) -> None:
-        cause = await self._delivery.wait_end()
+        unreported = await self._delivery.wait_unreported_end()
         self._works.clear()
         # A reported end ends the open turn itself.
-        if cause is not None and not _is_reported(cause):
+        if unreported is not None:
             self._engine.forget()
 
     # --- The relays' end --------------------------------------------------------------------

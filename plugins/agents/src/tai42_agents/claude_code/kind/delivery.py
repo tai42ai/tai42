@@ -177,7 +177,8 @@ class Delivery:
         self._relay: Relay | None = None
         self._writing = asyncio.Lock()
         self._reading: asyncio.Task[None] | None = None
-        self._ended: asyncio.Future[Exception] | None = None
+        # The end, and whether it reached the acts.
+        self._ended: asyncio.Future[tuple[Exception, bool]] | None = None
         self._end_is_unreported = False
 
     # --- The relays -------------------------------------------------------------------------
@@ -217,7 +218,17 @@ class Delivery:
 
         ``None`` where no ``open`` came before.
         """
-        return None if self._ended is None else await asyncio.shield(self._ended)
+        return None if self._ended is None else (await asyncio.shield(self._ended))[0]
+
+    async def wait_unreported_end(self) -> Exception | None:
+        """Wait until the relays end for good; the end where it reached none of the acts, ``None`` where it did.
+
+        ``None`` too where no ``open`` came before.
+        """
+        if self._ended is None:
+            return None
+        cause, reported = await asyncio.shield(self._ended)
+        return None if reported else cause
 
     @contextlib.contextmanager
     def end_unreported(self) -> Iterator[None]:
@@ -419,27 +430,28 @@ class Delivery:
             self._forget_engine()
             self._end(EngineGoneError("the engine was shut down", shut_down=True))
 
-    def _end(self, cause: Exception) -> None:
+    def _end(self, cause: Exception, *, reported: bool = False) -> None:
         self._reading = None
         assert self._ended is not None  # noqa: S101 - set at the open this end follows
-        self._ended.set_result(cause)
+        self._ended.set_result((cause, reported))
         for reply in self._waiting.values():
             if not reply.done():
                 reply.set_exception(DeliveryEndedError(cause))
 
     async def _end_and_report(self, error: Exception) -> None:
         end = self._hold_end(error)
-        self._end(end)
-        if self._end_is_unreported:
-            return
         runtime = self._runtime()
+        if self._end_is_unreported or (isinstance(error, EngineGoneError) and error.shut_down):
+            self._end(end)
+            return
         if runtime is None or isinstance(end, HoldDroppedError):
+            self._end(end)
             _log_hold_end(error)
             return
+        self._end(end, reported=True)
         try:
             if isinstance(error, EngineGoneError):
-                if not error.shut_down:
-                    await self._acts.engine_gone(runtime, str(error))
+                await self._acts.engine_gone(runtime, str(error))
             elif not isinstance(error, RelayFailedError):
                 await self._acts.act_failed(runtime, error)
             elif error.code is ErrorCode.ENGINE_PROTOCOL:
