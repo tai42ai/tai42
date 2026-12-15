@@ -469,8 +469,8 @@ async def test_a_create_cancelled_at_each_step_after_its_running_write_takes_the
     sandbox = with_permissive_policy(FakeSandbox())
 
     def _cancelling(original: _Act) -> _Act:
-        async def _write(*args: object) -> object:
-            written = await original(*args)
+        async def _write(*args: object, **kwargs: object) -> object:
+            written = await original(*args, **kwargs)
             _cancel_after_hops(create, hops)
             return written
 
@@ -504,8 +504,8 @@ def _landed_then(ending: str, create: Callable[[], asyncio.Task[Any]]) -> Callab
     """A running write that lands, then is cancelled or loses its answer."""
 
     def _wrap(original: _Act) -> _Act:
-        async def _write(*args: object) -> object:
-            written = await original(*args)
+        async def _write(*args: object, **kwargs: object) -> object:
+            written = await original(*args, **kwargs)
             if ending == "lost-answer":
                 raise SandboxError("no reply")
             create().cancel()
@@ -632,6 +632,54 @@ async def test_a_create_whose_release_of_its_landed_row_writes_nothing_leaves_no
 
 
 @pytest.mark.parametrize("way", [CreateOutcome.FIRST, CreateOutcome.WAKE])
+async def test_a_create_whose_landed_row_is_touched_before_its_release_leaves_the_key_as_its_take_found_it(
+    way: CreateOutcome, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    ledger = sandbox.session_ledger
+    landed: list[str] = []
+
+    def _landed_unanswered(original: _Act) -> _Act:
+        async def _write(row: SessionRow, *args: object, **kwargs: object) -> object:
+            await original(row, *args, **kwargs)
+            landed.append(row.id)
+            raise SandboxError("no reply")
+
+        return _write
+
+    def _touched_once_ended(original: _Act) -> _Act:
+        async def _end(*args: object, **kwargs: object) -> object:
+            answer = await original(*args, **kwargs)
+            sandbox.clock += timedelta(seconds=1)
+            await sandbox.touch_session(landed[0])
+            return answer
+
+        return _end
+
+    _replace(monkeypatch, ledger, "write_running", _landed_unanswered)
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", _touched_once_ended),
+        pytest.raises(SandboxError, match=r"^no reply$"),
+    ):
+        await sandbox.create_session(persistent_spec(ttl_seconds=60))
+    monkeypatch.undo()
+
+    assert sandbox.objects_of(KEY) == []
+    row = await ledger.read_workspace_row(KEY)
+    if way is CreateOutcome.WAKE:
+        assert found is not None
+        assert row is not None
+        assert (row.id, row.state, row.claim) == (found.id, "asleep", None)
+        assert (row.state_cause, row.state_detail) == (found.state_cause, found.state_detail)
+        assert await stored_entries(sandbox._store, row.id) == {}
+    else:
+        assert row is None
+        assert await kept_disks_recorded(sandbox)
+    assert await with_permissive_policy(sandbox.peer()).recover_orphans() == []
+
+
+@pytest.mark.parametrize("way", [CreateOutcome.FIRST, CreateOutcome.WAKE])
 @pytest.mark.parametrize("gap", ["before-its-read", "after-its-read"])
 async def test_the_end_leaves_a_session_a_peer_slept_and_woke_in_its_gap_alone(
     gap: str, way: CreateOutcome, monkeypatch: pytest.MonkeyPatch
@@ -649,8 +697,8 @@ async def test_the_end_leaves_a_session_a_peer_slept_and_woke_in_its_gap_alone(
         await peer.create_session(persistent_spec())
         woken.append(await row_of(peer))
 
-    async def _write_running(row: SessionRow, claim: Any) -> bool:
-        await original_write(row, claim)
+    async def _write_running(row: SessionRow, claim: Any, **kwargs: Any) -> bool:
+        await original_write(row, claim, **kwargs)
         if gap == "before-its-read":
             await _sleep_and_wake(row.id)
         raise SandboxError("no reply")

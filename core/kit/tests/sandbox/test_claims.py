@@ -440,7 +440,9 @@ class _ClaimedCreate:
                 work,
                 claim=self.claim,
                 renew=lambda: self.ledger.renew(self.row.id, self.claim),
-                release=lambda _: self.ledger.write_running(replace(self.row, state="running"), self.claim),
+                release=lambda _: self.ledger.write_running(
+                    replace(self.row, state="running"), self.claim, updated_at=self.ledger.stamp()
+                ),
                 abort=lambda: self.ledger.remove_claimed(self.row, self.claim, disks_removed=False),
                 what="the create",
             )

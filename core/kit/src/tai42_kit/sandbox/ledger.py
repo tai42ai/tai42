@@ -462,7 +462,8 @@ class SessionLedger:
             self._kept_key(row.workspace_key),
         ]
 
-    def _stamp(self) -> str:
+    def stamp(self) -> str:
+        """The instant of the kit's clock a write of a row's state records as its ``updated_at``."""
         return self._now().isoformat()
 
     # -- reads ---------------------------------------------------------------
@@ -497,7 +498,7 @@ class SessionLedger:
                 claim.token,
                 str(claim.timeout_ms),
                 row.durability,
-                self._stamp(),
+                self.stamp(),
                 *row.to_fields(),
             ],
         )
@@ -533,9 +534,13 @@ class SessionLedger:
         )
         return int(result) == 1
 
-    async def write_running(self, row: SessionRow, claim: Claim) -> bool:
-        """Write the ``running`` ``row`` whole, ending ``claim`` and the key's kept-disks entry."""
-        return await self._settle(row, claim, row.to_fields())
+    async def write_running(self, row: SessionRow, claim: Claim, *, updated_at: str) -> bool:
+        """Write the ``running`` ``row`` whole at ``updated_at``, ending ``claim`` and the key's kept-disks entry.
+
+        The caller makes ``updated_at`` (:meth:`stamp`) before the write, so it knows the row it wrote
+        though the write's answer is lost.
+        """
+        return await self._settle(row, claim, row.to_fields(), updated_at=updated_at)
 
     async def put_back_asleep(self, row: SessionRow, claim: Claim) -> bool:
         """Put the row of a failed wake back as its take found it, ending ``claim`` and the key's kept-disks entry."""
@@ -543,13 +548,14 @@ class SessionLedger:
             row,
             claim,
             flat_fields({"state": "asleep", "state_cause": row.state_cause, "state_detail": row.state_detail}),
+            updated_at=self.stamp(),
         )
 
-    async def _settle(self, row: SessionRow, claim: Claim, fields: list[str]) -> bool:
+    async def _settle(self, row: SessionRow, claim: Claim, fields: list[str], *, updated_at: str) -> bool:
         result = await self._store.eval(
             _SETTLE_SCRIPT,
             [self._row_key(row.id), self._kept_key(row.workspace_key)],
-            [claim.token, "updated_at", self._stamp(), *fields],
+            [claim.token, "updated_at", updated_at, *fields],
         )
         return int(result) == 1
 
@@ -599,7 +605,7 @@ class SessionLedger:
         ``unless_ending`` a row with a live entry of an end is :attr:`ActOutcome.ENDING`. Every
         end's entry goes with the write.
         """
-        fields = {"state": "asleep", "state_cause": cause, "state_detail": detail, "updated_at": self._stamp()}
+        fields = {"state": "asleep", "state_cause": cause, "state_detail": detail, "updated_at": self.stamp()}
         return ActOutcome(
             await self._store.eval(
                 _WRITE_ASLEEP_SCRIPT,

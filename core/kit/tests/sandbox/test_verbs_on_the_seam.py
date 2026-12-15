@@ -36,7 +36,9 @@ async def _running(ledger: SessionLedger, key: str, *, durability: SandboxDurabi
     """A ``running`` row of ``key`` that records the compute ``own``."""
     claim = Claim.new(60)
     row = await _creating(ledger, key, claim, durability=durability)
-    assert await ledger.write_running(replace(_as_running(row), provider_ref={"id": "own"}), claim)
+    assert await ledger.write_running(
+        replace(_as_running(row), provider_ref={"id": "own"}), claim, updated_at=ledger.stamp()
+    )
     running = await ledger.read_row(row.id)
     assert running is not None
     return running

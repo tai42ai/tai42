@@ -925,7 +925,9 @@ async def test_a_destroy_of_a_lapsed_create_that_comes_up_before_its_take_destro
     assert creating is not None
 
     async def _comes_up() -> None:
-        assert await ledger.write_running(replace(creating, state="running", provider_ref={"id": "up"}), claim)
+        assert await ledger.write_running(
+            replace(creating, state="running", provider_ref={"id": "up"}), claim, updated_at=ledger.stamp()
+        )
 
     monkeypatch.setattr(ledger, "take_lapsed_create", _once_before(_comes_up)(ledger.take_lapsed_create))
     await sandbox.destroy_session(creating.id)
@@ -1227,8 +1229,8 @@ async def _failed_wake(monkeypatch: pytest.MonkeyPatch, **spec: object) -> tuple
     sandbox, asleep = await _asleep()
     write_running = sandbox.session_ledger.write_running
 
-    async def _land_unanswered(*args: Any) -> bool:
-        await write_running(*args)
+    async def _land_unanswered(*args: Any, **kwargs: Any) -> bool:
+        await write_running(*args, **kwargs)
         raise SandboxError("no reply")
 
     with monkeypatch.context() as patch:

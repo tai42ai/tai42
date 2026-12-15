@@ -106,7 +106,8 @@ class _Create:
         self._outcome = outcome
         self._found = found
         self._provider_ref: ProviderRef | None = None
-        self._running: SessionRow | None = None
+        # The ``updated_at`` of the ``running`` row this create sent, made before the write.
+        self._running_stamp: str | None = None
         # The token of this create's entry on its landed row, made before the entry's write.
         self._entry_token: str | None = None
         self._what = f"the create of {self._row.id}"
@@ -174,8 +175,8 @@ class _Create:
             check_markers_read(result, session_id=session_id, workspace_key=key)
 
     async def _write_running(self, running: SessionRow) -> bool:
-        self._running = running
-        if not await self._ledger.write_running(running, self._claim):
+        self._running_stamp = self._ledger.stamp()
+        if not await self._ledger.write_running(running, self._claim, updated_at=self._running_stamp):
             raise SandboxCreateTakenOverError(running.workspace_key)
         return True
 
@@ -209,11 +210,13 @@ class _Create:
             raise SandboxActsFailedError(f"the end of {self._what} failed: {errors!r}", errors)
 
     async def _landed(self) -> SessionRow | None:
-        """The ``running`` row this create wrote, where it landed and is still as written."""
-        if self._running is None:
+        """The ``running`` row this create wrote, where it landed and its state was not written since."""
+        if self._running_stamp is None:
             return None
         row = await self._ledger.read_row(self._row.id)
-        return row if row is not None and replace(row, updated_at=None) == self._running else None
+        if row is None or row.state != "running" or row.updated_at != self._running_stamp:
+            return None
+        return row
 
     async def _mark_ending(self) -> None:
         landed = await self._landed()

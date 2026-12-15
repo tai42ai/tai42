@@ -328,7 +328,9 @@ async def test_a_running_row_that_records_no_compute_fails_the_handle() -> None:
     claim = Claim.new(60)
     row = a_creating_row("no-ref")
     await sandbox.session_ledger.take_for_create(row, claim)
-    await sandbox.session_ledger.write_running(replace(row, state="running"), claim)
+    await sandbox.session_ledger.write_running(
+        replace(row, state="running"), claim, updated_at=sandbox.session_ledger.stamp()
+    )
     with pytest.raises(SandboxError, match=f"^the running row {row.id} records no compute$"):
         await sandbox.get_session(row.id)
 

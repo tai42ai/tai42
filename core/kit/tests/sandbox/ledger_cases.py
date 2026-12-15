@@ -35,6 +35,10 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _stamp() -> str:
+    return _now().isoformat()
+
+
 def _ledger(store: LedgerStore) -> SessionLedger:
     return SessionLedger(store, now=_now)
 
@@ -110,7 +114,7 @@ async def _creating(
 async def _running(ledger: SessionLedger, key: str, *, durability: SandboxDurability = "persistent") -> SessionRow:
     claim = _claim()
     row = await _creating(ledger, key, claim, durability=durability)
-    assert await ledger.write_running(_as_running(row), claim)
+    assert await ledger.write_running(_as_running(row), claim, updated_at=_stamp())
     return await _read(ledger, row.id)
 
 
@@ -267,16 +271,16 @@ async def a_first_create_records_its_disks_kept_and_renews_its_claim(store: Ledg
     assert await _kept(store, "disks")
 
 
-async def a_running_write_stores_the_row_whole_ends_the_claim_and_clears_the_kept_entry(
+async def a_running_write_stores_the_row_whole_at_its_stamp_ends_the_claim_and_clears_the_kept_entry(
     store: LedgerStore,
 ) -> None:
     ledger, claim = _ledger(store), _claim()
     row = await _creating(ledger, "whole", claim)
     await ledger.record_kept_disks(row, claim)
-    running = _as_running(row)
-    assert await ledger.write_running(running, claim)
+    running, stamp = _as_running(row), "2030-01-01T00:00:00.000001+00:00"
+    assert await ledger.write_running(running, claim, updated_at=stamp)
     read = await _read(ledger, row.id)
-    assert read == replace(running, updated_at=read.updated_at)
+    assert read == replace(running, updated_at=stamp)
     assert (read.claim, read.claim_until) == (None, None)
     assert not await _kept(store, "whole")
 
@@ -299,7 +303,7 @@ async def a_wake_s_running_write_replaces_the_spec_and_clears_the_kept_entry(sto
         labels={},
         provider_ref={"name": "compute-2"},
     )
-    assert await ledger.write_running(woken, claim)
+    assert await ledger.write_running(woken, claim, updated_at=_stamp())
     read = await _read(ledger, asleep.id)
     assert read == replace(woken, updated_at=read.updated_at)
     assert not await _kept(store, "respec")
@@ -343,7 +347,7 @@ async def no_write_of_a_stranger_s_claim_changes_anything(store: LedgerStore) ->
     asleep = await _waking(ledger, "fence", claim)
     before = await _read(ledger, asleep.id)
     assert not await ledger.renew(asleep.id, stranger)
-    assert not await ledger.write_running(_as_running(asleep), stranger)
+    assert not await ledger.write_running(_as_running(asleep), stranger, updated_at=_stamp())
     assert not await ledger.put_back_asleep(asleep, stranger)
     assert not await ledger.remove_claimed(asleep, stranger, disks_removed=True)
     assert await _read(ledger, asleep.id) == before
@@ -357,7 +361,7 @@ async def no_write_of_a_stranger_s_claim_changes_anything(store: LedgerStore) ->
 async def no_write_of_a_claim_that_ended_changes_anything(store: LedgerStore) -> None:
     ledger, claim = _ledger(store), _claim()
     row = await _creating(ledger, "ended", claim)
-    assert await ledger.write_running(_as_running(row), claim)
+    assert await ledger.write_running(_as_running(row), claim, updated_at=_stamp())
     running = await _read(ledger, row.id)
     assert not await ledger.renew(row.id, claim)
     assert not await ledger.remove_claimed(row, claim, disks_removed=True)
@@ -365,7 +369,7 @@ async def no_write_of_a_claim_that_ended_changes_anything(store: LedgerStore) ->
 
     await ledger.remove_ended(running, disks_removed=True)
     assert not await ledger.renew(row.id, claim)
-    assert not await ledger.write_running(_as_running(row), claim)
+    assert not await ledger.write_running(_as_running(row), claim, updated_at=_stamp())
     assert await ledger.read_row(row.id) is None
 
 
@@ -380,7 +384,7 @@ async def a_lapsed_claim_is_taken_once_and_its_former_holder_writes_nothing(stor
     taken = await asyncio.gather(*(ledger.take_lapsed_create(row.id, taker) for taker in takers))
     assert sorted(taken) == [LapsedTakeOutcome.LIVE, LapsedTakeOutcome.TAKEN]
     assert not await ledger.renew(row.id, former)
-    assert not await ledger.write_running(_as_running(row), former)
+    assert not await ledger.write_running(_as_running(row), former, updated_at=_stamp())
     winner = takers[taken.index(LapsedTakeOutcome.TAKEN)]
     read = await _read(ledger, row.id)
     assert (read.state, read.claim) == ("creating", winner.token)
@@ -450,7 +454,7 @@ async def a_touch_by_a_ttl_the_row_no_longer_has_writes_nothing(store: LedgerSto
         await ledger.write_asleep(read, cause="sleep")
         claim = _claim()
         await ledger.take_for_create(a_creating_row(key), claim)
-        await ledger.write_running(replace(read, ttl_seconds=ttl_seconds), claim)
+        await ledger.write_running(replace(read, ttl_seconds=ttl_seconds), claim, updated_at=_stamp())
         again = await _read(ledger, read.id)
         assert await ledger.touch(read, expires_at="2030-01-01T00:00:00+00:00") is ActOutcome.CHANGED
         assert await _read(ledger, read.id) == again
@@ -522,7 +526,7 @@ async def a_write_on_the_row_as_read_passes_a_touch_and_refuses_a_row_brought_up
     await ledger.write_asleep(read, cause="sleep")
     claim = _claim()
     await ledger.take_for_create(a_creating_row("again"), claim)
-    await ledger.write_running(read, claim)
+    await ledger.write_running(read, claim, updated_at=_stamp())
     again = await _read(ledger, read.id)
     assert await ledger.write_asleep(read, cause="recovered", detail="x") is ActOutcome.CHANGED
     assert await ledger.remove_ended(read, disks_removed=False) is ActOutcome.CHANGED
@@ -632,7 +636,7 @@ async def a_session_brought_up_again_carries_no_entry_of_its_last_end(store: Led
     await ledger.write_asleep(ended, cause="sleep")
     claim = _claim()
     await ledger.take_for_create(a_creating_row("again"), claim)
-    await ledger.write_running(ended, claim)
+    await ledger.write_running(ended, claim, updated_at=_stamp())
     again = await _read(ledger, ended.id)
     assert await ledger.begin_end(ended, token=_token(), timeout_seconds=60) is ActOutcome.CHANGED
     assert await stored_entries(store, ended.id) == {}
@@ -697,7 +701,7 @@ LEDGER_CASES: tuple[Callable[[LedgerStore], Awaitable[None]], ...] = (
     two_wakes_of_one_asleep_row_take_it_once,
     a_renewal_moves_the_claim_s_end_and_nothing_else,
     a_first_create_records_its_disks_kept_and_renews_its_claim,
-    a_running_write_stores_the_row_whole_ends_the_claim_and_clears_the_kept_entry,
+    a_running_write_stores_the_row_whole_at_its_stamp_ends_the_claim_and_clears_the_kept_entry,
     a_wake_s_running_write_replaces_the_spec_and_clears_the_kept_entry,
     a_wake_s_limb_puts_the_row_back_asleep_as_it_was_and_clears_the_kept_entry,
     a_new_row_s_limb_removes_the_row_and_leaves_the_kept_entry_as_it_stands,
