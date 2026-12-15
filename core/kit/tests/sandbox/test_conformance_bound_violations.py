@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any, ClassVar, cast
 
 import pytest
@@ -36,7 +36,13 @@ from tai42_kit.sandbox.conformance_bounds import (
     check_the_marker_is_the_platform_s,
     check_transfer_timeout,
 )
-from tai42_kit.sandbox.conformance_harness import Primitive, overridden_settings, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import (
+    Primitive,
+    delayed,
+    overridden_settings,
+    with_permissive_policy,
+    wrapped_primitive,
+)
 from tai42_kit.sandbox.session import ManagedSandboxSession, PathEntry
 from tai42_kit.sandbox.tar_stream import tar_members
 
@@ -379,3 +385,36 @@ async def test_the_transfer_timeout_case_gives_each_runtime_session_its_own_prim
     await check_transfer_timeout(sandbox, FAKE_CONFORMANCE_CONFIG)
     [runtime] = sandbox.sessions.values()
     assert not {"_get_file", "_put_file", "_get_directory", "_put_directory", "_list_dir"} & set(vars(runtime))
+
+
+async def test_the_transfer_timeout_case_makes_a_runtime_session_built_again_late_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = permissive_sandbox_of(FakeSandboxSession)
+    made_late: list[Primitive] = []
+    late: list[Primitive] = []
+    built_again_late = 0
+
+    def _recorded(seconds: float) -> Callable[[Primitive], Primitive]:
+        def _wrap(original: Primitive) -> Primitive:
+            made_late.append(original)
+            late.append(delayed(seconds)(original))
+            return late[-1]
+
+        return _wrap
+
+    def _counted(build: Primitive) -> Primitive:
+        async def _session(*args: Any, **kwargs: Any) -> ManagedSandboxSession:
+            nonlocal built_again_late
+            runtime: ManagedSandboxSession = await build(*args, **kwargs)
+            built_again_late += runtime._get_file in late
+            return runtime
+
+        return _session
+
+    monkeypatch.setattr(conformance_bounds, "delayed", _recorded)
+    with wrapped_primitive(sandbox, "_session", _counted):
+        await check_transfer_timeout(sandbox, FAKE_CONFORMANCE_CONFIG)
+    [runtime] = sandbox.sessions.values()
+    assert built_again_late
+    assert made_late == [getattr(runtime, name) for name in conformance_bounds._TRANSFER_PRIMITIVES]
