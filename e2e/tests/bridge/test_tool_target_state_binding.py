@@ -16,10 +16,10 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness
-from ._state_record_support import declare_state, record_path, record_writes, wait_record, wait_subjects
 
 # A tool target dispatches directly — no scripted-LLM turn runs, so the 'llm' seam is unused.
 pytestmark = pytest.mark.needs(

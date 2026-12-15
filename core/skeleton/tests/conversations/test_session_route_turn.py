@@ -88,7 +88,9 @@ def _wired(
     channel: FakeChannel | None = None,
 ) -> FakeStates:
     states = states if states is not None else _TurnStates(record={"note": "n1"})
-    _wire(monkeypatch, serve_stores(FakeManager(_session_route(target_kind)), target_configs=_Configs(binding)), channel)
+    _wire(
+        monkeypatch, serve_stores(FakeManager(_session_route(target_kind)), target_configs=_Configs(binding)), channel
+    )
     monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
     return states
 

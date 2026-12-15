@@ -27,10 +27,10 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_subjects
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
-from ._state_record_support import declare_state, record_path, record_writes, wait_subjects
 
 # The web channel has no vendor (always real); the twilio leg is the 'twilio' mock leg. No
 # scripted-LLM turn runs — a tool target dispatches directly — so the 'llm' seam is unused.

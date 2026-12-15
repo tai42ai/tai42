@@ -4,14 +4,17 @@ The holder opens the route's turn on the input before its files are placed, runs
 binding left with the thread's unseen lines, has the route hand the turn those lines as the last act before the kind
 runs, and closes the route's turn at the turn's end over its value where it ended clean. A step of the opening that
 fails writes the turn's ``error`` and ends it before the kind runs; a failed update ends the turn failed. An input
-from no route, and one dropped before its turn, open none; a turn a take-over ends ``worker lost`` has its handing
-taken back.
+from no route, and one dropped before its turn, open none; a turn a take-over ends ``worker lost``, a ``waiting``
+one and one lost before its kind ran among them, has what it held settled and its handing taken back. A turn that
+ends before its kind runs, whichever way, leaves no handing of its message standing, and the address's next message
+runs as its own turn, handed.
 
 OPT-IN (the harness in ``conftest.py``).
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -28,18 +31,22 @@ from tai42_contract.agent_kinds import (
     UsageEvent,
 )
 from tai42_contract.sessions import SessionInput
+from tai42_kit.sessions.credentials import CredentialUnresolvedError
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session, stop_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.sessions.actor import route_turns
+from tai42_skeleton.sessions.actor import route_turns, turns
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.route_turn import RouteBindingError, RouteTurnOpening, RouteTurnResuming
 
 from .conftest import (
     SESSIONS_DOOR,
+    RecordedRouteTurn,
     SentReplies,
     SessionWorld,
     hold_ended,
@@ -516,3 +523,177 @@ async def test_a_turn_stopped_while_its_route_turn_opens_never_reaches_the_kind(
     assert world.route_turns.taken_back == [_MESSAGE]
     (opened,) = world.route_turns.opened
     assert opened.closed == [(None, [])]
+
+
+_GONE = "process exited"
+
+
+def _preceded_once[**P, R](
+    real: Callable[P, Awaitable[R]], before: Callable[[], Awaitable[None]]
+) -> Callable[P, Awaitable[R]]:
+    """``real``, whose first call runs ``before`` first; ``before`` may raise in its place."""
+    calls: list[None] = []
+
+    async def once(*args: P.args, **kwargs: P.kwargs) -> R:
+        if not calls:
+            calls.append(None)
+            await before()
+        return await real(*args, **kwargs)
+
+    return once
+
+
+def _raising(raised: BaseException) -> Callable[[], Awaitable[None]]:
+    async def raise_it() -> None:
+        raise raised
+
+    return raise_it
+
+
+def _ends_before_the_kind(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, ending: str) -> None:
+    """Have the first route-delivered input's turn end before its kind runs, as ``ending`` names."""
+    gone = _engine_reported_gone(world)
+    if ending == "credential_unresolved":
+        resolve = _preceded_once(turns.resolve_credentials, _raising(CredentialUnresolvedError("no secret")))
+        monkeypatch.setattr(turns, "resolve_credentials", resolve)
+    elif ending == "binding":
+        world.route_turns.open_raises = RouteBindingError("state binding injection failed: boom")
+    elif ending == "read":
+        world.route_turns.open_raises = ConnectionError("the record store went away")
+    elif ending == "attachment":
+        place = _preceded_once(turns.resolve_attachments, _raising(LookupError("stored media not found")))
+        monkeypatch.setattr(turns, "resolve_attachments", place)
+    elif ending == "engine gone before the call":
+        monkeypatch.setattr(turns, "resolve_attachments", _preceded_once(turns.resolve_attachments, gone))
+    elif ending == "started write":
+        world.route_turns.hand_raises = ConnectionError("the record is gone")
+    elif ending == "engine gone during the started write":
+        monkeypatch.setattr(RecordedRouteTurn, "hand", _preceded_once(RecordedRouteTurn.hand, gone))
+    else:
+        raise AssertionError(ending)
+
+
+def _engine_reported_gone(world: SessionWorld) -> Callable[[], Awaitable[None]]:
+    async def report() -> None:
+        await world.runtime.engine_gone(_GONE)
+
+    return report
+
+
+@pytest.mark.parametrize(
+    ("ending", "first_handed", "taken_back"),
+    [
+        pytest.param("credential_unresolved", None, [], id="credential_unresolved"),
+        pytest.param("binding", None, [], id="failed-injection"),
+        pytest.param("read", None, [], id="failed-read"),
+        pytest.param("attachment", False, [], id="attachment-not-placed"),
+        pytest.param("engine gone before the call", True, [_MESSAGE], id="engine-gone-before-the-call"),
+        pytest.param("started write", False, [_MESSAGE], id="started-write-failed"),
+        pytest.param("engine gone during the started write", True, [_MESSAGE], id="engine-gone-in-the-started-write"),
+    ],
+)
+async def test_a_turn_that_ends_before_its_kind_runs_leaves_no_handing_and_the_next_message_s_turn_is_handed(
+    world: SessionWorld,
+    replies: SentReplies,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+    first_handed: bool | None,
+    taken_back: list[str],
+) -> None:
+    _ends_before_the_kind(world, monkeypatch, ending)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "first")
+    await until_commands_done(world, session_id, "input")
+    world.route_turns.open_raises = None
+    world.route_turns.hand_raises = None
+
+    await _delivered(session_id, "second", "m-2")
+    await until_commands_done(world, session_id, "input", count=2)
+
+    first = [turn for turn in world.route_turns.opened if turn.opening.message_id == _MESSAGE]
+    assert [turn.handed for turn in first] == ([] if first_handed is None else [first_handed])
+    assert world.route_turns.taken_back == taken_back
+    (second,) = [turn for turn in world.route_turns.opened if turn.opening.message_id == "m-2"]
+    assert second.handed is True
+    assert [handed.text for handed in world.kind.inputs] == ["second"]
+
+
+async def test_a_turn_whose_owner_cannot_be_bound_opens_no_route_turn(
+    world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unbound = _preceded_once(turns.rebuild_door_identity, _raising(IdentityBindError(door="engine", cause="disabled")))
+    monkeypatch.setattr(turns, "rebuild_door_identity", unbound)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "first")
+    await world.until_event(session_id, "session.failed")
+    await until_commands_done(world, session_id, "input")
+
+    assert world.kind.inputs == []
+    assert (world.route_turns.opened, world.route_turns.taken_back) == ([], [])
+
+
+async def test_a_turn_whose_holder_is_lost_before_its_kind_runs_ends_worker_lost_with_its_handing_taken_back(
+    world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    placing = asyncio.Event()
+    released = asyncio.Event()
+
+    async def placed_past_the_loss(held: Any, number: int, body: SessionInput) -> ResolvedInput:
+        placing.set()
+        await park_until(released)
+        raise LookupError("the lost holder's files were never placed")
+
+    monkeypatch.setattr(turns, "resolve_attachments", placed_past_the_loss)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "hi")
+    await wait_reached(placing, "the turn's files")
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    await hold_ended(task)
+
+    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    await until_commands_done(world, session_id, "input")
+    released.set()
+
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert ended.data["cause"] == "worker lost"
+    assert world.kind.inputs == []
+    assert world.route_turns.ends == [("settle", _MESSAGE, []), ("take_back", _MESSAGE, [])]
+
+
+async def _record_waiting(session_id: str) -> None:
+    """The session's record reads ``waiting``, as a turn with a pending ask leaves it."""
+    async with skeleton_transaction() as conn:
+        await conn.execute("UPDATE sessions SET state = 'waiting' WHERE id = %s", (session_id,))
+
+
+async def test_a_waiting_turn_a_take_over_ends_worker_lost_settles_then_takes_back_and_the_next_message_is_handed(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    await _delivered(session_id, "hi")
+    await poll_until(lambda: len(world.kind.inputs) == 1)
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    world.kind.hold_turn.set()
+    await hold_ended(task)
+    await _record_waiting(session_id)
+
+    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    await until_commands_done(world, session_id, "input")
+    await _delivered(session_id, "again", "m-2")
+    await until_commands_done(world, session_id, "input", count=2)
+
+    first_end, second_end = await world.events_named(session_id, "turn.ended")
+    assert first_end.data["cause"] == "worker lost"
+    assert second_end.data.get("cause") is None
+    assert world.route_turns.ends == [("settle", _MESSAGE, []), ("take_back", _MESSAGE, [])]
+    second = world.route_turns.opened[-1]
+    assert (second.opening.message_id, second.handed) == ("m-2", True)
