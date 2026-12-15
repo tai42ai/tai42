@@ -55,7 +55,7 @@ from tai42_skeleton.middleware.rate_limit import check_rate_limit_families
 from tai42_skeleton.plugins.registry import rebuild_studio_plugin_registry
 from tai42_skeleton.plugins.settings import check_hosted_ui_settings
 from tai42_skeleton.routers import tool_runs_settings
-from tai42_skeleton.sandbox import recover_registered_sandbox
+from tai42_skeleton.sandbox import recover_and_reach_registered_sandbox
 from tai42_skeleton.sessions.address_reply import set_address_reply_sender
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.settings import rate_limit
@@ -295,11 +295,11 @@ def _register_feature_lifecycles(app: TaiMCP) -> None:
     """Register the feature lifecycles that run whatever routers ``default_routers`` mounts.
 
     The conversation completion tools, the ``session_answer`` continuation and the re-drive run every epoch
-    build. On the serving loop, at boot and after every swap, the registered sandbox provider's recovery runs, then
-    its reap loop, the delivery sweep, the advisory poll (only where the ``marketplace_advisories`` operation is
+    build. On the serving loop, at boot and after every swap, the registered sandbox provider's recovery and its
+    network reach's build and apply run, then its reap loop, the delivery sweep, the advisory poll (only where the ``marketplace_advisories`` operation is
     served) and the hook-run sweep start.
     """
-    app.lifecycle.on_post_swap(recover_registered_sandbox)
+    app.lifecycle.on_post_swap(recover_and_reach_registered_sandbox)
     app.lifecycle.on_post_swap(app._spawn_sandbox_reaper)
     app.lifecycle.on_startup(register_conversation_completion_tools)
     app.lifecycle.on_startup(_register_session_answer_tool)

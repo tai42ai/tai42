@@ -1,4 +1,4 @@
-"""What a sandbox provider's registration starts, at the boot and after every reload: its recovery and its reap loop."""
+"""What a sandbox provider's registration starts at the boot and after every reload: recovery, reach, reap loop."""
 
 from __future__ import annotations
 
@@ -8,14 +8,15 @@ from collections.abc import Callable
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
-from tai42_kit.sandbox import ManagedSandbox, recovery
+from tai42_contract.sandbox import SandboxError, SandboxPolicy, SandboxSessionSpec
+from tai42_kit.sandbox import ManagedSandbox, ReachPolicy, reach_in_force, recovery
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._process_app import run_in_app_context
 from tests.app._interval_loop import run_reload
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.sandbox import recover_registered_sandbox
+from tai42_skeleton.sandbox import recover_and_reach_registered_sandbox
 
 from .in_memory_provider import InMemorySandbox
 
@@ -26,7 +27,7 @@ _OTHER_PROVIDER = {**_NO_PROVIDER, "sandbox_module": f"{__package__}.registering
 
 
 @pytest.fixture
-def provider(ledger_redis: object, monkeypatch: pytest.MonkeyPatch) -> InMemorySandbox:
+def provider(ledger_redis: object, open_reach: None, monkeypatch: pytest.MonkeyPatch) -> InMemorySandbox:
     sandbox = InMemorySandbox()
     sandbox.bind_policy(_OPEN_POLICY)
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", sandbox)
@@ -43,7 +44,7 @@ async def test_the_recovery_settles_the_registered_provider_s_rows_and_each_act_
     )
     provider.objects.clear()
     with caplog.at_level(logging.INFO), tai42_app.bound(app):
-        await recover_registered_sandbox()
+        await recover_and_reach_registered_sandbox()
     assert await provider.session_ledger.read_row(lost.id) is None
     logged = [rec for rec in caplog.records if f"no compute for the running row {lost.id}" in rec.getMessage()]
     assert [rec.levelno for rec in logged] == [logging.WARNING]
@@ -52,7 +53,37 @@ async def test_the_recovery_settles_the_registered_provider_s_rows_and_each_act_
 async def test_no_provider_makes_the_recovery_a_no_op(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", None)
     with tai42_app.bound(app):
-        await recover_registered_sandbox()
+        await recover_and_reach_registered_sandbox()
+
+
+async def test_the_reach_is_built_and_applied_after_the_recovery(
+    provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    async def recover(sandbox: ManagedSandbox) -> list[str]:
+        order.append("recovery")
+        return []
+
+    async def apply(reach: ReachPolicy) -> list[str]:
+        order.append("apply")
+        return []
+
+    monkeypatch.setattr(recovery, "recover_orphans", recover)
+    monkeypatch.setattr(provider, "_apply_reach_policy", apply)
+    monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["192.0.2.0/24"]')
+    reset_all_settings()
+    with tai42_app.bound(app):
+        await recover_and_reach_registered_sandbox()
+    assert order == ["recovery", "apply"]
+    assert reach_in_force().public_reach.is_list
+
+
+async def test_a_failed_recovery_builds_no_reach(provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recovery, "recover_orphans", _refuse)
+    with tai42_app.bound(app), pytest.raises(SandboxError, match="recovery refused"):
+        await recover_and_reach_registered_sandbox()
+    assert provider.applied_reaches == []
 
 
 @pytest.fixture
@@ -88,6 +119,8 @@ def test_the_boot_and_each_reload_recover_the_provider_their_generation_register
         booted = app.sandboxes.sandbox
         assert recoveries == [(booted, False)]
         assert app._sandbox_reaper_task is not None
+        assert isinstance(booted, InMemorySandbox)
+        assert booted.applied_reaches == [reach_in_force()]
         await run_reload(monkeypatch, _MANIFEST)
         reloaded = app.sandboxes.sandbox
         assert reloaded is not booted
@@ -103,9 +136,57 @@ def test_a_failed_recovery_fails_the_boot_and_leaves_no_reap_loop(monkeypatch: p
     async def body() -> None:
         raise AssertionError("the boot went on past a failed recovery")
 
-    with pytest.raises(RuntimeError, match=r"lifecycle handlers failed: recover_registered_sandbox: .*refused"):
+    with pytest.raises(
+        RuntimeError, match=r"lifecycle handlers failed: recover_and_reach_registered_sandbox: .*refused"
+    ):
         run_in_app_context(_MANIFEST, body)
     assert app._sandbox_reaper_task is None
+
+
+@pytest.mark.usefixtures("process_env_restored", "ledger_redis", "recoveries")
+def test_a_settings_reload_builds_the_reach_anew_and_applies_it_to_the_new_generations_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def body() -> None:
+        booted = reach_in_force()
+        monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["192.0.2.0/24"]')
+        await run_reload(monkeypatch, _MANIFEST)
+        reloaded = app.sandboxes.sandbox
+        assert isinstance(reloaded, InMemorySandbox)
+        assert reloaded.applied_reaches == [reach_in_force()]
+        assert not booted.public_reach.is_list
+        assert reach_in_force().public_reach.is_list
+
+    run_in_app_context(_MANIFEST, body)
+
+
+@pytest.mark.usefixtures("process_env_restored", "ledger_redis", "recoveries")
+def test_a_reload_whose_inputs_are_the_reachs_applies_nothing_and_keeps_the_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def body() -> None:
+        booted = reach_in_force()
+        await run_reload(monkeypatch, _MANIFEST)
+        reloaded = app.sandboxes.sandbox
+        assert isinstance(reloaded, InMemorySandbox)
+        assert reloaded.applied_reaches == []
+        assert reach_in_force() is booted
+
+    run_in_app_context(_MANIFEST, body)
+
+
+@pytest.mark.usefixtures("process_env_restored", "ledger_redis", "recoveries")
+def test_a_failed_apply_fails_the_boot(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unreadable(self: InMemorySandbox, reach: ReachPolicy) -> list[str]:
+        raise RuntimeError("a record could not be read")
+
+    monkeypatch.setattr(InMemorySandbox, "_apply_reach_policy", unreadable)
+
+    async def body() -> None:
+        raise AssertionError("the boot went on past a failed apply")
+
+    with pytest.raises(RuntimeError, match=r"recover_and_reach_registered_sandbox: .*a record could not be read"):
+        run_in_app_context(_MANIFEST, body)
 
 
 @pytest.mark.usefixtures("process_env_restored", "ledger_redis", "recoveries")
@@ -120,7 +201,8 @@ def test_a_recovery_that_fails_after_a_reload_is_logged_at_error_and_the_new_gen
         assert app.sandboxes.sandbox is not booted
         _the_running_loop()
         assert any(
-            rec.levelno == logging.ERROR and "recover_registered_sandbox: recovery refused" in rec.getMessage()
+            rec.levelno == logging.ERROR
+            and "recover_and_reach_registered_sandbox: recovery refused" in rec.getMessage()
             for rec in caplog.records
         )
 

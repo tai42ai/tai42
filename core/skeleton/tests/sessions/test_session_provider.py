@@ -20,7 +20,7 @@ _DURABLE_POLICY = SandboxPolicy(egress="egress", isolation="none", scrub_transcr
 
 
 async def test_bring_compute_up_creates_the_session_on_the_suite_s_provider(
-    ledger_redis: object, monkeypatch: pytest.MonkeyPatch
+    ledger_redis: object, open_reach: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = PreparingSandbox()
     sandbox.bind_policy(_DURABLE_POLICY)

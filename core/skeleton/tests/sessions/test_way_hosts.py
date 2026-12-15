@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
+from ipaddress import ip_network
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -20,6 +22,8 @@ from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef
 from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
@@ -242,7 +246,17 @@ class _RecordingSandbox(PreparingSandbox):
         return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
+def _example_addresses(host: str, *args: Any, **kwargs: Any) -> list[Any]:
+    """Every ``example.test`` name resolves to one public address; no other name resolves."""
+    if not host.endswith(".example.test"):
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+    return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 0))]
+
+
 def _held(monkeypatch: pytest.MonkeyPatch, kind: ScriptedKind) -> tuple[HeldSession, _RecordingSandbox]:
+    engine_host = ReachEntry("engine.example.test", (ip_network("93.184.216.34/32"),))
+    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(engine_host,), unread_kinds=()))
+    monkeypatch.setattr(socket, "getaddrinfo", _example_addresses)
     sandbox = _RecordingSandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
     monkeypatch.setattr(

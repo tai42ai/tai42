@@ -11,27 +11,43 @@ gates execution. Unlike the backend holder there is NO ``launch`` verb — a san
 launched at boot, its sessions are created on demand by consumers.
 
 A registration runs as the provider module is imported, where nothing can be awaited: its async
-half, the provider's recovery, is :func:`recover_registered_sandbox`, run once the generation the
-provider registered into serves.
+half, the provider's recovery and then the network reach's build and apply, is
+:func:`recover_and_reach_registered_sandbox`, run once the generation the provider registered into
+serves, whose committed agent kinds are then the ones installed.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import cast
+
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import Sandbox, SandboxUnavailableError
-from tai42_kit.sandbox import ManagedSandbox
+from tai42_kit.sandbox import ManagedSandbox, apply_reach
 
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
+from tai42_skeleton.sessions.kind_registry import installed_kinds
 
 
-async def recover_registered_sandbox() -> None:
-    """Reconcile the registered provider's ledger with its objects; nothing with no provider registered.
+def installed_engine_hosts() -> dict[str, Callable[[], object]]:
+    """Each committed agent kind's engine-hosts declaration, by the kind's name."""
+    return {installed.kind.name: installed.kind.engine_hosts for installed in installed_kinds()}
 
-    A recovery that fails raises: the boot fails on it.
+
+def registered_managed_sandbox() -> ManagedSandbox | None:
+    """The registered provider, which the registration admits only as a :class:`ManagedSandbox`; ``None`` with none."""
+    return cast("ManagedSandbox | None", tai42_app.sandboxes.sandbox)
+
+
+async def recover_and_reach_registered_sandbox() -> None:
+    """Reconcile the registered provider's ledger with its objects, then build and apply the reach; nothing with none.
+
+    A recovery or an apply that fails raises: the boot fails on it.
     """
-    sandbox = tai42_app.sandboxes.sandbox
+    sandbox = registered_managed_sandbox()
     if sandbox is not None:
         await sandbox.recover_orphans()
+        await apply_reach(sandbox, installed_engine_hosts, tick=False)
 
 
 class SandboxHolder:

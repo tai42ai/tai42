@@ -1,4 +1,4 @@
-"""The periodic sandbox reap loop: its three interval acts in order, a failed act survived, and its cancellation."""
+"""The periodic sandbox reap loop: its interval acts in order, the reach's build, a failed act survived, its cancel."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
-from tai42_kit.sandbox import ProviderRef
+from tai42_kit.sandbox import ProviderRef, ReachEntry, ReachPolicy, put_reach_in_force, reach_in_force
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import moved_clock, no_claim_to_lose, overridden_settings, wrapped_primitive
 from tai42_kit.sandbox.ledger import SessionRow
@@ -126,7 +126,7 @@ def _spec(key: str) -> SandboxSessionSpec:
 
 
 @pytest.fixture
-def ticking(bound_app: Any, ledger_redis: object, monkeypatch: pytest.MonkeyPatch) -> InMemorySandbox:
+def ticking(bound_app: Any, ledger_redis: object, open_reach: None, monkeypatch: pytest.MonkeyPatch) -> InMemorySandbox:
     """The bound provider on a ledger, ticking fast."""
     sandbox = InMemorySandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
@@ -268,3 +268,40 @@ async def test_a_reap_loop_cancelled_while_a_lost_claim_s_work_dies_ends(
             await asyncio.wait_for(dying.wait(), timeout=WAIT_TIMEOUT_S)
             await asyncio.wait_for(cancel_and_wait(task), timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()
+
+
+async def test_a_tick_builds_the_reach_while_an_entry_of_it_did_not_build_and_applies_the_change(
+    ticking: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unbuilt = ReachEntry("agent kind broken", error="agent kind broken declares no valid engine hosts: no region")
+    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=(unbuilt,)))
+    loop_task = asyncio.create_task(run_sandbox_reap_loop())
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not ticking.applied_reaches:
+            await asyncio.sleep(0.01)
+    await cancel_and_wait(loop_task)
+    assert reach_in_force().unbuilt == ()
+    assert ticking.applied_reaches == [reach_in_force()]
+
+
+async def test_a_tick_whose_reach_act_fails_logs_it_and_the_loop_goes_on(
+    ticking: InMemorySandbox, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    unbuilt = ReachEntry("agent kind broken", error="agent kind broken declares no valid engine hosts: no region")
+    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=(unbuilt,)))
+    applies: list[ReachPolicy] = []
+
+    async def unreadable(reach: ReachPolicy) -> list[str]:
+        applies.append(reach)
+        raise RuntimeError("a record could not be read")
+
+    monkeypatch.setattr(ticking, "_apply_reach_policy", unreadable)
+    with caplog.at_level(logging.ERROR, logger=reaper_mod.__name__):
+        loop_task = asyncio.create_task(run_sandbox_reap_loop())
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not applies:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert not loop_task.done()
+        await cancel_and_wait(loop_task)
+    assert any("the reach act failed" in rec.message for rec in caplog.records)

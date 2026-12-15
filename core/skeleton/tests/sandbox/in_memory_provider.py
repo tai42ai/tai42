@@ -36,6 +36,7 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
 from tai42_kit.sandbox.exec_channels import ENV_BLOCK_END, base_env_path, base_env_write_command, unwrap_exec
 from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.session import PathEntry
 
 
@@ -176,6 +177,7 @@ class InMemorySandbox(ManagedSandbox):
         self.homes: dict[str, dict[str, bytes]] = {}
         self.objects: dict[str, ListedCompute] = {}
         self.sessions: dict[str, InMemorySession] = {}
+        self.applied_reaches: list[ReachPolicy] = []
 
     def dispatch_settings(self) -> SandboxDispatchSettings:
         return SandboxDispatchSettings()
@@ -228,3 +230,7 @@ class InMemorySandbox(ManagedSandbox):
 
     async def _list_objects(self) -> list[ProviderObject]:
         return list(self.objects.values())
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        self.applied_reaches.append(reach)
+        return []

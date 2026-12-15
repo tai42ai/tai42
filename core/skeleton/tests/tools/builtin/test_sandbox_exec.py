@@ -57,7 +57,7 @@ async def test_sandbox_exec_is_loud_without_a_provider() -> None:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> Iterator[InMemorySandbox]:
+def provider(monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None) -> Iterator[InMemorySandbox]:
     sandbox = InMemorySandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
     app = build_app()

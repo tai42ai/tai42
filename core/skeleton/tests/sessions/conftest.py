@@ -979,7 +979,7 @@ def replies(monkeypatch: pytest.MonkeyPatch) -> SentReplies:
 
 
 @pytest.fixture
-async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> AsyncIterator[SessionWorld]:
+async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None) -> AsyncIterator[SessionWorld]:
     require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
     monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")

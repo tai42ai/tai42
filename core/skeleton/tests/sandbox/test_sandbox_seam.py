@@ -28,6 +28,7 @@ from tai42_kit.sandbox import (
     SandboxDispatchSettings,
 )
 from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachPolicy
 from tests._process_app import bind_app_with_empty_manifest
 
 from tai42_skeleton.operations.sandbox import sandbox_info
@@ -52,6 +53,9 @@ class _FakeSandbox(ManagedSandbox):
         raise NotImplementedError
 
     async def _list_objects(self) -> list[ProviderObject]:
+        return []
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
         return []
 
     def dispatch_settings(self) -> SandboxDispatchSettings:
