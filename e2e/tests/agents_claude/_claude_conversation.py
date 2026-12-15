@@ -13,11 +13,11 @@ from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SH
 from tai42_e2e.session_driving import SESSION_DEADLINE, event, event_names, events_named, input_reply, state
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
-from tai42_e2e_fixtures.scripted_engine.conversing import CREDENTIALS_READ_FILE, END_THE_REWIND_FILE, OPEN_A_TURN_FILE
+from tai42_e2e_fixtures.scripted_engine.conversing import CREDENTIALS_READ_FILE, OPEN_A_TURN_FILE
 from tai42_e2e_fixtures.scripted_engine.conversing_views import told
 from tai42_e2e_fixtures.scripted_engine.wire import conversation_files, rewind_record, turns_ledger
 
-from ._claude_support import CLAUDE_CODE, ENGINE_SCRIPTS, claude_session, engine_home, play, signed_in
+from ._claude_support import ENGINE_SCRIPTS, claude_session, engine_home, play, signed_in
 
 #: A template's settings that keep a checkpoint of each file Claude Code changes.
 CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
@@ -56,16 +56,6 @@ async def ran_to_end(api: ApiClient, session_id: str, text: str) -> None:
     await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
     await event(api, session_id, "turn.ended", count=turns + 1)
     await state(api, session_id, "idle")
-
-
-async def new_engine_life(api: ApiClient, session_id: str, **fields: Any) -> None:
-    """End the life of the session's engine and start the next: a move to a new version of its template of the kind,
-    ``fields`` the version's."""
-    agent = (await api.get(f"/api/sessions/{session_id}"))["agent"]
-    moves = (await event_names(api, session_id)).count("session.agent_version")
-    await api.post(f"/api/agents/{agent}/versions", json={"kind": CLAUDE_CODE, "keep_running": True, **fields})
-    await api.post(f"/api/sessions/{session_id}/agent-version", json={})
-    await event(api, session_id, "session.agent_version", count=moves + 1)
 
 
 async def engine_died(api: ApiClient, session_id: str) -> None:
@@ -180,8 +170,3 @@ def credentials_read(home: Path) -> list[str]:
 def tell_to_open_a_turn(home: Path) -> None:
     """Tell the engine of ``home`` to ask for the turn it holds back."""
     (home / OPEN_A_TURN_FILE).touch()
-
-
-def tell_to_end_the_rewind(home: Path) -> None:
-    """Tell the engine of ``home`` that waits in a rewind to die."""
-    (home / END_THE_REWIND_FILE).touch()

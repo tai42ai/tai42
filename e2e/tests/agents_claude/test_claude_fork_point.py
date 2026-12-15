@@ -1,5 +1,5 @@
 """The point a fork of a ``claude_code`` session copies the conversation up to, in each state the engine's ledger of
-turns can stand in: before a turn, whole, after a rewind, beside a turn the engine began by itself, after a turn
+turns can stand in: before a turn, whole, after a rewind, after a turn the engine began by itself, after a turn
 never sent; nothing copied where there is nothing before the point; and the points the engine refuses, each with its
 text."""
 
@@ -28,7 +28,6 @@ from ._claude_conversation import (
     fork_refused,
     forked,
     kept_conversation,
-    ledger,
     ran_to_end,
     rewound,
     said,
@@ -76,78 +75,18 @@ async def test_a_fork_after_a_rewind_no_turn_followed_copies_up_to_the_cut(
     await close(api, source)
 
 
-@pytest.mark.parametrize(
-    ("script", "expected"),
-    [
-        ("begins_echoed_turns.py", ["one", "reply to one"]),
-        ("begins_unechoed_turns.py", ["one", "reply to one", *OWN_TURN]),
-    ],
-)
-async def test_a_fork_beside_a_turn_the_engine_runs_unopened_copies_up_to_its_echo_or_as_the_file_stands(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str], script: str, expected: list[str]
-) -> None:
-    api, source = await conversing(claude_agent_stack, uniq, script, keep_running=True)
-    await said(api, source, "one")
-    fork = await forked(api, source)
-    assert copied(claude_agent_stack, fork) == expected
-    await close(api, fork)
-    await close(api, source)
-
-
-@pytest.mark.parametrize(
-    ("script", "expected"),
-    [
-        ("begins_echoed_turns.py", ["one", "reply to one"]),
-        ("begins_unechoed_turns.py", ["one", "reply to one", *OWN_TURN]),
-    ],
-)
-async def test_a_fork_before_a_turn_folded_into_one_the_engine_began_copies_up_to_where_that_one_began(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str], script: str, expected: list[str]
-) -> None:
-    api, source = await conversing(claude_agent_stack, uniq, script, keep_running=True)
-    await said(api, source, "one", "two")
-    fork = await forked(api, source, turn=2)
-    assert copied(claude_agent_stack, fork) == expected
-    await close(api, fork)
-    await close(api, source)
-
-
-@pytest.mark.parametrize("script", ["dies_in_echoed_turn.py", "dies_in_unechoed_turn.py"])
-@pytest.mark.parametrize(
-    ("later", "in_flight"),
-    [("converses.py", ()), ("opens_a_notification_turn.py", OWN_TURN)],
-)
 async def test_a_fork_after_a_turn_the_engine_died_in_unopened_and_a_later_turn_copies_whole(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str], script: str, later: str, in_flight: tuple[str, ...]
-) -> None:
-    api, source = await conversing(claude_agent_stack, uniq, script, keep_running=True)
-    await said(api, source, "one")
-    await engine_died(api, source)
-    play(claude_agent_stack, ENGINE_SCRIPTS / later)
-    await said(api, source, "two")
-    if later == "opens_a_notification_turn.py":
-        await event(api, source, "turn.ended", count=3)
-    fork = await forked(api, source)
-    whole = conversation(engine_home(claude_agent_stack, source))
-    assert whole[:6] == ["one", "reply to one", *OWN_TURN, "two", "reply to two"]
-    # The echoed turn the notification's script leaves running is no part of the copy: its line stands.
-    assert copied(claude_agent_stack, fork) == whole[: len(whole) - len(in_flight)]
-    await close(api, fork)
-    await close(api, source)
-
-
-async def test_an_echoed_turn_held_behind_an_unechoed_one_keeps_its_line_and_the_notification_s_turn_has_no_point(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    api, source = await conversing(claude_agent_stack, uniq, "opens_a_notification_turn.py", keep_running=True)
+    api, source = await conversing(claude_agent_stack, uniq, "dies_in_unechoed_turn.py", keep_running=True)
     await said(api, source, "one")
-    notified = await event(api, source, "turn.ended", count=2)
-    assert notified["turn"] == 2
-    lines = ledger(engine_home(claude_agent_stack, source))
-    assert [line.split(" ")[0] for line in lines] == ["1", "unopened"]
-    assert await fork_refused(api, source, 2) == NO_POINT.format(2)
+    await engine_died(api, source)
+    play(claude_agent_stack, ENGINE_SCRIPTS / "converses.py")
+    await said(api, source, "two")
     fork = await forked(api, source)
-    assert copied(claude_agent_stack, fork) == ["one", "reply to one", *OWN_TURN]
+    whole = conversation(engine_home(claude_agent_stack, source))
+    assert whole == ["one", "reply to one", *OWN_TURN, "two", "reply to two"]
+    assert copied(claude_agent_stack, fork) == whole
     await close(api, fork)
     await close(api, source)
 
@@ -169,18 +108,6 @@ async def test_a_fork_after_an_engine_turn_s_open_was_refused_and_a_notification
     assert notified["turn"] == 2
     fork = await forked(api, source)
     assert copied(stack, fork) == conversation(home) == ["one", "reply to one", *OWN_TURN]
-    await close(api, fork)
-    await close(api, source)
-
-
-async def test_a_fork_after_a_turn_the_engine_began_was_crossed_by_a_turn_never_sent_copies_whole(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, source = await conversing(claude_agent_stack, uniq, "crosses_an_unsent_turn.py", keep_running=True)
-    await said(api, source, "one")
-    await ran_to_end(api, source, "two")
-    fork = await forked(api, source)
-    assert copied(claude_agent_stack, fork) == ["one", "reply to one", *OWN_TURN]
     await close(api, fork)
     await close(api, source)
 

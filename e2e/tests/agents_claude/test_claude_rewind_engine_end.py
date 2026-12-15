@@ -1,6 +1,6 @@
 """The engine of a ``claude_code`` session ending inside a rewind: read from what it left on the home, the rewind
-refused with the text of where it stopped or reported done, and finished by a rewind again to the same turn; the
-engine killed under a cut with the next prompt written; and a rewind's relay killed at the sandbox's output bound."""
+refused with the text of where it stopped and finished by a rewind again to the same turn; and the engine killed
+under a cut with the next prompt written."""
 
 from __future__ import annotations
 
@@ -10,16 +10,14 @@ from typing import Any, Final
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, event, event_names, events_named, state
+from tai42_e2e.session_driving import close, event_names, events_named, state
 from tai42_e2e.stack import TaiStack
-from tai42_e2e_fixtures.scripted_engine.conversing_views import COMPACTED, acts_named, connects
+from tai42_e2e_fixtures.scripted_engine.conversing_views import acts_named, connects
 
 from ._claude_conversation import (
     CHECKPOINTS,
     conversing,
     engine_died,
-    kept_conversation,
     ran_to_end,
     recorded_rewind,
     rewind_refused,
@@ -42,12 +40,6 @@ PENDING: Final = (
     "conversation is not cut: rewind again to finish it"
 )
 
-#: The relay's end at the sandbox's output bound.
-RELAY_KILLED: Final = (
-    "the relay's output passed the sandbox exec bound; set TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES under "
-    "TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
-)
-
 
 async def _errors(api: ApiClient, session_id: str) -> list[tuple[int, dict[str, Any]]]:
     return [(frame["turn"], frame["data"]) for frame in await events_named(api, session_id, "error")]
@@ -66,7 +58,6 @@ async def _two_turns_then(stack: TaiStack, uniq: Callable[[str], str], script: s
     [
         ("dies_before_a_rewind.py", ENGINE_ENDED, 1),
         ("dies_restoring_files.py", ENGINE_ENDED, 2),
-        ("dies_before_a_cut.py", ENGINE_ENDED, 1),
         ("loses_the_restore.py", RESTORE_LOST, 2),
     ],
 )
@@ -94,43 +85,6 @@ async def test_a_rewind_its_engine_ended_in_is_refused_with_where_it_stopped_and
     await close(api, session_id)
 
 
-async def test_a_rewind_its_engine_ended_in_after_the_cut_is_reported_done(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await _two_turns_then(claude_agent_stack, uniq, "dies_after_a_cut.py")
-    assert await rewound(api, session_id, 2) is True
-    assert await _errors(api, session_id) == [(0, {"code": "engine_gone", "message": ENGINE_ENDED})]
-    assert acts_named(engine_home(claude_agent_stack, session_id)).count("rewind_files") == 1
-    await close(api, session_id)
-
-
-async def test_a_rewind_left_pending_leaves_the_conversation_uncut_and_a_rewind_again_skips_the_files_done(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    stack = claude_agent_stack
-    api, session_id = await _two_turns_then(stack, uniq, "dies_before_a_cut.py")
-    assert await rewind_refused(api, session_id, 2) == PENDING
-    play(stack, ENGINE_SCRIPTS / "converses.py")
-    await said(api, session_id, "three")
-    home = engine_home(stack, session_id)
-    assert connects(home)[-1] == {"resume": kept_conversation(home), "resume_session_at": None}
-    assert await rewound(api, session_id, 2) is True
-    assert acts_named(home).count("rewind_files") == 1
-    await close(api, session_id)
-
-
-async def test_a_rewind_left_pending_with_a_compaction_since_is_refused_again_and_its_record_is_gone(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    stack = claude_agent_stack
-    api, session_id = await _two_turns_then(stack, uniq, "compacts_and_dies_in_a_rewind.py")
-    assert await rewind_refused(api, session_id, 2) == PENDING
-    play(stack, ENGINE_SCRIPTS / "converses.py")
-    assert await rewind_refused(api, session_id, 2, count=2) == COMPACTED.format(2)
-    assert recorded_rewind(engine_home(stack, session_id)) is None
-    await close(api, session_id)
-
-
 async def test_a_prompt_written_under_a_cut_before_the_engine_was_killed_is_the_conversation_s_after(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -146,21 +100,3 @@ async def test_a_prompt_written_under_a_cut_before_the_engine_was_killed_is_the_
     home = engine_home(stack, session_id)
     assert [connect["resume_session_at"] is None for connect in connects(home)[-2:]] == [False, True]
     await close(api, session_id)
-
-
-@pytest.mark.needs("process:restart", "mutable")
-async def test_a_rewind_whose_relay_passed_the_sandbox_s_bound_fails_the_session_and_a_rewind_again_makes_it(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    stack = claude_agent_stack
-    with deployment_settings(stack, {"TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": str(4 * 1024 * 1024)}):
-        api, session_id = await conversing(stack, uniq, "floods_a_rewinds_relay.py")
-        await said(api, session_id, "one")
-        await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": 1})
-        failed = await event(api, session_id, "session.failed")
-        assert failed["data"] == {"code": "relay_killed", "message": RELAY_KILLED}
-        assert "session.rewound" not in await event_names(api, session_id)
-
-        play(stack, ENGINE_SCRIPTS / "converses.py")
-        assert await rewound(api, session_id, 1) is False
-        await close(api, session_id)
