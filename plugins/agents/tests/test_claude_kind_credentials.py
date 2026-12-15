@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import subprocess
 import tarfile
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -377,7 +379,7 @@ def test_a_shared_connection_is_one_secret_file_of_its_variable() -> None:
     run(credentials, scenario, shared(granted="ACME_TOKEN", typed="RELAY_KEY"))
 
 
-def test_a_shared_connection_whose_variable_is_files_stands_beside_a_ways_key_file() -> None:
+def test_a_shared_connection_whose_variable_is_files_stands_beside_a_ways_key_file(tmp_path: Path) -> None:
     fields, files, _ = WAYS["vertex_service_account"]
     credentials = {
         "claude_code": connection("vertex_service_account", fields),
@@ -385,8 +387,14 @@ def test_a_shared_connection_whose_variable_is_files_stands_beside_a_ways_key_fi
     }
 
     async def scenario(hold: Hold) -> None:
-        placed, frame = await hold.placed()
-        assert placed == {**files, "files": "one"}
+        _, frame = await hold.placed()
+        [call] = hold.runtime.sandbox.execs
+        unpacked = subprocess.run(
+            ["tar", "-x", "-C", str(tmp_path)], input=call.stdin, capture_output=True, check=False
+        )
+        assert unpacked.returncode == 0, unpacked.stderr.decode()
+        written = {str(path.relative_to(tmp_path)): path.read_text() for path in tmp_path.rglob("*") if path.is_file()}
+        assert written == {**files, "files": "one"}
         assert sorted(frame["secret"]) == ["GOOGLE_APPLICATION_CREDENTIALS", "files"]
 
     run(credentials, scenario, shared(granted="files"))
