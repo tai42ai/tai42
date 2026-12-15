@@ -19,6 +19,7 @@ from claude_agent_sdk import (
     TaskUpdatedMessage,
 )
 
+from tai42_agents.claude_code.engine.background_work import WORK_FINISHED
 from tai42_agents.claude_code.engine.delivery import Delivery, NumberedFrame
 from tai42_agents.claude_code.engine.protocol import (
     ABSENT,
@@ -92,7 +93,7 @@ class ScriptedWork:
             return []
         if isinstance(message, TaskNotificationMessage):
             work = self._open.pop(message.data["run_id"], None)
-            return [] if work is None else [self._event(work, "background.finished", work.work_id)]
+            return [] if work is None else [self._event(work, WORK_FINISHED, work.work_id)]
         run_id = message.data["run_id"]
         self._callers[run_id] = self._current_run_of(self._lineage.task_of(message))
         above = self._open_from(self._callers[run_id])

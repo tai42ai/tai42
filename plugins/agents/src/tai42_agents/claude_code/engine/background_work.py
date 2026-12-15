@@ -18,6 +18,9 @@ from claude_agent_sdk import TaskNotificationMessage, TaskStartedMessage, TaskUp
 from .protocol import ABSENT, Absent, EngineEvent
 from .task_lineage import TaskLineage
 
+#: The event of a work's end.
+WORK_FINISHED: Final = "background.finished"
+
 _COMPLETED: Final = "completed"
 
 
@@ -175,7 +178,7 @@ class EngineTasks:
         return [
             BoundEvent(
                 binding=Binding(turn=task.turn, work_id=task.work_id),
-                event=EngineEvent(name="background.finished", data=data),
+                event=EngineEvent(name=WORK_FINISHED, data=data),
             )
         ]
 

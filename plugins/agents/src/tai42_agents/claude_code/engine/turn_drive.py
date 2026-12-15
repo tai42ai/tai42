@@ -27,6 +27,7 @@ from claude_agent_sdk import (
     UserMessage,
 )
 
+from .background_work import WORK_FINISHED
 from .connect_report import ConnectReport
 from .delivery import Delivery
 from .engine_turns import EngineTurns, Held, ReadResult, origin_kind
@@ -52,7 +53,6 @@ from .turns_ledger import TurnsLedger
 _logger: Final = logging.getLogger(__name__)
 
 _IDLE: Final = "idle"
-_WORK_FINISHED: Final = "background.finished"
 
 
 class Binding(Protocol):
@@ -586,7 +586,7 @@ class TurnDrive:
             self._lineage.admit(message.task_id)
         for bound in await self._work.read(message, self._turn.number if self._turn is not None else None):
             self._send_event(bound.event, bound.binding.turn, bound.binding.work_id)
-            if bound.event.name == _WORK_FINISHED:
+            if bound.event.name == WORK_FINISHED:
                 self._on_quieter()
 
     async def _write_result(self, read: ReadResult) -> None:
