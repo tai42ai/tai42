@@ -56,7 +56,12 @@ kit imports and CONSUMES them at the chokepoint.
 from tai42_kit.sandbox.base import ManagedSandbox, image_of, workspace_key_of
 from tai42_kit.sandbox.claims import ClaimLostError, ClaimRenewal
 from tai42_kit.sandbox.conformance import run_sandbox_conformance
-from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, TierProbe, permissive_policy
+from tai42_kit.sandbox.conformance_harness import (
+    Endpoint,
+    NetworkProbe,
+    SandboxConformanceConfig,
+    permissive_policy,
+)
 from tai42_kit.sandbox.create_checks import check_reach
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
 from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
@@ -121,6 +126,7 @@ __all__ = [
     "ComputeMarkers",
     "ComputeRecord",
     "ComputeState",
+    "Endpoint",
     "EngineHostsReader",
     "EnvironmentMarkers",
     "ExecDeadline",
@@ -133,6 +139,7 @@ __all__ = [
     "ManagedSandbox",
     "ManagedSandboxSession",
     "NetfilterRule",
+    "NetworkProbe",
     "ProviderObject",
     "ProviderPrimitives",
     "ProviderRef",
@@ -145,7 +152,6 @@ __all__ = [
     "SandboxSettings",
     "SessionFacts",
     "StandingCompute",
-    "TierProbe",
     "apply_reach",
     "check_reach",
     "compute_directory_of",

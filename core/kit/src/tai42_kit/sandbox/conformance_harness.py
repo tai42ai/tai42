@@ -18,7 +18,7 @@ import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
@@ -98,8 +98,8 @@ class SandboxConformanceConfig:
     ``check_persistent_survives`` runs the items of a persistent session; a single-tier provider
     sets it False and lists a persistent spec in ``reject_specs`` instead. ``refused_verbs`` names
     the verbs of :data:`REFUSABLE_VERBS` the provider answers with the refusal of a verb it lacks:
-    the suite asserts that refusal in each such item's place. ``check_network_tiers`` turns the tier
-    and allow-list items on; ``tier_probe`` is how they probe a tier's reach. A provider that cannot
+    the suite asserts that refusal in each such item's place. ``network_probe`` turns the items that
+    probe a session's reach on, and is how they probe it. A provider that cannot
     put a home at the path its spec names, every process of it on the host's own filesystem, sets
     ``check_home_path`` False.
     """
@@ -112,8 +112,7 @@ class SandboxConformanceConfig:
     reject_specs: Sequence[SandboxSessionSpec] = field(default_factory=tuple)
     check_persistent_survives: bool = True
     refused_verbs: frozenset[str] = frozenset()
-    check_network_tiers: bool = False
-    tier_probe: TierProbe | None = None
+    network_probe: NetworkProbe | None = None
     check_home_path: bool = True
 
     def __post_init__(self) -> None:
@@ -124,21 +123,53 @@ class SandboxConformanceConfig:
 
 
 @dataclass(frozen=True)
-class TierProbe:
-    """How the tier items probe reach from inside a session: an argv dialing an address, exit 0 on reach.
+class Endpoint:
+    """An IP address and a port a probe connects to."""
 
-    The addresses dialed, each ``host:port``: ``loopback``; ``resolver``, the deployment's name
-    resolver; ``engine_host``, one of the deployment's engine hosts; ``private``, a
-    deployment-private address no engine host holds; ``public``, a public address no engine host
-    holds.
+    host: str
+    port: int
+
+    def __str__(self) -> str:
+        """The endpoint as ``host:port``, an IPv6 host in brackets."""
+        return f"[{self.host}]:{self.port}" if ":" in self.host else f"{self.host}:{self.port}"
+
+
+@dataclass(frozen=True)
+class NetworkProbe:
+    """How the network items probe a session's reach from inside it, and the coordinates they probe.
+
+    Each probe is an argv run in the session through ``exec`` that ends within ``timeout_seconds``,
+    exit 0 where it reached: ``connect`` a TCP connect to an endpoint; ``query`` a port-53 query to
+    a resolver's address over ``udp`` or ``tcp``; ``resolve`` a lookup of a name through the
+    session's own resolver, printing each address it answers, one a line.
+
+    ``loopback`` listens on the session's loopback and ``resolver`` is the session's own resolver.
+    ``private_listener`` listens at an address of the deployment's private network, inside
+    ``TAI_SANDBOX_INTERNAL_CIDRS`` where the provider's ``internal`` tier is the setting's;
+    ``public_host`` is a public endpoint that answers and ``public_resolver`` a public address
+    answering on port 53; ``service_name`` is a deployment service's name, ``service_address`` its
+    private address. ``allow_host`` and ``deny_host`` are two public endpoints that answer;
+    ``engine_host`` is one the suite's agent kinds declare as an engine host; ``way_host`` one no kind
+    declares. ``resolving`` is the block during which the platform's resolver, the one the reach
+    build and a create's way hosts are resolved on, answers a name with an address.
     """
 
-    argv: Callable[[str], Sequence[str]]
-    loopback: str
+    connect: Callable[[Endpoint], Sequence[str]]
+    query: Callable[[str, Literal["udp", "tcp"]], Sequence[str]]
+    resolve: Callable[[str], Sequence[str]]
+    timeout_seconds: float
+    loopback: Endpoint
     resolver: str
-    engine_host: str
-    private: str
-    public: str
+    private_listener: Endpoint
+    public_host: Endpoint
+    public_resolver: str
+    service_name: str
+    service_address: str
+    allow_host: Endpoint
+    deny_host: Endpoint
+    engine_host: Endpoint
+    way_host: Endpoint
+    resolving: Callable[[str, str], contextlib.AbstractContextManager[None]]
 
 
 def permissive_policy() -> SandboxPolicy:

@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox import (
-    ProviderCapabilities,
     SandboxActsFailedError,
     SandboxError,
     SandboxRefusedError,
@@ -25,7 +24,7 @@ from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import apply_reach, put_reach_in_force, reach_in_force
 
-from .fakes import FakeSandbox, session_spec
+from .fakes import FakeSandbox, NetworkSandbox, session_spec
 
 _NO_KINDS: Callable[[], Mapping[str, Callable[[], object]]] = dict
 
@@ -42,14 +41,6 @@ def _built(name: str, cidr: str) -> ReachEntry:
 
 def _kinds(**declarations: Callable[[], object]) -> Callable[[], Mapping[str, Callable[[], object]]]:
     return lambda: declarations
-
-
-class _NetworkSandbox(FakeSandbox):
-    """A fake that enforces the allow-list, and whose ``internal`` tier reaches the network the setting states."""
-
-    @property
-    def facets(self) -> ProviderCapabilities:
-        return super().facets.model_copy(update={"egress_allow_list": True, "internal_cidrs": True})
 
 
 def _sandbox(sandbox: FakeSandbox | None = None) -> FakeSandbox:
@@ -82,7 +73,7 @@ async def test_a_create_with_no_reach_in_force_is_a_wiring_fault() -> None:
 
 
 async def test_an_internal_create_is_refused_while_the_deployment_states_no_cidrs() -> None:
-    sandbox = _sandbox(_NetworkSandbox())
+    sandbox = _sandbox(NetworkSandbox())
 
     with pytest.raises(SandboxSpecRejectedError):
         await sandbox.create_session(session_spec(network="internal"))
@@ -92,7 +83,7 @@ async def test_an_internal_create_is_refused_while_the_deployment_states_no_cidr
 
 
 async def test_an_internal_create_goes_on_once_the_cidrs_are_stated() -> None:
-    sandbox = _sandbox(_NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
+    sandbox = _sandbox(NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
 
     await sandbox.create_session(session_spec(network="internal"))
 
@@ -124,7 +115,7 @@ async def test_an_allow_list_entry_that_did_not_build_refuses_an_egress_create_a
     put_reach_in_force(
         _reach(allow=(_built("192.0.2.0/24", "192.0.2.0/24"), ReachEntry("gone.example.com", error=error)))
     )
-    sandbox = _sandbox(_NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
+    sandbox = _sandbox(NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
 
     assert await _refusal(sandbox, session_spec(network="egress")) == f"the network is not available: {error}"
     await sandbox.create_session(session_spec(network="none", workspace_key="ws-none"))

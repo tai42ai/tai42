@@ -38,10 +38,9 @@ from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.session import PathEntry
 
 from .broken_fakes import NeverSleepingSandbox, RowDroppingSandbox
+from .fake_network import NETWORK_PROBE
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
-    PUBLIC,
-    TIER_PROBE,
     AlteringFileSandbox,
     CauseDroppingSandbox,
     FakeSandbox,
@@ -276,18 +275,19 @@ async def test_a_refused_wake_that_drops_its_row_is_caught() -> None:
 
 async def test_a_wake_whose_compute_stays_on_its_first_tier_is_caught() -> None:
     sandbox = with_permissive_policy(_FirstSpecComputeSandbox(["network"], reject_caps=False))
-    config = fake_config(sandbox, check_network_tiers=True, tier_probe=TIER_PROBE)
+    config = fake_config(sandbox, network_probe=NETWORK_PROBE)
+    public_host = re.escape(str(NETWORK_PROBE.public_host))
     with pytest.raises(
-        AssertionError, match=f"^a session woken on the 'none' tier reached its public target {re.escape(PUBLIC)}$"
+        AssertionError, match=f"^a session woken on the 'none' tier reached its public_host target {public_host}$"
     ):
         await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, config)
 
 
-async def test_a_wake_on_another_tier_is_not_probed_where_the_tier_checks_are_off() -> None:
+async def test_a_wake_on_another_tier_is_not_probed_where_the_config_gives_no_network_probe() -> None:
     sandbox = with_permissive_policy(FakeSandbox(reject_caps=False))
     await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, fake_config(sandbox))
     lines = [line for session in sandbox.sessions.values() for line in session.command_lines]
-    assert [line for line in lines if line.startswith("dial ")] == []
+    assert [line for line in lines if line.startswith("probe-")] == []
 
 
 @pytest.mark.parametrize(

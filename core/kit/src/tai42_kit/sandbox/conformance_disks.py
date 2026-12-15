@@ -42,7 +42,7 @@ from tai42_kit.sandbox.conformance_key import (
     write_home_file,
     write_on_disk,
 )
-from tai42_kit.sandbox.conformance_tiers import expect_reach
+from tai42_kit.sandbox.conformance_network import engine_kind_installed, expect_tier_reach, tier_refusal
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 
@@ -143,7 +143,7 @@ async def check_a_wake_applies_each_facet_of_the_new_spec(
 ) -> None:
     """A wake on another tier, under a cap or on a prepared environment runs on it, or is refused where not offered.
 
-    The tier's reach is probed where the config turns the tier checks on, a cap is read where the
+    The tier's reach is probed where the config gives a network probe, a cap is read where the
     provider reports what its compute runs with, and the environment is read off the row. A refused
     wake leaves the row ``asleep`` as it was.
     """
@@ -151,17 +151,18 @@ async def check_a_wake_applies_each_facet_of_the_new_spec(
     supports = config.supports
     session = await sandbox.create_session(persistent_spec(config, key))
     try:
-        for tier in _OTHER_TIERS:
-            woken = await _check_wake(
-                sandbox,
-                config,
-                session.id,
-                {"network": tier},
-                reads=lambda row, tier=tier: row.network == tier,
-                refused=None if tier in supports.tiers else f"this provider does not enforce the network tier {tier}",
-            )
-            if woken is not None and config.check_network_tiers:
-                await expect_reach(woken, config, tier, f"a session woken on the {tier!r} tier")
+        async with engine_kind_installed(sandbox, config):
+            for tier in _OTHER_TIERS:
+                woken = await _check_wake(
+                    sandbox,
+                    config,
+                    session.id,
+                    {"network": tier},
+                    reads=lambda row, tier=tier: row.network == tier,
+                    refused=tier_refusal(sandbox, config, tier),
+                )
+                if woken is not None and config.network_probe is not None:
+                    await expect_tier_reach(woken, config.network_probe, tier, f"a session woken on the {tier!r} tier")
         await _check_wake(
             sandbox,
             config,

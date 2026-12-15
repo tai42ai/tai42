@@ -32,6 +32,7 @@ from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxNetwork,
     SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
@@ -52,7 +53,6 @@ from tai42_kit.sandbox import (
     SandboxDiskGoneError,
     SandboxDispatchSettings,
     SandboxSettings,
-    TierProbe,
     conformance_bounds,
     conformance_deadline,
     conformance_exec,
@@ -67,38 +67,19 @@ from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command
 from tai42_kit.sandbox.exec_channels import ENV_BLOCK_END, base_env_path, base_env_write_command, unwrap_exec
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
-from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.sandbox.network import NetfilterRule, ReachPolicy
 from tai42_kit.sandbox.path_walk import walk_workspace_path
+from tai42_kit.sandbox.reach_in_force import reach_in_force
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.time_testing import park_until
+
+from .fake_network import FakeSessionNetwork, answer_probe, session_rules
 
 # The cases of the group-stop checks, each with its own exec and markers.
 _GROUP_STOP_CASES = ("one-shot", "interactive", "kill")
 
 # What the bound case's command writes before it lingers.
 _PAST_BOUND_LEN = len(conformance_bounds._OUTPUT)
-
-
-# The addresses the tier probe dials, and which of them each tier reaches on a provider that holds
-# every tier as it is meant.
-LOOPBACK = "127.0.0.1:9"
-RESOLVER = "resolver.test:53"
-ENGINE_HOST = "engine.test:443"
-PRIVATE = "10.0.0.5:80"
-PUBLIC = "203.0.113.7:80"
-TIER_PROBE = TierProbe(
-    argv=lambda address: ["dial", address],
-    loopback=LOOPBACK,
-    resolver=RESOLVER,
-    engine_host=ENGINE_HOST,
-    private=PRIVATE,
-    public=PUBLIC,
-)
-HONOURED_REACH: Mapping[str, frozenset[str]] = {
-    "none": frozenset({LOOPBACK, RESOLVER, ENGINE_HOST}),
-    "internal": frozenset({LOOPBACK, RESOLVER, ENGINE_HOST, PRIVATE}),
-    "egress": frozenset({LOOPBACK, RESOLVER, ENGINE_HOST, PUBLIC}),
-}
 
 
 def group_stop_case_of(argv: Sequence[str]) -> tuple[str, float] | None:
@@ -298,7 +279,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         home_path: str,
         files: dict[str, bytes],
         home: dict[str, bytes],
-        reach: frozenset[str],
+        network: FakeSessionNetwork,
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
         self.workspace_key = workspace_key
@@ -306,8 +287,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         self._files = files
         self._home = home
         self._home_path = home_path
-        # The addresses the session's tier reaches.
-        self._reach = reach
+        self.network = network
         self._acts = sandbox.acts
         self._ended = False
         self.handles: list[FakeExecHandle] = []
@@ -477,8 +457,9 @@ class FakeSandboxSession(ManagedSandboxSession):
         ran = self._run_disk_command(cmd, stdin) or self._run_tree_command(cmd)
         if ran is not None:
             return ran
-        if cmd[0] == "dial":
-            return ExecResult(exit_code=0 if cmd[1] in self._reach else 1, stdout="", stderr="")
+        probed = await answer_probe(self.network, cmd)
+        if probed is not None:
+            return probed
         if tuple(cmd) == conformance_exec._PROCESS_LIST_ARGV:
             return ExecResult(exit_code=0, stdout="\n".join(self.command_lines), stderr="")
         for door in ("one-shot", "interactive"):
@@ -726,7 +707,8 @@ class FakeSandbox(ManagedSandbox):
     chokepoint's isolation and label resolution.
 
     It offers every facet but the egress allow-list, the resource caps where ``reject_caps`` is off;
-    each tier reaches what ``reach`` says. A session's compute is its entry in ``objects``, by the id its ref names,
+    a session reaches what its rule list (:mod:`.fake_network`) accepts, written at its create and
+    rewritten at each apply of a reach. A session's compute is its entry in ``objects``, by the id its ref names,
     and its runtime session its entry in ``sessions``; a persistent key's disks are its workspace
     file map and its home map, both kept across a sleep and a reap until ``_remove_disks``; an
     ephemeral session's one disk dies with its compute. ``orphans`` are computes it lists that no
@@ -736,8 +718,6 @@ class FakeSandbox(ManagedSandbox):
 
     # Seam so a non-conformant variant can inject a misbehaving session.
     session_cls: ClassVar[type[FakeSandboxSession]] = FakeSandboxSession
-    # The addresses a session of each tier reaches.
-    reach: Mapping[str, frozenset[str]] = HONOURED_REACH
 
     def __init__(
         self,
@@ -876,9 +856,19 @@ class FakeSandbox(ManagedSandbox):
             home_path=spec.home_path,
             files=files,
             home=home,
-            reach=self.reach[spec.network],
+            network=FakeSessionNetwork(
+                spec.network,
+                tuple(way_host_addresses),
+                self._session_rules(spec.network, way_host_addresses, reach_in_force()),
+            ),
         )
         return ref
+
+    def _session_rules(
+        self, tier: SandboxNetwork, way_host_addresses: Sequence[str], reach: ReachPolicy
+    ) -> list[NetfilterRule]:
+        """The rule list a compute of ``tier`` holds under ``reach``, with its own way hosts'."""
+        return session_rules(tier, way_host_addresses, reach, self.sandbox_settings().internal_cidrs)
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         return self.sessions[str(provider_ref["id"])]
@@ -925,7 +915,18 @@ class FakeSandbox(ManagedSandbox):
 
     async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
         self.applied_reaches.append(reach)
+        for compute_id in self.objects:
+            network = self.sessions[compute_id].network
+            network.rules = self._session_rules(network.tier, network.way_host_addresses, reach)
         return list(self.untaken_rows)
+
+
+class NetworkSandbox(FakeSandbox):
+    """A fake that enforces the allow-list, and whose ``internal`` tier reaches the network the setting states."""
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"egress_allow_list": True, "internal_cidrs": True})
 
 
 class VerbLackingSession(FakeSandboxSession):
