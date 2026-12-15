@@ -840,6 +840,10 @@ jobs:
       # repository variable. TAI_E2E_KEY is its login key.
       TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
+      # Whether this run sees each Claude Code vendor secret, for the real legs'
+      # steps (a step's `if:` cannot read `secrets`); the values stay in that step.
+      HAS_CLAUDE_CODE_CREDENTIAL: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL != '' }}
+      HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL: ${{ secrets.TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1001,17 +1005,26 @@ jobs:
         run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
       - name: Run the real Claude Code legs (default leg)
         # The tests marked claude_code_real, which the suite's step deselects: turns on
-        # the real engine, on a vendor credential only this step holds. The script runs
-        # the legs whose credential is present, the others skipping with their reason in
-        # pytest's summary; a run that sees neither secret (a fork's pull request) runs
-        # none, warns for both and is green without them.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        # the real engine, on a vendor credential only this step holds. It runs where the
+        # run sees either secret; the script runs the legs whose credential is present,
+        # the others skipping with their reason in pytest's summary.
+        if: >-
+          env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+          && (env.HAS_CLAUDE_CODE_CREDENTIAL == 'true' || env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL == 'true')
         env:
           ANTHROPIC_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL }}
           OPENROUTER_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL }}
           # The published engine image the docker-provider leg runs on.
           TAI_E2E_CLAUDE_BASE_IMAGE_REF: docker.io/tai42/tai-sandbox-claude-code:latest
         run: uv run --no-sync python scripts/claude_code_real_legs.py
+      - name: Warn that the real Claude Code legs did not run (default leg)
+        # A run that sees neither secret (a fork's pull request) is green without them.
+        if: >-
+          env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+          && env.HAS_CLAUDE_CODE_CREDENTIAL != 'true' && env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL != 'true'
+        run: |
+          echo "::warning::the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)"
+          echo "::warning::the Claude Code gateway leg did not run: this run sees no TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret (the platform's OpenRouter key)"
       - name: Stop the sandbox engine (default leg)
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
         working-directory: e2e

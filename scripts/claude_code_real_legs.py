@@ -3,15 +3,14 @@
 
 The credential of the harness's ``claude_agent`` seam runs the legs that call Anthropic, that of
 ``claude_gateway`` the leg that goes through a gateway, each read from the variable the harness
-reads it from. With neither key, nothing runs, one warning per key names the legs that did
-not run, and the exit code is 0; with one, the other's legs skip at collection with their own
-reason, which pytest's ``-rs`` prints in its summary. Only a key's presence is read here.
+reads it from. A leg whose key is absent skips at collection with its own reason, which
+pytest's ``-rs`` prints in its summary. Only a key's presence is read here.
 
 The legs on the docker provider need the published engine image by digest, so where the
 Anthropic key is present the reference in ``TAI_E2E_CLAUDE_BASE_IMAGE_REF`` is resolved to
 the digest it names now.
 
-Otherwise the exit code is pytest's.
+Once the legs start, the exit code is pytest's.
 """
 
 from __future__ import annotations
@@ -38,11 +37,9 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 @dataclass(frozen=True)
 class Seam:
-    """One ``TAI_E2E_REAL`` seam of the legs: the legs it turns on and the CI secret its credential is held in."""
+    """One ``TAI_E2E_REAL`` seam of the legs."""
 
     name: str
-    legs: str
-    held_in: str
 
     @property
     def key_variable(self) -> str:
@@ -51,16 +48,8 @@ class Seam:
         return variable
 
 
-ANTHROPIC = Seam(
-    name="claude_agent",
-    legs="the Claude Code real legs",
-    held_in="TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)",
-)
-GATEWAY = Seam(
-    name="claude_gateway",
-    legs="the Claude Code gateway leg",
-    held_in="TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret (the platform's OpenRouter key)",
-)
+ANTHROPIC = Seam(name="claude_agent")
+GATEWAY = Seam(name="claude_gateway")
 SEAMS = (ANTHROPIC, GATEWAY)
 
 # No ``-x``: one leg's failure leaves the others to run. The files are named because
@@ -125,12 +114,8 @@ def legs_environment(environ: Mapping[str, str], seams: list[Seam]) -> dict[str,
 
 
 def main() -> int:
-    """Run the legs of the credentials present; with none, warn for each and run nothing."""
+    """Run the legs of the credentials present."""
     present = [seam for seam in SEAMS if os.environ.get(seam.key_variable)]
-    if not present:
-        for seam in SEAMS:
-            print(f"::warning::{seam.legs} did not run: this run sees no {seam.held_in}", flush=True)
-        return 0
     env = legs_environment(os.environ, present)
     return subprocess.run(PYTEST_COMMAND, cwd=E2E_DIR, env=env, check=False).returncode  # noqa: S603 fixed argv
 
