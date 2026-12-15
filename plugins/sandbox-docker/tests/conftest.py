@@ -27,8 +27,11 @@ import fakeredis
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.sandbox import put_reach_in_force
 from tai42_kit.sandbox.conformance_harness import ledger_on, tar_of, with_permissive_policy
 from tai42_kit.sandbox.disk_marker import marker_read_command, marker_write_command
+from tai42_kit.sandbox.network import ReachPolicy
 
 if TYPE_CHECKING:
     from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
@@ -42,6 +45,21 @@ def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
     with ledger_on(redis):
         yield redis
+
+
+@pytest.fixture(autouse=True)
+def open_reach() -> Iterator[None]:
+    """A reach in force with no allow-list and no engine host, as a deployment with neither builds it."""
+    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
+    yield
+    put_reach_in_force(None)
+
+
+@pytest.fixture(autouse=True)
+async def released_loop() -> AsyncIterator[None]:
+    """Every test's loop ends with what the kit keeps for it released, the engine filters' event streams among it."""
+    yield
+    await release_loop_bound_resources()
 
 
 # -- The recording stub app ------------------------------------------------------
@@ -672,11 +690,80 @@ class FakeVolume:
         self.deleted = True
 
 
+# The resolvers a helper container reads from its own resolver file, by default.
+HELPER_RESOLV_CONF = "nameserver 10.0.2.3\n"
+
+# A helper container's run: its exit code, stdout and stderr.
+type HelperAnswer = tuple[int, str, str]
+
+
+def answer_helper(script: str) -> HelperAnswer:
+    """The engine's answer to a helper script: its resolver file where the script reads it, else a clean exit."""
+    from tai42_sandbox_docker.netfilter import RESOLVERS_SCRIPT  # imported after the stub app binds
+
+    return (0, HELPER_RESOLV_CONF, "") if script == RESOLVERS_SCRIPT else (0, "", "")
+
+
+class FakeHelperContainer:
+    """A one-shot container on the engine's own network namespace: it runs its script as it starts."""
+
+    def __init__(self, docker: FakeDocker, *, container_id: str, config: dict[str, Any]) -> None:
+        self._docker = docker
+        self.id = container_id
+        self.config = config
+        self.deleted = False
+        self._answer: HelperAnswer | None = None
+
+    @property
+    def script(self) -> str:
+        return self.config["Cmd"][0]
+
+    async def start(self) -> None:
+        self._answer = self._docker.helper_answer(self.script)
+
+    async def wait(self) -> dict[str, Any]:
+        assert self._answer is not None
+        return {"StatusCode": self._answer[0]}
+
+    async def log(self, *, stdout: bool = False, stderr: bool = False) -> list[str]:
+        assert self._answer is not None
+        assert stdout != stderr
+        return [self._answer[1] if stdout else self._answer[2]]
+
+    async def delete(self, *, force: bool = False) -> None:
+        assert force
+        self.deleted = True
+        # An engine call goes through the loop: what reached the provider meanwhile, an event stream's end among it, is
+        # read before the call returns.
+        await asyncio.sleep(0)
+
+
+class FakeEventContent:
+    """The body of the engine's event stream: it ends when the engine does."""
+
+    def __init__(self) -> None:
+        self.ended = asyncio.Event()
+
+    async def iter_any(self) -> AsyncIterator[bytes]:
+        await self.ended.wait()
+        return
+        yield
+
+
+class FakeEventResponse:
+    def __init__(self) -> None:
+        self.content = FakeEventContent()
+
+
 class _Containers:
     def __init__(self, docker: FakeDocker) -> None:
         self._docker = docker
 
-    async def create(self, config: dict[str, Any], *, name: str | None = None) -> FakeContainer:
+    async def create(self, config: dict[str, Any], *, name: str | None = None) -> FakeContainer | FakeHelperContainer:
+        if config.get("HostConfig", {}).get("NetworkMode") == "host":
+            helper = FakeHelperContainer(self._docker, container_id=self._docker.next_id(), config=config)
+            self._docker.helpers.append(helper)
+            return helper
         if self._docker.create_conn_error:
             raise OSError("connection reset by the engine")
         if self._docker.create_error is not None:
@@ -799,7 +886,33 @@ class FakeDocker:
         self.create_conn_error = False
         # Applied as ``delete_error`` to every container this engine creates.
         self.default_delete_error: int | None = None
+        # Every helper container the provider ran, and how the engine answers a helper's script.
+        self.helpers: list[FakeHelperContainer] = []
+        self.helper_answer: Callable[[str], HelperAnswer] = answer_helper
+        # Every event stream the provider opened; when set, opening one raises this.
+        self.event_streams: list[FakeEventResponse] = []
+        self.events_error: BaseException | None = None
         self._id_counter = 0
+
+    @property
+    def helper_scripts(self) -> list[str]:
+        return [helper.script for helper in self.helpers]
+
+    @asynccontextmanager
+    async def _query(
+        self, path: str, method: str = "GET", *, params: dict[str, Any] | None = None, timeout: Any = None
+    ) -> AsyncIterator[FakeEventResponse]:
+        assert (path, method, params) == ("events", "GET", {"filters": json.dumps({"type": ["daemon"]})})
+        if self.events_error is not None:
+            raise self.events_error
+        response = FakeEventResponse()
+        self.event_streams.append(response)
+        yield response
+
+    def end_event_streams(self) -> None:
+        """End every event stream open, as an engine that restarts does."""
+        for stream in self.event_streams:
+            stream.content.ended.set()
 
     def next_id(self) -> str:
         self._id_counter += 1

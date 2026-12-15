@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import ssl
 from datetime import timedelta
@@ -46,6 +47,28 @@ async def test_the_client_the_engine_builds_is_the_one_every_later_call_gets() -
     finally:
         await client.close()
         await client.connector.close()
+
+
+def test_each_event_loop_gets_an_engine_client_of_its_own() -> None:
+    # A client's session is bound to the loop it first ran on; another loop's calls through it fail.
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+
+    async def take_client() -> object:
+        client = await sandbox._engine.client()
+        assert await sandbox._engine.client() is client
+        await sandbox._engine.close_client()
+        return client
+
+    assert asyncio.run(take_client()) is not asyncio.run(take_client())
+
+
+async def test_closing_the_loop_s_client_closes_its_connector_and_the_next_call_builds_another() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    client = await sandbox._engine.client()
+    await sandbox._engine.close_client()
+    assert client.connector.closed
+    assert await sandbox._engine.client() is not client
+    await sandbox._engine.close_client()
 
 
 @pytest.mark.parametrize("host", ["unix:///var/run/docker.sock", "/var/run/docker.sock"])

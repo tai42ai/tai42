@@ -1,4 +1,4 @@
-"""The conformance suite's reader of a session's engine objects, on the in-memory engine."""
+"""The conformance suite's reader of a session's engine objects, on the in-memory engine, and the engine's release."""
 
 from __future__ import annotations
 
@@ -8,11 +8,14 @@ from typing import Any
 import pytest
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import MARKER_WORKSPACE
+from tai42_kit.sandbox.network import ReachPolicy
 
 from tai42_sandbox_docker import testing as testing_module
-from tai42_sandbox_docker.testing import session_objects_reader
+from tai42_sandbox_docker.installed_filter import installed_filter
+from tai42_sandbox_docker.provider import DockerSandbox
+from tai42_sandbox_docker.testing import release_engine, session_objects_reader
 
-from .conftest import FakeDocker, docker_sandbox, docker_settings, session_spec
+from .conftest import NETFILTER_IMAGE, FakeDocker, docker_sandbox, docker_settings, session_spec
 
 
 class _Connector:
@@ -73,3 +76,20 @@ async def test_the_reader_of_a_workspace_no_container_carries_raises(
     with pytest.raises(SandboxError, match="the engine shows no container for workspace wsGone"):
         await session_objects_reader(docker_settings())(row)
     assert reader_client.closed
+
+
+async def test_the_release_ends_the_filter_s_event_stream_and_closes_the_loop_s_client(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image(NETFILTER_IMAGE)
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox._apply_reach_policy(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
+    held = await installed_filter(docker_settings().host)
+    assert held.stream_open
+    await release_engine(sandbox)
+    assert not held.stream_open
+
+
+async def test_the_release_closes_the_client_the_running_loop_dialed_through() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    client = await sandbox._engine.client()
+    await release_engine(sandbox)
+    assert client.connector.closed

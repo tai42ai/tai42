@@ -55,7 +55,7 @@ tai42_app.bind(_StubApp())
 
 from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402  (registers against the bound stub)
 from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
-from tai42_sandbox_docker.testing import session_objects_reader  # noqa: E402
+from tai42_sandbox_docker.testing import release_engine, session_objects_reader  # noqa: E402
 
 from tai42_e2e.settings import HarnessSettings  # noqa: E402
 
@@ -128,18 +128,6 @@ def build_sandbox() -> DockerSandbox:
     return DockerSandbox(settings=engine_settings())
 
 
-async def close_engine_client(sandbox: DockerSandbox) -> None:
-    """Close the engine client ``sandbox`` lazily built and the connector it dials through.
-
-    The provider exposes no public close; an unclosed aiohttp session or connector is a hard error
-    under the harness's ``filterwarnings=error``.
-    """
-    client = sandbox._engine._client
-    if client is not None:
-        await client.close()
-        await client.connector.close()
-
-
 @contextlib.asynccontextmanager
 async def open_sandbox() -> AsyncIterator[DockerSandbox]:
     """Yield a policy-bound live ``DockerSandbox`` and, on exit, destroy every
@@ -157,7 +145,7 @@ async def open_sandbox() -> AsyncIterator[DockerSandbox]:
         for info in await sandbox.list_sessions():
             with contextlib.suppress(SandboxError):
                 await sandbox.destroy_session(info.id)
-        await close_engine_client(sandbox)
+        await release_engine(sandbox)
 
 
 def egress_spec(*, workspace_key: str) -> SandboxSessionSpec:
@@ -245,12 +233,12 @@ __all__ = [
     "DockerSandbox",
     "ManagedSandbox",
     "SandboxSession",
-    "close_engine_client",
     "default_gateway",
     "egress_spec",
     "engine_settings",
     "http_over_tcp",
     "open_sandbox",
+    "release_engine",
     "requires_engine",
     "session_objects_reader",
     "session_resolver",

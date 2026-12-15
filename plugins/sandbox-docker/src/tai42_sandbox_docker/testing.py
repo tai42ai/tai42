@@ -2,22 +2,28 @@
 
 :func:`session_objects_reader` gives the suite's ``describe``: the engine's own
 account of a session's container and of every exec in flight in it, as an operator of the
-engine reads them without entering the session.
+engine reads them without entering the session. :func:`release_engine` ends what a provider
+holds of its engine on the running loop.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from aiodocker.execs import Exec  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError
+from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import MARKER_WORKSPACE
 from tai42_kit.sandbox.ledger import SessionRow
 
 from tai42_sandbox_docker.container_config import label_filter
 from tai42_sandbox_docker.engine_connection import EngineConnection
 from tai42_sandbox_docker.settings import DockerSandboxSettings
+
+if TYPE_CHECKING:
+    from tai42_sandbox_docker.provider import DockerSandbox
 
 
 def session_objects_reader(settings: DockerSandboxSettings) -> Callable[[SessionRow], Awaitable[str]]:
@@ -50,3 +56,13 @@ def session_objects_reader(settings: DockerSandboxSettings) -> Callable[[Session
             await docker.connector.close()
 
     return describe
+
+
+async def release_engine(sandbox: DockerSandbox) -> None:
+    """End what ``sandbox`` holds of its engine on the running loop: the filter's event stream, then the client.
+
+    The provider has no close of its own; the running loop's kit resources are released, its
+    installed filters among them, and the loop's engine client closed.
+    """
+    await release_loop_bound_resources()
+    await sandbox._engine.close_client()

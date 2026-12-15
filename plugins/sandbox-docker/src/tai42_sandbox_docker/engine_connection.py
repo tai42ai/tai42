@@ -1,15 +1,20 @@
 """The provider's connection to its Docker engine: the REST client, the attach of an exec, and their errors, typed.
 
 Both clients dial the one endpoint the settings name, under the one mTLS client identity. Every
-engine error and connection failure leaves here as a :class:`SandboxError`.
+engine error and connection failure leaves here as a :class:`SandboxError`, and one that shows the
+daemon gone is told to the listener the connection was made with.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import ssl
+import threading
+from asyncio import AbstractEventLoop
 from collections.abc import AsyncIterator, Callable
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import aiohttp  # pyright: ignore[reportMissingImports]
 from aiodocker import Docker  # pyright: ignore[reportMissingImports]
@@ -19,6 +24,10 @@ from tai42_contract.sandbox import SandboxError
 from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
 from tai42_sandbox_docker.engine_endpoint import EngineEndpoint, TcpEndpoint, resolve_engine_endpoint, rest_connector
 from tai42_sandbox_docker.settings import DockerSandboxSettings
+
+# aiodocker re-types an aiohttp connection failure raised mid-request as a ``DockerError`` of this
+# status: the daemon went away.
+ENGINE_UNREACHABLE_STATUS = 900
 
 
 class EngineConnection:
@@ -30,21 +39,42 @@ class EngineConnection:
         *,
         docker: Any | None = None,
         attach: ExecAttacher | None = None,
+        on_engine_gone: Callable[[], None] = lambda: None,
     ) -> None:
-        """Connect as ``settings`` reads; ``docker`` and ``attach`` stand in for the REST client and the exec attach."""
+        """Connect as ``settings`` reads; ``docker`` and ``attach`` stand in for the REST client and the exec attach.
+
+        ``on_engine_gone`` is called, on the loop of the call, each time a call finds the daemon gone.
+        """
         self._settings = settings
         self._injected_attach = attach
-        self._client = docker
+        self._injected_client = docker
+        self._on_engine_gone = on_engine_gone
+        # A client is bound to the event loop it first ran on.
+        self._clients: WeakKeyDictionary[AbstractEventLoop, Docker] = WeakKeyDictionary()
+        self._clients_lock = threading.Lock()
         self._endpoint: tuple[EngineEndpoint, ssl.SSLContext | None] | None = None
 
     async def client(self) -> Any:
-        """The REST client of the engine, one for the life of the connection."""
-        if self._client is None:
-            try:
-                self._client = self._create_client()
-            except (OSError, aiohttp.ClientError, DockerError) as exc:
-                raise self.connect_error(exc) from exc
-        return self._client
+        """The REST client of the engine for the running event loop, one per loop for the life of the connection."""
+        if self._injected_client is not None:
+            return self._injected_client
+        loop = asyncio.get_running_loop()
+        with self._clients_lock:
+            client = self._clients.get(loop)
+            if client is None:
+                try:
+                    client = self._clients[loop] = self._create_client()
+                except (OSError, aiohttp.ClientError, DockerError) as exc:
+                    raise self.connect_error(exc) from exc
+        return client
+
+    async def close_client(self) -> None:
+        """Close the running event loop's REST client and the connector it dials through, where one was made."""
+        with self._clients_lock:
+            client = self._clients.pop(asyncio.get_running_loop(), None)
+        if client is not None:
+            await client.close()
+            await client.connector.close()
 
     def _create_client(self) -> Docker:
         """The aiodocker client of the configured engine, its endpoint and TLS taken from the settings only.
@@ -108,6 +138,7 @@ class EngineConnection:
 
     def connect_error(self, exc: Exception) -> SandboxError:
         """The typed error of a connection that failed with ``exc``: the daemon is observably gone."""
+        self._on_engine_gone()
         return SandboxError(
             f"cannot reach the Docker engine at the configured SANDBOX_DOCKER_HOST {self._settings().host!r} "
             f"({type(exc).__name__})"
@@ -117,8 +148,11 @@ class EngineConnection:
         """Re-type an engine :class:`DockerError` as a typed :class:`SandboxError`.
 
         It carries the engine's own status and message (never any ``spec.env`` value — the engine
-        message describes the API failure, not the credential channel).
+        message describes the API failure, not the credential channel). A connection-level status is
+        also the daemon gone.
         """
+        if exc.status == ENGINE_UNREACHABLE_STATUS:
+            self._on_engine_gone()
         return SandboxError(f"docker engine error [{exc.status}]: {exc.message}")
 
     @contextlib.asynccontextmanager

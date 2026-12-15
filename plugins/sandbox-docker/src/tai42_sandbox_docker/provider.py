@@ -16,6 +16,7 @@ identity that speaks the engine control API.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -30,6 +31,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox import (
     MARKER_DURABILITY,
+    MARKER_NETWORK,
     MARKER_ROW,
     MARKER_SANDBOX,
     MARKER_WORKSPACE,
@@ -42,6 +44,7 @@ from tai42_kit.sandbox import (
     ReadyEnvironment,
     remove_fallen_compute,
 )
+from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_sandbox_docker.attach import ExecAttacher
@@ -54,6 +57,7 @@ from tai42_sandbox_docker.container_config import (
     workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection
+from tai42_sandbox_docker.installed_filter import forget_installed_filter, installed_filter
 from tai42_sandbox_docker.sessions import DockerSandboxSession
 from tai42_sandbox_docker.settings import DockerSandboxSettings, docker_sandbox_settings
 
@@ -61,6 +65,7 @@ if TYPE_CHECKING:
     from tai42_kit.sandbox import ManagedSandboxSession
     from tai42_kit.sandbox.ledger import SessionRow
 
+logger = logging.getLogger(__name__)
 
 # The states, as the engine's container list reads them, of a container that still stands: one
 # coming up and one that runs.
@@ -95,10 +100,15 @@ class DockerSandbox(ManagedSandbox):
         """
         super().__init__()
         self._settings_override = settings
-        self._engine = EngineConnection(self._settings, docker=docker, attach=attach)
+        self._engine = EngineConnection(
+            self._settings, docker=docker, attach=attach, on_engine_gone=self._forget_installed_filter
+        )
 
     def _settings(self) -> DockerSandboxSettings:
         return self._settings_override or docker_sandbox_settings()
+
+    def _forget_installed_filter(self) -> None:
+        forget_installed_filter(self._settings().host)
 
     def dispatch_settings(self) -> DockerSandboxSettings:
         """The ``SANDBOX_DOCKER_`` group: its exec default and reap interval are this provider's."""
@@ -249,6 +259,49 @@ class DockerSandbox(ManagedSandbox):
                 # A concurrent create won the name: adopt it.
                 return
             raise self._engine.engine_error(exc) from exc
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        """Write the whole filter for ``reach``; where that fails, every running session's row id.
+
+        One filter serves every session on the engine, so a failed write is every running
+        session's. With none running, or none that could be listed, the failure is raised.
+        """
+        settings = self._settings()
+        engine_name = settings.host
+        held = await installed_filter(engine_name)
+        try:
+            docker = await self._engine.client()
+            await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
+            async with held.lock:
+                await held.install(
+                    docker, self._engine, settings.netfilter_image, self.sandbox_settings().internal_cidrs, reach
+                )
+        except SandboxError as failed:
+            held.installed = False
+            try:
+                row_ids = await self._running_session_rows()
+            except SandboxError as unlisted:
+                raise failed from unlisted
+            if not row_ids:
+                raise
+            logger.exception(
+                "the reach could not be written to the filter of the Docker engine %s, which every running session "
+                "goes through",
+                engine_name,
+            )
+            return row_ids
+        return []
+
+    async def _running_session_rows(self) -> list[str]:
+        """The row id of each running session container."""
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            containers = await docker.containers.list(filters=label_filter(MARKER_NETWORK))
+        return [
+            container["Labels"][MARKER_ROW]
+            for container in containers
+            if container["State"] == "running" and MARKER_ROW in (container["Labels"] or {})
+        ]
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         """Delete the session's container with its anonymous volume; the named volumes are kept.

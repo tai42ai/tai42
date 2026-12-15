@@ -24,9 +24,9 @@ from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 from ._support import (
     TEST_IMAGE,
     DockerSandbox,
-    close_engine_client,
     engine_settings,
     open_sandbox,
+    release_engine,
     requires_engine,
     session_objects_reader,
 )
@@ -82,4 +82,4 @@ async def test_docker_sandbox_conformance() -> None:
             await run_sandbox_conformance(sandbox, config)
     finally:
         for peer in peers:
-            await close_engine_client(peer)
+            await release_engine(peer)
