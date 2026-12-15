@@ -27,7 +27,7 @@ from ._claude_conversation import (
     fork_refused,
     kept_conversation,
     ledger,
-    left_unsent,
+    ran_to_end,
     said,
 )
 from ._claude_support import ENGINE_SCRIPTS, engine_home, forked, play, rewound
@@ -156,7 +156,7 @@ async def test_a_fork_after_a_turn_the_engine_began_was_crossed_by_a_turn_never_
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq, "crosses_an_unsent_turn.py", keep_running=True)
     await said(api, source, "one")
-    await left_unsent(api, source, "two")
+    await ran_to_end(api, source, "two")
     fork = await forked(api, source)
     assert copied(claude_agent_stack, fork) == ["one", "reply to one", *OWN_TURN]
     await close(api, fork)
@@ -190,7 +190,7 @@ async def test_a_fork_of_a_session_whose_turns_sent_nothing_copies_nothing(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq, "sends_no_turn.py")
-    await left_unsent(api, source, "one")
+    await ran_to_end(api, source, "one")
     fork = await forked(api, source)
     assert copied(claude_agent_stack, fork) == []
     await close(api, fork)
@@ -214,7 +214,7 @@ async def test_a_fork_before_a_turn_never_sent_is_refused_with_the_no_point_text
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq, "sends_no_turn.py")
-    await left_unsent(api, source, "one")
+    await ran_to_end(api, source, "one")
     assert await fork_refused(api, source, 1) == NO_POINT.format(1)
     await close(api, source)
 
