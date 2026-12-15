@@ -1,0 +1,304 @@
+"""A hold's turns on the holder's side: the input's turn, each frame of the engine handed on, the turn's ends.
+
+The frames are handed on in the order read. An ``event`` of the input's turn is acknowledged once the platform asked
+the turn's iterator for the next event, so the log holds every event acknowledged; one of a work goes through that
+work's runtime, bound at its first frame and kept while the relays last. A turn's figures are held until its end.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from uuid import uuid4
+
+from tai42_contract.agent_kinds import (
+    AskAnswered,
+    AskOutcome,
+    AskWithdrawn,
+    ErrorEvent,
+    FailureText,
+    KindEvent,
+    ResolvedInput,
+    SessionRuntime,
+    SessionRuntimeRefusedError,
+    WorkRuntime,
+)
+
+from tai42_agents.claude_code.engine.protocol import (
+    ABSENT,
+    AnswerFrame,
+    Attachment,
+    EventFrame,
+    FiguresFrame,
+    InterruptFrame,
+    ReachTool,
+    TurnDoneFrame,
+    TurnFrame,
+    TurnInput,
+)
+from tai42_agents.claude_code.kind.delivery import (
+    Delivery,
+    DeliveryEndedError,
+    EngineGoneError,
+    HoldDroppedError,
+    KeptFrame,
+)
+from tai42_agents.claude_code.kind.engine_requests import EngineRequests, RequestFrame
+from tai42_agents.claude_code.kind.turn_events import TurnFigures, kind_event
+
+logger = logging.getLogger(__name__)
+
+TurnFrameOfHold = EventFrame | FiguresFrame | TurnDoneFrame | RequestFrame
+
+
+@dataclass
+class _Handed:
+    """An event handed to the turn's iterator; ``taken`` is set once the platform asked for the next one."""
+
+    event: KindEvent
+    taken: asyncio.Future[None]
+    last: bool
+
+
+class _InputTurn:
+    """The events of an input's turn, from the frames read to the turn's iterator."""
+
+    def __init__(self, number: int) -> None:
+        self.number = number
+        self._handed: asyncio.Queue[_Handed] = asyncio.Queue()
+        self._closed = False
+
+    def hand(self, event: KindEvent, *, last: bool = False) -> asyncio.Future[None]:
+        """Give the iterator ``event``; what is returned is set once it was taken, or the iterator closed."""
+        taken = asyncio.get_running_loop().create_future()
+        if self._closed:
+            taken.set_result(None)
+        else:
+            self._handed.put_nowait(_Handed(event, taken, last))
+        return taken
+
+    async def events(self, delivery: Delivery) -> AsyncIterator[KindEvent]:
+        """Each event handed, to the turn's last; the hold's end raises ``DeliveryEndedError``."""
+        try:
+            while True:
+                handed = await self._next(delivery)
+                yield handed.event
+                handed.taken.set_result(None)
+                if handed.last:
+                    return
+        finally:
+            self._close()
+
+    async def _next(self, delivery: Delivery) -> _Handed:
+        if not self._handed.empty():
+            return self._handed.get_nowait()
+        getting = asyncio.ensure_future(self._handed.get())
+        ending = asyncio.ensure_future(delivery.wait_end())
+        try:
+            await asyncio.wait([getting, ending], return_when=asyncio.FIRST_COMPLETED)
+            if getting.done():
+                return getting.result()
+            cause = ending.result()
+            # Every other end is reported, and the report hands the turn its end.
+            if isinstance(cause, HoldDroppedError) or (isinstance(cause, EngineGoneError) and cause.shut_down):
+                raise DeliveryEndedError(cause)
+            return await getting
+        finally:
+            getting.cancel()
+            ending.cancel()
+
+    def _close(self) -> None:
+        """Take nothing more: what waits on an event not taken goes on, the event dropped with the iterator."""
+        self._closed = True
+        while not self._handed.empty():
+            self._handed.get_nowait().taken.set_result(None)
+
+
+class HoldTurns:
+    """The turns of one hold, and what it binds for them while its relays last."""
+
+    def __init__(self, delivery: Delivery) -> None:
+        """Hold no turn and bind nothing."""
+        self._delivery = delivery
+        self._figures = TurnFigures()
+        self._requests = EngineRequests(
+            delivery, runtime_of_turn=self._runtime_of_turn, runtime_of_work=self._runtime_of_work
+        )
+        self._input: _InputTurn | None = None
+        self._taken_up: int | None = None
+        self._works: dict[str, WorkRuntime] = {}
+        self._unbinding: asyncio.Task[None] | None = None
+
+    def take_up(self, turn: int | None) -> None:
+        """The input's turn the log holds open at this hold's ``attach``; its ``turn`` call sends no ``turn`` frame."""
+        self._taken_up = turn
+
+    # --- The members ------------------------------------------------------------------------
+
+    async def run(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        """Run the input's turn, or go on with the one taken up: its events to its ``usage``."""
+        if not self._delivery.is_open:
+            raise RuntimeError("the engine's relay is not open")
+        turn = self._input_turn(turn_input.turn)
+        if turn is None:
+            turn = self._input = _InputTurn(turn_input.turn)
+            await self._delivery.post(await _turn_frame(rt, turn_input))
+        try:
+            async for event in turn.events(self._delivery):
+                yield event
+        finally:
+            self._ended(turn)
+
+    async def interrupt(self) -> None:
+        """Stop the running turn once each of its calls is answered; nothing where no turn runs."""
+        turn = self._input
+        if turn is None or not self._delivery.is_open:
+            return
+        await self._requests.wait_turn_calls_answered(turn.number)
+        await self._request(InterruptFrame(id=uuid4().hex, turn=turn.number))
+
+    async def answer(self, ask_id: str, outcome: AskOutcome) -> None:
+        """Hand the engine an ask's end once it knows every ask raised; nothing where its engine ended."""
+        if not self._delivery.is_open:
+            return
+        await self._requests.wait_asks_answered()
+        await self._request(_answer_frame(ask_id, outcome))
+
+    async def _request(self, frame: KeptFrame) -> None:
+        """Send ``frame`` and wait until the engine took it; an end of the engine's life ends the wait."""
+        try:
+            await self._delivery.request(frame)
+        except DeliveryEndedError as ended:
+            if isinstance(ended.cause, HoldDroppedError):
+                raise
+
+    # --- The engine's frames ----------------------------------------------------------------
+
+    async def act(self, rt: SessionRuntime, frame: TurnFrameOfHold, frame_id: str) -> None:
+        """Hand ``frame``, of id ``frame_id``, to what it is of; an ``event`` returns once the log holds it."""
+        if isinstance(frame, EventFrame):
+            await self._event(rt, frame, frame_id)
+        elif isinstance(frame, FiguresFrame):
+            self._figures.hold(frame, frame_id)
+        elif isinstance(frame, TurnDoneFrame):
+            await self._turn_done(rt, frame, frame_id)
+        else:
+            self._requests.start(rt, frame, frame_id)
+
+    async def _event(self, rt: SessionRuntime, frame: EventFrame, frame_id: str) -> None:
+        event = kind_event(frame, frame_id)
+        if frame.work_id is not ABSENT:
+            try:
+                work = self._runtime_of_work(rt, frame.work_id)
+            except SessionRuntimeRefusedError as refused:
+                # Nothing of the platform's can carry the refusal, and an event not acknowledged comes again.
+                logger.warning("session %s: %s dropped: %s", rt.session.id, frame_id, refused)
+                return
+            await work.emit(event)
+            return
+        turn = self._input_turn(frame.turn)
+        if turn is None:
+            logger.warning("session %s: %s dropped: turn %s is not running", rt.session.id, frame_id, frame.turn)
+            return
+        await turn.hand(event)
+
+    async def _turn_done(self, rt: SessionRuntime, frame: TurnDoneFrame, frame_id: str) -> None:
+        usage = self._figures.usage_at_done(frame.turn, frame_id)
+        turn = self._input_turn(frame.turn)
+        if turn is None:
+            logger.warning("session %s: %s dropped: turn %s is not running", rt.session.id, frame_id, frame.turn)
+            return
+        await turn.hand(usage, last=True)
+
+    def _input_turn(self, number: int) -> _InputTurn | None:
+        """The input's turn ``number``, where it runs or is the one taken up."""
+        if self._input is None and number == self._taken_up:
+            self._input = _InputTurn(number)
+        if self._input is not None and self._input.number == number:
+            return self._input
+        return None
+
+    def _ended(self, turn: _InputTurn) -> None:
+        """Let ``turn`` go: no frame read after is its."""
+        if self._input is turn:
+            self._input = None
+        if self._taken_up == turn.number:
+            self._taken_up = None
+
+    def _runtime_of_turn(self, rt: SessionRuntime, turn: int) -> SessionRuntime:
+        if self._input_turn(turn) is None:
+            raise LookupError(f"turn {turn} ended")
+        return rt
+
+    def _runtime_of_work(self, rt: SessionRuntime, work_id: str) -> WorkRuntime:
+        """The work's runtime, bound at its first frame; a work closed since is refused through it by the platform."""
+        work = self._works.get(work_id)
+        if work is None:
+            work = self._works[work_id] = rt.work(work_id)
+            self._unbind_at_relays_end()
+        return work
+
+    def _unbind_at_relays_end(self) -> None:
+        # A bound runtime holds the hold's runtime, which the relays must not outlive.
+        if self._unbinding is None or self._unbinding.done():
+            self._unbinding = asyncio.create_task(self._unbind())
+
+    async def _unbind(self) -> None:
+        await self._delivery.wait_end()
+        self._works.clear()
+
+    # --- The relays' end --------------------------------------------------------------------
+
+    def end_open_turn(self, code: str | None = None, message: str = "") -> bool:
+        """End the open turn at the end of the relays: its ``error`` where ``code`` is given, then its ``usage``.
+
+        Whether a turn was open.
+        """
+        turn = self._input
+        if turn is None:
+            return False
+        self._ended(turn)
+        if code is not None:
+            turn.hand(_error(code, message))
+        turn.hand(self._figures.usage_at_end(turn.number), last=True)
+        return True
+
+    def tell_open_turn(self, code: str, message: str) -> bool:
+        """Give the open turn the ``error`` of a failure it goes on after; whether a turn was open."""
+        if self._input is None:
+            return False
+        self._input.hand(_error(code, message))
+        return True
+
+
+async def _turn_frame(rt: SessionRuntime, turn_input: ResolvedInput) -> TurnFrame:
+    """The ``turn`` frame of a new input: its text and files, and the reach as the bridge lists it."""
+    attachments = [
+        Attachment(path=attachment.path, media_type=attachment.media_type, kind=attachment.kind.value)
+        for attachment in turn_input.attachments
+    ]
+    reach = [ReachTool(name=tool.name, description=tool.description) for tool in await rt.bridge.list()]
+    return TurnFrame(
+        id=uuid4().hex,
+        turn=turn_input.turn,
+        input=TurnInput(text=turn_input.text, attachments=attachments),
+        reach=reach,
+    )
+
+
+def _answer_frame(ask_id: str, outcome: AskOutcome) -> AnswerFrame:
+    if isinstance(outcome, AskAnswered):
+        return AnswerFrame(id=uuid4().hex, ask_id=ask_id, outcome="answered", answer=outcome.answer.answer)
+    if isinstance(outcome, AskWithdrawn):
+        return AnswerFrame(id=uuid4().hex, ask_id=ask_id, outcome="withdrawn", cause=outcome.cause)
+    return AnswerFrame(id=uuid4().hex, ask_id=ask_id, outcome="expired")
+
+
+def _error(code: str, message: str) -> ErrorEvent:
+    """An ``error`` of a failure that came from no frame."""
+    return ErrorEvent(data=FailureText(code=code, message=message))
+
+
+__all__ = ["HoldTurns", "TurnFrameOfHold"]

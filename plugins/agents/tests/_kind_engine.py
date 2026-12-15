@@ -9,6 +9,7 @@ from typing import Any
 
 from tai42_contract.agent_kinds import SessionRuntime
 
+from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.codec import write_up_frame
 from tai42_agents.claude_code.engine.protocol import CLAUDE_AGENT_SDK_VERSION, FailFrame, HelloFrame, UpFrame
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
@@ -78,6 +79,21 @@ class Hold:
     async def refuse(self) -> None:
         """No engine accepts the next relay's join."""
         (await self.relay()).exit(REFUSED)
+
+
+async def next_relay(rt: FakeSessionRuntime) -> FakeExecHandle:
+    """The next relay the holder of ``rt`` starts."""
+    return await asyncio.wait_for(rt.sandbox.started.get(), DEADLINE_SECONDS)
+
+
+async def started(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> FakeExecHandle:
+    """The relay to the engine that ``kind``'s ``start`` found up, its ``attach`` read."""
+    starting = asyncio.create_task(kind.start(rt))
+    relay = await next_relay(rt)
+    send(relay, HELLO)
+    await starting
+    assert (await read(relay))["type"] == "attach"
+    return relay
 
 
 def send(handle: FakeExecHandle, *frames: UpFrame) -> None:

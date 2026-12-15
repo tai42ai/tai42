@@ -26,7 +26,7 @@ from tai42_agents.claude_code.engine.protocol import (
 from tai42_agents.claude_code.kind.credentials import CredentialPlacementError
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED, DeliveryEndedError
 
-from ._kind_engine import HELLO, REFUSED, read, send
+from ._kind_engine import REFUSED, next_relay, read, send, started
 from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, agent_template, exited
 from ._waits import DEADLINE_SECONDS, until
 
@@ -50,20 +50,6 @@ def session() -> FakeSessionRuntime:
 
 def run(scenario: Callable[[ClaudeCodeKind], Coroutine[Any, Any, None]]) -> None:
     asyncio.run(asyncio.wait_for(scenario(ClaudeCodeKind()), DEADLINE_SECONDS))
-
-
-async def next_relay(rt: FakeSessionRuntime) -> FakeExecHandle:
-    return await asyncio.wait_for(rt.sandbox.started.get(), DEADLINE_SECONDS)
-
-
-async def started(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> FakeExecHandle:
-    """The relay to the engine that ``start`` found up, its ``attach`` read."""
-    starting = asyncio.create_task(kind.start(rt))
-    relay = await next_relay(rt)
-    send(relay, HELLO)
-    await starting
-    assert (await read(relay))["type"] == "attach"
-    return relay
 
 
 async def shut_down(kind: ClaudeCodeKind, rt: FakeSessionRuntime, relay: FakeExecHandle) -> ShutdownResult:
