@@ -25,9 +25,15 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 from tai42_agents.claude_code.connector import KIND_NAME, engine_settings_refusals, variable_refusal
 from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
+from tai42_agents.claude_code.engine.relay import OUTPUT_BOUND_VARIABLE
 
 CONNECTIONS_SETTING = f"{ENV_PREFIX}CONNECTIONS"
 SIGNIN_FALLBACK_SETTING = f"{ENV_PREFIX}DEPLOYMENT_CREDENTIAL"
+
+#: What a command of the kind met where the sandbox cut its output, and the setting that keeps it under that bound.
+EXEC_BOUND_PASSED = (
+    f"passed the sandbox exec bound; set {OUTPUT_BOUND_VARIABLE} under TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
+)
 
 _DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 _URL: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
@@ -229,6 +235,7 @@ def deployment_settings() -> ClaudeCodeSettings:
 
 __all__ = [
     "CONNECTIONS_SETTING",
+    "EXEC_BOUND_PASSED",
     "SIGNIN_FALLBACK_SETTING",
     "ClaudeCodeSettings",
     "ClaudeConnectionEntries",

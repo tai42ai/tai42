@@ -25,6 +25,7 @@ from tai42_agents.claude_code.engine.conversation_files import (
     projects_directory,
     transcript_name,
 )
+from tai42_agents.claude_code.engine.relay import OUTPUT_BOUND_VARIABLE
 from tai42_agents.claude_code.kind.conversation_commands import (
     CommandExitError,
     run_conversation_command,
@@ -95,7 +96,7 @@ def _piece_bytes(output_bytes: int) -> int:
     piece_bytes = (output_bytes - 1) // 4 * 3
     if piece_bytes == 0:
         raise ForkError(
-            f"TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES is {output_bytes}, under which no piece of a conversation is read; "
+            f"{OUTPUT_BOUND_VARIABLE} is {output_bytes}, under which no piece of a conversation is read; "
             "set it to 5 or more"
         )
     return piece_bytes

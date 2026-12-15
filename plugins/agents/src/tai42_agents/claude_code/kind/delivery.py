@@ -50,7 +50,9 @@ from tai42_agents.claude_code.engine.protocol import (
     TurnOpenedFrame,
     UpFrame,
 )
+from tai42_agents.claude_code.engine.relay import OUTPUT_BOUND_VARIABLE
 from tai42_agents.claude_code.kind.relay import Relay, RelayEnd, RelaySettings
+from tai42_agents.claude_code.settings import EXEC_BOUND_PASSED
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +63,7 @@ RELAY_CLOSED: Final = "the engine's relay was closed"
 
 HOLD_ENDED: Final = "the session's hold ended"
 
-RELAY_KILLED: Final = (
-    f"the relay's output passed the sandbox exec bound; set {ENV_PREFIX}EXEC_OUTPUT_BYTES under "
-    "TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
-)
+RELAY_KILLED: Final = f"the relay's output {EXEC_BOUND_PASSED}"
 
 #: A frame kept until the engine's reply names its ``id``.
 KeptFrame = TurnFrame | InterruptFrame | AnswerFrame | CredentialsFrame | RewindFrame | ShutdownFrame
@@ -648,7 +647,6 @@ def _no_relay(cause: str) -> ProtocolFault:
 def _no_frame_fits() -> ProtocolFault:
     # Every later relay would end at the same place.
     return ProtocolFault(
-        f"the relay ends before the engine's next frame; set {ENV_PREFIX}EXEC_OUTPUT_BYTES over "
-        f"{ENV_PREFIX}FRAME_MAX_BYTES",
+        f"the relay ends before the engine's next frame; set {OUTPUT_BOUND_VARIABLE} over {ENV_PREFIX}FRAME_MAX_BYTES",
         b"relay_end",
     )

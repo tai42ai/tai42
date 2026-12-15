@@ -8,6 +8,7 @@ from tai42_contract.sandbox import SessionSandbox
 
 from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, Command
 from tai42_agents.claude_code.kind.home import run_engine_command
+from tai42_agents.claude_code.settings import EXEC_BOUND_PASSED
 
 
 class ConversationCommandError(Exception):
@@ -34,10 +35,7 @@ async def run_conversation_command(
     result = await run_engine_command(sandbox, home, command, *arguments, timeout_seconds=timeout_seconds)
     ran = shlex.join([*ENGINE_COMMAND, command, *arguments])
     if result.output_truncated:
-        raise ConversationCommandError(
-            f"the output of {ran} passed the sandbox exec bound; set "
-            "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES under TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
-        )
+        raise ConversationCommandError(f"the output of {ran} {EXEC_BOUND_PASSED}")
     if result.exit_code != 0:
         raise CommandExitError(ran, result.exit_code, result.stderr.strip())
     return result.stdout.removesuffix("\n")
