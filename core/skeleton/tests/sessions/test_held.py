@@ -1,5 +1,5 @@
-"""A running turn's end as its waiter reads it, a held session's write and act doors once its hold has ended, and a
-fenced write that fails ending the hold on its failure."""
+"""A running turn's end as its waiter reads it, a held session's write and act doors once its hold has ended, a
+fenced write that fails ending the hold on its failure, and a kind's call marked in flight for its block's span alone."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
+from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, RunningTurn
@@ -262,3 +263,29 @@ def test_a_fork_opened_session_s_view_refuses_an_act_once_its_source_s_hold_ende
     source.hold.end()
     with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
         forked.require_hold()
+
+
+def test_an_engine_call_whose_block_raises_is_in_flight_no_more_once_the_raise_leaves_it() -> None:
+    held = held_session(Hold("t-1"))
+    with pytest.raises(RuntimeError, match=r"^the start raised$"), held.engine_call_in_flight("start"):
+        assert held.engine_call == "start"
+        raise RuntimeError("the start raised")
+    assert held.engine_call is None
+
+
+async def test_an_engine_call_whose_block_is_cancelled_is_in_flight_no_more_once_the_cancellation_leaves_it() -> None:
+    held = held_session(Hold("t-1"))
+    inside = asyncio.Event()
+
+    async def attach() -> None:
+        with held.engine_call_in_flight("attach"):
+            inside.set()
+            await park_until(asyncio.Event())
+
+    task = asyncio.create_task(attach())
+    await wait_reached(inside, "the attach's block")
+    assert held.engine_call == "attach"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert held.engine_call is None

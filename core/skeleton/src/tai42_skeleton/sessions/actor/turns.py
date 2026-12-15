@@ -210,7 +210,10 @@ async def credentials_for_turn(
 
 
 async def ready_for_turn(holder: Holder, ending: Ending) -> bool:
-    """Wake the compute and build where needed, then bring the engine up; ``False`` where a step failed."""
+    """Wake the compute and build where needed, then bring the engine up.
+
+    ``False`` where the step ended: a failure, or the step taken at the kind's report of its engine's end.
+    """
     held = holder.held
     try:
         await wake_compute(held, failure_code="wake_failed")
