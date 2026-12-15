@@ -457,8 +457,7 @@ def test_a_turn_stopped_while_the_subprocess_ends_lets_it_end_before_another_con
         await daemon.start(PLACEMENT, "alpha")
         daemon.may_end = asyncio.Event()
         stopped = asyncio.create_task(daemon.subprocess.connect_for_turn(_reach("beta")))
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        await let_run(2)
         stopped.cancel()
         with pytest.raises(asyncio.CancelledError):
             await stopped

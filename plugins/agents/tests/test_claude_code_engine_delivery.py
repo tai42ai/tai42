@@ -62,6 +62,7 @@ from tai42_agents.claude_code.engine.protocol import (
 
 from ._engine_home import DEADLINE_SECONDS
 from ._refused_removal import refuse_to_remove
+from ._waits import let_run
 
 BOUND = 400
 LIFE = "life-1"
@@ -342,8 +343,7 @@ def test_the_wait_ends_once_no_frame_is_kept(delivery: Delivery) -> None:
         # A frame sent before the waiter runs again is waited for too.
         delivery.acknowledge(AckFrame(seq=2))
         delivery.send(event())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        await let_run(2)
         assert not waiting.done()
 
         delivery.acknowledge(AckFrame(seq=3))
