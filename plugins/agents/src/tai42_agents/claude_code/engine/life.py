@@ -103,7 +103,7 @@ async def _read_start_frame(data: bytes) -> StartFrame:
 
 @contextmanager
 def no_engine_on(engine_home: Path) -> Iterator[None]:
-    """Wait until no process of an engine's life runs on the home, and let none start there until the block ends."""
+    """Wait until the home's lock is free, and let no engine start there until the block ends."""
     lock = _open_lock(engine_home)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
