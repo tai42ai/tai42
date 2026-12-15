@@ -927,16 +927,10 @@ jobs:
         # environment image. The process-based fake sandbox carries the sandbox
         # surface on every other leg, so this is backend-invariant and one leg
         # suffices: the default (arq) leg, shard 1.
-        # The compose `sandbox` profile self-generates the dind mTLS client certs
-        # into the bind-mounted dir; it is pre-created world-writable so the
-        # rootless daemon's mapped uid can write into it (the entrypoint then
-        # relaxes the *.pem to world-readable for the host's mTLS dial).
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
         working-directory: e2e
         env:
           TAI_E2E_SANDBOX_DOCKER: "1"
-          # A tcp:// endpoint — the provider normalizes it to mTLS https:// itself.
-          SANDBOX_DOCKER_TEST_HOST: tcp://127.0.0.1:2376
         run: |
           # Ubuntu-24.04 runners ship kernel.apparmor_restrict_unprivileged_userns=1,
           # which blocks rootlesskit from clone()-ing the user namespace the rootless
@@ -945,7 +939,6 @@ jobs:
           # still runs fully rootless.
           # Tolerant of kernels without the knob.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
-          mkdir -p .sandbox-certs && chmod 0777 .sandbox-certs
           scripts/compose-up.sh sandbox sandbox-engine
           uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
           docker compose --profile sandbox down -v

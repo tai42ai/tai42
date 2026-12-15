@@ -16,22 +16,22 @@ subprocesses, never in-process), so the stub bind is inert for every other suite
 The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E2E_REDIS_URL``,
 the harness's own Redis) as a deployment configures it, through the ``TAI_SANDBOX_`` env.
 
-A live rootless-dind engine is addressed by ``SANDBOX_DOCKER_TEST_HOST`` (the tcp
-endpoint the harness ``sandbox`` compose profile exposes on loopback); with the gate on,
-an unset one fails the leg's collection.
+A live rootless-dind engine is addressed by the tcp endpoint the harness ``sandbox``
+compose profile publishes on loopback, or by ``SANDBOX_DOCKER_TEST_HOST`` where it is set.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
+import subprocess
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any, TypedDict
 
-import yaml
 from tai42_contract.sandbox import (
     SandboxDurability,
     SandboxError,
@@ -95,21 +95,32 @@ os.environ.setdefault("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-docker:{uuid.uuid4
 
 # -- engine coordinates ----------------------------------------------------------
 
-_E2E_DIR = Path(__file__).resolve().parents[2]
+_E2E_ROOT = Path(__file__).resolve().parents[2]
+_COMPOSE_SANDBOX = ("docker", "compose", "--profile", "sandbox")
+_ENGINE_SERVICE = "sandbox-engine"
 
-# The compose file's ``sandbox`` profile is the one home of the engine's image and of the private
-# network's subnet: the provider's packet filter runs the engine's own image, and the
-# ``internal`` tier reaches that network. A value the environment already names wins.
-_COMPOSE = yaml.safe_load((_E2E_DIR / "compose.yml").read_text(encoding="utf-8"))
-os.environ.setdefault("SANDBOX_DOCKER_NETFILTER_IMAGE", _COMPOSE["services"]["sandbox-engine"]["image"])
-os.environ.setdefault("TAI_SANDBOX_INTERNAL_CIDRS", _COMPOSE["networks"]["sandbox-ctrl"]["ipam"]["config"][0]["subnet"])
 
-TEST_HOST = os.environ.get("SANDBOX_DOCKER_TEST_HOST", "")
-if not TEST_HOST:
-    raise RuntimeError(
-        "SANDBOX_DOCKER_TEST_HOST is unset: the docker-gated sandbox leg runs against a live engine, "
-        "the `sandbox` profile of e2e/compose.yml"
-    )
+def _sandbox_profile() -> dict[str, Any]:
+    """The ``sandbox`` compose profile as compose resolves it, its variables interpolated."""
+    argv = [*_COMPOSE_SANDBOX, "config", "--format", "json"]
+    result = subprocess.run(argv, cwd=_E2E_ROOT, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"`{' '.join(argv)}` failed ({result.returncode}): {result.stderr}")
+    return json.loads(result.stdout)
+
+
+# The ``sandbox`` compose profile is the one home of the engine's coordinates: its image, which the
+# provider's packet filter runs; the private network's subnet, which the ``internal`` tier reaches;
+# its published control API; and the host dir its client certs are shared through. A value the
+# environment already names wins.
+_PROFILE = _sandbox_profile()
+_ENGINE = _PROFILE["services"][_ENGINE_SERVICE]
+[_CONTROL_API] = _ENGINE["ports"]
+[_CERT_MOUNT] = _ENGINE["volumes"]
+os.environ.setdefault("SANDBOX_DOCKER_NETFILTER_IMAGE", _ENGINE["image"])
+os.environ.setdefault("TAI_SANDBOX_INTERNAL_CIDRS", _PROFILE["networks"]["sandbox-ctrl"]["ipam"]["config"][0]["subnet"])
+
+TEST_HOST = os.environ.get("SANDBOX_DOCKER_TEST_HOST") or f"tcp://{_CONTROL_API['host_ip']}:{_CONTROL_API['published']}"
 TEST_IMAGE = os.environ.get("SANDBOX_DOCKER_TEST_IMAGE", "busybox:latest")
 
 # The home every session names: the home of the test image's user.
@@ -124,17 +135,13 @@ class _CertOverrides(TypedDict, total=False):
 
 def _shared_cert_settings() -> _CertOverrides:
     """Point the host-run SUT at the mTLS client certs the ``sandbox-engine`` shares
-    through the compose bind mount (``./.sandbox-certs`` -> ``/certs/client``).
+    through its compose bind mount.
 
     The provider's canonical default is the IN-CONTAINER ``/certs/client`` mount,
-    which does not exist on the host that runs this leg — so the harness resolves the
-    bind-mount host dir here (honouring ``TAI_E2E_SANDBOX_CERT_DIR`` exactly as the
-    compose file does, else ``e2e/.sandbox-certs``). This is why the CI step sets only
-    ``SANDBOX_DOCKER_TEST_HOST`` and no cert env. An explicit ``SANDBOX_DOCKER_TLS_*``
+    which does not exist on the host that runs this leg — so the harness takes the
+    bind mount's host dir as compose resolves it. An explicit ``SANDBOX_DOCKER_TLS_*``
     still wins (we only fill a path the environment did not set)."""
-    configured = os.environ.get("TAI_E2E_SANDBOX_CERT_DIR", "")
-    cert_dir = Path(configured).expanduser() if configured else _E2E_DIR / ".sandbox-certs"
-    cert_dir = cert_dir.resolve()
+    cert_dir = Path(_CERT_MOUNT["source"])
     overrides: _CertOverrides = {}
     if "SANDBOX_DOCKER_TLS_CERT_PATH" not in os.environ:
         overrides["tls_cert_path"] = str(cert_dir / "cert.pem")
@@ -146,10 +153,10 @@ def _shared_cert_settings() -> _CertOverrides:
 
 
 def engine_settings() -> DockerSandboxSettings:
-    """The provider's settings for the live engine. ``host`` comes from
-    ``SANDBOX_DOCKER_TEST_HOST`` (a ``tcp://`` endpoint — the provider normalizes it
-    to mTLS ``https://`` itself); the mTLS cert paths resolve to the engine's shared
-    bind-mount dir (see :func:`_shared_cert_settings`); every other ``SANDBOX_DOCKER_*``
+    """The provider's settings for the live engine. ``host`` is :data:`TEST_HOST`
+    (a ``tcp://`` endpoint — the provider normalizes it to mTLS ``https://`` itself);
+    the mTLS cert paths resolve to the engine's shared bind-mount dir
+    (see :func:`_shared_cert_settings`); every other ``SANDBOX_DOCKER_*``
     knob resolves from the environment, exactly as in a deployment."""
     return DockerSandboxSettings(host=TEST_HOST, **_shared_cert_settings())  # pyright: ignore[reportCallIssue]  # the netfilter image from env
 
@@ -291,8 +298,6 @@ async def sh(session: SandboxSession, script: str) -> str:
 
 # -- acts on the engine from outside the provider ----------------------------------
 
-_E2E_ROOT = Path(__file__).resolve().parents[2]
-_ENGINE_SERVICE = "sandbox-engine"
 _ENGINE_HEALTHY_SECONDS = 180.0
 
 # The rules of the provider's own chain, from each variant of the commands whose table holds it.
@@ -305,7 +310,7 @@ done
 
 async def _compose(*arguments: str) -> str:
     """Run ``docker compose`` on the ``sandbox`` profile and return its output."""
-    argv = ["docker", "compose", "--profile", "sandbox", *arguments]
+    argv = [*_COMPOSE_SANDBOX, *arguments]
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=_E2E_ROOT, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )

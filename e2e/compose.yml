@@ -367,16 +367,17 @@ services:
   # stands for an `egress` session.
   #
   # e2e adaptations: the mTLS control API is PUBLISHED on a loopback port so the host-run
-  # tests dial it as SANDBOX_DOCKER_TEST_HOST, and the self-generated client certs are
-  # shared to the host through a bind mount — the CI step pre-creates that dir
-  # world-writable so the rootless daemon's mapped uid can write into it, and the
-  # entrypoint, as root, relaxes the *.pem to world-readable for the host's mTLS dial.
+  # tests dial it, and the self-generated client certs are shared to the host through
+  # a bind mount — the entrypoint, as root, makes that dir world-writable so the
+  # rootless daemon's uid can write into it, and relaxes the *.pem to world-readable
+  # for the host's mTLS dial.
   #
   # Engine posture — privileged CONTAINER, ROOTLESS daemon. dockerd runs rootless
   # (uid 1000) via rootlesskit, which must create a nested user namespace and program
   # its bridge; in a container that needs `privileged: true` (docker's own dind-rootless
-  # requirement). The entrypoint runs as root only to relax the certs, then drops the
-  # daemon to the rootless user. seccomp/apparmor stay unconfined for the nested userns.
+  # requirement). The entrypoint runs as root only to open the cert dir and relax the
+  # certs, then drops the daemon to the rootless user. seccomp/apparmor stay unconfined
+  # for the nested userns.
   # On a host whose AppArmor policy mediates rootlesskit, `[rootlesskit:parent] ...
   # fork/exec /proc/self/exe: operation not permitted` names that policy as the cause.
   sandbox-engine:
@@ -402,7 +403,7 @@ services:
       - sandbox-ctrl
       - sandbox-public
     ports:
-      # mTLS control API on loopback for the host-run tests (SANDBOX_DOCKER_TEST_HOST).
+      # mTLS control API on loopback for the host-run tests.
       - "127.0.0.1:${TAI_E2E_SANDBOX_PORT:-2376}:2376"
     volumes:
       - "${TAI_E2E_SANDBOX_CERT_DIR:-./.sandbox-certs}:/certs/client"
@@ -412,6 +413,7 @@ services:
       - sh
       - -c
       - |
+        chmod 0777 /certs/client
         ( until [ -f /certs/client/key.pem ]; do sleep 1; done; chmod 0644 /certs/client/*.pem ) &
         exec su rootless -c 'DOCKER_TLS_CERTDIR=/certs exec dockerd-entrypoint.sh'
       - sh
