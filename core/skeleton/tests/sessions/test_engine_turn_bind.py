@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -11,8 +13,11 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import SessionRuntimeRefusedError
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.sessions.actor import engine_turns
-from tai42_skeleton.sessions.actor.engine_turns import EngineTurnCall, execute_engine_turn, open_engine_turn
+from tai42_skeleton.sessions.actor import held as held_module
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.actor.engine_turns import EngineTurnCall, execute_engine_turn
 from tai42_skeleton.sessions.actor.held import Hold
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.queue import Command
@@ -38,8 +43,11 @@ def holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
 
 
 async def test_the_call_is_refused_with_the_bind_s_text_naming_its_cause(holder: Holder) -> None:
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_REFUSAL}$"):
-        await open_engine_turn(holder, ENGINE_ORIGIN, "f-1")
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_REFUSAL}$") as refused:
+        await holder.runtime.open_turn(ENGINE_ORIGIN, "f-1")
+    act_refused = refused.value.__cause__
+    assert isinstance(act_refused, ActRefusedError)
+    assert isinstance(act_refused.__cause__, IdentityBindError)
 
 
 async def test_the_execution_leaves_the_command_unapplied_with_the_same_text(
@@ -50,11 +58,19 @@ async def test_the_execution_leaves_the_command_unapplied_with_the_same_text(
     async def opens(*args: Any) -> None:
         return None
 
-    async def leave_unapplied(held: Any, command: Command, code: str, message: str) -> None:
-        unapplied.append((code, message))
+    def command_unapplied(command: Command, token: str, code: str, message: str) -> Any:
+        async def unapplied_in(write: Any) -> None:
+            unapplied.append((code, message))
+
+        return unapplied_in
+
+    @asynccontextmanager
+    async def fenced_write(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[Any]:
+        yield SimpleNamespace()
 
     monkeypatch.setattr(engine_turns, "_refusal", opens)
-    monkeypatch.setattr(engine_turns, "leave_unapplied", leave_unapplied)
+    monkeypatch.setattr(engine_turns, "command_unapplied", command_unapplied)
+    monkeypatch.setattr(held_module, "fenced_write", fenced_write)
     command = Command(7, "s-1", "engine_turn", {"frame_id": "f-1"}, datetime.now(UTC), None, None)
     call = EngineTurnCall(engine_epoch=0, answer=asyncio.get_running_loop().create_future())
     holder.engine_turn_calls[command.id] = call
@@ -62,5 +78,5 @@ async def test_the_execution_leaves_the_command_unapplied_with_the_same_text(
     await execute_engine_turn(holder, command)
 
     assert unapplied == [("engine_turn_refused", _REFUSAL)]
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_REFUSAL}$"):
+    with pytest.raises(ActRefusedError, match=rf"^{_REFUSAL}$"):
         call.answer.result()

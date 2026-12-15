@@ -22,9 +22,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from tai42_contract.agent_kinds import EngineOrigin, KindEvent, SessionRuntimeRefusedError, kind_event_refusal
+from tai42_contract.agent_kinds import EngineOrigin, KindEvent, kind_event_refusal
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
@@ -38,7 +39,7 @@ from tai42_skeleton.sessions.actor.failure import (
     write_error,
 )
 from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
-from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, session_identity
+from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, session_identity
 from tai42_skeleton.sessions.actor.turn_step import TurnStep, serving_turn
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
@@ -98,14 +99,12 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
         number, ended = logged
         running = held.turn
         if ended or running is None or running.number != number:
-            raise SessionRuntimeRefusedError(f"turn {number} ended")
+            raise ActRefusedError(f"turn {number} ended")
         return number
     if held.turn is not None:
-        raise SessionRuntimeRefusedError("a turn is running")
-    try:
+        raise ActRefusedError("a turn is running")
+    with refused_where_unbound():
         await bound_session_identity(held.record)
-    except IdentityBindError as refusal:
-        raise SessionRuntimeRefusedError(str(refusal)) from refusal
     call = EngineTurnCall(engine_epoch=held.engine_epoch, answer=asyncio.get_running_loop().create_future())
     command_id: int | None = None
     try:
@@ -118,7 +117,7 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
             command_id = written
         holder.poke()
         if not await holder.until_done_or_lost(call.answer):
-            raise SessionRuntimeRefusedError(f"engine turn {frame_id} was lost with its worker")
+            raise ActRefusedError(f"engine turn {frame_id} was lost with its worker")
         return call.answer.result()
     finally:
         if command_id is not None:
@@ -175,7 +174,7 @@ def _answer(call: EngineTurnCall | None, number: int | None, refusal: str | None
     if call is None or call.answer.done():
         return
     if refusal is not None:
-        call.answer.set_exception(SessionRuntimeRefusedError(refusal))
+        call.answer.set_exception(ActRefusedError(refusal))
     elif number is not None:
         call.answer.set_result(number)
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState
+from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState, ResolvedInput
 
 from tai42_skeleton.interactions.session_ask import session_ask_held
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks, withdraw_unheld_asks
@@ -28,9 +28,8 @@ from tai42_skeleton.sessions.actor.failure import command_done, fail_session, no
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import session_identity
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, write_turn_end
-from tai42_skeleton.sessions.actor.turns import bridge_end_writer, hold_input_turn, launch_input_turn
+from tai42_skeleton.sessions.actor.turns import bridge_end_writer, hold_input_turn, launch_turn
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
-from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.log import (
     newest_frame_id,
     open_turn_started,
@@ -186,7 +185,7 @@ async def take_over(holder: Holder) -> None:
         await start_engine(held, holder.runtime, nothing_more)
 
 
-async def _hold_open_turn(holder: Holder, open_turn: AcknowledgedTurn) -> InputRecord | None:
+async def _hold_open_turn(holder: Holder, open_turn: AcknowledgedTurn) -> ResolvedInput | None:
     """Hold the turn the record holds open: the input an input turn's launch runs; ``None`` for an engine turn."""
     if open_turn.frame_id is not None:
         await resume_engine_turn(holder, open_turn.turn, open_turn.frame_id)
@@ -229,7 +228,7 @@ async def _write_engine_found_gone(held: HeldSession, reported: str | None) -> b
     return True
 
 
-async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: InputRecord | None) -> bool:
+async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: ResolvedInput | None) -> bool:
     """Go on with the held turn where the engine still runs it; else end it ``worker lost``.
 
     An input turn gone on with is launched on ``resumed``. Whether its ``worker lost`` end was written. A turn not gone
@@ -240,7 +239,7 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
     still_open = held.record.state in {"running", "waiting"}
     if turn is not None and still_open and engine_state == "mid_turn":
         if resumed is not None:
-            await launch_input_turn(holder, turn, resumed)
+            await launch_turn(holder, turn, resumed)
         return False
     try:
         if turn is None or not still_open:

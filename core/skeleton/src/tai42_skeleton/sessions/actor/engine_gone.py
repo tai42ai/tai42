@@ -15,8 +15,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from tai42_contract.agent_kinds import SessionRuntimeRefusedError
-
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.endings import shutdown_engine_between_turns
 from tai42_skeleton.sessions.actor.engine import start_engine
 from tai42_skeleton.sessions.actor.failure import close_open_work, nothing_more
@@ -58,7 +57,7 @@ async def report_engine_gone(held: HeldSession, message: str) -> None:
     """
     held.require_hold()
     if held.engine_call == "start":
-        raise SessionRuntimeRefusedError(REPORTED_DURING_START)
+        raise ActRefusedError(REPORTED_DURING_START)
     if held.engine_call == "attach":
         if held.engine_gone_at_attach is None:
             held.engine_gone_at_attach = message

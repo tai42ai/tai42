@@ -12,13 +12,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntimeRefusedError
 from tai42_contract.agent_kinds.events import FinalMessage, MessageDeltaEvent, MessageFinalEvent, MessageText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.writes import LeaseLostError
@@ -400,7 +400,7 @@ async def test_an_engine_turn_s_opening_begun_before_the_hold_s_end_is_written_b
     pending = await gated.hold_ended(lambda: gated.holder.open_engine_turn(ENGINE_ORIGIN, "f-1"))
     await gated.gate_opened()
     assert (pending, gated.landed) == (True, ["engine_turn", "run returned"])
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine turn f-1 was lost with its worker$"):
+    with pytest.raises(ActRefusedError, match=r"^engine turn f-1 was lost with its worker$"):
         await gated.acting
 
 

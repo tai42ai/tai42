@@ -1,20 +1,37 @@
-"""Every refusal of a kind's call on its runtime raises the contract's ``SessionRuntimeRefusedError``."""
+"""Every refusal of a kind's call on its runtime raises the contract's ``SessionRuntimeRefusedError``.
+
+The runtimes and the bridges they hand translate each ``ActRefusedError`` beneath any member into the contract's class,
+its text the refusal's and the refusal its cause; any other raise reaches the kind unchanged.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import (
+    BridgeCallResult,
+    BridgeTool,
+    BridgeToolDefinition,
+    KindEvent,
+    SessionRuntimeRefusedError,
+    ToolBridge,
+)
 from tai42_contract.interactions.models.formats import AnswerFormat
 
-from tai42_skeleton.sessions.actor.engine_gone import REPORTED_DURING_START, report_engine_gone
-from tai42_skeleton.sessions.actor.held import Hold
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.actor.engine_gone import REPORTED_DURING_START
+from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
+from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.runtime import HolderRuntime
 from tai42_skeleton.sessions.writes import LeaseLostError
 
-from .conftest import held_session
+from .conftest import ENGINE_ORIGIN, held_session, running_turn
+
+#: The refusal of every act through a hold that has ended.
+_ENDED = HoldEndedError("s-1")
 
 
 class _NoWorkOpen:
@@ -56,18 +73,251 @@ async def test_an_act_the_unbound_runtime_refuses_raises_the_contract_s_refusal(
         await act()
 
 
-async def test_an_act_through_a_hold_that_has_ended_raises_the_contract_s_refusal() -> None:
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^the hold on session s-1 has ended$"):
-        await report_engine_gone(held_session(Hold("t-1", ended=True)), "the engine broke")
-
-
 async def test_an_engine_s_end_reported_during_its_start_raises_the_contract_s_refusal() -> None:
     held = held_session(Hold("t-1"))
     held.engine_call = "start"
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{REPORTED_DURING_START}$"):
-        await report_engine_gone(held, "the engine broke")
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{REPORTED_DURING_START}$") as refused:
+        await Holder(held, continued=True).runtime.engine_gone("the engine broke")
+    assert isinstance(refused.value.__cause__, ActRefusedError)
 
 
-def test_a_write_whose_lease_is_lost_raises_the_contract_s_refusal() -> None:
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^the lease on session s-1 is no longer this holder's$"):
-        raise LeaseLostError("s-1")
+class _RefusingBridge:
+    """A bridge of the platform whose every member raises ``refusal``."""
+
+    def __init__(self, refusal: Exception) -> None:
+        self._refusal = refusal
+
+    async def call(self, call_id: str, tool: str, arguments: Any) -> BridgeCallResult:
+        raise self._refusal
+
+    async def list(self) -> Sequence[BridgeTool]:
+        raise self._refusal
+
+    async def describe(self, name: str) -> BridgeToolDefinition:
+        raise self._refusal
+
+    async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
+        raise self._refusal
+
+
+class _RefusingActs:
+    """The holder's acts of a session with work ``w-1`` open and engine turn 1 running, each act raising ``refusal``.
+
+    ``refused`` names the one read that raises it too, where one does; ``bridge`` is the bridge every act is handed;
+    with ``opens``, ``open_engine_turn`` opens turn 1 instead of raising.
+    """
+
+    def __init__(
+        self, refusal: Exception, *, refused: str | None = None, bridge: ToolBridge | None = None, opens: bool = False
+    ) -> None:
+        self._refusal = refusal
+        self._refused = refused
+        self._bridge = bridge if bridge is not None else _RefusingBridge(refusal)
+        self._opens = opens
+
+    def _read(self, name: str) -> None:
+        if self._refused == name:
+            raise self._refusal
+
+    def bridge_for(self, *, work_id: str | None, turn: int | None) -> ToolBridge:
+        self._read("bridge_for")
+        return self._bridge
+
+    async def emit_for_work(self, work_id: str, event: KindEvent) -> None:
+        raise self._refusal
+
+    async def emit_for_turn(self, turn: int, event: KindEvent) -> None:
+        raise self._refusal
+
+    async def end_engine_turn(self, turn: int, origin_kind: str | None) -> None:
+        raise self._refusal
+
+    async def open_engine_turn(self, origin: Any, frame_id: str) -> int:
+        if self._opens:
+            return 1
+        raise self._refusal
+
+    async def fail_from_kind(self, code: str, message: str) -> None:
+        raise self._refusal
+
+    async def report_engine_gone(self, message: str) -> None:
+        raise self._refusal
+
+    def work_is_open(self, work_id: str) -> bool:
+        self._read("work_is_open")
+        return True
+
+    async def raise_kind_ask(self, site: Any, question: str, answer_format: str, **shape: Any) -> str:
+        raise self._refusal
+
+    def turn_is_running(self, turn: int) -> bool:
+        self._read("turn_is_running")
+        return True
+
+    def work_turn(self, work_id: str) -> int:
+        return 1
+
+
+def _runtime_over(acts: _RefusingActs) -> HolderRuntime:
+    """The unbound runtime of a held session whose turn 1 runs, over ``acts``."""
+    held = held_session(Hold("t-1"))
+    held.turn = running_turn(input_id=None, door="engine")
+    return HolderRuntime(held, cast(Any, acts))
+
+
+async def _turn(refusal: Exception, **acts: Any) -> Any:
+    """The runtime bound to engine turn 1, over acts raising ``refusal``."""
+    return await _runtime_over(_RefusingActs(refusal, opens=True, **acts)).open_turn(ENGINE_ORIGIN, "f-1")
+
+
+def _work(refusal: Exception, **acts: Any) -> Any:
+    """The runtime bound to work ``w-1``, over acts raising ``refusal``."""
+    return _runtime_over(_RefusingActs(refusal, **acts)).work("w-1")
+
+
+async def _ask(runtime: Any) -> Any:
+    return await runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
+
+
+_EVENT = cast(KindEvent, SimpleNamespace(event="usage"))
+
+
+async def _unbound_ask(refusal: Exception) -> Any:
+    return await _ask(_runtime_over(_RefusingActs(refusal)))
+
+
+async def _work_ask(refusal: Exception) -> Any:
+    return await _ask(_work(refusal))
+
+
+async def _turn_ask(refusal: Exception) -> Any:
+    return await _ask(await _turn(refusal))
+
+
+async def _open_turn(refusal: Exception) -> Any:
+    return await _runtime_over(_RefusingActs(refusal)).open_turn(ENGINE_ORIGIN, "f-1")
+
+
+async def _fail(refusal: Exception) -> Any:
+    return await _runtime_over(_RefusingActs(refusal)).fail("engine_lost", "the engine broke")
+
+
+async def _engine_gone(refusal: Exception) -> Any:
+    return await _runtime_over(_RefusingActs(refusal)).engine_gone("the engine broke")
+
+
+async def _work_of_a_refused_read(refusal: Exception) -> Any:
+    return _work(refusal, refused="work_is_open")
+
+
+async def _work_emit(refusal: Exception) -> Any:
+    return await _work(refusal).emit(_EVENT)
+
+
+async def _turn_emit(refusal: Exception) -> Any:
+    return await (await _turn(refusal)).emit(_EVENT)
+
+
+async def _turn_end(refusal: Exception) -> Any:
+    return await (await _turn(refusal)).end()
+
+
+async def _turn_end_of_a_refused_read(refusal: Exception) -> Any:
+    return await (await _turn(refusal, refused="turn_is_running")).end()
+
+
+async def _bridge_of_a_refused_read(refusal: Exception) -> Any:
+    return await _runtime_over(_RefusingActs(refusal, refused="bridge_for")).bridge.list()
+
+
+#: Each member of a runtime a kind calls that acts through the holder, over acts raising the refusal it is handed.
+_DOORS: dict[str, Callable[[Exception], Awaitable[Any]]] = {
+    "ask": _unbound_ask,
+    "work ask": _work_ask,
+    "turn ask": _turn_ask,
+    "work": _work_of_a_refused_read,
+    "open_turn": _open_turn,
+    "fail": _fail,
+    "engine_gone": _engine_gone,
+    "work emit": _work_emit,
+    "turn emit": _turn_emit,
+    "turn end": _turn_end,
+    "turn end's read": _turn_end_of_a_refused_read,
+    "bridge's read": _bridge_of_a_refused_read,
+}
+
+
+@pytest.mark.parametrize("door", list(_DOORS))
+async def test_an_act_through_a_hold_that_has_ended_reaches_the_kind_as_the_contract_s_refusal(door: str) -> None:
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_ENDED}$") as refused:
+        await _DOORS[door](_ENDED)
+    assert refused.value.__cause__ is _ENDED
+
+
+async def _unbound_bridge(refusal: Exception) -> ToolBridge:
+    return _runtime_over(_RefusingActs(refusal)).bridge
+
+
+async def _work_bridge(refusal: Exception) -> ToolBridge:
+    return _work(refusal).bridge
+
+
+async def _turn_bridge(refusal: Exception) -> ToolBridge:
+    return (await _turn(refusal)).bridge
+
+
+#: Each runtime's bridge, over acts raising the refusal it is handed.
+_BRIDGES: dict[str, Callable[[Exception], Awaitable[ToolBridge]]] = {
+    "unbound": _unbound_bridge,
+    "work": _work_bridge,
+    "turn": _turn_bridge,
+}
+
+#: Each member of a bridge, called.
+_MEMBERS: dict[str, Callable[[ToolBridge], Awaitable[Any]]] = {
+    "call": lambda bridge: bridge.call("c-1", "notes", {}),
+    "list": lambda bridge: bridge.list(),
+    "describe": lambda bridge: bridge.describe("notes"),
+    "search": lambda bridge: bridge.search("notes"),
+}
+
+
+@pytest.mark.parametrize("member", list(_MEMBERS))
+@pytest.mark.parametrize("runtime", list(_BRIDGES))
+async def test_a_bridge_act_through_a_hold_that_has_ended_reaches_the_kind_as_the_contract_s_refusal(
+    runtime: str, member: str
+) -> None:
+    bridge = await _BRIDGES[runtime](_ENDED)
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_ENDED}$") as refused:
+        await _MEMBERS[member](bridge)
+    assert refused.value.__cause__ is _ENDED
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [_ENDED, LeaseLostError("s-1"), ActRefusedError("the engine door's identity cannot be bound: its key is disabled")],
+    ids=["hold ended", "lease lost", "an act's own refusal"],
+)
+async def test_each_platform_refusal_reaches_the_kind_as_the_contract_s_refusal_with_its_text(
+    refusal: Exception,
+) -> None:
+    with pytest.raises(SessionRuntimeRefusedError) as refused:
+        await _fail(refusal)
+    assert str(refused.value) == str(refusal)
+    assert refused.value.__cause__ is refusal
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [RuntimeError("the store broke"), LookupError("no such row")],
+    ids=["runtime error", "lookup error"],
+)
+async def test_a_raise_that_is_no_refusal_reaches_the_kind_unchanged(raised: Exception) -> None:
+    with pytest.raises(type(raised)) as escaped:
+        await _fail(raised)
+    assert escaped.value is raised
+
+
+def test_a_sandbox_read_with_no_compute_up_raises_its_error_unchanged() -> None:
+    with pytest.raises(RuntimeError, match=r"^session s-1 has no compute up$"):
+        _ = _runtime().sandbox

@@ -212,8 +212,6 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
     raised: Exception | None = None
     try:
         yield call
-    except HoldEndedError:
-        raise
     except Exception as exc:
         raised = exc
     if held.hold.stop_told and raised is not None:

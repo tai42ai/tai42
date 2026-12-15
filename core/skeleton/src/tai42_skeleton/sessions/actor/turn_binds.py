@@ -8,11 +8,14 @@ over from a lost holder, has its bind rebuilt from the log's facts, its reach co
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.sessions import SessionRecord
 
-from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.inputs import input_of_turn
@@ -20,10 +23,6 @@ from tai42_skeleton.sessions.tool_reach import compute_tool_reach
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
-
-
-class TurnUnboundError(Exception):
-    """The identity a turn's acts run under can no longer be bound."""
 
 
 async def bound_session_identity(record: SessionRecord) -> Any:
@@ -42,6 +41,15 @@ async def session_identity(record: SessionRecord) -> Any:
         return None
 
 
+@contextmanager
+def refused_where_unbound() -> Iterator[None]:
+    """An :class:`IdentityBindError` of the body raised as the act's refusal, an :class:`ActRefusedError`."""
+    try:
+        yield
+    except IdentityBindError as refusal:
+        raise ActRefusedError(str(refusal)) from refusal
+
+
 async def bind_turn(holder: Holder, number: int, *, door: str, identity: Any) -> TurnBind:
     """Bind turn ``number`` as ``identity`` under ``door``, its reach computed now; kept while this hold lasts."""
     held = holder.held
@@ -51,19 +59,28 @@ async def bind_turn(holder: Holder, number: int, *, door: str, identity: Any) ->
 
 
 async def turn_bind(holder: Holder, number: int) -> TurnBind:
-    """Turn ``number``'s bind: the one this hold made, else rebuilt from its input or as the session's own."""
+    """Turn ``number``'s bind: the one this hold made, else rebuilt from its input or as the session's own.
+
+    Where its identity cannot be rebuilt, raises :class:`ActRefusedError` with the bind's text for the turn's door.
+    """
     held = holder.held
     kept = held.turn_binds.get(number)
     if kept is not None:
         return kept
     row = await input_of_turn(held.session_id, number)
-    if row is None:
-        door, identity = ENGINE_DOOR.name, await session_identity(held.record)
-    else:
-        door, identity = row.door, await rebuild_execution_identity(row.key or held.record.owner)
-    if identity is None:
-        raise TurnUnboundError(f"turn {number} of session {held.session_id} can no longer be bound")
+    with refused_where_unbound():
+        if row is None:
+            door, identity = ENGINE_DOOR.name, await bound_session_identity(held.record)
+        else:
+            door, identity = row.door, await rebuild_door_identity(row.key or held.record.owner, door=row.door)
     return await bind_turn(holder, number, door=door, identity=identity)
 
 
-__all__ = ["TurnBind", "TurnUnboundError", "bind_turn", "bound_session_identity", "session_identity", "turn_bind"]
+__all__ = [
+    "TurnBind",
+    "bind_turn",
+    "bound_session_identity",
+    "refused_where_unbound",
+    "session_identity",
+    "turn_bind",
+]

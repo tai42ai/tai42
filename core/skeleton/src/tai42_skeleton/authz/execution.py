@@ -165,10 +165,11 @@ def _bound_noun(bound_fingerprint: str) -> str:
     return "key" if bound_fingerprint else "principal"
 
 
-def _bind_refusal_cause(key: str, refusal: IdentityAuthorityError, *, bound_fingerprint: str) -> str:
+def _bind_refusal(door: str, key: str, refusal: IdentityAuthorityError, *, bound_fingerprint: str) -> IdentityBindError:
+    """The refusal of ``door``'s bind of ``key``, bound to ``bound_fingerprint``, whose authority ``refusal`` denied."""
     noun = _bound_noun(bound_fingerprint)
     party = f"its {noun}" if refusal.principal == key else f"its {noun}'s owner"
-    return f"{party} {refusal.defect}"
+    return IdentityBindError(door=door, cause=f"{party} {refusal.defect}")
 
 
 def _authority_refusal(key: str, principal: str, defect: str, *, noun: str) -> IdentityAuthorityError:
@@ -314,9 +315,7 @@ async def bind_execution_identity(
         try:
             identity = await build_execution_identity(runs_as, bound_fingerprint=bound_fingerprint)
         except IdentityAuthorityError as refusal:
-            raise IdentityBindError(
-                door=door, cause=_bind_refusal_cause(runs_as, refusal, bound_fingerprint=bound_fingerprint)
-            ) from refusal
+            raise _bind_refusal(door, runs_as, refusal, bound_fingerprint=bound_fingerprint) from refusal
         if owner is not None and identity.principal != owner:
             raise IdentityBindError(door=door, cause=RUNS_AS_NOT_HELD)
     with execution_identity_scope(identity):
@@ -349,6 +348,30 @@ async def bind_internal_identity() -> AsyncIterator[CallerIdentity]:
         yield INTERNAL_PRINCIPAL
 
 
+class _LiveRebuildRefusedError(Exception):
+    """A rebuild from live grants that do not carry authority: the refusal, and the live fingerprint it was bound to."""
+
+    def __init__(self, refusal: IdentityAuthorityError, *, bound_fingerprint: str) -> None:
+        super().__init__(str(refusal))
+        self.refusal = refusal
+        self.bound_fingerprint = bound_fingerprint
+
+
+async def _rebuild_from_live_grants(key: str) -> CallerIdentity:
+    """The identity of ``key`` built from its current live grants, anchored to its live fingerprint.
+
+    With access control off the deployment's own identity, whatever key is given. Raises
+    :class:`_LiveRebuildRefusedError` where the grants no longer carry authority.
+    """
+    if not access_control_settings().enable:
+        return DEPLOYMENT_IDENTITY
+    fingerprint = await _live_fingerprint(key)
+    try:
+        return await build_execution_identity(key, bound_fingerprint=fingerprint)
+    except IdentityAuthorityError as refusal:
+        raise _LiveRebuildRefusedError(refusal, bound_fingerprint=fingerprint) from refusal
+
+
 async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
     """Rebuild the synthetic execution identity for ``key`` from its current live grants.
 
@@ -371,11 +394,9 @@ async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
 
     With access control off the deployment's own identity is rebuilt, whatever key is given.
     """
-    if not access_control_settings().enable:
-        return DEPLOYMENT_IDENTITY
     try:
-        return await build_execution_identity(key, bound_fingerprint=await _live_fingerprint(key))
-    except PermissionDeniedError:
+        return await _rebuild_from_live_grants(key)
+    except _LiveRebuildRefusedError:
         return None
 
 
@@ -384,15 +405,12 @@ async def rebuild_door_identity(key: str, *, door: str) -> CallerIdentity:
 
     Raises :class:`IdentityBindError` for ``door``, its cause the defect's, where they no longer carry authority.
     """
-    if not access_control_settings().enable:
-        return DEPLOYMENT_IDENTITY
-    fingerprint = await _live_fingerprint(key)
     try:
-        return await build_execution_identity(key, bound_fingerprint=fingerprint)
-    except IdentityAuthorityError as refusal:
-        raise IdentityBindError(
-            door=door, cause=_bind_refusal_cause(key, refusal, bound_fingerprint=fingerprint)
-        ) from refusal
+        return await _rebuild_from_live_grants(key)
+    except _LiveRebuildRefusedError as refused:
+        raise _bind_refusal(
+            door, key, refused.refusal, bound_fingerprint=refused.bound_fingerprint
+        ) from refused.refusal
 
 
 async def _live_fingerprint(key: str) -> str:

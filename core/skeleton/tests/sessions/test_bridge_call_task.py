@@ -16,9 +16,9 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.runs.connections_used import note_connection_used
 from tai42_skeleton.sessions.actor import bridge as bridge_module
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, SessionBridge, end_call
 from tai42_skeleton.sessions.actor.held import TurnBind
-from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError
 
 from .conftest import call_held_between, no_asker, resolved_connection
 
@@ -167,10 +167,10 @@ async def test_a_call_whose_bind_raises_fails_its_task_after_its_bridge_call_and
 
 
 async def test_a_call_whose_turn_can_no_longer_be_bound_is_answered_that_error_and_ends(log: _Log) -> None:
-    unbound = "turn 1 of session s can no longer be bound"
+    unbound = "the api door's identity cannot be bound: its key is disabled"
 
     async def bind() -> TurnBind:
-        raise TurnUnboundError(unbound)
+        raise ActRefusedError(unbound)
 
     acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
     result = await _bridge(log, acting).call("c-1", "notes", {})

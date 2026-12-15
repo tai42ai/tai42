@@ -100,8 +100,9 @@ async def test_an_engine_event_through_an_ended_hold_is_refused_at_the_call(worl
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
     await world.released(session_id)
-    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^the hold on session {session_id} has ended$") as refused:
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe9")
+    assert isinstance(refused.value.__cause__, HoldEndedError)
 
 
 @pytest.mark.parametrize("frame_id", ["fe1", "fe2"], ids=["the frame its turn started on", "another frame"])
@@ -113,8 +114,9 @@ async def test_an_engine_event_through_a_hold_ended_with_its_turn_on_it_is_refus
     assert holder is not None
     await stop_holders()
     assert holder.held.turn is not None
-    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^the hold on session {session_id} has ended$") as refused:
         await world.runtime.open_turn(ENGINE_ORIGIN, frame_id)
+    assert isinstance(refused.value.__cause__, HoldEndedError)
 
 
 async def test_an_engine_turn_s_delta_through_a_hold_ended_with_its_turn_on_it_is_refused_and_never_published(
@@ -126,8 +128,9 @@ async def test_an_engine_turn_s_delta_through_a_hold_ended_with_its_turn_on_it_i
     published = deltas_published(monkeypatch)
     await stop_holders()
     assert holder.held.turn is not None
-    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^the hold on session {session_id} has ended$") as refused:
         await turn.emit(MessageDeltaEvent(frame_id="fe2", data=MessageText(text="late")))
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     assert published == []
 
 
@@ -249,8 +252,9 @@ async def test_an_engine_turn_call_whose_holder_stops_before_its_write_is_refuse
     await asyncio.wait_for(reading.wait(), timeout=WAIT_TIMEOUT_S)
     await stop_holders()
     read_released.set()
-    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^the hold on session {session_id} has ended$") as refused:
         await asyncio.wait_for(opener, timeout=WAIT_TIMEOUT_S)
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await _engine_turn_commands(session_id) == 0
 
 

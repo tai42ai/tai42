@@ -8,8 +8,14 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import Acknowledged, EngineOrigin, EngineState, SessionRuntime, TurnRuntime
+from tai42_contract.agent_kinds import (
+    Acknowledged,
+    EngineOrigin,
+    EngineState,
+    SessionRuntime,
+    SessionRuntimeRefusedError,
+    TurnRuntime,
+)
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
@@ -58,7 +64,7 @@ async def test_an_engine_turn_taken_up_after_a_lost_holder_names_its_origin_kind
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         try:
             taken_up.set_result(await rt.open_turn(_NAMED, "fe1"))
-        except ToolError as refused:
+        except SessionRuntimeRefusedError as refused:
             taken_up.set_exception(refused)
         return "mid_turn"
 

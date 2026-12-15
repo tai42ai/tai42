@@ -390,8 +390,9 @@ async def test_a_hold_stopped_on_its_turn_s_failure_refuses_its_open_work_s_writ
     stopped = world.runtime
     _, number = await _engine_turn_whose_end_fails(world, session_id)
     held_until = await lease_until(session_id)
-    with pytest.raises(HoldEndedError):
+    with pytest.raises(SessionRuntimeRefusedError) as refused:
         await stopped.work("w1").emit(_final("after the stop"))
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await lease_until(session_id) == held_until
     assert "after the stop" not in await world.final_texts(session_id)
     await _taken_over_idle(world, session_id)

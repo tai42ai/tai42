@@ -4,10 +4,10 @@ from __future__ import annotations
 
 
 class SessionRuntimeRefusedError(Exception):
-    """A call of the kind on the runtime, or an act through a bound runtime, refused: its text is the refusal's.
+    """A call of the kind on the runtime, a bound runtime or a bridge they hand, refused: its text is the refusal's.
 
-    Every refusal the platform answers a runtime call with is of this class, the refusal of an act
-    through a hold that has ended among them.
+    Every refusal the platform raises at such a call reaches the kind as this class; an error that is no
+    refusal reaches it as it is.
     """
 
 

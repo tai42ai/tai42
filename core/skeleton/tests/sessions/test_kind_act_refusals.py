@@ -1,0 +1,102 @@
+"""A kind's act the platform refuses beneath its runtime: the kind reads the contract's refusal with the one text.
+
+A turn whose identity can no longer be bound is refused with the bind's text, ``the <door> door's identity cannot be
+bound: <cause>``; a tool outside the reach with its own.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
+from tai42_contract.agent_kinds import BridgeCallResult, SessionRuntimeRefusedError
+from tai42_contract.interactions.models.formats import AnswerFormat
+
+from tai42_skeleton.sessions.actor import bridge as bridge_module
+from tai42_skeleton.sessions.actor import turn_binds, turns
+from tai42_skeleton.sessions.actor.held import Hold, TurnBind
+from tai42_skeleton.sessions.actor.holder import Holder
+from tai42_skeleton.sessions.inputs import InputRecord
+
+from .conftest import held_session, running_turn
+
+pytestmark = pytest.mark.usefixtures("execution_gate_on", "bound_app")
+
+_UNBOUND = "the engine door's identity cannot be bound: its key is disabled"
+
+
+@pytest.fixture
+def holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
+    """A holder of session ``s-1``, opened as the disabled key ``k-open``, whose engine turn 1 runs unbound.
+
+    The turn has no input; its bridge calls write nothing and find nothing on the log.
+    """
+    ac_env.add_policy("k-open", scopes=["sessions"], policy_data={"disabled": True, KEY_FINGERPRINT_CLAIM: "fp-open"})
+
+    async def no_input(session_id: str, number: int) -> None:
+        return None
+
+    async def nothing_logged(holder: Holder, call_id: str) -> None:
+        return None
+
+    def writes_nothing(*args: Any) -> Any:
+        async def written(*args: Any, **kwargs: Any) -> None:
+            return None
+
+        return written
+
+    monkeypatch.setattr(turn_binds, "input_of_turn", no_input)
+    monkeypatch.setattr(turns, "logged_bridge_result", nothing_logged)
+    monkeypatch.setattr(turns, "bridge_event_writer", writes_nothing)
+    monkeypatch.setattr(turns, "bridge_end_writer", writes_nothing)
+    held = held_session(Hold("token-s-1"), record=SimpleNamespace(key="k-open", owner="usr-alice"))
+    held.turn = running_turn(input_id=None, door="engine")
+    return Holder(held, continued=True)
+
+
+async def test_an_ask_whose_session_identity_cannot_be_bound_is_refused_with_the_bind_s_text(holder: Holder) -> None:
+    holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[])
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_UNBOUND}$"):
+        await holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
+
+
+async def test_a_bridge_list_through_a_turn_that_cannot_be_bound_is_refused_with_the_bind_s_text(
+    holder: Holder,
+) -> None:
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_UNBOUND}$"):
+        await holder.runtime.bridge.list()
+
+
+async def test_a_bridge_list_through_an_input_s_turn_whose_key_cannot_be_bound_is_refused_in_the_input_s_door(
+    holder: Holder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = InputRecord("in-1", "s-1", datetime.now(UTC), "hi", [], "api", "k-open", None, 1)
+
+    async def the_input(session_id: str, number: int) -> InputRecord:
+        return row
+
+    monkeypatch.setattr(turn_binds, "input_of_turn", the_input)
+    with pytest.raises(
+        SessionRuntimeRefusedError, match=r"^the api door's identity cannot be bound: its key is disabled$"
+    ):
+        await holder.runtime.bridge.list()
+
+
+async def test_a_bridge_call_through_a_turn_that_cannot_be_bound_answers_the_bind_s_text(holder: Holder) -> None:
+    result = await holder.runtime.bridge.call("c-1", "notes", {})
+    assert result == BridgeCallResult(ok=False, error=_UNBOUND)
+
+
+async def test_a_describe_of_a_tool_outside_the_reach_is_refused_naming_the_tool(
+    holder: Holder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_tools() -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(get_tools=no_tools)))
+    holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[])
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^tool notes is not in the session's reach$"):
+        await holder.runtime.bridge.describe("notes")

@@ -2,8 +2,9 @@
 
 The unbound runtime serves calls outside a turn; ``work(work_id)`` binds it to one open work and
 ``open_turn`` returns the runtime bound to an engine-originated turn. A bound runtime's acts are
-attributed to its turn; an act through one whose work or turn has ended is refused. Every refusal of a call
-raises :class:`~tai42_contract.agent_kinds.errors.SessionRuntimeRefusedError` with the refusal's text.
+attributed to its turn; an act through one whose work or turn has ended is refused. Every refusal raised at a call of
+a runtime or of its bridge is a :class:`~tai42_contract.agent_kinds.errors.SessionRuntimeRefusedError` carrying the
+refusal's text.
 """
 
 from __future__ import annotations

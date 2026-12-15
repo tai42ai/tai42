@@ -16,6 +16,7 @@ from tai42_contract.agent_kinds import (
     MessageDeltaEvent,
     MessageText,
     SessionRuntime,
+    SessionRuntimeRefusedError,
     WorkFinished,
 )
 from tai42_contract.sessions import SessionRecord
@@ -167,8 +168,9 @@ async def test_an_open_work_s_delta_through_a_hold_ended_with_the_work_open_is_r
     published = deltas_published(monkeypatch)
     await stop_holders()
     assert "w1" in holder.held.record.open_work
-    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^the hold on session {session_id} has ended$") as refused:
         await world.runtime.work("w1").emit(MessageDeltaEvent(frame_id="fw1", data=MessageText(text="late")))
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     assert published == []
 
 

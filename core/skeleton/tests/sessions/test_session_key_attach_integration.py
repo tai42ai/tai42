@@ -27,17 +27,12 @@ _KEY = "key-of-the-opener"
 @pytest.fixture
 def key_opened(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> SessionWorld:
     """The world's sessions opened by the restricted key ``_KEY``, whose identity binds."""
-    rebuild = turn_binds.rebuild_execution_identity
     rebuild_for_door = turn_binds.rebuild_door_identity
-
-    async def rebuilt(identity_of: str) -> Any:
-        return DEPLOYMENT_IDENTITY if identity_of == _KEY else await rebuild(identity_of)
 
     async def rebuilt_for_door(identity_of: str, *, door: str) -> Any:
         return DEPLOYMENT_IDENTITY if identity_of == _KEY else await rebuild_for_door(identity_of, door=door)
 
     monkeypatch.setattr(session_open, "acting_key", lambda: _KEY)
-    monkeypatch.setattr(turn_binds, "rebuild_execution_identity", rebuilt)
     monkeypatch.setattr(turn_binds, "rebuild_door_identity", rebuilt_for_door)
     return world
 

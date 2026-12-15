@@ -14,11 +14,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from tai42_contract.agent_kinds import AgentKind, AskOutcome, ConnectionEntry, SessionRuntimeRefusedError, WithdrawCause
+from tai42_contract.agent_kinds import AgentKind, AskOutcome, ConnectionEntry, WithdrawCause
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.writes import SessionWrite, fenced_write
 
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 EngineCall = Literal["start", "shutdown", "attach"]
 
 
-class HoldEndedError(SessionRuntimeRefusedError):
+class HoldEndedError(ActRefusedError):
     """A write or an act through a hold that has ended: the holder writes and acts on nothing more of the session."""
 
     def __init__(self, session_id: str) -> None:

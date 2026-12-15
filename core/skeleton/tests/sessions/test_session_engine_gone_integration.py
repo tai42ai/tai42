@@ -57,8 +57,9 @@ async def test_a_report_through_an_ended_hold_is_refused_and_writes_nothing(worl
     session_id = await world.opened_with_a_turn()
     await world.released(session_id)
     before = await world.event_names(session_id)
-    with pytest.raises(HoldEndedError):
+    with pytest.raises(SessionRuntimeRefusedError) as refused:
         await world.runtime.engine_gone("process exited")
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await world.event_names(session_id) == before
 
 

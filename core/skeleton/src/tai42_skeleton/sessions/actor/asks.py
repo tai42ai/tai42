@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
-from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome, SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskExpiryAction, AskOutcome
 from tai42_contract.conversations import door_channel
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
@@ -31,9 +31,10 @@ from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
 from tai42_skeleton.interactions.store import AskWithdrawnError
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
+from tai42_skeleton.sessions.actor.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
-from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError, session_identity, turn_bind
+from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, turn_bind
 from tai42_skeleton.sessions.actor.turns import turn_run_id
 from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import LoggedEvent, ask_ended
@@ -44,6 +45,9 @@ if TYPE_CHECKING:
 
 #: The refusal of the kind's ask of open work that would end it at its expiry.
 OPEN_WORK_KILL_REFUSAL = "an ask of open work takes on_expiry resume: the platform ends no work"
+
+#: The refusal of an ask raised as a session's own identity that names no user the ask's continuation can run as.
+_NO_USER_REFUSAL = "an ask runs as a user: the session's own identity names none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,12 +165,13 @@ async def raise_session_ask(
     """
     held = holder.held
     if site.work_id is not None and site.on_expiry == "kill":
-        raise SessionRuntimeRefusedError(OPEN_WORK_KILL_REFUSAL)
+        raise ActRefusedError(OPEN_WORK_KILL_REFUSAL)
     expires = expiry_at or datetime.now(UTC) + timedelta(seconds=sessions_settings().ask_expiry_seconds)
     bind = await turn_bind(holder, site.turn)
-    identity = await session_identity(held.record)
-    if identity is None or identity.user_id is None:
-        raise TurnUnboundError(f"session {held.session_id}'s own identity can no longer be bound")
+    with refused_where_unbound():
+        identity = await bound_session_identity(held.record)
+    if identity.user_id is None:
+        raise ActRefusedError(_NO_USER_REFUSAL)
     channel, recipient = await _ask_address(held, site.turn)
     place = SessionAskPlace(
         session_id=held.session_id,

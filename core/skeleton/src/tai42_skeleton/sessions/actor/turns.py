@@ -27,7 +27,7 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sessions import SessionInput
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 
-from tai42_skeleton.authz.execution import rebuild_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor.address_replies import (
@@ -126,7 +126,15 @@ async def execute_input(holder: Holder, command: Command) -> None:
         answer_started(command.id, None)
         return
     answer_started(command.id, turn.number)
-    await launch_input_turn(holder, turn, row)
+    try:
+        resolved = await resolve_attachments(
+            held, turn.number, SessionInput(text=row.text, attachments=row.attachments)
+        )
+    except Exception as exc:
+        await write_error(held, turn.number, "turn_failed", str(exc) or type(exc).__name__)
+        await end_turn(holder, turn, usage=None, failed=True)
+        return
+    await launch_turn(holder, turn, resolved)
 
 
 async def _step_to_turn(holder: Holder, command: Command, row: InputRecord, step: TurnStep) -> RunningTurn | None:
@@ -160,17 +168,20 @@ async def _input_identity(holder: Holder, command: Command, row: InputRecord, st
         if key_identity is None:
             await _end_step(holder, step, dropping(holder, command, "key revoked"))
             return None
-    identity = key_identity or await rebuild_execution_identity(record.owner)
+    identity = key_identity
     if identity is None:
-        message = f"the owner {record.owner} of session {held.session_id} cannot be bound"
-        answers = row.reply_to is not None
-        finished_elsewhere = step.taken or answers
-        await _end_step(
-            holder, step, command_unapplied(command, held.token, "owner_unbound", message, done=not answers)
-        )
-        ending = nothing_more if finished_elsewhere else command_done(command, held.token)
-        await fail_session(held, "input_failed", message, ending)
-        return None
+        try:
+            identity = await rebuild_door_identity(record.owner, door=row.door)
+        except IdentityBindError as unbound:
+            message = str(unbound)
+            answers = row.reply_to is not None
+            finished_elsewhere = step.taken or answers
+            await _end_step(
+                holder, step, command_unapplied(command, held.token, "owner_unbound", message, done=not answers)
+            )
+            ending = nothing_more if finished_elsewhere else command_done(command, held.token)
+            await fail_session(held, "input_failed", message, ending)
+            return None
     if step.taken:
         return None
     return identity
@@ -250,19 +261,6 @@ async def _start_turn(
     held.turn_binds[number] = TurnBind(door=row.door, identity=identity, reach=reach)
     held.turn = turn
     return turn
-
-
-async def launch_input_turn(holder: Holder, turn: RunningTurn, row: InputRecord) -> None:
-    """Run the input's turn on the kind, its attachments resolved into the inbox first; their failure fails it."""
-    try:
-        resolved = await resolve_attachments(
-            holder.held, turn.number, SessionInput(text=row.text, attachments=row.attachments)
-        )
-    except Exception as exc:
-        await write_error(holder.held, turn.number, "turn_failed", str(exc) or type(exc).__name__)
-        await end_turn(holder, turn, usage=None, failed=True)
-        return
-    await launch_turn(holder, turn, resolved)
 
 
 async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput) -> None:
@@ -450,11 +448,12 @@ def _turn_end(
     )
 
 
-async def hold_input_turn(holder: Holder, number: int) -> InputRecord:
+async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
     """Hold the input's turn a lost holder left open, before the compute is read: the input its launch runs.
 
     Each final the turn wrote is sent again at the hold, whether the turn then goes on or ends. A turn gone on with is
-    handed the input as the turn's start handed it, its attachments resolved again into the inbox at its launch.
+    handed the turn's number alone: the engine has the input from the turn's first run, so nothing is resolved or
+    placed in the inbox.
     """
     held = holder.held
     row = await input_of_turn(held.session_id, number)
@@ -474,7 +473,7 @@ async def hold_input_turn(holder: Holder, number: int) -> InputRecord:
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
-    return row
+    return ResolvedInput(turn=number)
 
 
 async def _taken_command_of(session_id: str, input_id: str) -> int:
@@ -607,7 +606,6 @@ __all__ = [
     "execute_stop",
     "fail_turn",
     "hold_input_turn",
-    "launch_input_turn",
     "launch_turn",
     "logged_bridge_result",
     "next_turn_number",

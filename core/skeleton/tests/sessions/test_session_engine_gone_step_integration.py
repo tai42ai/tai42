@@ -14,12 +14,12 @@ import asyncio
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError
 from tai42_contract.sessions import SessionInput
 from tai42_kit.time_testing import poll_until
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.address_reply import SessionReply
@@ -184,7 +184,7 @@ async def test_a_report_inside_an_engine_turn_s_step_leaves_its_command_unapplie
     _reporting_in_place_credentials(world)
     mark = len(world.kind.calls)
 
-    with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine ended before the turn opened$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
     await _until_called_since(world, mark, "start")
@@ -213,7 +213,7 @@ async def test_a_report_while_the_engine_turn_s_step_reads_the_compute_leaves_it
     monkeypatch.setattr(engine_turns, "compute_state", reported_then_read)
     mark = len(world.kind.calls)
 
-    with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine ended before the turn opened$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
     events = await world.events(session_id)
@@ -230,16 +230,16 @@ async def test_a_report_while_the_input_s_step_binds_its_identity_drops_it_in_th
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session_id = await world.opened(keep_running=True)
-    rebuild = turns.rebuild_execution_identity
+    rebuild = turns.rebuild_door_identity
     reports: list[str] = []
 
-    async def reported_then_rebuilt(*args: Any) -> Any:
+    async def reported_then_rebuilt(principal: str, *, door: str) -> Any:
         if not reports:
             reports.append(GONE)
             await world.runtime.engine_gone(GONE)
-        return await rebuild(*args)
+        return await rebuild(principal, door=door)
 
-    monkeypatch.setattr(turns, "rebuild_execution_identity", reported_then_rebuilt)
+    monkeypatch.setattr(turns, "rebuild_door_identity", reported_then_rebuilt)
     mark = len(world.kind.calls)
 
     sent = await world.send(session_id, "hello")
@@ -283,13 +283,13 @@ async def test_a_report_waiting_on_the_turn_started_write_is_the_turn_s(
 
 
 def _owner_unbound_after_a_report(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Have the input's step report its engine's end while it binds the owner, which then binds to no identity."""
+    """Have the input's step report its engine's end while it binds the owner, whose bind then refuses."""
 
-    async def reported_then_unbound(*args: Any) -> Any:
+    async def reported_then_unbound(principal: str, *, door: str) -> Any:
         await world.runtime.engine_gone(GONE)
-        return None
+        raise IdentityBindError(door=door, cause="its principal is disabled")
 
-    monkeypatch.setattr(turns, "rebuild_execution_identity", reported_then_unbound)
+    monkeypatch.setattr(turns, "rebuild_door_identity", reported_then_unbound)
 
 
 def _dropped_and_failed(events: list[LoggedEvent]) -> list[tuple[str, Any, Any]]:

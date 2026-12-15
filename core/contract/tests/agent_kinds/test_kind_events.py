@@ -137,7 +137,7 @@ def test_an_ask_outcome_is_read_by_its_outcome() -> None:
         outcomes.validate_python({"outcome": "withdrawn", "cause": "bored"})
 
 
-def test_a_resolved_input_carries_text_or_attachments() -> None:
+def test_a_resolved_input_carries_its_turn_s_text_and_attachments_or_a_taken_up_turn_s_number_alone() -> None:
     assert ResolvedInput(turn=1, text="hi").attachments == []
     assert (
         ResolvedInput(
@@ -150,8 +150,8 @@ def test_a_resolved_input_carries_text_or_attachments() -> None:
         ).text
         is None
     )
-    with pytest.raises(ValidationError, match="carries text or attachments"):
-        ResolvedInput(turn=1)
+    taken_up = ResolvedInput(turn=3)
+    assert (taken_up.text, taken_up.attachments) == (None, [])
 
 
 def test_a_resolved_input_carries_the_number_of_the_turn_its_input_started() -> None:

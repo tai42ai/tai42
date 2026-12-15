@@ -709,8 +709,9 @@ async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_
         if written == "engine_turn"
         else world.runtime.fail(**LISTENER_LOST)
     )
-    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+    with pytest.raises(SessionRuntimeRefusedError, match=rf"^the hold on session {session_id} has ended$") as refused:
         await writing
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await hold_ended(task) is None
     assert outcomes[:1] == [True]
     assert await commands_taken_by(session_id, written) == []
@@ -1089,8 +1090,9 @@ async def test_a_hold_whose_lease_was_taken_writes_one_line_though_its_open_engi
     caplog.set_level(logging.WARNING)
     await taken_by_another_worker(session_id)
     assert await hold_ended(task) is None
-    with pytest.raises(HoldEndedError):
+    with pytest.raises(SessionRuntimeRefusedError) as refused:
         await turn.end()
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     lines = tai42_log_lines(caplog)
     assert lines == [(logging.WARNING, f"session {session_id}: the lease is no longer this holder's; it stops")]
 
