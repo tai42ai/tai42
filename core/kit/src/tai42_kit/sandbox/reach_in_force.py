@@ -70,14 +70,14 @@ def put_reach_in_force(reach: ReachPolicy | None) -> None:
 async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, *, tick: bool) -> list[str]:
     """Build the reach from the allow-list and the kinds' engine hosts, hold it in force and apply it to ``sandbox``.
 
-    The apply writes the internal CIDRs beside the reach. Nothing is done where the inputs (the
-    allow-list, the internal CIDRs and the kinds' engine hosts) equal those the last completed act
-    applied and every entry of the reach in force built, nor, on a ``tick``, where the last act
+    The apply writes the internal CIDRs beside the reach. Nothing is done where the last act
+    completed, its inputs (the allow-list, the internal CIDRs and the kinds' engine hosts) equal
+    these and every entry of the reach in force built, nor, on a ``tick``, where the last act
     completed and every entry built; after a completed act a tick applies a build only where it
     changed an entry. Returns the text of each session ended because its compute did not take the
     reach, each logged; the errors of the ends that failed are raised together after the last. An
-    act that raises leaves the new reach in force, and the next act, a tick's included, applies it
-    again.
+    act that raises leaves the new reach in force and no inputs recorded, so the next act, a tick's
+    included, builds and applies what its inputs give.
     """
     holder = _holder
     async with holder.lock:
