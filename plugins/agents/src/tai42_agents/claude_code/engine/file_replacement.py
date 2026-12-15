@@ -10,14 +10,15 @@ def replace_file(path: Path, content: bytes, *, sibling_suffix: str, mode: int) 
     """Give ``path`` this content and mode, the file there or not; on the disk when the call returns.
 
     The content is written to a sibling first, ``path``'s name with ``sibling_suffix``, which a write that
-    fails or is killed may leave and the next one discards. One process at a time replaces a file.
+    fails or is killed may leave and the next one, or ``discard_sibling``, discards. One process at a time
+    replaces a file.
 
     Raises:
         OSError: before the rename ``path`` is as it was; after it, its directory could not be synced.
     """
-    sibling = path.with_name(f"{path.name}{sibling_suffix}")
     # One left there may have a mode that refuses this write.
-    sibling.unlink(missing_ok=True)
+    discard_sibling(path, sibling_suffix=sibling_suffix)
+    sibling = _sibling(path, sibling_suffix)
     with open(os.open(sibling, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
         file.write(content)
         file.flush()
@@ -30,3 +31,16 @@ def replace_file(path: Path, content: bytes, *, sibling_suffix: str, mode: int) 
         os.fsync(directory)
     finally:
         os.close(directory)
+
+
+def discard_sibling(path: Path, *, sibling_suffix: str) -> None:
+    """Remove the sibling a replacement of ``path`` that failed or was killed left, where there is one.
+
+    Raises:
+        OSError: the sibling is there and could not be removed.
+    """
+    _sibling(path, sibling_suffix).unlink(missing_ok=True)
+
+
+def _sibling(path: Path, sibling_suffix: str) -> Path:
+    return path.with_name(f"{path.name}{sibling_suffix}")

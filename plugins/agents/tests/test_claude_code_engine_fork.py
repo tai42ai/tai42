@@ -12,6 +12,11 @@ from typing import Any
 import pytest
 
 from tai42_agents.claude_code.engine import fork as fork_module
+from tai42_agents.claude_code.engine.conversation_files import (
+    CLAUDE_CODE_DIRECTORY,
+    projects_directory,
+    transcript_name,
+)
 from tai42_agents.claude_code.engine.fork import copy_conversation
 from tai42_agents.claude_code.engine.redaction import RedactionFailed, record_placed_values
 from tai42_agents.claude_code.engine.turn_point import NoTurnPointError
@@ -58,7 +63,7 @@ class Session:
 
     def copy_of(self, line: str) -> Path:
         copy_id, _, directory = line.split(" ")
-        return self.store / "projects" / directory / f"{copy_id}.jsonl"
+        return projects_directory(self.store) / directory / transcript_name(copy_id)
 
     def copied(self, turn: int | None = None) -> list[str]:
         """The source's uuid of each entry a fork copies."""
@@ -309,7 +314,8 @@ def test_the_copy_leaves_claude_codes_store_and_the_workspace_as_they_were(sessi
     before = session.script.path.read_bytes()
     session.fork()
     assert session.script.path.read_bytes() == before
-    assert [path for path in (session.home / ".claude").rglob("*") if path.is_file()] == [session.script.path]
+    claude_code_files = [path for path in (session.home / CLAUDE_CODE_DIRECTORY).rglob("*") if path.is_file()]
+    assert claude_code_files == [session.script.path]
     assert list(session.workspace.iterdir()) == []
 
 

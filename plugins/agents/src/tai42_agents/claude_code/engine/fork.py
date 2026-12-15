@@ -18,6 +18,7 @@ from typing import Final
 
 from claude_agent_sdk import fork_session
 
+from .conversation_files import transcript_name
 from .copy_store import projects_path, store_path
 from .cut_point import Cleared, EndsAt, read_conversation_end
 from .redaction import read_placed_values, redact_file
@@ -73,7 +74,7 @@ def copy_conversation(*, engine_home: Path, workspace: Path, conversation_id: st
     if copy_id is None:
         shutil.rmtree(store)
         return ""
-    size = (project / f"{copy_id}.jsonl").stat().st_size
+    size = (project / transcript_name(copy_id)).stat().st_size
     return f"{copy_id} {size} {project.name}"
 
 

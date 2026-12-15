@@ -73,7 +73,8 @@ class Rewinder:
                 return False
         recorded, message = progress.recorded, progress.message
         try:
-            # Nothing is awaited from here to the disconnect, so no turn of the engine's begins unseen.
+            # Nothing is awaited from here to the disconnect, which first waits for a restart that runs: a turn of
+            # the engine's own that Claude Code begins in that wait is ended by the disconnect, unseen.
             message, point = self._find_point(turn, message, engine_in_turn=engine_in_turn)
             if recorded is None:
                 recorded = self._record.begin(turn, files_restored=files_checkpointed)

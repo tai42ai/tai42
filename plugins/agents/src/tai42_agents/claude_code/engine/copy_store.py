@@ -8,7 +8,7 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-from .conversation_files import COPY_STORE
+from .conversation_files import COPY_STORE, projects_directory, transcript_name
 
 
 def store_path(engine_home: Path) -> Path:
@@ -18,7 +18,7 @@ def store_path(engine_home: Path) -> Path:
 
 def projects_path(engine_home: Path) -> Path:
     """The directory that holds the project's directory."""
-    return store_path(engine_home) / "projects"
+    return projects_directory(store_path(engine_home))
 
 
 def read_copy(*, engine_home: Path, copy_id: str, offset: int, length: int) -> str:
@@ -28,6 +28,6 @@ def read_copy(*, engine_home: Path, copy_id: str, offset: int, length: int) -> s
         OSError: The copy could not be read.
     """
     (project,) = projects_path(engine_home).iterdir()
-    with (project / f"{copy_id}.jsonl").open("rb") as file:
+    with (project / transcript_name(copy_id)).open("rb") as file:
         file.seek(offset)
         return base64.b64encode(file.read(length)).decode("ascii")

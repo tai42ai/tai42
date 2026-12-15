@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tai42_agents.claude_code.engine.conversation_files import CLAUDE_CODE_DIRECTORY
+
 from ._claude_transcript_fake import ScriptedTranscript
 
 #: A secret value that was placed.
@@ -35,6 +37,6 @@ def lines(name: str) -> list[str]:
 def owe_what_cannot_be_redacted(home: Path) -> str:
     """Leave the redaction of a placed value owed, whose rewrite fails, and return the failure's text."""
     write("placed-values", f'"{SECRET}"')
-    store = home / ".claude"
+    store = home / CLAUDE_CODE_DIRECTORY
     store.write_text("no directory")
     return f"NotADirectoryError: [Errno 20] Not a directory: '{store}' at {store}"

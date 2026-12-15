@@ -1,8 +1,6 @@
-"""The engine inside the sandbox session: ``python3 -m engine.tai_engine <command>``, run from the engine's home.
+"""The engine inside the sandbox session: the entry of every ``Command``, run from the engine's home.
 
-``start`` brings a daemon up on the home, ``attach`` is a relay to it, and ``settle`` pays what an ended one
-left owed. ``fork`` copies the conversation, ``fork-read`` prints a piece of that copy, and ``rewind-state`` says
-how far a rewind got; each of these runs beside a daemon or without one.
+``FORK``, ``FORK_READ`` and ``REWIND_STATE`` each run beside a daemon or without one.
 
 The directory of this module has no ``__init__.py``: it is run inside the session, and is no module of the
 server's, which holds no Agent SDK.
@@ -19,7 +17,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from .commands import EXIT_FAILED, WHOLE_CONVERSATION, Command
+from .commands import ENGINE_COMMAND, EXIT_FAILED, WHOLE_CONVERSATION, Command
 from .copy_store import read_copy
 from .delivery import SpillRemovalError, remove_left_spills
 from .life import StartRefused, start
@@ -33,9 +31,15 @@ from .shutdown import RedactOwed, settle
 _ENGINE_HOME: Final = Path()
 _WORKSPACE: Final = Path("/workspace")
 
-_USAGE: Final = (
-    "usage: python3 -m engine.tai_engine start | attach | settle | fork <turn>|all | "
-    "fork-read <copy's id> <offset> <length> | rewind-state <turn>"
+_USAGE: Final = f"usage: {' '.join(ENGINE_COMMAND)} " + " | ".join(
+    (
+        Command.START,
+        Command.ATTACH,
+        Command.SETTLE,
+        f"{Command.FORK} <turn>|{WHOLE_CONVERSATION}",
+        f"{Command.FORK_READ} <copy's id> <offset> <length>",
+        f"{Command.REWIND_STATE} <turn>",
+    )
 )
 
 

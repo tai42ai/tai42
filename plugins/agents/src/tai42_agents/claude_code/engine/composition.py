@@ -291,8 +291,7 @@ class Engine:
     async def _rewind(self, frame: RewindFrame) -> None:
         """Rewind to before the frame's turn, and answer it; one a lost holder left running is waited for."""
         async with self._one_rewind_at_a_time:
-            # What Claude Code sent before the frame is read first, a turn of its own may begin in it; nothing is
-            # awaited after it until the rewind's disconnect.
+            # What Claude Code sent before the frame is read first: a turn of its own may begin in it.
             await self._drive.read_received()
             placement = self._subprocess.placement
             # A session can be rewound before any credentials frame of this engine's: the restore calls no model.

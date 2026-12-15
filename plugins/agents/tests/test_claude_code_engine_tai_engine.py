@@ -12,6 +12,8 @@ from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, __version__
 
 from tai42_agents.claude_code.engine import composition, tai_engine
 from tai42_agents.claude_code.engine.codec import write_down_frame
+from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, WHOLE_CONVERSATION, Command
+from tai42_agents.claude_code.engine.conversation_files import CLAUDE_CODE_DIRECTORY
 from tai42_agents.claude_code.engine.life import StartRefused
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
@@ -676,7 +678,7 @@ def test_a_daemon_begins_with_none_of_an_ended_ones_spills_and_the_redaction_it_
     left = tmp_path / ".outbox/1/frames/7"
     left.parent.mkdir(parents=True)
     left.write_text("{}")
-    kept = tmp_path / ".claude/kept.jsonl"
+    kept = tmp_path / CLAUDE_CODE_DIRECTORY / "kept.jsonl"
     kept.parent.mkdir()
     kept.write_text(f"it is {SECRET}")
     Path("placed-values").write_text(f'"{SECRET}"\n')
@@ -763,7 +765,10 @@ def test_settle_says_what_it_could_not_remove(home: EngineHome) -> None:
 )
 def test_another_command_is_refused_with_the_usage(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     assert tai_engine.main(arguments) == 2
-    assert capsys.readouterr().err == (
-        "usage: python3 -m engine.tai_engine start | attach | settle | fork <turn>|all | "
-        "fork-read <copy's id> <offset> <length> | rewind-state <turn>\n"
-    )
+    usage = capsys.readouterr().err
+    program = f"usage: {' '.join(ENGINE_COMMAND)} "
+    assert usage.startswith(program)
+    assert usage.endswith("\n")
+    alternatives = usage.removeprefix(program).removesuffix("\n").split(" | ")
+    assert [alternative.split(" ")[0] for alternative in alternatives] == list(Command)
+    assert f"{Command.FORK} <turn>|{WHOLE_CONVERSATION}" in alternatives

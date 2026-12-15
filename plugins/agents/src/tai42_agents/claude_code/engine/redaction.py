@@ -15,13 +15,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
+from .conversation_files import CLAUDE_CODE_DIRECTORY
 from .error_codes import ErrorCode
-from .file_replacement import replace_file
+from .file_replacement import discard_sibling, replace_file
 from .placed_values import PLACED_VALUES_FILE
 
-_STORE: Final = Path(".claude")
 _MARKER: Final = "[REDACTED]"
 _REDACTING_SUFFIX: Final = ".redacting"
+_RECORD_SIBLING_SUFFIX: Final = ".new"
 
 
 class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
@@ -47,7 +48,7 @@ def record_placed_values(engine_home: Path, names_to_values: Mapping[str, str]) 
     record = engine_home / PLACED_VALUES_FILE
     lines = "".join(f"{json.dumps(value)}\n" for value in sorted(values))
     with _failing_at(record):
-        replace_file(record, lines.encode(), sibling_suffix=".new", mode=0o600)
+        replace_file(record, lines.encode(), sibling_suffix=_RECORD_SIBLING_SUFFIX, mode=0o600)
 
 
 def read_placed_values(engine_home: Path) -> frozenset[str]:
@@ -68,16 +69,19 @@ def read_placed_values(engine_home: Path) -> frozenset[str]:
 def redact_owed(engine_home: Path, home: Path) -> None:
     """Rewrite the store under ``home`` where the record of ``engine_home`` owes it, then remove the record.
 
+    A write of the record that failed or was killed may have left values in its sibling, which goes with it.
+
     Raises:
-        RedactionFailed: the store was not redacted whole, or the record not removed; the record stands.
+        RedactionFailed: the store was not redacted whole, the record standing; or the record or its sibling
+            was not removed.
     """
     values = read_placed_values(engine_home)
-    if not values:
-        return
-    redact_store(home, values)
+    if values:
+        redact_store(home, values)
     record = engine_home / PLACED_VALUES_FILE
     with _failing_at(record):
-        record.unlink()
+        record.unlink(missing_ok=True)
+        discard_sibling(record, sibling_suffix=_RECORD_SIBLING_SUFFIX)
 
 
 def redact_store(home: Path, values: Collection[str]) -> None:
@@ -86,7 +90,7 @@ def redact_store(home: Path, values: Collection[str]) -> None:
     Raises:
         RedactionFailed: a directory could not be listed, or a file not be redacted.
     """
-    store = home / _STORE
+    store = home / CLAUDE_CODE_DIRECTORY
 
     def fail(error: OSError) -> None:
         # No directory yet: Claude Code has kept nothing.

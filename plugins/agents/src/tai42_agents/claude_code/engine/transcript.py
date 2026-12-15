@@ -13,7 +13,7 @@ from typing import Any, Final
 
 from claude_agent_sdk import get_session_messages, project_key_for_directory
 
-from .conversation_files import TRANSCRIPTS_DIRECTORY
+from .conversation_files import CLAUDE_CODE_DIRECTORY, projects_directory, transcript_name
 
 type Entry = dict[str, Any]
 
@@ -42,7 +42,8 @@ class Transcript:
 
 def transcript_path(workspace: Path, conversation_id: str) -> Path:
     """Where Claude Code, run in ``workspace`` under this process's home, keeps the conversation."""
-    return Path.home() / TRANSCRIPTS_DIRECTORY / project_key_for_directory(workspace) / f"{conversation_id}.jsonl"
+    projects = projects_directory(Path.home() / CLAUDE_CODE_DIRECTORY)
+    return projects / project_key_for_directory(workspace) / transcript_name(conversation_id)
 
 
 def read_transcript(workspace: Path, conversation_id: str | None) -> Transcript:

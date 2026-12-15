@@ -10,6 +10,7 @@ from typing import NoReturn
 
 import pytest
 
+from tai42_agents.claude_code.engine.conversation_files import CLAUDE_CODE_DIRECTORY
 from tai42_agents.claude_code.engine.redaction import (
     RedactionFailed,
     read_placed_values,
@@ -43,7 +44,7 @@ def record(engine_home: Path) -> Path:
 
 
 def stored(home: Path, name: str, content: str | bytes) -> Path:
-    path = home / ".claude" / name
+    path = home / CLAUDE_CODE_DIRECTORY / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content.encode() if isinstance(content, str) else content)
     return path
@@ -255,11 +256,11 @@ def test_the_walk_takes_up_a_rewrite_killed_before_its_rename(home: Path) -> Non
 
 def test_no_store_is_nothing_to_redact(home: Path) -> None:
     redact_store(home, {SECRET})
-    assert not (home / ".claude").exists()
+    assert not (home / CLAUDE_CODE_DIRECTORY).exists()
 
 
 def test_a_directory_that_cannot_be_listed_fails_naming_it(home: Path) -> None:
-    store = home / ".claude"
+    store = home / CLAUDE_CODE_DIRECTORY
     store.write_text("a file in the directory's place")
     with pytest.raises(RedactionFailed) as failure:
         redact_store(home, {SECRET})
@@ -316,6 +317,25 @@ def test_a_rewrite_that_failed_stays_owed(engine_home: Path, home: Path, record:
     redact_owed(engine_home, home)
     assert blocked.read_text() == "[REDACTED]"
     assert not record.exists()
+
+
+@pytest.mark.parametrize("recorded", [{}, {"A_TOKEN": "an-earlier-value"}])
+def test_a_record_write_that_failed_leaves_no_value_once_the_rewrite_is_paid(
+    engine_home: Path, home: Path, monkeypatch: pytest.MonkeyPatch, recorded: dict[str, str]
+) -> None:
+    record_placed_values(engine_home, recorded)
+
+    def fail_to_sync(_: int) -> NoReturn:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(os, "fsync", fail_to_sync)
+        with pytest.raises(RedactionFailed):
+            record_placed_values(engine_home, {"A_TOKEN": SECRET})
+
+    redact_owed(engine_home, home)
+
+    assert [path.name for path in engine_home.iterdir()] == []
 
 
 def test_a_record_that_cannot_be_removed_fails_naming_it(
