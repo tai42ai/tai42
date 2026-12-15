@@ -565,10 +565,10 @@ async def test_a_failed_login_waits_for_the_rewind_that_runs_and_the_next_turn_a
         life.claude.hold("rewind_files")
         holder.send(RewindFrame(id="r-1", turn=2))
         await life.claude.next(Requested)
-        # Each is a fact a restart is owed at; the rewind's own Claude Code is none to restart.
+        # Each is a fact a restart is owed at; the rewind's own Claude Code is none to restart, so the restart waits.
         holder.send(on_login("again", model="two", **CHECKPOINTS))
         await holder.taken("again")
-        await until(lambda: len(life.engine._acts) == 1)
+        await until(lambda: len(life.engine._acts) == 2)
         assert Path("login-failed").exists()
         assert len(life.clients) == 2
         assert not any(isinstance(frame, AskFrame) for frame in holder.read)
