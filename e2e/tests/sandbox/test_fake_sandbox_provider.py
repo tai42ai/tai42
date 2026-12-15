@@ -10,12 +10,9 @@ processes a destroy ends, and the readings and refusals of a host process.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import os
-import socket
 import subprocess
-from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -50,6 +47,7 @@ from tai42_kit.sandbox.tar_members import check_tar_members
 from tai42_kit.sandbox.tar_stream import tar_members
 
 from tai42_e2e import wait_for_async
+from tai42_e2e_fixtures.platform_resolving import platform_resolving
 from tai42_e2e_fixtures.sandbox_computes import compute_records
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 from tai42_e2e_fixtures.sandbox_network import RULES_FIELD, host_resolvers, rules_of_field, verdict
@@ -102,23 +100,6 @@ _INTERNAL_CIDRS = ["10.111.0.0/24"]
 _PROBE_MODULE = "tai42_e2e_fixtures.sandbox_probe"
 
 
-@contextlib.contextmanager
-def _platform_resolving(name: str, address: str) -> Iterator[None]:
-    """Run the block with the platform's lookups answering ``name`` with ``address``, every other name as before."""
-    real = socket.getaddrinfo
-
-    def answering(host: Any, *args: Any, **kwargs: Any) -> Any:
-        if host == name:
-            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 0))]
-        return real(host, *args, **kwargs)
-
-    socket.getaddrinfo = answering
-    try:
-        yield
-    finally:
-        socket.getaddrinfo = real
-
-
 def _network_probe(root: str) -> NetworkProbe:
     """The probes a fake session runs over its own rule list, and coordinates the list decides.
 
@@ -145,7 +126,7 @@ def _network_probe(root: str) -> NetworkProbe:
         deny_host=Endpoint("198.51.100.20", 443),
         engine_host=Endpoint("203.0.113.10", 443),
         way_host=Endpoint("203.0.113.20", 443),
-        resolving=_platform_resolving,
+        resolving=lambda name, address: platform_resolving({name: address}),
     )
 
 
