@@ -271,14 +271,19 @@ async def _unpack_where_the_host_is_the_session(root: Path, path: str, stream: b
     await unpack_into_host_directory(path, stream, root=str(root), host_path=lambda same: same)
 
 
-def _every_kind(directory: Path) -> None:
-    """A directory with a file of mode 0640, a subdirectory, a fifo, a hard link and a link leaving it."""
+def _every_kind_a_put_takes(directory: Path) -> None:
+    """A directory with a file of mode 0640, a subdirectory, a fifo and a link leaving it."""
     (directory / "sub").mkdir()
     (directory / "sub" / "file").write_bytes(b"bytes")
     (directory / "sub" / "file").chmod(0o640)
     os.mkfifo(directory / "pipe", 0o600)
-    os.link(directory / "sub" / "file", directory / "hard")
     os.symlink("../elsewhere", directory / "out")
+
+
+def _every_kind(directory: Path) -> None:
+    """Every kind a put takes, and a hard link, which a get carries."""
+    _every_kind_a_put_takes(directory)
+    os.link(directory / "sub" / "file", directory / "hard")
 
 
 def test_a_directory_is_listed_by_name_each_entry_as_it_is(tmp_path: Path) -> None:
@@ -314,22 +319,20 @@ async def test_a_directory_packs_as_dot_and_its_entries_beneath_it(tmp_path: Pat
 async def test_every_entry_a_packed_directory_held_lands_back_as_it_was(tmp_path: Path) -> None:
     source, landing = tmp_path / "source", tmp_path / "landing" / "made"
     source.mkdir()
-    _every_kind(source)
+    _every_kind_a_put_takes(source)
     await _unpack_where_the_host_is_the_session(tmp_path, str(landing), await pack_host_directory(str(source)))
     assert (landing / "sub" / "file").read_bytes() == b"bytes"
     assert stat.S_IMODE((landing / "sub" / "file").stat().st_mode) == 0o640
     assert stat.S_ISFIFO((landing / "pipe").lstat().st_mode)
-    assert os.path.samefile(landing / "hard", landing / "sub" / "file")
     assert os.readlink(landing / "out") == "../elsewhere"
 
 
 async def test_a_packed_directory_put_back_over_itself_stands_as_it_was(tmp_path: Path) -> None:
-    _every_kind(tmp_path)
+    _every_kind_a_put_takes(tmp_path)
     await _unpack_where_the_host_is_the_session(tmp_path, str(tmp_path), await pack_host_directory(str(tmp_path)))
     assert (tmp_path / "sub" / "file").read_bytes() == b"bytes"
     assert stat.S_IMODE((tmp_path / "sub" / "file").stat().st_mode) == 0o640
     assert stat.S_ISFIFO((tmp_path / "pipe").lstat().st_mode)
-    assert os.path.samefile(tmp_path / "hard", tmp_path / "sub" / "file")
     assert os.readlink(tmp_path / "out") == "../elsewhere"
 
 
@@ -415,6 +418,24 @@ async def test_a_directory_standing_at_a_file_member_s_name_stays_and_the_put_fa
     with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for .*landing"):
         await _unpack_where_the_host_is_the_session(tmp_path, str(landing), await pack_host_directory(str(source)))
     assert (landing / "entry" / "kept").read_bytes() == b"kept"
+
+
+@pytest.mark.parametrize("kind", [tarfile.REGTYPE, tarfile.FIFOTYPE], ids=["file", "fifo"])
+async def test_a_member_named_through_a_link_and_a_dot_lands_on_the_link_s_directory_and_the_link_stays(
+    tmp_path: Path, kind: bytes
+) -> None:
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "kept").write_bytes(b"kept")
+    (tmp_path / "a").symlink_to("d")
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        member = tarfile.TarInfo("./a/.")
+        member.type = kind
+        archive.addfile(member, io.BytesIO(b""))
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for"):
+        await _unpack_where_the_host_is_the_session(tmp_path, str(tmp_path), buffer.getvalue())
+    assert os.readlink(tmp_path / "a") == "d"
+    assert os.listdir(tmp_path / "d") == ["kept"]
 
 
 async def test_a_stream_that_is_no_tar_is_the_base_error_naming_the_directory(tmp_path: Path) -> None:

@@ -16,7 +16,6 @@ import errno
 import functools
 import io
 import os
-import posixpath
 import secrets
 import stat
 import tarfile
@@ -29,8 +28,8 @@ from pathlib import Path
 from tai42_contract.sandbox import SandboxDirEntry, SandboxError, SandboxFileNotFoundError, SandboxIsADirectoryError
 
 from tai42_kit.sandbox.dir_listing import dir_entry_kind
-from tai42_kit.sandbox.path_walk import WalkedPath, walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.tar_members import walk_member_landing
 
 
 def stat_host_path(path: str) -> PathEntry | None:
@@ -213,10 +212,10 @@ async def unpack_into_host_directory(
     """Land every member of ``tar_stream`` under the workspace directory ``path``, made where missing, as it is.
 
     ``path`` and the workspace ``root`` are the session's paths, ``host_path`` the host path of one under ``root``.
-    Each member lands where the session sees its name: walked from ``path`` through what stands, each link followed by
-    its text as the session reads it, the last component of a member that is no directory not followed. Each keeps its
-    mode and its kind, a link its target as given: the kit judged every member's landing. A member that is no
-    directory takes the place of the file, link or fifo standing at its name; a directory there stays.
+    Each member lands where the kit's landing rule puts it, walked in the session's view through what stands as the
+    members before it left it: the landing the kit judged. Each keeps its mode and its kind, a link its target as
+    given. A member that is no directory takes the place of the file, link or fifo standing at its name; a directory
+    there stays.
     """
     landings = _SessionLandings(path=path, root=root, host_path=host_path)
     await asyncio.to_thread(_unpack, host_path(path), tar_stream, landings)
@@ -243,38 +242,19 @@ class _SessionLandings:
     def laid(self, walks: asyncio.Runner, member: tarfile.TarInfo, _directory: str) -> tarfile.TarInfo:
         """``member`` named by the host path of its landing, the entry there removed first where both are no directory.
 
-        A hard link's target is named so too. Extraction itself would open a standing fifo or write through a standing
-        link for a file, and refuse a fifo over anything that stands.
+        Its landing is where the kit's landing rule puts it, the one the kit judged. Extraction itself would open a
+        standing fifo or write through a standing link for a file, and refuse a fifo over anything that stands.
         """
-        landing = walks.run(self._landing(member.name, follow_last=member.isdir()))
-        if member.islnk():
-            member = member.replace(linkname=walks.run(self._landing(member.linkname, follow_last=False)), deep=False)
+        landing, _ = walks.run(
+            walk_member_landing(member.name, directory=member.isdir(), path=self.path, root=self.root, stat=self._stat)
+        )
+        host_landing = self.host_path(landing)
         if not member.isdir():
-            _remove_what_stands(landing)
-        return member.replace(name=landing, deep=False)
-
-    async def _landing(self, name: str, *, follow_last: bool) -> str:
-        own = _without_trailing_dots(name)
-        head, last = posixpath.split(own)
-        if follow_last or last in ("", ".."):
-            walked = await self._walk(own)
-            return self.host_path(walked.path)
-        walked = await self._walk(head)
-        return self.host_path(posixpath.join(walked.path, last))
-
-    async def _walk(self, name: str) -> WalkedPath:
-        return await walk_workspace_path(posixpath.join(self.path, name), root=self.root, stat=self._stat)
+            _remove_what_stands(host_landing)
+        return member.replace(name=host_landing, deep=False)
 
     async def _stat(self, path: str) -> PathEntry | None:
         return stat_host_path(self.host_path(path))
-
-
-def _without_trailing_dots(name: str) -> str:
-    """``name`` less the trailing separators and ``.`` components, which name the same entry."""
-    components = name.split("/")
-    while components and components[-1] in ("", "."):
-        components.pop()
-    return "/".join(components)
 
 
 def _remove_what_stands(landing: str) -> None:
