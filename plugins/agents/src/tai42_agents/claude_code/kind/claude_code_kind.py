@@ -129,8 +129,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
             await self._hold_of(rt).end_open_turn()
 
     async def _protocol_fault(self, rt: SessionRuntime, message: str) -> None:
-        if not await self._hold_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
-            await rt.fail(ErrorCode.ENGINE_PROTOCOL, message)
+        await self._end_open_turn_or_fail(rt, ErrorCode.ENGINE_PROTOCOL, message)
 
     async def _relay_killed(self, rt: SessionRuntime, message: str) -> bool:
         # Inside a turn the next relay carries what this one lost.
@@ -143,8 +142,11 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         # The engine may live, and nothing more of it is read.
         logger.error("session %s: an act on the engine's frames failed", rt.session.id, exc_info=error)
         message = f"the engine's frames are read no further: {str(error) or type(error).__name__}"
-        if not await self._hold_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
-            await rt.fail(ErrorCode.ENGINE_PROTOCOL, message)
+        await self._end_open_turn_or_fail(rt, ErrorCode.ENGINE_PROTOCOL, message)
+
+    async def _end_open_turn_or_fail(self, rt: SessionRuntime, code: ErrorCode, message: str) -> None:
+        if not await self._hold_of(rt).end_open_turn(code, message):
+            await rt.fail(code, message)
 
 
 async def _fail(rt: SessionRuntime, frame: FailFrame) -> None:
