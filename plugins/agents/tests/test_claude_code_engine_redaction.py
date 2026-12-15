@@ -1,4 +1,4 @@
-"""The redaction: the record of the placed values, the forms a value is found in, the store's rewrite."""
+"""The redaction: the record of the placed values, where a value is found, the store's rewrite."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
@@ -21,7 +22,6 @@ from tai42_agents.claude_code.engine.redaction import (
     redact_file,
     redact_owed,
     redact_store,
-    redaction_forms,
 )
 
 from ._claude_transcript_fake import ScriptedTranscript
@@ -129,12 +129,78 @@ def test_a_record_that_cannot_be_written_fails_naming_it(tmp_path: Path) -> None
 # --- One file -------------------------------------------------------------------------------
 
 
-def test_the_forms_of_a_plain_value_are_one() -> None:
-    assert redaction_forms(SECRET) == {SECRET}
+VALUE = 'é"\\\n/\t\U0001f600-end'
 
 
-def test_the_forms_of_a_value_are_itself_and_its_two_json_bodies() -> None:
-    assert redaction_forms('é"\n') == {'é"\n', 'é\\"\\n', '\\u00e9\\"\\n'}
+def quoted(content: str, quotings: int, *, ensure_ascii: bool) -> str:
+    for _ in range(quotings):
+        content = json.dumps(content, ensure_ascii=ensure_ascii)
+    return content
+
+
+def unquoted(content: str, quotings: int) -> str:
+    for _ in range(quotings):
+        content = json.loads(content)
+    return content
+
+
+@pytest.mark.parametrize("ensure_ascii", [False, True])
+@pytest.mark.parametrize("quotings", [0, 1, 2, 3])
+def test_a_value_is_found_at_any_depth_of_quoting_and_the_line_still_reads(
+    tmp_path: Path, quotings: int, ensure_ascii: bool
+) -> None:
+    path = tmp_path / "copy.jsonl"
+    content = quoted(f"before {VALUE} after", quotings, ensure_ascii=ensure_ascii)
+    path.write_text(f"{json.dumps({'content': content}, ensure_ascii=ensure_ascii)}\n", encoding="utf-8")
+
+    redact_file(path, {VALUE})
+
+    assert unquoted(json.loads(path.read_text(encoding="utf-8"))["content"], quotings) == "before [REDACTED] after"
+
+
+@pytest.mark.parametrize(
+    "escape",
+    [
+        lambda body: body.replace("/", "\\/"),
+        lambda body: re.sub(r"[-=e]", lambda character: f"\\u{ord(character[0]):04X}", body),
+    ],
+    ids=["a slash escaped", "any character under its code"],
+)
+@pytest.mark.parametrize("quotings", [1, 2])
+def test_a_value_is_found_under_any_escape_a_json_writer_gives_it(
+    tmp_path: Path, quotings: int, escape: Callable[[str], str]
+) -> None:
+    value = "a/b=c-e"
+    path = tmp_path / "copy.jsonl"
+    content = quoted(escape(json.dumps(f"before {value} after")), quotings - 1, ensure_ascii=True)
+    path.write_text(f'{{"content": {content}}}\n')
+
+    redact_file(path, {value})
+
+    assert unquoted(json.loads(path.read_text())["content"], quotings - 1) == "before [REDACTED] after"
+
+
+@pytest.mark.parametrize("quotings", [0, 1, 2])
+def test_a_value_after_an_escaped_backslash_is_found_and_one_ending_in_backslashes_leaves_them(
+    tmp_path: Path, quotings: int
+) -> None:
+    path = tmp_path / "copy.jsonl"
+    path.write_text(json.dumps({"content": quoted('C:\\s3cr3t\\\\"', quotings, ensure_ascii=True)}))
+
+    redact_file(path, {"s3cr3t\\\\"})
+
+    assert unquoted(json.loads(path.read_text())["content"], quotings) == 'C:\\[REDACTED]\\\\"'
+
+
+@pytest.mark.parametrize("content", ["\nab", "\u00e9ab", "\u00ebab"])
+def test_a_value_is_not_found_in_an_escape(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "copy.jsonl"
+    path.write_text(json.dumps({"content": content}))
+    before = path.read_bytes()
+
+    redact_file(path, {"nab", "9ab", "bab"})
+
+    assert path.read_bytes() == before
 
 
 KEY_LINES = ("M/IEvAbc+/0123456789", "/k9EWQ9876543210abcd", "dGFpbA")
@@ -276,8 +342,18 @@ def test_a_rewrite_keeps_the_files_mode(tmp_path: Path) -> None:
     assert stat.S_IMODE(path.stat().st_mode) == 0o440
 
 
-@pytest.mark.parametrize("content", [b"nothing of it", b"\xff " + SECRET.encode()])
-def test_a_file_without_a_value_and_one_that_is_not_text_are_not_written(tmp_path: Path, content: bytes) -> None:
+def test_a_file_that_does_not_read_as_utf8_is_redacted(tmp_path: Path) -> None:
+    path = tmp_path / "copy.jsonl"
+    torn = json.dumps({"content": "kept é"}, ensure_ascii=False).encode()[:-3]
+    path.write_bytes(torn + b"\n" + json.dumps({"content": f"\xff {VALUE}"}).encode() + b"\n")
+
+    redact_file(path, {VALUE})
+
+    assert path.read_bytes() == torn + b'\n{"content": "\\u00ff [REDACTED]"}\n'
+
+
+def test_a_file_without_a_value_is_not_written(tmp_path: Path) -> None:
+    content = b"nothing of it \xff"
     path = tmp_path / "file"
     path.write_bytes(content)
     before = path.stat()
@@ -296,19 +372,17 @@ def test_a_file_that_cannot_be_read_fails_naming_it(tmp_path: Path) -> None:
 # --- The store ------------------------------------------------------------------------------
 
 
-def test_the_walk_redacts_every_text_file_of_the_store_and_no_other(home: Path) -> None:
+def test_the_walk_redacts_every_file_of_the_store_and_no_other(home: Path) -> None:
     files = [
-        stored(home, name, SECRET)
-        for name in ("settings.json", "projects/-a/1.jsonl", "file-history/1/a@v1", "shell-snapshots/1.sh")
+        stored(home, name, b"\xff\x00" + SECRET.encode())
+        for name in ("settings.json", "projects/-a/1.jsonl", "file-history/1/a@v1", "shell-snapshots/1.sh", "image")
     ]
-    binary = stored(home, "projects/-a/image", b"\xff\x00" + SECRET.encode())
     outside = home / "notes"
     outside.write_text(SECRET)
 
     redact_store(home, {SECRET})
 
-    assert [path.read_text() for path in files] == ["[REDACTED]"] * 4
-    assert binary.read_bytes() == b"\xff\x00" + SECRET.encode()
+    assert [path.read_bytes() for path in files] == [b"\xff\x00[REDACTED]"] * 5
     assert outside.read_text() == SECRET
 
 

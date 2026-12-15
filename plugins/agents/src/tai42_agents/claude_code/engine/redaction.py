@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import string
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +22,7 @@ from .error_codes import ErrorCode
 from .file_replacement import discard_sibling, replace_file, sibling_path
 from .placed_values import PLACED_VALUES_FILE
 
-_MARKER: Final = "[REDACTED]"
+_MARKER: Final = b"[REDACTED]"
 _REDACTING_SUFFIX: Final = ".redacting"
 _RECORD_SIBLING_SUFFIX: Final = ".new"
 
@@ -30,6 +31,12 @@ _PRIVATE_KEY: Final = re.compile("-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVA
 _PRIVATE_KEY_LINE: Final = re.compile("^[A-Za-z0-9+/]+", re.MULTILINE)
 #: At any depth of quoting: each one adds backslashes.
 _JSON_ESCAPE: Final = re.compile(r'\\+(["\\/bfnrt]|u[0-9A-Fa-f]{4})')
+_SHORT_ESCAPES: Final = {'"': '"', "\\": "\\", "/": "/", "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t"}
+#: What may follow a backslash in an escape: a character among them right after one is no character of its own.
+_ESCAPE_LETTERS: Final = '"\\/bfnrtu'
+_LAST_SINGLE_UNIT: Final = 0xFFFF
+_HIGH_SURROGATE: Final = 0xD800
+_LOW_SURROGATE: Final = 0xDC00
 
 
 class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
@@ -99,6 +106,7 @@ def redact_store(home: Path, values: Collection[str]) -> None:
         RedactionFailed: a directory could not be listed, or a file not be redacted.
     """
     store = home / CLAUDE_CODE_DIRECTORY
+    search = _value_search(values)
 
     def fail(error: OSError) -> None:
         # No directory yet: Claude Code has kept nothing.
@@ -113,37 +121,28 @@ def redact_store(home: Path, values: Collection[str]) -> None:
             with _failing_at(path):
                 regular = stat.S_ISREG(path.lstat().st_mode)
             if regular:
-                redact_file(path, values)
+                _redact_file_with(path, search)
 
 
 def redact_file(path: Path, values: Collection[str]) -> None:
-    """Replace every value in a file, which is whole at every moment; one that is not UTF-8 is no text and stays.
+    """Replace every value in a file, which is whole at every moment.
 
     Raises:
         RedactionFailed: the file could not be read or replaced; it is whole, as it was or redacted.
     """
-    with _failing_at(path):
-        try:
-            text = path.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
-            return
-        redacted = text
-        # The longest first: a value that holds another is replaced whole.
-        for form in sorted({form for value in values for form in redaction_forms(value)}, key=len, reverse=True):
-            redacted = redacted.replace(form, _MARKER)
-        for line in sorted({line for value in values for line in private_key_lines(value)}, key=len, reverse=True):
-            redacted = re.sub(_line_pattern(line), _MARKER, redacted)
-        if redacted != text:
-            mode = stat.S_IMODE(path.stat().st_mode)
-            replace_file(path, redacted.encode("utf-8"), sibling_suffix=_REDACTING_SUFFIX, mode=mode)
+    _redact_file_with(path, _value_search(values))
 
 
-def redaction_forms(value: str) -> frozenset[str]:
-    """What is searched for a whole value: itself, and its body as a JSON string.
+def _value_search(values: Collection[str]) -> re.Pattern[bytes]:
+    """One search, over a file's bytes, for each whole value and each line of a private key one holds.
 
-    The body is the one with its non-ASCII raw and the one with it escaped.
+    Each is found as written, or inside a JSON string at any depth of quoting, each character raw or under
+    any escape a JSON writer gives it; the longest first, so a value that holds another is replaced whole.
     """
-    return frozenset({value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]})
+    texts = {text for value in values if value for text in (value, *private_key_lines(value))}
+    patterns = [pattern for text in sorted(texts, key=len, reverse=True) for pattern in _text_patterns(text)]
+    # A search for nothing matches nowhere.
+    return re.compile(b"|".join(patterns) or rb"(?!)")
 
 
 def private_key_lines(value: str) -> frozenset[str]:
@@ -155,10 +154,49 @@ def private_key_lines(value: str) -> frozenset[str]:
     return frozenset(line for key in _PRIVATE_KEY.findall(read) for line in _PRIVATE_KEY_LINE.findall(key))
 
 
-def _line_pattern(line: str) -> str:
-    # A JSON writer may escape these two characters of a line, and each quoting of its text adds backslashes.
-    # A run of them is entered at its first alone: entered at each, a long run takes time that grows with its square.
-    return re.sub("[+/]", lambda sign: rf"(?<!\\)(?:\\*[{sign[0]}]|\\+(?i:u{ord(sign[0]):04x}))", line)
+def _redact_file_with(path: Path, search: re.Pattern[bytes]) -> None:
+    with _failing_at(path):
+        content = path.read_bytes()
+        redacted = search.sub(_MARKER, content)
+        if redacted != content:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            replace_file(path, redacted, sibling_suffix=_REDACTING_SUFFIX, mode=mode)
+
+
+def _text_patterns(text: str) -> tuple[bytes, bytes]:
+    """The text with its first character raw, and with it escaped.
+
+    Each starts with the byte it takes first, so that the search skips to where one may start; what may not
+    precede that byte is looked behind it for.
+    """
+    # The last backslashes are only looked for: their run may go on into the escape of what follows.
+    body = text.rstrip("\\") or text
+    first, escapes = _character_forms(body[0])
+    rest = b"".join(rb"(?:%s|\\+(?:%s))" % _character_forms(character) for character in body[1:])
+    rest += rb"(?=\\)" if body != text else b""
+    raw = first
+    if body[0] in _ESCAPE_LETTERS:
+        raw += rb"(?<!\\%s)" % first
+    if body[0] in string.hexdigits:
+        raw += b"".join(rb"(?<!\\u%s%s)" % (b"[0-9A-Fa-f]" * digits, first) for digits in range(4))
+    # A run of backslashes is entered at its first alone: entered at each, a long run takes time that grows
+    # with its square.
+    return raw + rest, rb"\\(?<!\\\\)\\*(?:%s)" % escapes + rest
+
+
+def _character_forms(character: str) -> tuple[bytes, bytes]:
+    """The character raw, and its escapes after their backslashes, of which each quoting adds more."""
+    code = ord(character)
+    if code > _LAST_SINGLE_UNIT:
+        # Past the 16-bit codes a JSON escape is the character's UTF-16 surrogate pair.
+        code -= _LAST_SINGLE_UNIT + 1
+        units = (_HIGH_SURROGATE + (code >> 10), _LOW_SURROGATE + (code & 0x3FF))
+    else:
+        units = (code,)
+    escapes = [rb"\\+".join(rb"u(?i:%04x)" % unit for unit in units)]
+    if (short := _SHORT_ESCAPES.get(character)) is not None:
+        escapes.append(re.escape(short.encode()))
+    return re.escape(character.encode()), b"|".join(escapes)
 
 
 def _read_value(line: str) -> str:
