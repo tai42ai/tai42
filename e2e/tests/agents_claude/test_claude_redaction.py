@@ -14,6 +14,7 @@ from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import SESSION_DEADLINE, close
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_fixtures.scripted_engine.wire import credentials
 
 from ._claude_support import engine_home, played, playing, written_down
 
@@ -37,7 +38,7 @@ async def _store_after_shutdown(home: Path, turns: int = 1) -> list[dict[str, st
     """The kept transcript's lines once ``turns`` kept it and the engine's shutdown removed its credential files."""
 
     async def shut_down() -> bool:
-        return not (home / "creds").exists()
+        return not (home / credentials.CREDENTIALS_DIRECTORY).exists()
 
     await wait_for_async(shut_down, deadline=SESSION_DEADLINE, message=f"{home} kept its credential files")
     *_, kept = await written_down(home, "kept", turns)

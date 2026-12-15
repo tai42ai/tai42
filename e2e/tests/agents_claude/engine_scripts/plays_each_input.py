@@ -35,9 +35,7 @@ from tai42_e2e_fixtures.scripted_engine.case import EngineCase
 from tai42_e2e_fixtures.scripted_engine.engine import ScriptedEngine
 from tai42_e2e_fixtures.scripted_engine.left_on_home import keep_values
 from tai42_e2e_fixtures.scripted_engine.start import start_engine
-from tai42_e2e_fixtures.scripted_engine.wire import protocol
-
-_CREDENTIALS_FOLDER = "creds"
+from tai42_e2e_fixtures.scripted_engine.wire import credentials, protocol
 
 
 def _members(frame: Any) -> dict[str, Any]:
@@ -56,7 +54,7 @@ def _write_down(engine: ScriptedEngine, record: str, line: dict[str, Any]) -> No
 
 
 def _credential_files(home: Path) -> dict[str, str]:
-    folder = home / _CREDENTIALS_FOLDER
+    folder = home / credentials.CREDENTIALS_DIRECTORY
     return {
         str(path.relative_to(folder)): path.read_text(encoding="utf-8")
         for path in sorted(folder.rglob("*"))

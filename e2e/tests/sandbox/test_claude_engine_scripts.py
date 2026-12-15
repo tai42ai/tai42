@@ -16,7 +16,7 @@ from tai42_e2e_fixtures.scripted_engine.left_on_home import (
     leave_irremovable_credentials,
     leave_unwritable_transcript,
 )
-from tai42_e2e_fixtures.scripted_engine.wire import error_codes, protocol
+from tai42_e2e_fixtures.scripted_engine.wire import credentials, error_codes, placed_values, protocol
 from tai42_e2e_fixtures.scripted_engine.written_down import written_down
 
 from ._engine_home import EngineHome, start_frame, start_input
@@ -41,9 +41,9 @@ async def test_the_engine_that_stays_up_writes_each_start_and_removes_its_creden
     home.play_script(_SCRIPTS / "stays_up.py")
     for _ in range(2):
         assert await home.start() == (0, "")
-        await home.wait_until_there("creds/ANTHROPIC_API_KEY")
+        await home.wait_until_there(f"{credentials.CREDENTIALS_DIRECTORY}/ANTHROPIC_API_KEY")
         assert await _shutdown_errors(home) is protocol.ABSENT
-        assert not (home.path / "creds").exists()
+        assert not (home.path / credentials.CREDENTIALS_DIRECTORY).exists()
     first, second = [json.loads(line) for line in (home.path / "starts").read_text().splitlines()]
     assert first["options"] == second["options"] == {"model": "acme"}
     assert first["remote_control"] is second["remote_control"] is None
@@ -109,7 +109,10 @@ async def test_the_engine_that_never_ends_answers_no_shutdown_and_leaves_its_sec
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(relay.read(), timeout=1)
     assert not home.is_free()
-    assert [(home.path / name).exists() for name in ("creds/ANTHROPIC_API_KEY", "placed-values")] == [True, True]
+    assert [
+        (home.path / name).exists()
+        for name in (f"{credentials.CREDENTIALS_DIRECTORY}/ANTHROPIC_API_KEY", placed_values.PLACED_VALUES_FILE)
+    ] == [True, True]
 
 
 async def test_the_engine_that_answers_and_never_ends_stays_up_after_its_answer(home: EngineHome) -> None:
@@ -146,10 +149,10 @@ async def test_settle_pays_an_owed_redaction_once_what_kept_it_from_its_end_is_g
     assert await home.run("settle") == (1, failed)
     assert await home.run("settle") == (1, failed)
     in_the_way.rmdir()
-    (home.path / "creds").unlink()
+    (home.path / credentials.CREDENTIALS_DIRECTORY).unlink()
     assert await home.run("settle") == (0, "")
     assert transcript.read_text() == "[REDACTED]"
-    assert not (home.path / "placed-values").exists()
+    assert not (home.path / placed_values.PLACED_VALUES_FILE).exists()
 
 
 async def test_settle_on_a_home_whose_record_is_never_written_does_not_end(home: EngineHome) -> None:
@@ -229,8 +232,8 @@ async def test_the_engine_that_plays_each_input_writes_down_each_credentials_fra
     home.play_script(_SCRIPTS / "plays_each_input.py")
     assert await home.start() == (0, "")
     relay = await home.attach()
-    (home.path / "creds").mkdir(exist_ok=True)
-    (home.path / "creds" / "ANTHROPIC_API_KEY").write_text("acme", encoding="utf-8")
+    (home.path / credentials.CREDENTIALS_DIRECTORY).mkdir(exist_ok=True)
+    (home.path / credentials.CREDENTIALS_DIRECTORY / "ANTHROPIC_API_KEY").write_text("acme", encoding="utf-8")
     signin = protocol.ConnectionSignin(way="api_key", label="API key")
     await relay.send(protocol.CredentialsFrame(id="creds-1", signin=signin, secret=["ANTHROPIC_API_KEY"], options={}))
     assert await relay.read_a(protocol.TakenFrame) == protocol.TakenFrame(id="creds-1")
@@ -267,8 +270,8 @@ async def test_the_engine_that_plays_each_input_keeps_the_secret_values_and_reda
     home.play_script(_SCRIPTS / "plays_each_input.py")
     assert await home.start(replace(start_frame(), scrub_transcript=scrub)) == (0, "")
     relay = await home.attach()
-    (home.path / "creds").mkdir(exist_ok=True)
-    (home.path / "creds" / "ANTHROPIC_API_KEY").write_text("acme-secret", encoding="utf-8")
+    (home.path / credentials.CREDENTIALS_DIRECTORY).mkdir(exist_ok=True)
+    (home.path / credentials.CREDENTIALS_DIRECTORY / "ANTHROPIC_API_KEY").write_text("acme-secret", encoding="utf-8")
     signin = protocol.ConnectionSignin(way="api_key", label="API key")
     await relay.send(protocol.CredentialsFrame(id="creds-1", signin=signin, secret=["ANTHROPIC_API_KEY"], options={}))
     await relay.read_a(protocol.TakenFrame)
@@ -280,7 +283,7 @@ async def test_the_engine_that_plays_each_input_keeps_the_secret_values_and_reda
     (kept,) = await written_down(home.path, "kept", 1, deadline=_DEADLINE)
     store = home.path.parent / str(kept["path"])
     assert json.loads(store.read_text(encoding="utf-8")) == {"ANTHROPIC_API_KEY": "acme-secret"}
-    assert (home.path / "placed-values").exists() is scrub
+    assert (home.path / placed_values.PLACED_VALUES_FILE).exists() is scrub
 
     await relay.send(protocol.ShutdownFrame(id="end"))
     assert (await relay.read_a(protocol.ShutdownResultFrame)).errors is protocol.ABSENT

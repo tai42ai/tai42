@@ -28,7 +28,7 @@ from tai42_e2e_fixtures.scripted_engine.left_on_home import (
     leave_placed_values,
     leave_unwritable_transcript,
 )
-from tai42_e2e_fixtures.scripted_engine.wire import placed_values
+from tai42_e2e_fixtures.scripted_engine.wire import credentials, placed_values
 
 from ._claude_support import (
     CLAUDE_CODE,
@@ -252,7 +252,7 @@ async def test_a_sleep_ends_the_engine_with_its_credentials_and_a_files_act_wake
     (first,) = await starts(home, 1)
     await event(api, session_id, "session.asleep")
     assert not engine_lives(home)
-    assert not (home / "creds").exists()
+    assert not (home / credentials.CREDENTIALS_DIRECTORY).exists()
 
     await file_put(api, session_id, "notes.txt", b"awake")
     await event(api, session_id, "session.woke")
@@ -272,7 +272,7 @@ async def test_a_sleep_with_no_engine_up_removes_the_credentials_a_life_left_beh
     await file_put(api, session_id, "notes.txt", b"awake")
     await event(api, session_id, "session.asleep", count=2)
     assert_engine_code_written(home)
-    assert not (home / "creds").exists()
+    assert not (home / credentials.CREDENTIALS_DIRECTORY).exists()
     assert "kind.shutdown_failed" not in await event_names(api, session_id)
     await close(api, session_id)
 
@@ -338,6 +338,6 @@ async def test_a_life_that_ends_without_its_shutdown_is_redacted_by_the_next_sta
     await wait_for_async(redacted, deadline=30, message=f"{record} was never removed")
     assert transcript.read_text(encoding="utf-8") == "[REDACTED]"
     await event(api, session_id, "session.asleep")
-    assert not (home / "creds").exists()
+    assert not (home / credentials.CREDENTIALS_DIRECTORY).exists()
     assert (await event_names(api, session_id)).count("session.failed") == 2
     await close(api, session_id)

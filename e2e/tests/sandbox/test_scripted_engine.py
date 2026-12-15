@@ -17,7 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING, resolve_launch
 from tai42_e2e_fixtures.scripted_engine.left_on_home import leave_owed_transcript, leave_unwritable_transcript
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
-from tai42_e2e_fixtures.scripted_engine.wire import codec, commands, placed_values, protocol
+from tai42_e2e_fixtures.scripted_engine.wire import codec, commands, credentials, placed_values, protocol
 
 from ._engine_home import FRAME_MAX_BYTES, EngineHome, start_frame, turn_frame
 
@@ -555,8 +555,8 @@ async def test_a_relay_that_does_not_attach_first_ends_the_engine(home: EngineHo
 
 
 async def test_a_shutdown_ends_the_open_turn_and_waits_for_every_answer(home: EngineHome) -> None:
-    (home.path / "creds" / "key-files").mkdir(parents=True)
-    (home.path / "creds" / "key-files" / "ACME_KEY").write_text("value")
+    (home.path / credentials.CREDENTIALS_DIRECTORY / "key-files").mkdir(parents=True)
+    (home.path / credentials.CREDENTIALS_DIRECTORY / "key-files" / "ACME_KEY").write_text("value")
     transcript = leave_owed_transcript(home.path)
     relay = await home.started("""
 async def play(engine):
@@ -586,7 +586,7 @@ async def play(engine):
     assert await following.ended() == (0, "")
     await home.wait_until_free()
     assert transcript.read_text() == "[REDACTED]"
-    assert not (home.path / "creds").exists()
+    assert not (home.path / credentials.CREDENTIALS_DIRECTORY).exists()
     assert not (home.path / placed_values.PLACED_VALUES_FILE).exists()
     assert not (home.path / "engine.sock").exists()
 
@@ -599,7 +599,7 @@ def _unwritable(transcript: Path) -> str:
 async def test_a_shutdown_names_each_owed_step_that_failed(home: EngineHome) -> None:
     relay = await home.started("")
     transcript, _ = leave_unwritable_transcript(home.path)
-    (home.path / "creds").write_text("no directory")
+    (home.path / credentials.CREDENTIALS_DIRECTORY).write_text("no directory")
     await relay.send(protocol.ShutdownFrame(id="s"))
     result = await relay.read_a(protocol.ShutdownResultFrame)
     assert result.errors == [
