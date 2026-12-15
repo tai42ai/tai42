@@ -58,7 +58,9 @@ from tai42_kit.sandbox import (
     conformance_deadline,
     conformance_exec,
     conformance_group_stop,
+    conformance_growing_deadline,
     conformance_ledger,
+    conformance_output_holder,
 )
 from tai42_kit.sandbox.conformance_harness import tar_of, with_permissive_policy
 from tai42_kit.sandbox.conformance_key import EMPTY_DIRECTORY_SCRIPT
@@ -145,6 +147,7 @@ class FakeExecHandle(SandboxExecHandle):
         output: bytes = b"",
         held: bool = False,
     ) -> None:
+        self.argv = list(argv)
         self._buffer = bytearray(output)
         self._held = held
         self._timeout_seconds = timeout_seconds
@@ -194,6 +197,11 @@ class FakeExecHandle(SandboxExecHandle):
                 timeout.add_note(OUTPUT_HELD_NOTE)
             raise timeout
         yield SandboxStreamExit(exit_code=0)
+
+    @property
+    def running(self) -> bool:
+        """Whether the exec has not ended: neither by itself, nor by its deadline, nor by a stop."""
+        return not self._ended.is_set()
 
     def stop(self) -> None:
         """End the exec, its deadline never met."""
@@ -382,10 +390,18 @@ class FakeSandboxSession(ManagedSandboxSession):
             return ExecResult(exit_code=0, stdout="", stderr="")
         if cmd[:2] == ["head", "-c"]:
             return ExecResult(exit_code=0, stdout=(stdin or b"")[: int(cmd[2])].decode(), stderr="")
+        if cmd[:3] == ["sh", "-c", conformance_growing_deadline._FILE_LOOK_SCRIPT]:
+            return ExecResult(exit_code=0 if self._resolve(cmd[4]) in self._files else 1, stdout="", stderr="")
+        if cmd[:3] == ["sh", "-c", conformance_growing_deadline._FILE_READ_SCRIPT]:
+            if self._resolve(cmd[4]) not in self._files:
+                return ExecResult(exit_code=3, stdout="", stderr="")
+            return ExecResult(exit_code=0, stdout=self._files[self._resolve(cmd[4])].decode(), stderr="")
+        if cmd[:2] == ["rm", "-f"]:
+            for name in cmd[2:]:
+                self._files.pop(self._resolve(name), None)
+            return ExecResult(exit_code=0, stdout="", stderr="")
         if tuple(cmd) == conformance_deadline._UNREAD_PROBE_ARGV:
-            return self._marker_probe(
-                conformance_deadline._UNREAD_STARTED_MARKER, conformance_deadline._UNREAD_LATE_MARKER
-            )
+            return self._unread_probe()
         for case in _GROUP_STOP_CASES:
             if cmd == conformance_group_stop._left_in_group_probe_argv(case):
                 return self._marker_probe(*conformance_group_stop._markers(case))
@@ -399,11 +415,11 @@ class FakeSandboxSession(ManagedSandboxSession):
             written = 2 * conformance_deadline._WRITTEN_CHUNK_LEN
             self._files[self._resolve(conformance_deadline._WRITTEN_RECORD)] = str(written).encode()
             raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=written + 100, stderr_len=0)
-        if tuple(cmd) == conformance_deadline._HELD_TO_END_ARGV:
+        if tuple(cmd) == conformance_output_holder._HELD_TO_END_ARGV:
             # The read-to-end case's exec: it runs while its writer holds its output.
-            await asyncio.sleep(conformance_deadline._HELD_TO_END_SECONDS)
-            lines = "".join(f"{i}\n" for i in range(1, conformance_deadline._HELD_TO_END_LINES + 1))
-            return ExecResult(exit_code=conformance_deadline._HELD_TO_END_EXIT_CODE, stdout=lines, stderr="")
+            await asyncio.sleep(conformance_output_holder._HELD_TO_END_SECONDS)
+            lines = "".join(f"{i}\n" for i in range(1, conformance_output_holder._HELD_TO_END_LINES + 1))
+            return ExecResult(exit_code=conformance_output_holder._HELD_TO_END_EXIT_CODE, stdout=lines, stderr="")
         if tuple(cmd) == conformance_ledger._IN_FLIGHT_ARGV:
             # The exec in flight across a recovery: it writes its start file and ends once its go file is there.
             self._files[self._resolve(conformance_ledger._STARTED_FILE)] = b""
@@ -419,6 +435,15 @@ class FakeSandboxSession(ManagedSandboxSession):
             if float(cmd[1]) > timeout_seconds:
                 raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
             return ExecResult(exit_code=0, stdout="", stderr="")
+        return ExecResult(exit_code=0, stdout="", stderr="")
+
+    def _unread_probe(self) -> ExecResult:
+        """The unread-exec probe's result: exit 3 without the start marker, 4 while an unread-exec case's exec runs."""
+        if self._resolve(conformance_deadline._UNREAD_STARTED_MARKER) not in self._files:
+            return ExecResult(exit_code=3, stdout="", stderr="")
+        unread = (conformance_deadline._unread_exec_argv(), conformance_deadline._output_closing_exec_argv())
+        if any(handle.running and handle.argv in unread for handle in self._handles):
+            return ExecResult(exit_code=4, stdout="", stderr="")
         return ExecResult(exit_code=0, stdout="", stderr="")
 
     def _marker_probe(self, started: str, late: str) -> ExecResult:
@@ -452,25 +477,27 @@ class FakeSandboxSession(ManagedSandboxSession):
                 output=bytes(_PAST_BOUND_LEN),
                 late=(conformance_bounds._LINGER_SECONDS, lambda: self._files.__setitem__(late_marker, b"")),
             )
+        if tuple(argv) in (conformance_deadline._LATE_READ_ARGV, conformance_deadline._COUNTED_ARGV):
+            # The late-read and the timeout-count cases' exec: it echoes its input, leaving its given marker.
+            self._files[self._resolve(conformance_deadline._GIVEN_MARKER)] = b""
+            return self.handle_cls(argv, timeout_seconds=timeout_seconds)
         if tuple(argv) == conformance_deadline._LARGE_OUTPUT_ARGV:
-            # The large-output late-read case's exec: its output written, it ends at once.
+            # The large-output late-read case's exec: its output written and its given marker left, it ends at once.
+            self._files[self._resolve(conformance_deadline._GIVEN_MARKER)] = b""
             output = bytes(conformance_deadline._LARGE_OUTPUT_LEN)
             return self.handle_cls(argv, timeout_seconds=timeout_seconds, late=(0.0, lambda: None), output=output)
-        if tuple(argv) == conformance_deadline._LARGE_OUTPUT_THEN_SLEEP_ARGV:
-            # The large-output timeout-count case's exec: its output written, it runs on.
-            output = bytes(conformance_deadline._LARGE_OUTPUT_LEN)
-            return self.handle_cls(argv, timeout_seconds=timeout_seconds, output=output)
+        if tuple(argv) == conformance_deadline._LARGE_RECORDED_WRITER_ARGV:
+            # The large-output timeout-count case's writer: its output written and recorded, it runs on.
+            written = conformance_deadline._LARGE_OUTPUT_LEN
+            self._files[self._resolve(conformance_deadline._WRITTEN_RECORD)] = str(written).encode()
+            return self.handle_cls(argv, timeout_seconds=timeout_seconds, output=bytes(written))
         if list(argv) in (conformance_deadline._unread_exec_argv(), conformance_deadline._output_closing_exec_argv()):
-            # An unread-exec case's exec: its start marker now, its late marker after its sleep.
+            # An unread-exec case's exec: its start marker now, then it runs on through its sleep.
             self._files[self._resolve(conformance_deadline._UNREAD_STARTED_MARKER)] = b""
-            late_marker = self._resolve(conformance_deadline._UNREAD_LATE_MARKER)
             return self.handle_cls(
                 argv,
                 timeout_seconds=timeout_seconds,
-                late=(
-                    conformance_deadline._UNREAD_EXEC_SLEEP_SECONDS,
-                    lambda: self._files.__setitem__(late_marker, b""),
-                ),
+                late=(conformance_deadline._UNREAD_EXEC_SLEEP_SECONDS, lambda: None),
             )
         for case in ("interactive", "kill"):
             if list(argv) == conformance_group_stop._left_in_group_argv(case):
@@ -491,8 +518,8 @@ class FakeSandboxSession(ManagedSandboxSession):
             # A kill-keeps-output case's exec: its output written, it runs on until its kill.
             return self.handle_cls(argv, timeout_seconds=timeout_seconds, output=conformance_exec._BEFORE_KILL_OUTPUT)
         if tuple(argv) in (
-            conformance_deadline._OUTPUT_HELD_AFTER_EXIT_ARGV,
-            conformance_deadline._OUTPUT_HELD_WHILE_RUNNING_ARGV,
+            conformance_output_holder._OUTPUT_HELD_AFTER_EXIT_ARGV,
+            conformance_output_holder._OUTPUT_HELD_WHILE_RUNNING_ARGV,
         ):
             # An output-holder case's exec: its writer's first bytes written, its output held.
             return self.handle_cls(argv, timeout_seconds=timeout_seconds, output=bytes(4096), held=True)

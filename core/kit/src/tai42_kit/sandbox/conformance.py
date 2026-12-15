@@ -19,11 +19,14 @@ running session in :mod:`~tai42_kit.sandbox.conformance_create`; a key another a
 :mod:`~tai42_kit.sandbox.conformance_refusals`; the tiers in
 :mod:`~tai42_kit.sandbox.conformance_tiers`; the exec seam in
 :mod:`~tai42_kit.sandbox.conformance_exec`; what an exec's deadline does in
-:mod:`~tai42_kit.sandbox.conformance_deadline`; that a stop kills what a command left in its process
-group in :mod:`~tai42_kit.sandbox.conformance_group_stop`; and the bounds, the containment and the
-platform's marker at the files verbs in :mod:`~tai42_kit.sandbox.conformance_bounds`. They all drive
-with the harness, :mod:`~tai42_kit.sandbox.conformance_harness`, and read a workspace key past the
-verbs with :mod:`~tai42_kit.sandbox.conformance_key`.
+:mod:`~tai42_kit.sandbox.conformance_deadline`, and to an exec whose output a process it started
+holds in :mod:`~tai42_kit.sandbox.conformance_output_holder`; that a stop kills what a command left
+in its process group in :mod:`~tai42_kit.sandbox.conformance_group_stop`; and the bounds, the
+containment and the platform's marker at the files verbs in
+:mod:`~tai42_kit.sandbox.conformance_bounds`. They all drive with the harness,
+:mod:`~tai42_kit.sandbox.conformance_harness`, read a workspace key past the verbs with
+:mod:`~tai42_kit.sandbox.conformance_key`, and judge a deadline case once its exec got where the
+case needs it with :mod:`~tai42_kit.sandbox.conformance_growing_deadline`.
 
 pytest-free and dependency-free, so it ships in the wheel and any test runner can
 call it.
@@ -47,6 +50,7 @@ from tai42_kit.sandbox import (
     conformance_holds,
     conformance_ledger,
     conformance_markers,
+    conformance_output_holder,
     conformance_prepared,
     conformance_refusals,
     conformance_session,
@@ -117,9 +121,9 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_deadline.check_interactive_timeout_counts_large_output),
     _Item(conformance_deadline.check_unread_exec_killed_at_deadline),
     _Item(conformance_deadline.check_output_closed_exec_killed_at_deadline),
-    _Item(conformance_deadline.check_output_held_after_exit_read_to_end),
-    _Item(conformance_deadline.check_output_holder_at_deadline_times_out),
-    _Item(conformance_deadline.check_signalled_exec_with_output_holder_times_out),
+    _Item(conformance_output_holder.check_output_held_after_exit_read_to_end),
+    _Item(conformance_output_holder.check_output_holder_at_deadline_times_out),
+    _Item(conformance_output_holder.check_signalled_exec_with_output_holder_times_out),
     _Item(conformance_group_stop.check_one_shot_deadline_kills_what_the_command_left_in_its_group),
     _Item(conformance_group_stop.check_interactive_deadline_kills_what_the_command_left_in_its_group),
     _Item(conformance_group_stop.check_kill_kills_what_the_command_left_in_its_group),
