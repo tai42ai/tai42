@@ -1,5 +1,6 @@
-"""What the real Claude Code legs share, whichever set holds one: the marks of a leg on the Anthropic key, a session on
-a cheap model, how long a real turn is waited for, and the proof that the engine which answered is the pinned release.
+"""What the real Claude Code legs share, whichever set holds one: the marks of a real leg and of one on the
+Anthropic key, a session on a cheap model, how long a real turn is waited for, and the proof that the engine which
+answered is the pinned release.
 """
 
 from __future__ import annotations
@@ -22,15 +23,22 @@ CLAUDE_CODE = "claude_code"
 #: How long a real turn is waited for, its engine's start included.
 REAL_TURN_DEADLINE = 180.0
 
-#: The marks of a module whose legs call Anthropic. A leg's time holds its stack's boot and its turns.
-ANTHROPIC_LEG = [
-    pytest.mark.claude_code_real,
-    pytest.mark.timeout(600),
-    pytest.mark.skipif(
-        not HarnessSettings().is_real("claude_agent"),
-        reason="the Claude Code real legs need TAI_E2E_REAL=claude_agent and the platform's Anthropic API key",
-    ),
-]
+#: The marks of a real leg. A leg's time holds its stack's boot and its turns.
+REAL_LEG = [pytest.mark.claude_code_real, pytest.mark.timeout(600)]
+
+#: Skips a leg that calls Anthropic where the run holds no Anthropic key.
+NEEDS_ANTHROPIC_KEY = pytest.mark.skipif(
+    not HarnessSettings().is_real("claude_agent"),
+    reason="the Claude Code real legs need TAI_E2E_REAL=claude_agent and the platform's Anthropic API key",
+)
+
+#: The marks of a module whose legs call Anthropic.
+ANTHROPIC_LEG = [*REAL_LEG, NEEDS_ANTHROPIC_KEY]
+
+
+def anthropic_model() -> str:
+    """The cheap Anthropic model of the harness: ``REAL_E2E_LLM_MODEL`` where set."""
+    return os.environ.get("REAL_E2E_LLM_MODEL") or LLM_PROVIDERS["anthropic"].default_llm_model
 
 
 async def anthropic_session(
@@ -38,10 +46,8 @@ async def anthropic_session(
 ) -> str:
     """An opened session of a fresh template of the kind, ``fields`` the template's; its id.
 
-    It runs the cheap Anthropic model of the harness, ``REAL_E2E_LLM_MODEL`` where set, unless ``kind_settings`` names
-    one."""
-    model = os.environ.get("REAL_E2E_LLM_MODEL") or LLM_PROVIDERS["anthropic"].default_llm_model
-    settings = {"model": model, **(kind_settings or {})}
+    It runs :func:`anthropic_model` unless ``kind_settings`` names a model."""
+    settings = {"model": anthropic_model(), **(kind_settings or {})}
     return await opened(api, await template(api, uniq, kind=CLAUDE_CODE, kind_settings=settings, **fields))
 
 
