@@ -502,9 +502,11 @@ async def _engine_turn_bridge(world: SessionWorld) -> tuple[str, ToolBridge]:
     return session_id, turn.bridge
 
 
-async def _a_call_in_flight(world: SessionWorld, acting: str) -> tuple[str, asyncio.Task[BridgeCallResult]]:
-    """A call of the waiting tool in flight on a session held running, made for an engine-originated turn or for an
-    open work its input's turn started."""
+async def _a_call_in_flight(
+    world: SessionWorld, probe: _ProbeTools, acting: str
+) -> tuple[str, asyncio.Task[BridgeCallResult]]:
+    """A call of the waiting tool in flight, its body begun, on a session held running, made for an engine-originated
+    turn or for an open work its input's turn started."""
     if acting == "engine turn":
         session_id, bridge = await _engine_turn_bridge(world)
     else:
@@ -515,7 +517,7 @@ async def _a_call_in_flight(world: SessionWorld, acting: str) -> tuple[str, asyn
         await world.until_event(session_id, "turn.ended")
         bridge = runtime.work("w1").bridge
     calling = asyncio.create_task(bridge.call("c-1", _WAIT, {"note": "in flight"}))
-    await world.until_event(session_id, "bridge.call")
+    await poll_until(lambda: _began(probe))
     return session_id, calling
 
 
@@ -544,7 +546,7 @@ async def _ended_with_the_hold_and_written_lost_by_the_next_holder(
 async def test_a_call_in_flight_when_its_worker_stops_ends_with_the_hold(
     world: SessionWorld, probe_tools: _ProbeTools, acting: str
 ) -> None:
-    session_id, calling = await _a_call_in_flight(world, acting)
+    session_id, calling = await _a_call_in_flight(world, probe_tools, acting)
     holder, holder_task = _HOLDERS[session_id]
     call_task = holder.held.bridge_calls["c-1"].task
     await stop_holders()
@@ -559,7 +561,7 @@ async def test_an_engine_turn_s_call_in_flight_when_its_lease_is_lost_ends_with_
 ) -> None:
     monkeypatch.setenv("TAI_SESSIONS_LEASE_SECONDS", "1")
     reset_all_settings()
-    session_id, calling = await _a_call_in_flight(world, "engine turn")
+    session_id, calling = await _a_call_in_flight(world, probe_tools, "engine turn")
     task = _HOLDERS[session_id][1]
     await taken_by_another_worker(session_id)
     assert await hold_ended(task) is None
@@ -571,7 +573,7 @@ async def test_an_engine_turn_s_call_in_flight_when_its_holder_is_ended_past_the
 ) -> None:
     monkeypatch.setenv("TAI_SESSIONS_STOP_SECONDS", "0.5")
     reset_all_settings()
-    session_id, calling = await _a_call_in_flight(world, "engine turn")
+    session_id, calling = await _a_call_in_flight(world, probe_tools, "engine turn")
     stuck = the_drain_s_next_read_sticks(monkeypatch)
     await asyncio.wait_for(stuck.wait(), WAIT_TIMEOUT_S)
     task = _HOLDERS[session_id][1]
@@ -669,7 +671,7 @@ def _refusing_the_result(refusal: Exception) -> BridgeWriteThrough:
 async def test_an_engine_turn_s_call_in_flight_when_its_hold_ends_on_its_own_failure_ends_with_the_hold(
     world: SessionWorld, probe_tools: _ProbeTools, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    session_id, calling = await _a_call_in_flight(world, "engine turn")
+    session_id, calling = await _a_call_in_flight(world, probe_tools, "engine turn")
     task = _HOLDERS[session_id][1]
     broken, mended = the_commands_stream_breaks(monkeypatch)
     assert await hold_ended(task) is broken
@@ -760,7 +762,7 @@ async def test_a_hold_whose_turn_ended_does_not_release_while_a_call_its_caller_
 
 
 async def test_a_turn_s_stop_leaves_an_open_work_s_call_running(world: SessionWorld, probe_tools: _ProbeTools) -> None:
-    session_id, calling = await _a_call_in_flight(world, "open work")
+    session_id, calling = await _a_call_in_flight(world, probe_tools, "open work")
     world.kind.start_work = None
     await world.turn_held(session_id, "second", turn=2)
     assert await stop_session(session_id) == {"turn": 2}
@@ -941,7 +943,7 @@ async def test_a_take_over_ended_past_the_bound_in_a_lost_call_s_end_writes_none
 ) -> None:
     monkeypatch.setenv("TAI_SESSIONS_STOP_SECONDS", "0.5")
     reset_all_settings()
-    session_id, calling = await _a_call_in_flight(world, "engine turn")
+    session_id, calling = await _a_call_in_flight(world, probe_tools, "engine turn")
     await stop_holders()
     lost = "call c-1 was lost with its worker"
     assert (await asyncio.wait_for(calling, WAIT_TIMEOUT_S)).error == lost
