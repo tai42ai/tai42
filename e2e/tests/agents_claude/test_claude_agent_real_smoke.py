@@ -23,9 +23,8 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, SystemMessage, query
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.manifests import CLAUDE_GATEWAY_MODEL
+from tai42_e2e.manifests import CLAUDE_CODE, CLAUDE_GATEWAY_MODEL
 from tai42_e2e.real_claude_code import (
-    CLAUDE_CODE,
     NEEDS_ANTHROPIC_KEY,
     REAL_LEG,
     REAL_TURN_DEADLINE,
