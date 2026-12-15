@@ -466,7 +466,10 @@ class Delivery:
                 self._end(HoldDroppedError(RELAY_CLOSED))
                 raise
             await self._end_and_report(_relays_end(failed))
-        except Exception as error:
+        except (KeyboardInterrupt, SystemExit):
+            # asyncio raises these out of the loop, which ends with them.
+            raise
+        except BaseException as error:
             await self._end_and_report(_relays_end(error))
         else:
             self._forget_engine()

@@ -77,7 +77,7 @@ class Kind:
         self.ends: list[tuple[str, str]] = []
         self.kills: list[str] = []
         self.starts_the_next_relay = True
-        self.act_error: Exception | None = None
+        self.act_error: BaseException | None = None
         self.fail_error: Exception | None = None
         self.report_error: Exception | None = None
         self.kill_error: Exception | None = None
@@ -789,19 +789,26 @@ def test_a_killed_relay_is_told_and_the_kind_says_whether_the_next_is_started(go
     run(scenario)
 
 
+class _OddEnd(BaseException):
+    """An end of an act that is no ``Exception``, and none asyncio raises out of the loop."""
+
+
 @pytest.mark.parametrize(
     "frame", [event(1), CallFrame(seq=1, turn=1, call_id="c", name="relay_send", arguments={})], ids=["event", "call"]
 )
-def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpFrame) -> None:
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("the log refused it"), _OddEnd("an odd end")], ids=["failure", "no_exception"]
+)
+def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpFrame, failure: BaseException) -> None:
     async def scenario(hold: Hold) -> None:
-        hold.kind.act_error = RuntimeError("the log refused it")
+        hold.kind.act_error = failure
         handle = await hold.opened()
         waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
         await read(handle)
         send(handle, frame)
-        assert await cause_of(waiting) is hold.kind.act_error
+        assert await cause_of(waiting) is failure
         await hold.wait_closed()
-        assert hold.kind.ends == [("act_failed", "the log refused it")]
+        assert hold.kind.ends == [("act_failed", str(failure))]
         assert handle.written.empty()
         hold.kind.act_error = None
         second = await hold.opened(frame, event(2))
@@ -810,10 +817,6 @@ def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpF
         assert hold.kind.acted == [frame, frame, event(2)]
 
     run(scenario)
-
-
-class _OddEnd(BaseException):
-    """An end of an act that is no ``Exception``, and none asyncio raises out of the loop."""
 
 
 async def _raise(failure: BaseException) -> None:
