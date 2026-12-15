@@ -281,7 +281,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
 
 
 async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None:
-    """Hold the engine turn a lost holder left open, before the kind reattaches: its take-up call reads it."""
+    """Hold the engine turn a lost holder left open, before the compute is read: a take-up from ``attach`` reads it."""
     held = holder.held
     identity = await session_identity(held.record)
     taken = [command for command in await _engine_commands(holder) if command.payload.get("frame_id") == frame_id]

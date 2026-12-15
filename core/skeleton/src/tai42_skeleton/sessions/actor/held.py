@@ -78,8 +78,8 @@ class RunningTurn:
     names, where one does. ``address`` is the address the turn answers to, ``None`` for none; ``answered`` whether a
     final of its own was sent there. ``engine_gone_message`` is the message of the kind's report of its engine's end
     during the turn, the turn's end writing it. ``events_ended`` is set once the turn's events ended and its end began:
-    no stop step runs on it then. ``end_writing`` is set once the end write, holding the hold's writes lock, read the
-    turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
+    no stop step runs on it then. ``end_writing`` is set as the end write takes the hold's writes lock, before it reads
+    the turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
     ``turn.started`` carries no origin kind, and ``ended_origin_kind`` the kind its end then names, written on its
     ``turn.ended``.
     """

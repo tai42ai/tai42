@@ -7,7 +7,7 @@ what it owes the address is sent: its dropped input's ``unavailable`` line, or e
 input whose turn sent none, the ``error`` line — an engine turn owes nothing where it sends none. A command taken and
 not done once its turn ended or its input was dropped is finished so: by the holder that ran the turn, with what is
 still owed, or by the next one, every reply of it sent again — a reply's delivery already made is read as made. A
-turn the next holder takes up still running has each final it wrote sent again before its events are read on.
+turn the next holder holds open has each final it wrote sent again at the hold.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ async def send_turn_final(held: HeldSession, turn: RunningTurn, event: LoggedEve
 
 
 async def resend_resumed_finals(held: HeldSession, turn: RunningTurn) -> None:
-    """Send again each own final a lost holder committed of the turn taken up, before its events are read on."""
+    """Send again each own final a lost holder committed of the turn held open, at its hold."""
     if turn.address is not None and await _send_turn_finals(held.session_id, turn.address, turn.number):
         turn.answered = True
 

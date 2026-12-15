@@ -172,11 +172,11 @@ async def _input_identity(holder: Holder, command: Command, row: InputRecord, st
     if identity is None:
         message = f"the owner {record.owner} of session {held.session_id} cannot be bound"
         answers = row.reply_to is not None
-        finished = step.taken or answers
+        finished_elsewhere = step.taken or answers
         await _end_step(
             holder, step, command_unapplied(command, held.token, "owner_unbound", message, done=not answers)
         )
-        ending = nothing_more if finished else command_done(command, held.token)
+        ending = nothing_more if finished_elsewhere else command_done(command, held.token)
         await fail_session(held, "input_failed", message, ending)
         return None
     if step.taken:
@@ -446,9 +446,9 @@ def _turn_end(
 
 
 async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
-    """Hold the input's turn a lost holder left open, before the kind reattaches: the input its launch runs.
+    """Hold the input's turn a lost holder left open, before the compute is read: the input its launch runs.
 
-    Each final the turn wrote is sent again before its events are read on.
+    Each final the turn wrote is sent again at the hold, whether the turn then goes on or ends.
     """
     held = holder.held
     row = await input_of_turn(held.session_id, number)

@@ -153,9 +153,9 @@ async def take_over(holder: Holder) -> None:
     """End what a lost holder held alone, then reattach where the compute is up and end a turn no engine runs.
 
     The turn the record holds open is held before the compute is read and through the whole take-over: the kind may
-    take it up by its frame from inside ``attach``, a report of the engine's end once ``attach`` returned is kept on
-    it, and every end of it is the one end write's. An engine ``attach`` found gone whose end the take-over wrote is
-    the drain's to decide by the one rule; one that keeps an engine up brings it up again here.
+    take an engine turn up by its frame from inside ``attach``, a report of the engine's end once ``attach`` returned
+    is kept on the turn, and every end of it is the one end write's. An engine ``attach`` found gone whose end the
+    take-over wrote is the drain's to decide by the one rule; one that keeps an engine up brings it up again here.
     """
     held = holder.held
     record = await held.reread()
