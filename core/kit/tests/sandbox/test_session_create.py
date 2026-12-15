@@ -529,6 +529,52 @@ async def test_a_wake_onto_another_environment_gets_that_one_and_a_wake_onto_an_
     assert sandbox.materialised_environments == [_made("1"), _made("2"), None]
 
 
+async def _path_on_a_peer(sandbox: FakeSandbox, session_id: str) -> str | None:
+    """The PATH an exec of the session finds, run through another worker over the same ledger."""
+    peer = with_permissive_policy(sandbox.peer())
+    done = await (await peer.get_session(session_id)).exec(["printenv", "PATH"], timeout_seconds=5)
+    return done.stdout.removesuffix("\n") if done.exit_code == 0 else None
+
+
+async def test_an_exec_on_any_worker_finds_the_mounted_environment_s_commands_ahead_on_path() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(_prepared_spec(await _ready_environment(sandbox)))
+    assert await _path_on_a_peer(sandbox, session.id) == "/opt/1/venv/bin:/opt/1/node/bin"
+    home = await session.exec(["printenv", "HOME"], timeout_seconds=5)
+    assert home.stdout == "/home/user\n"
+
+
+async def test_a_wake_onto_another_environment_finds_its_commands_and_one_onto_an_image_none() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(_prepared_spec(await _ready_environment(sandbox, "1")))
+    await put_asleep(sandbox, session.id)
+    await sandbox.create_session(_prepared_spec(await _ready_environment(sandbox, "2")))
+    assert await _path_on_a_peer(sandbox, session.id) == "/opt/2/venv/bin:/opt/2/node/bin"
+    await put_asleep(sandbox, session.id)
+    await sandbox.create_session(persistent_spec())
+    assert await _path_on_a_peer(sandbox, session.id) is None
+
+
+async def test_an_environment_with_nothing_mounted_puts_nothing_on_path() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    cache_key = PreparedEnvironment(image="img:bare", home_path="/home/user").cache_key
+    claim = Claim.new(60)
+    assert await sandbox.environment_ledger.take_free(cache_key, claim)
+    bare = ReadyEnvironment(mount=None, provider_ref={"image": "img:bare"})
+    assert await sandbox.environment_ledger.write_ready(cache_key, claim, environment=bare)
+    session = await sandbox.create_session(_prepared_spec(cache_key))
+    assert await _path_on_a_peer(sandbox, session.id) is None
+
+
+async def test_a_spec_s_path_stays_behind_the_environment_s_entries() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    spec = _prepared_spec(await _ready_environment(sandbox)).model_copy(
+        update={"env": {"PATH": SecretStr("/spec/bin")}}
+    )
+    session = await sandbox.create_session(spec)
+    assert await _path_on_a_peer(sandbox, session.id) == "/opt/1/venv/bin:/opt/1/node/bin:/spec/bin"
+
+
 # -- the handle ---------------------------------------------------------------------------------
 
 

@@ -94,10 +94,20 @@ def _late_marker(door: str) -> str:
     return conformance_bounds._LATE_MARKERS[door]
 
 
+# What follows a prepared environment's entries on the base-env file's PATH line: the PATH it is sourced under.
+_KEPT_PATH = "${PATH:+:$PATH}"
+
+
 def exported_environment(*exports: bytes) -> dict[str, str]:
     """The environment ``exports``' ``export`` lines leave, a later one over an earlier."""
     words = [word for export in exports for word in shlex.split(export.decode()) if word != "export"]
-    return dict(word.split("=", 1) for word in words)
+    env: dict[str, str] = {}
+    for word in words:
+        name, value = word.split("=", 1)
+        if name == "PATH" and value.endswith(_KEPT_PATH):
+            value = value.removesuffix(_KEPT_PATH) + (f":{env['PATH']}" if env.get("PATH") else "")
+        env[name] = value
+    return env
 
 
 def _printenv(name: str, env: Mapping[str, str]) -> ExecResult:

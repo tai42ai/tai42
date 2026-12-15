@@ -1,8 +1,9 @@
 """The environment channels of a session's execs: the base-env file and each exec's environment block.
 
 A session's environment reaches a command through two channels, neither of them an argument or the compute's own
-environment. The base-env file, in the compute's private directory, holds the session's ``HOME`` and ``spec.env``; it is
-written once the compute is up, through the stdin of :func:`base_env_write_command`. An exec's own overlay is a
+environment. The base-env file, in the compute's private directory, holds the session's ``HOME``, ``spec.env`` and,
+where its prepared environment is mounted, that environment's command directories ahead on ``PATH``; it is written once
+the compute is up, through the stdin of :func:`base_env_write_command`. An exec's own overlay is a
 block at the front of the exec's stdin. Both are ``export NAME='value'`` lines, quoted for a POSIX shell.
 
 Every exec runs as :func:`wrap_exec`'s command: it reads the block, sources the file, evaluates the block, so an
@@ -108,11 +109,18 @@ def base_env_path(private_dir_path: str) -> str:
     return posixpath.join(private_dir_path, _BASE_ENV_FILE_NAME)
 
 
-def base_env_file(env: Mapping[str, SecretStr], *, home_path: str) -> bytes:
-    """The base-env file's content: ``HOME`` at ``home_path``, then the spec's ``env``, whose own ``HOME`` wins."""
+def base_env_file(env: Mapping[str, SecretStr], *, home_path: str, path_entries: Sequence[str] = ()) -> bytes:
+    """The base-env file's content: ``HOME`` at ``home_path``, then the spec's ``env``, whose own ``HOME`` wins.
+
+    ``path_entries``, where given, go ahead of the ``PATH`` the file is sourced under, the spec's own included.
+    """
     exported = {"HOME": SecretStr(home_path), **env}
     check_spec_env(exported)
-    return _export_lines(exported)
+    content = _export_lines(exported)
+    if path_entries:
+        # An empty PATH takes no trailing ':', which a shell would read as the current directory.
+        content += f'export PATH={_quoted(":".join(path_entries))}"${{PATH:+:$PATH}}"\n'.encode()
+    return content
 
 
 def base_env_write_command(path: str) -> list[str]:

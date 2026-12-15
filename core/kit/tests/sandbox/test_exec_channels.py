@@ -12,6 +12,7 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxRefusedError, SandboxSpecRejectedError
 
+from tai42_kit.sandbox.environment import path_entries
 from tai42_kit.sandbox.exec_channels import (
     base_env_file,
     base_env_path,
@@ -51,12 +52,13 @@ def _run(argv: list[str], *, path: str, stdin: bytes = b"") -> subprocess.Comple
 class _Exec:
     """Wrapped execs over one base-env file, written as a compute's is."""
 
-    def __init__(self, private_dir: Path, image_path: str, env: dict[str, SecretStr]) -> None:
+    def __init__(
+        self, private_dir: Path, image_path: str, env: dict[str, SecretStr], *, entries: tuple[str, ...] = ()
+    ) -> None:
         self.file = Path(base_env_path(str(private_dir)))
         self._image_path = image_path
-        written = _run(
-            base_env_write_command(str(self.file)), path=image_path, stdin=base_env_file(env, home_path="/home/u")
-        )
+        content = base_env_file(env, home_path="/home/u", path_entries=entries)
+        written = _run(base_env_write_command(str(self.file)), path=image_path, stdin=content)
         assert (written.returncode, written.stdout, written.stderr) == (0, b"", b"")
 
     def run(
@@ -277,3 +279,55 @@ def test_an_env_the_channels_cannot_carry_is_refused_by_name_and_never_by_value(
     assert str(of_a_spec.value) == text
     with pytest.raises(SandboxSpecRejectedError):
         base_env_file(env, home_path="/home/u")
+
+
+# -- a prepared environment's commands on PATH -------------------------------------------------
+
+
+def _mounted(tmp_path: Path) -> tuple[str, ...]:
+    """The PATH entries of an environment mounted under ``tmp_path``, its venv holding a command that prints PATH."""
+    entries = path_entries(str(tmp_path / "mount"))
+    venv_bin = Path(entries[0])
+    venv_bin.mkdir(parents=True)
+    command = venv_bin / "tprobe"
+    command.write_text('#!/bin/sh\nprintf %s "$PATH"\n')
+    command.chmod(0o755)
+    return entries
+
+
+def test_the_entries_are_one_line_after_the_spec_s_env() -> None:
+    content = base_env_file(_env(KEY="v"), home_path="/home/u", path_entries=("/m/venv/bin", "/m/node/bin"))
+    assert content == (
+        b"export HOME='/home/u'\nexport KEY='v'\nexport PATH='/m/venv/bin:/m/node/bin'\"${PATH:+:$PATH}\"\n"
+    )
+    assert base_env_file({}, home_path="/home/u") == b"export HOME='/home/u'\n"
+
+
+def test_an_environment_s_command_is_found_ahead_of_the_compute_s_path(tmp_path: Path, image_path: str) -> None:
+    entries = _mounted(tmp_path)
+    done = _Exec(tmp_path, image_path, {}, entries=entries).run(["tprobe"])
+    assert (done.returncode, done.stderr) == (0, b"")
+    assert done.stdout.decode() == ":".join([*entries, image_path])
+
+
+def test_the_entries_stay_ahead_of_a_path_the_spec_s_env_names(tmp_path: Path, image_path: str) -> None:
+    entries = _mounted(tmp_path)
+    done = _Exec(tmp_path, image_path, _env(PATH=f"/spec/bin:{image_path}"), entries=entries).run(["tprobe"])
+    assert (done.returncode, done.stderr) == (0, b"")
+    assert done.stdout.decode() == ":".join([*entries, "/spec/bin", image_path])
+
+
+def test_an_empty_path_in_the_spec_s_env_leaves_the_entries_alone_with_no_trailing_separator(
+    tmp_path: Path, image_path: str
+) -> None:
+    entries = _mounted(tmp_path)
+    done = _Exec(tmp_path, image_path, _env(PATH=""), entries=entries).run(["tprobe"])
+    assert (done.returncode, done.stderr) == (0, b"")
+    assert done.stdout.decode() == ":".join(entries)
+
+
+def test_an_overlay_path_replaces_the_entries_too(tmp_path: Path, image_path: str) -> None:
+    entries = _mounted(tmp_path)
+    execs = _Exec(tmp_path, image_path, {}, entries=entries)
+    done = execs.run(["tprobe"], overlay=_env(PATH=image_path))
+    assert (done.returncode, done.stdout) == (127, b"")
