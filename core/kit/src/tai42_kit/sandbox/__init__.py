@@ -58,6 +58,7 @@ from tai42_kit.sandbox.claims import ClaimLostError, ClaimRenewal
 from tai42_kit.sandbox.conformance import run_sandbox_conformance
 from tai42_kit.sandbox.conformance_harness import (
     Endpoint,
+    EnvironmentTemplate,
     NetworkProbe,
     SandboxConformanceConfig,
     permissive_policy,
@@ -136,6 +137,7 @@ __all__ = [
     "Endpoint",
     "EngineHostsReader",
     "EnvironmentMarkers",
+    "EnvironmentTemplate",
     "ExecDeadline",
     "HostExecHandle",
     "HostProcess",

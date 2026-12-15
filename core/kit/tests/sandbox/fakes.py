@@ -23,6 +23,7 @@ from typing import Any, ClassVar
 from tai42_contract.sandbox import (
     ExecResult,
     PreparedEnvironment,
+    PreparedEnvironmentPackages,
     ProviderCapabilities,
     SandboxDirEntry,
     SandboxEnvironmentCapability,
@@ -55,15 +56,17 @@ from tai42_kit.sandbox import (
     SandboxSettings,
     conformance_bounds,
     conformance_deadline,
+    conformance_env,
     conformance_exec,
     conformance_group_stop,
     conformance_harness,
     conformance_ledger,
     conformance_output_holder,
 )
-from tai42_kit.sandbox.conformance_harness import tar_of, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import EnvironmentTemplate, tar_of, with_permissive_policy
 from tai42_kit.sandbox.conformance_key import EMPTY_DIRECTORY_SCRIPT
 from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
+from tai42_kit.sandbox.environment import path_entries
 from tai42_kit.sandbox.exec_channels import ENV_BLOCK_END, base_env_path, base_env_write_command, unwrap_exec
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
@@ -292,6 +295,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         network: FakeSessionNetwork,
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
+        self._fake = sandbox
         self.workspace_key = workspace_key
         self.durability = durability
         self._files = files
@@ -470,7 +474,10 @@ class FakeSandboxSession(ManagedSandboxSession):
         probed = await answer_probe(self.network, cmd)
         if probed is not None:
             return probed
-        if tuple(cmd) == conformance_exec._PROCESS_LIST_ARGV:
+        installed = self._fake.package_command(cmd[0], env.get("PATH", ""))
+        if installed is not None:
+            return installed
+        if tuple(cmd) == conformance_env._PROCESS_LIST_ARGV:
             return ExecResult(exit_code=0, stdout="\n".join(self.command_lines), stderr="")
         for door in ("one-shot", "interactive"):
             if cmd == conformance_bounds.late_marker_probe_argv(door):
@@ -761,6 +768,8 @@ class FakeSandbox(ManagedSandbox):
             self.objects: dict[str, ListedCompute] = {}
             self.homes: dict[str, dict[str, bytes]] = {}
             self.prepared: dict[str, str] = {}
+            # The packages of each prepared environment, by the mount its prepare returned.
+            self.mounted: dict[str, PreparedEnvironment] = {}
             self._persistent: dict[str, dict[str, bytes]] = {}
             self.sessions: dict[str, FakeSandboxSession] = {}
         else:
@@ -768,6 +777,7 @@ class FakeSandbox(ManagedSandbox):
             self.objects = hosting.objects
             self.homes = hosting.homes
             self.prepared = hosting.prepared
+            self.mounted = hosting.mounted
             self._persistent = hosting._persistent
             self.sessions = hosting.sessions
 
@@ -932,10 +942,27 @@ class FakeSandbox(ManagedSandbox):
         self.prepare_calls += 1
         ref = f"fake-env-{len(self.prepared)}"
         self.prepared[cache_key] = ref
-        return ReadyEnvironment(mount=f"/opt/{ref}", provider_ref={"environment": ref})
+        mount = f"/opt/{ref}"
+        self.mounted[mount] = definition
+        return ReadyEnvironment(mount=mount, provider_ref={"environment": ref})
 
     async def _remove_environment(self, cache_key: str) -> None:
-        self.prepared.pop(cache_key, None)
+        ref = self.prepared.pop(cache_key, None)
+        if ref is not None:
+            self.mounted.pop(f"/opt/{ref}", None)
+
+    def package_command(self, command: str, path: str) -> ExecResult | None:
+        """The run of ``command`` where it is a prepared environment's package: found only on ``path``."""
+        entries = path.split(":")
+        named = False
+        for mount, definition in self.mounted.items():
+            venv_bin, node_bin = path_entries(mount)
+            for entry, packages in ((venv_bin, definition.packages.pip), (node_bin, definition.packages.npm)):
+                if command in packages:
+                    named = True
+                    if entry in entries:
+                        return ExecResult(exit_code=0, stdout=f"{command}\n", stderr="")
+        return ExecResult(exit_code=127, stdout="", stderr=f"{command}: not found\n") if named else None
 
     async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
         self.applied_reaches.append(reach)
@@ -1120,8 +1147,20 @@ class EveryRowReapingSandbox(FakeSandbox):
         return [row.id for row in rows]
 
 
+# The fake's template: a package per list a directory form installs, each run by the name of its command.
+FAKE_ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
+    definition=PreparedEnvironment(
+        base_image="fake:image",
+        packages=PreparedEnvironmentPackages(pip=["conf-pip-tool"], npm=["conf-npm-tool"]),
+        home_path="/home/conformance",
+    ),
+    probes=(("conf-pip-tool",), ("conf-npm-tool",)),
+)
+
+
 def fake_config(sandbox: FakeSandbox, **fields: Any) -> SandboxConformanceConfig:
     """The conformance config of ``sandbox``: its peers share its hosting layer, its facets and reader are its own."""
+    fields.setdefault("environment_template", FAKE_ENVIRONMENT_TEMPLATE)
     return SandboxConformanceConfig(
         image="fake:image",
         make_peer=sandbox.peer,

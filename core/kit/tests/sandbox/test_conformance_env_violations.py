@@ -1,27 +1,45 @@
-"""The prepared-environment check has teeth: it FAILS loudly against a sandbox that breaks exactly
-the prepared-environment property it certifies.
+"""The environment checks have teeth: each FAILS loudly against a sandbox that breaks exactly the
+property it certifies.
 
-These drive :func:`check_prepared_environment` against deliberately non-conformant fakes: one
-whose prepare's hit keeps ``last_used_at``, one whose create naming the environment keeps it, one
-that prepares a definition anew on each call, lists nothing, keeps an environment past the
-retention, or reports a prepare whose primitive raised done or as another failure.
+The credential-channels item fails where a secret is in the provider's object description or on a
+command line, where a reader reads nothing and where the process listing fails. The
+prepared-environment item fails against a fake whose prepare's hit keeps ``last_used_at``, whose
+create naming the environment keeps it, that prepares a definition anew on each call, lists nothing,
+keeps an environment past the retention, or reports a prepare whose primitive raised done or as
+another failure. The package items fail where an environment's commands are not on ``PATH``, before
+a sleep or after the wake.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import Any, cast
+import dataclasses
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, ClassVar, cast
 
 import pytest
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError
 
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.base import ManagedSandbox
+from tai42_kit.sandbox.conformance_env import (
+    check_a_package_on_path,
+    check_credential_channels_are_invisible,
+    check_prepared_environment,
+    check_the_environment_is_rebuilt_on_a_wake,
+)
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, with_permissive_policy
-from tai42_kit.sandbox.conformance_prepared import check_prepared_environment
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentUse
+from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.prepared import PreparedEnvironments
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox
+from .fakes import (
+    FAKE_CONFORMANCE_CONFIG,
+    CommandFailingSandbox,
+    FakeExecHandle,
+    FakeSandbox,
+    FakeSandboxSession,
+    fake_config,
+)
 
 
 async def _keeping_last_used_at[T](ledger: EnvironmentLedger, cache_key: str, act: Callable[[], Awaitable[T]]) -> T:
@@ -139,3 +157,102 @@ async def test_a_prepare_whose_primitive_raised_reported_done_is_caught() -> Non
 async def test_a_prepare_whose_primitive_raised_raising_another_failure_is_caught() -> None:
     with pytest.raises(AssertionError, match="a prepare that raised after its claim did not keep its class"):
         await check_prepared_environment(_with_environments(_FailureReplacingEnvironments), FAKE_CONFORMANCE_CONFIG)
+
+
+# -- the credential channels -----------------------------------------------------------------
+
+
+class _DescribedEnvSandbox(FakeSandbox):
+    """Writes the session's env into its object, as a provider whose object description shows its env."""
+
+    async def describe(self, row: SessionRow) -> str:
+        described = await super().describe(row)
+        [held] = self.objects_of(row.workspace_key)
+        private_files = self.sessions[str(held.provider_ref["id"])].private_files
+        return "\n".join([described, *(content.decode() for content in private_files.values())])
+
+
+class _EnvOnCommandLineSession(FakeSandboxSession):
+    """Runs an interactive exec's command with its env overlay on the command line, ``env K=V argv``."""
+
+    def _run_interactive(self, handle: FakeExecHandle, argv: Sequence[str], block: bytes) -> None:
+        self.command_lines.append(" ".join(["env", *block.decode().split("\n"), *argv]))
+        super()._run_interactive(handle, argv, block)
+
+
+class _EnvOnCommandLineSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _EnvOnCommandLineSession
+
+
+async def _describes_nothing(_row: SessionRow) -> str:
+    return ""
+
+
+async def test_a_secret_in_the_object_description_is_caught() -> None:
+    sandbox = with_permissive_policy(_DescribedEnvSandbox())
+    with pytest.raises(AssertionError, match=r"\['spec'\] channel\(s\) is readable from the object description"):
+        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+
+
+async def test_a_secret_on_a_command_line_is_caught() -> None:
+    sandbox = with_permissive_policy(_EnvOnCommandLineSandbox())
+    with pytest.raises(AssertionError, match=r"\['exec'\] channel\(s\) is readable from the process list"):
+        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+
+
+async def test_a_reader_that_describes_nothing_is_caught() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    config = dataclasses.replace(fake_config(sandbox), describe=_describes_nothing)
+    with pytest.raises(AssertionError, match="the object description read nothing, so it proves nothing"):
+        await check_credential_channels_are_invisible(sandbox, config)
+
+
+async def test_the_fake_passes_the_credential_channels_item() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+
+
+async def test_a_process_listing_that_fails_is_caught() -> None:
+    sandbox = with_permissive_policy(CommandFailingSandbox("sh"))
+    with pytest.raises(AssertionError, match="the process listing exited 1: sh: failed"):
+        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+
+
+# -- a prepared environment's packages on PATH -------------------------------------------------
+
+
+class _UnmountedSandbox(FakeSandbox):
+    """A provider whose prepare reports nothing mounted, so no session finds the packages."""
+
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> ReadyEnvironment:
+        made = await super()._prepare_environment(definition, cache_key, renew)
+        return ReadyEnvironment(mount=None, provider_ref=made.provider_ref)
+
+
+class _UnmountedOnWakeSandbox(FakeSandbox):
+    """A provider whose sleep moves what its environment installed away from the mount a wake finds it at."""
+
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        for mount in list(self.mounted):
+            self.mounted[f"{mount}-moved"] = self.mounted.pop(mount)
+        return await super()._destroy_compute(provider_ref)
+
+
+async def test_an_environment_whose_packages_are_not_on_path_is_caught() -> None:
+    sandbox = with_permissive_policy(_UnmountedSandbox())
+    with pytest.raises(AssertionError, match="did not find its package on PATH: conf-pip-tool exited 127"):
+        await check_a_package_on_path(sandbox, fake_config(sandbox))
+
+
+async def test_a_wake_that_does_not_find_the_packages_again_is_caught() -> None:
+    sandbox = with_permissive_policy(_UnmountedOnWakeSandbox())
+    with pytest.raises(AssertionError, match="an exec after the wake did not find its package on PATH"):
+        await check_the_environment_is_rebuilt_on_a_wake(sandbox, fake_config(sandbox))
+
+
+async def test_the_fake_passes_the_package_items() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await check_a_package_on_path(sandbox, fake_config(sandbox))
+    await check_the_environment_is_rebuilt_on_a_wake(sandbox, fake_config(sandbox))

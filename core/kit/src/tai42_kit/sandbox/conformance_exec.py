@@ -2,7 +2,7 @@
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox`'s execs through one
 behaviour every consumer relies on: the session's ``HOME`` and ``spec.env`` as every exec's base env
-and an exec's own ``env`` over it, the three credential channels' invisibility, a one-shot exec's stdin
+and an exec's own ``env`` over it, a one-shot exec's stdin
 (far past any buffer, and left unread by its command), and the interactive byte-stream seam (stdin
 echo, one exit item, an idempotent ``kill`` after exit, the output received before a ``kill`` read
 after it). What an exec's deadline does is checked in :mod:`~tai42_kit.sandbox.conformance_deadline`.
@@ -254,40 +254,3 @@ async def _assert_kill_keeps_received_output(handle: SandboxExecHandle, what: st
     exits = [item for item in items if isinstance(item, SandboxStreamExit)]
     if len(exits) != 1 or not isinstance(items[-1], SandboxStreamExit):
         raise AssertionError(f"the output of {what} read after its kill did not end with one exit item")
-
-
-# Every process's command line inside the session, read from ``/proc``.
-_PROCESS_LIST_ARGV = ("sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '")
-_CHANNEL_SECRETS = {"spec": "conf-secret-spec-7c1", "exec": "conf-secret-exec-7c2", "stdin": "conf-secret-stdin-7c3"}
-
-
-async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A secret in ``spec.env``, an exec's ``env`` and an exec's ``stdin`` is readable from neither reader.
-
-    The readers are every process's command line inside the session and the provider's
-    description of the session's objects, both read while the overlay exec is live; an empty
-    text from either proves nothing and fails the item.
-    """
-    session = await sandbox.create_session(
-        conformance_spec(config, workspace_key="conf-channels", env={"CONF_SPEC": SecretStr(_CHANNEL_SECRETS["spec"])})
-    )
-    try:
-        holder = await session.exec_start(
-            ["cat"], env={"CONF_EXEC": SecretStr(_CHANNEL_SECRETS["exec"])}, timeout_seconds=60
-        )
-        try:
-            await holder.write_stdin(_CHANNEL_SECRETS["stdin"].encode())
-            listing = await session.exec(list(_PROCESS_LIST_ARGV), timeout_seconds=30)
-            description = await config.describe(await sandbox.read_session(session.id))
-        finally:
-            await holder.kill()
-        if listing.exit_code != 0:
-            raise AssertionError(f"the process listing exited {listing.exit_code}: {listing.stderr.strip()}")
-        for reader, text in (("process list", listing.stdout), ("object description", description)):
-            if not text.strip():
-                raise AssertionError(f"the {reader} read nothing, so it proves nothing")
-            leaked = [channel for channel, secret in _CHANNEL_SECRETS.items() if secret in text]
-            if leaked:
-                raise AssertionError(f"a secret of the {leaked} channel(s) is readable from the {reader}")
-    finally:
-        await session.destroy()

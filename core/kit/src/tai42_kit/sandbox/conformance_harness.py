@@ -77,6 +77,18 @@ REFUSABLE_VERBS: frozenset[str] = frozenset({"list_dir", "directory_transfer"})
 
 
 @dataclass(frozen=True)
+class EnvironmentTemplate:
+    """A prepared environment the provider's form honours, naming one package per list it installs.
+
+    Each of ``probes`` is a command run by its bare name in a session on the environment, which exits 0
+    only where its package's command is found on ``PATH``.
+    """
+
+    definition: PreparedEnvironment
+    probes: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True)
 class SandboxConformanceConfig:
     """What a provider tells the suite about its own runtime.
 
@@ -101,7 +113,8 @@ class SandboxConformanceConfig:
     the suite asserts that refusal in each such item's place. ``network_probe`` turns the items that
     probe a session's reach on, and is how they probe it. A provider that cannot
     put a home at the path its spec names, every process of it on the host's own filesystem, sets
-    ``check_home_path`` False.
+    ``check_home_path`` False. ``environment_template`` turns the items that find a prepared
+    environment's packages on ``PATH`` on, and is the environment they prepare.
     """
 
     image: str
@@ -114,6 +127,7 @@ class SandboxConformanceConfig:
     refused_verbs: frozenset[str] = frozenset()
     network_probe: NetworkProbe | None = None
     check_home_path: bool = True
+    environment_template: EnvironmentTemplate | None = None
 
     def __post_init__(self) -> None:
         """Refuse a refused verb the suite does not know."""

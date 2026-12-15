@@ -71,7 +71,7 @@ async def test_a_provider_that_takes_no_cap_and_prepares_no_environment_is_certi
     sandbox = _NoEnvironmentSandbox()
     config = fake_config(sandbox, reject_specs=[session_spec(workspace_key="capped", cpu=1.0)])
     without = _left_out("environment", "the provider prepares no environment")
-    assert len(without) == 2
+    assert len(without) == 4
     assert await run_sandbox_conformance(sandbox, config) == [*without, *_NETWORK_OFF]
 
 
@@ -89,6 +89,15 @@ async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_a
     home_path = ["check_the_home_is_at_the_spec_s_home_path left out: the config turns the home path check off"]
     left_out = await run_sandbox_conformance(sandbox, config)
     assert sorted(left_out) == sorted([*persistent, *environment, *home_path, *_NETWORK_OFF])
+
+
+def test_a_config_naming_no_environment_template_leaves_out_the_items_that_find_its_packages() -> None:
+    sandbox = NetworkSandbox(reject_caps=False, settings=SandboxSettings(internal_cidrs=INTERNAL_CIDRS))
+    config = fake_config(sandbox, network_probe=NETWORK_PROBE, environment_template=None)
+    assert [line for item in _ITEMS if (line := item.left_out(config)) is not None] == [
+        "check_a_package_on_path left out: the config names no environment template",
+        "check_the_environment_is_rebuilt_on_a_wake left out: the config names no environment template",
+    ]
 
 
 def test_every_check_the_suite_s_modules_define_is_one_of_its_items_once() -> None:

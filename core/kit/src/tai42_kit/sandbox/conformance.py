@@ -15,8 +15,8 @@ running session in :mod:`~tai42_kit.sandbox.conformance_create`; a key another a
 :mod:`~tai42_kit.sandbox.conformance_holds`; the two disks and the wake over them in
 :mod:`~tai42_kit.sandbox.conformance_disks`; whose disks a create comes up over in
 :mod:`~tai42_kit.sandbox.conformance_markers`; the ledger and the recovery in
-:mod:`~tai42_kit.sandbox.conformance_ledger`; the prepared environments in
-:mod:`~tai42_kit.sandbox.conformance_prepared`; the refusals and the failures in
+:mod:`~tai42_kit.sandbox.conformance_ledger`; the credential channels and the prepared environments in
+:mod:`~tai42_kit.sandbox.conformance_env`; the refusals and the failures in
 :mod:`~tai42_kit.sandbox.conformance_refusals`; the network reach in
 :mod:`~tai42_kit.sandbox.conformance_network`; the exec seam in
 :mod:`~tai42_kit.sandbox.conformance_exec`; what an exec's deadline does in
@@ -46,6 +46,7 @@ from tai42_kit.sandbox import (
     conformance_deadline,
     conformance_directories,
     conformance_disks,
+    conformance_env,
     conformance_exec,
     conformance_group_stop,
     conformance_harness,
@@ -54,7 +55,6 @@ from tai42_kit.sandbox import (
     conformance_markers,
     conformance_network,
     conformance_output_holder,
-    conformance_prepared,
     conformance_refusals,
     conformance_session,
 )
@@ -65,12 +65,13 @@ _Check = Callable[[ManagedSandbox, conformance_harness.SandboxConformanceConfig]
 
 logger = logging.getLogger(__name__)
 
-_Need = Literal["persistent", "environment", "network", "allow_list", "home_path"]
+_Need = Literal["persistent", "environment", "environment_template", "network", "allow_list", "home_path"]
 
 # Why an item is left out where the provider has not what it needs.
 _WITHOUT: dict[_Need, str] = {
     "persistent": "the provider keeps no persistent session",
     "environment": "the provider prepares no environment",
+    "environment_template": "the config names no environment template",
     "network": "the config gives no network probe",
     "allow_list": "the provider enforces no egress allow-list",
     "home_path": "the config turns the home path check off",
@@ -89,6 +90,7 @@ class _Item:
         met: dict[_Need, bool] = {
             "persistent": config.check_persistent_survives,
             "environment": config.supports.environment is not None,
+            "environment_template": config.environment_template is not None,
             "network": config.network_probe is not None,
             "allow_list": config.supports.egress_allow_list,
             "home_path": config.check_home_path,
@@ -132,7 +134,7 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_group_stop.check_one_shot_deadline_kills_what_the_command_left_in_its_group),
     _Item(conformance_group_stop.check_interactive_deadline_kills_what_the_command_left_in_its_group),
     _Item(conformance_group_stop.check_kill_kills_what_the_command_left_in_its_group),
-    _Item(conformance_exec.check_credential_channels_are_invisible),
+    _Item(conformance_env.check_credential_channels_are_invisible),
     _Item(conformance_bounds.check_exec_output_bound),
     _Item(conformance_bounds.check_put_file_bound),
     _Item(conformance_bounds.check_transfer_timeout),
@@ -162,7 +164,12 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_create.check_a_create_over_a_leftover_compute),
     _Item(conformance_create.check_a_create_over_a_leftover_under_the_key_s_name, needs=("persistent",)),
     _Item(conformance_create.check_a_creator_whose_claim_lapsed_removes_nothing),
-    _Item(conformance_prepared.check_prepared_environment),
+    _Item(conformance_env.check_prepared_environment),
+    _Item(conformance_env.check_a_package_on_path, needs=("environment", "environment_template")),
+    _Item(
+        conformance_env.check_the_environment_is_rebuilt_on_a_wake,
+        needs=("environment", "persistent", "environment_template"),
+    ),
     _Item(conformance_ledger.check_one_ledger_across_workers),
     _Item(conformance_ledger.check_creating_claim_renewed_through_a_slow_create),
     _Item(conformance_ledger.check_recovery_leaves_a_live_compute_alone),

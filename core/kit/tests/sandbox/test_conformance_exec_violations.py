@@ -7,14 +7,11 @@ idempotent, one that cuts a one-shot exec's stdin short or raises for its unread
 kill drops the output it received before the kill, one whose command fails, and ones whose exec
 misses a name of the session's env or its home, or whose overlay loses to them, drops them or stays
 for the next exec. A held exec that fails to start is reported as
-itself, never as the stop of the descendant it never started. The credential-channels item fails
-where a secret is in the provider's object description or on a command line, and where a reader
-reads nothing.
+itself, never as the stop of the descendant it never started.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from collections.abc import Sequence
 from typing import ClassVar
@@ -27,7 +24,6 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import conformance_exec
 from tai42_kit.sandbox.conformance_exec import (
-    check_credential_channels_are_invisible,
     check_exec_and_env,
     check_interactive_exec,
     check_kill_keeps_received_output,
@@ -35,7 +31,6 @@ from tai42_kit.sandbox.conformance_exec import (
     check_one_shot_unread_stdin,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
-from tai42_kit.sandbox.ledger import SessionRow
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -44,7 +39,6 @@ from .fakes import (
     FakeSandbox,
     FakeSandboxSession,
     exported_environment,
-    fake_config,
     permissive_sandbox_of,
 )
 
@@ -202,56 +196,6 @@ async def test_a_held_exec_that_fails_to_start_is_reported_as_its_own_failure(mo
         )
 
 
-class _DescribedEnvSandbox(FakeSandbox):
-    """Writes the session's env into its object, as a provider whose object description shows its env."""
-
-    async def describe(self, row: SessionRow) -> str:
-        described = await super().describe(row)
-        [held] = self.objects_of(row.workspace_key)
-        private_files = self.sessions[str(held.provider_ref["id"])].private_files
-        return "\n".join([described, *(content.decode() for content in private_files.values())])
-
-
-class _EnvOnCommandLineSession(FakeSandboxSession):
-    """Runs an interactive exec's command with its env overlay on the command line, ``env K=V argv``."""
-
-    def _run_interactive(self, handle: FakeExecHandle, argv: Sequence[str], block: bytes) -> None:
-        self.command_lines.append(" ".join(["env", *block.decode().split("\n"), *argv]))
-        super()._run_interactive(handle, argv, block)
-
-
-class _EnvOnCommandLineSandbox(FakeSandbox):
-    session_cls: ClassVar[type[FakeSandboxSession]] = _EnvOnCommandLineSession
-
-
-async def _describes_nothing(_row: SessionRow) -> str:
-    return ""
-
-
-async def test_a_secret_in_the_object_description_is_caught() -> None:
-    sandbox = with_permissive_policy(_DescribedEnvSandbox())
-    with pytest.raises(AssertionError, match=r"\['spec'\] channel\(s\) is readable from the object description"):
-        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
-
-
-async def test_a_secret_on_a_command_line_is_caught() -> None:
-    sandbox = with_permissive_policy(_EnvOnCommandLineSandbox())
-    with pytest.raises(AssertionError, match=r"\['exec'\] channel\(s\) is readable from the process list"):
-        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
-
-
-async def test_a_reader_that_describes_nothing_is_caught() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    config = dataclasses.replace(fake_config(sandbox), describe=_describes_nothing)
-    with pytest.raises(AssertionError, match="the object description read nothing, so it proves nothing"):
-        await check_credential_channels_are_invisible(sandbox, config)
-
-
-async def test_the_fake_passes_the_credential_channels_item() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
-
-
 class _MisEnvironedSession(FakeSandboxSession):
     """A session one of whose two execs, the ``interactive`` one or the one-shot, runs in another environment."""
 
@@ -348,9 +292,3 @@ async def test_an_unread_one_shot_stdin_whose_command_fails_is_caught() -> None:
         await check_one_shot_unread_stdin(
             with_permissive_policy(CommandFailingSandbox("head")), FAKE_CONFORMANCE_CONFIG
         )
-
-
-async def test_a_process_listing_that_fails_is_caught() -> None:
-    sandbox = with_permissive_policy(CommandFailingSandbox("sh"))
-    with pytest.raises(AssertionError, match="the process listing exited 1: sh: failed"):
-        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))

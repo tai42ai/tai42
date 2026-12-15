@@ -1,4 +1,7 @@
-"""The prepared-environment checks of the sandbox conformance suite: the cache, its claim and its retention.
+"""The environment checks of the sandbox conformance suite: the credential channels and the prepared environments.
+
+A secret in a session's ``spec.env``, an exec's ``env`` or an exec's ``stdin`` is readable neither from a
+command line inside the session nor from the provider's own description of its objects.
 
 A second prepare of one definition returns its name with no work; a prepare's hit and a create naming
 the environment each move its ``last_used_at``, so the retention keeps it within a retention of
@@ -7,7 +10,8 @@ claim whose preparer stopped lapses and the next caller prepares; a prepare refu
 after its claim was taken removes its claim and raises with its class kept; the retention
 removes an environment past it that no row names and keeps one a row names. A provider that
 prepares no environment refuses the prepare, its claim removed so the next caller is refused at
-once too.
+once too. An exec in a session naming the config's template finds each of its packages on ``PATH``,
+and finds them again in the compute a wake brings up.
 """
 
 from __future__ import annotations
@@ -16,10 +20,12 @@ import asyncio
 from datetime import timedelta
 from typing import Any
 
+from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     PreparedEnvironmentRef,
     SandboxError,
+    SandboxSession,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
 )
@@ -27,6 +33,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
+    EnvironmentTemplate,
     SandboxConformanceConfig,
     conformance_environment,
     conformance_spec,
@@ -34,10 +41,12 @@ from tai42_kit.sandbox.conformance_harness import (
     expect_refused,
     moved_clock,
     overridden_settings,
+    persistent_spec,
     raising,
     recorded,
     wrapped_primitive,
 )
+from tai42_kit.sandbox.conformance_key import drop_key
 
 _SHORT_TIMEOUT_SECONDS = 0.6
 _PREPARE_FAILURE = SandboxError("the conformance suite failed this prepare")
@@ -150,4 +159,84 @@ async def _check_a_use_moves_last_used_at(
         if first.cache_key in await sandbox.remove_expired_prepared_environments():
             raise AssertionError(
                 "a create naming a prepared environment did not move its last_used_at: the retention removed it"
+            )
+
+
+# Every process's command line inside the session, read from ``/proc``.
+_PROCESS_LIST_ARGV = ("sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '")
+_CHANNEL_SECRETS = {"spec": "conf-secret-spec-7c1", "exec": "conf-secret-exec-7c2", "stdin": "conf-secret-stdin-7c3"}
+
+
+async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A secret in ``spec.env``, an exec's ``env`` and an exec's ``stdin`` is readable from neither reader.
+
+    The readers are every process's command line inside the session and the provider's
+    description of the session's objects, both read while the overlay exec is live; an empty
+    text from either proves nothing and fails the item.
+    """
+    session = await sandbox.create_session(
+        conformance_spec(config, workspace_key="conf-channels", env={"CONF_SPEC": SecretStr(_CHANNEL_SECRETS["spec"])})
+    )
+    try:
+        holder = await session.exec_start(
+            ["cat"], env={"CONF_EXEC": SecretStr(_CHANNEL_SECRETS["exec"])}, timeout_seconds=60
+        )
+        try:
+            await holder.write_stdin(_CHANNEL_SECRETS["stdin"].encode())
+            listing = await session.exec(list(_PROCESS_LIST_ARGV), timeout_seconds=30)
+            description = await config.describe(await sandbox.read_session(session.id))
+        finally:
+            await holder.kill()
+        if listing.exit_code != 0:
+            raise AssertionError(f"the process listing exited {listing.exit_code}: {listing.stderr.strip()}")
+        for reader, text in (("process list", listing.stdout), ("object description", description)):
+            if not text.strip():
+                raise AssertionError(f"the {reader} read nothing, so it proves nothing")
+            leaked = [channel for channel, secret in _CHANNEL_SECRETS.items() if secret in text]
+            if leaked:
+                raise AssertionError(f"a secret of the {leaked} channel(s) is readable from the {reader}")
+    finally:
+        await session.destroy()
+
+
+async def check_a_package_on_path(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """An exec in a session naming the template's environment finds each of its packages on ``PATH``."""
+    template = _template(config)
+    ref = await sandbox.prepare_environment(template.definition)
+    session = await sandbox.create_session(_spec_on(config, ref, workspace_key="conf-env-path"))
+    try:
+        await _expect_packages_found(session, template, "an exec in a session naming a prepared environment")
+    finally:
+        await session.destroy()
+
+
+async def check_the_environment_is_rebuilt_on_a_wake(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """The compute a wake brings up over a slept session finds its environment's packages on ``PATH`` again."""
+    template = _template(config)
+    ref = await sandbox.prepare_environment(template.definition)
+    key = "conf-env-wake"
+    spec = persistent_spec(config, key).model_copy(update={"image": None, "prepared_environment": ref})
+    session = await sandbox.create_session(spec)
+    try:
+        await _expect_packages_found(session, template, "an exec before the sleep")
+        await sandbox.sleep_session(session.id)
+        woken = await sandbox.create_session(spec)
+        await _expect_packages_found(woken, template, "an exec after the wake")
+    finally:
+        await drop_key(sandbox, key)
+
+
+def _template(config: SandboxConformanceConfig) -> EnvironmentTemplate:
+    if config.environment_template is None:
+        raise AssertionError("the config names no environment template")
+    return config.environment_template
+
+
+async def _expect_packages_found(session: SandboxSession, template: EnvironmentTemplate, what: str) -> None:
+    for probe in template.probes:
+        found = await session.exec(list(probe), timeout_seconds=60)
+        if found.exit_code != 0:
+            raise AssertionError(
+                f"{what} did not find its package on PATH: {' '.join(probe)} exited {found.exit_code}:"
+                f" {found.stderr.strip()}"
             )
