@@ -18,8 +18,6 @@ import pytest
 from tai42_contract.sandbox import ExecResult, SandboxExecHandle
 
 from tai42_kit.sandbox import (
-    ExecDeadline,
-    HostExecHandle,
     HostProcess,
     ManagedSandbox,
     ProviderRef,
@@ -27,7 +25,6 @@ from tai42_kit.sandbox import (
     conformance_deadline,
     conformance_group_stop,
     conformance_output_holder,
-    run_host_process,
 )
 from tai42_kit.sandbox.conformance_deadline import (
     check_exec_timeout_counts_output,
@@ -55,47 +52,28 @@ from tai42_kit.sandbox.conformance_output_holder import (
 from tai42_kit.time_testing import poll_until
 
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession
+from .host_exec_session import HostExecSession
 
 _HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run")
 
 
-class _HostRunSession(FakeSandboxSession):
-    """Runs every exec as a host process in :attr:`workdir`, its private directory :attr:`private_dir`; its teardown
-    kills each one, as a host session's does."""
+class _HostRunSession(HostExecSession):
+    """Runs every exec in :attr:`workdir`; its teardown kills each one, as a host session's does."""
 
     workdir: ClassVar[Path]
-    private_dir: ClassVar[Path]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.processes: list[HostProcess] = []
 
     @property
-    def private_dir_path(self) -> str:
-        return str(self.private_dir)
+    def exec_dir(self) -> str:
+        return str(self.workdir)
 
     async def _spawn(self, argv: Sequence[str], *, stdin: bool) -> HostProcess:
-        process = await HostProcess.spawn(argv, cwd=str(self.workdir), env={"PATH": os.environ["PATH"]}, stdin=stdin)
+        process = await super()._spawn(argv, stdin=stdin)
         self.processes.append(process)
         return process
-
-    async def _exec(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        stdin: bytes | None = None,
-        timeout_seconds: float,
-        max_output_bytes: int,
-    ) -> ExecResult:
-        process = await self._spawn(argv, stdin=stdin is not None)
-        return await run_host_process(
-            process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=max_output_bytes
-        )
-
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
-        deadline = ExecDeadline.from_now(timeout_seconds)
-        return HostExecHandle(await self._spawn(argv, stdin=True), deadline=deadline)
 
 
 # How long the slow host takes to start each exec's command, the exec's deadline running.

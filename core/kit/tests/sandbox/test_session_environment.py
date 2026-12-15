@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import ClassVar
@@ -13,7 +12,6 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
-    SandboxExecHandle,
     SandboxRefusedError,
     SandboxSession,
     SandboxSpecRejectedError,
@@ -21,13 +19,14 @@ from tai42_contract.sandbox import (
     SandboxStreamExit,
 )
 
-from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, KitSandboxSession, run_host_process
+from tai42_kit.sandbox import KitSandboxSession
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.exec_channels import base_env_write_command, block_stdin, env_block
 from tai42_kit.sandbox.ledger import CreateOutcome
 from tai42_kit.time_testing import in_virtual_time, wait_reached
 
 from .fakes import FakeExecHandle, FakeSandbox, FakeSandboxSession, permissive_sandbox_of, session_spec
+from .host_exec_session import HostExecSession
 from .session_ways import KEY, arrange, persistent_spec, row_of
 
 _ENV_FILE = "/private/tai-env"
@@ -254,42 +253,11 @@ async def test_a_start_cancelled_while_its_overlay_is_written_kills_its_exec(
 # -- under a real shell -------------------------------------------------------------------------
 
 
-class _HostSession(FakeSandboxSession):
-    """A session whose execs run on this host, its private directory there too."""
-
-    private_dir: ClassVar[Path]
-
-    @property
-    def private_dir_path(self) -> str:
-        return str(self.private_dir)
-
-    async def _spawn(self, argv: Sequence[str], *, stdin: bool) -> HostProcess:
-        return await HostProcess.spawn(argv, cwd=self.private_dir_path, env={"PATH": os.environ["PATH"]}, stdin=stdin)
-
-    async def _exec(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        stdin: bytes | None = None,
-        timeout_seconds: float,
-        max_output_bytes: int,
-    ) -> ExecResult:
-        process = await self._spawn(argv, stdin=stdin is not None)
-        return await run_host_process(
-            process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=max_output_bytes
-        )
-
-    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
-        deadline = ExecDeadline.from_now(timeout_seconds)
-        return HostExecHandle(await self._spawn(argv, stdin=True), deadline=deadline)
-
-
 async def test_a_real_command_runs_under_the_session_s_env_and_its_overlay_on_either_exec(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_HostSession, "private_dir", tmp_path, raising=False)
-    _, session = await _session_of(_HostSession)
+    monkeypatch.setattr(HostExecSession, "private_dir", tmp_path, raising=False)
+    _, session = await _session_of(HostExecSession)
     argv = ["sh", "-c", 'echo "$HOME $BASE $TOKEN"; cat']
     expected = f"/home/user base {_SECRET}\nmine"
     assert (await session.exec(argv, env=_OVERLAY, stdin=b"mine", timeout_seconds=5)).stdout == expected
