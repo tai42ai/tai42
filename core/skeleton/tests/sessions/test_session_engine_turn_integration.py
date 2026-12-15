@@ -337,6 +337,7 @@ async def test_an_engine_turn_whose_engine_reattaches_idle_ends_worker_lost(worl
     assert holder is not None
     (ended,) = await world.until_event(session_id, "turn.ended")
     assert ended.data == {"stopped": True, "cause": "worker lost", "duration_ms": 0}
-    assert holder.held.turn is None
+    # The take-over holds the turn until its end write's reread returns, after the end is in the log.
+    await poll_until(lambda: holder.held.turn is None)
     with pytest.raises(SessionRuntimeRefusedError, match=r"^turn 1 ended$"):
         await holder.runtime.open_turn(ENGINE_ORIGIN, "fe1")
