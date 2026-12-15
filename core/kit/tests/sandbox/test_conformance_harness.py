@@ -190,7 +190,14 @@ async def test_the_ledger_is_on_the_given_client_for_the_block_and_on_the_one_be
 
 
 def test_a_tar_holds_each_entry_as_given() -> None:
-    stream = tar_of(("dir", "d", None), ("file", "d/f", b"body"), ("sym", "s", "d/f"), ("hard", "h", "d/f"))
+    stream = tar_of(
+        ("dir", "d", None),
+        ("file", "d/f", b"body"),
+        ("sym", "s", "d/f"),
+        ("hard", "h", "d/f"),
+        ("fifo", "p", None),
+        ("chr", "c", None),
+    )
 
     with tarfile.open(fileobj=io.BytesIO(stream)) as archive:
         members = {member.name: member for member in archive.getmembers()}
@@ -200,6 +207,8 @@ def test_a_tar_holds_each_entry_as_given() -> None:
     assert members["d"].isdir()
     assert (members["s"].issym(), members["s"].linkname) == (True, "d/f")
     assert (members["h"].islnk(), members["h"].linkname) == (True, "d/f")
+    assert members["p"].isfifo()
+    assert members["c"].ischr()
 
 
 @pytest.mark.parametrize(
@@ -208,7 +217,9 @@ def test_a_tar_holds_each_entry_as_given() -> None:
         (("file", "f", "text"), TypeError),
         (("dir", "d", b"body"), TypeError),
         (("sym", "s", None), TypeError),
-        (("fifo", "p", None), ValueError),
+        (("fifo", "p", b"body"), TypeError),
+        (("chr", "c", "1:3"), TypeError),
+        (("sparse", "x", None), ValueError),
     ],
 )
 def test_a_tar_entry_whose_value_does_not_fit_its_kind_is_refused(

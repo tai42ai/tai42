@@ -15,11 +15,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import ClassVar
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
-    SandboxExecHandle,
     SandboxExecTimeoutError,
     SandboxStreamChunk,
     SandboxStreamExit,
@@ -233,15 +231,8 @@ class _ReaderBoundGraceSandbox(FakeSandbox):
 class _OutputEndIsExecEndSession(FakeSandboxSession):
     """Never kills an exec at its deadline once its output has closed, as though its command had ended."""
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
-        handle = await super().exec_start(argv, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+        handle = super()._interactive(argv, timeout_seconds=timeout_seconds)
         if list(argv) == conformance_deadline._output_closing_exec_argv():
             # The exec's deadline timer is the first one it arms.
             assert isinstance(handle, FakeExecHandle)
@@ -256,14 +247,7 @@ class _OutputEndIsExecEndSandbox(FakeSandbox):
 class _NeverStartsSession(FakeSandboxSession):
     """Starts the unread-exec case's exec without the start marker its command leaves."""
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
         return self.handle_cls(argv, timeout_seconds=timeout_seconds)
 
 
@@ -274,21 +258,18 @@ class _NeverStartsSandbox(FakeSandbox):
 class _ProbeFailsSession(FakeSandboxSession):
     """Fails the unread-exec case's marker probe with an exit code of its own."""
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if tuple(argv) == conformance_deadline._UNREAD_PROBE_ARGV:
             return ExecResult(exit_code=2, stdout="", stderr="sh: no shell here\n")
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _ProbeFailsSandbox(FakeSandbox):
@@ -313,21 +294,18 @@ class _KilledHangsSandbox(FakeSandbox):
 
 
 class _NoTimeoutSession(FakeSandboxSession):
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if argv[0] == "sleep":
             return ExecResult(exit_code=0, stdout="", stderr="")  # ignores the timeout
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _NoTimeoutSandbox(FakeSandbox):
@@ -398,21 +376,18 @@ class _KillAfterTimeoutHangsSandbox(FakeSandbox):
 class _StopsNoWriterSession(FakeSandboxSession):
     """Fails the one-shot exec that stops the output-holder cases' writer."""
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if tuple(argv) == conformance_output_holder._STOP_OUTPUT_WRITER_ARGV:
             return ExecResult(exit_code=1, stdout="", stderr="kill: no such process")
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _StopsNoWriterSandbox(FakeSandbox):

@@ -14,7 +14,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError, SandboxStreamChunk, SandboxStreamExit
 
 from tai42_kit.sandbox import ManagedSandbox, SandboxConformanceConfig, conformance_group_stop
@@ -62,22 +61,19 @@ class _OneShotSession(FakeSandboxSession):
     async def left_in_group(self, timeout_seconds: float) -> ExecResult:
         raise NotImplementedError
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if (group_stop_case := group_stop_case_of(argv)) is not None and group_stop_case[0] == "one-shot":
             self._files[self._resolve(conformance_group_stop._markers("one-shot")[0])] = b""
             return await self.left_in_group(timeout_seconds)
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _EndsAtCommandExitSession(_OneShotSession):
@@ -180,22 +176,19 @@ class _StartsLeftProcessLateSession(FakeSandboxSession):
         )
         return True
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if self._start_left_process_late(argv):
             await asyncio.sleep(timeout_seconds)
             raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
     def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
         if self._start_left_process_late(argv):

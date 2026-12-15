@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecHandle
 
 from tai42_kit.sandbox import (
@@ -41,6 +40,7 @@ from tai42_kit.sandbox.conformance_deadline import (
     check_slow_read_of_large_output,
     check_unread_exec_killed_at_deadline,
 )
+from tai42_kit.sandbox.conformance_exec import check_exec_and_env
 from tai42_kit.sandbox.conformance_group_stop import (
     check_interactive_deadline_kills_what_the_command_left_in_its_group,
     check_kill_kills_what_the_command_left_in_its_group,
@@ -60,41 +60,42 @@ _HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run"
 
 
 class _HostRunSession(FakeSandboxSession):
-    """Runs every exec as a host process in :attr:`workdir`; its teardown kills each one, as a host session's does."""
+    """Runs every exec as a host process in :attr:`workdir`, its scratch :attr:`scratch_dir`; its teardown kills
+    each one, as a host session's does."""
 
     workdir: ClassVar[Path]
+    scratch_dir: ClassVar[Path]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.processes: list[HostProcess] = []
 
-    async def exec(
+    @property
+    def scratch_path(self) -> str:
+        return str(self.scratch_dir)
+
+    async def _spawn(self, argv: Sequence[str], *, stdin: bool) -> HostProcess:
+        process = await HostProcess.spawn(argv, cwd=str(self.workdir), env={"PATH": os.environ["PATH"]}, stdin=stdin)
+        self.processes.append(process)
+        return process
+
+    async def _exec(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> ExecResult:
-        process = await HostProcess.spawn(argv, cwd=str(self.workdir), env=dict(os.environ), stdin=stdin is not None)
-        self.processes.append(process)
+        process = await self._spawn(argv, stdin=stdin is not None)
         return await run_host_process(
-            process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+            process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=max_output_bytes
         )
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
-        process = await HostProcess.spawn(argv, cwd=str(self.workdir), env=dict(os.environ), stdin=True)
-        self.processes.append(process)
-        return HostExecHandle(process, deadline=ExecDeadline.from_now(timeout_seconds))
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+        deadline = ExecDeadline.from_now(timeout_seconds)
+        return HostExecHandle(await self._spawn(argv, stdin=True), deadline=deadline)
 
 
 # How long the slow host takes to start each exec's command, the exec's deadline running.
@@ -109,34 +110,25 @@ def _started_late(argv: Sequence[str]) -> list[str]:
 class _SlowStartHostRunSession(_HostRunSession):
     """A loaded host: each exec's command, one-shot or interactive, starts late, its deadline running."""
 
-    async def exec(
+    async def _exec(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> ExecResult:
-        return await super().exec(
+        return await super()._exec(
             _started_late(argv),
             cwd=cwd,
-            env=env,
             stdin=stdin,
             timeout_seconds=timeout_seconds,
-            output_max_bytes=output_max_bytes,
+            max_output_bytes=max_output_bytes,
         )
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
-        return await super().exec_start(_started_late(argv), cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+        return await super()._exec_start(_started_late(argv), cwd=cwd, timeout_seconds=timeout_seconds)
 
 
 # The smallest pipe: one its owner shrinks to a page (past a user's soft limit a host still gives two).
@@ -149,16 +141,9 @@ class _LimitedPipeHostRunSession(_HostRunSession):
     The command waits for a line on its stdin before it starts, so its pipe is sized before it writes.
     """
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
         gated = ["sh", "-c", 'read -r _; exec "$@"', "sh", *argv]
-        handle = await super().exec_start(gated, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+        handle = await super()._exec_start(gated, cwd=cwd, timeout_seconds=timeout_seconds)
         process = self.processes[-1]
         stdout = process._transport.get_pipe_transport(1)
         assert stdout is not None
@@ -213,6 +198,9 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     workdir = (tmp_path / "workspace").resolve()
     workdir.mkdir()
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(_HostRunSession, "scratch_dir", scratch, raising=False)
     return workdir
 
 
@@ -337,3 +325,7 @@ async def test_a_host_whose_pipes_hold_one_page_passes_the_large_output_checks(
     workdir: Path, check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]]
 ) -> None:
     await _passes_and_leaves_no_process(check, with_permissive_policy(_LimitedPipeHostRunSandbox()), workdir)
+
+
+async def test_a_host_exec_passes_the_exec_and_env_check(sandbox: _HostRunSandbox) -> None:
+    await check_exec_and_env(sandbox, _HOST_RUN_CONFIG)

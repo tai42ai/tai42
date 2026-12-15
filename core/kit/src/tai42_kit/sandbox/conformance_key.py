@@ -133,12 +133,12 @@ def marker_on(runtime: ManagedSandboxSession, disk: Disk) -> str:
 
 
 async def _on_disk(runtime: ManagedSandboxSession, argv: Sequence[str], *, stdin: bytes | None = None) -> ExecResult:
-    return await runtime.exec(
+    return await runtime._exec(
         argv,
         cwd=runtime.workspace_path,
         stdin=stdin,
         timeout_seconds=_ON_DISK_TIMEOUT_SECONDS,
-        output_max_bytes=_ON_DISK_OUTPUT_MAX_BYTES,
+        max_output_bytes=_ON_DISK_OUTPUT_MAX_BYTES,
     )
 
 

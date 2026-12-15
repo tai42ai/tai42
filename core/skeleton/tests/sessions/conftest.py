@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import posixpath
 import tarfile
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -88,25 +89,28 @@ pytestmark = pytest.mark.integration
 class TarringSession(InMemorySession):
     """The in-memory runtime session with its directory verbs: a directory moves as a tar of its files."""
 
-    async def put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
                 extracted = archive.extractfile(member)
                 if member.isfile() and extracted is not None:
-                    self.files[f"{path.rstrip('/')}/{member.name}"] = extracted.read()
+                    self.files[posixpath.normpath(posixpath.join(path, member.name))] = extracted.read()
 
-    async def get_directory(self, path: str) -> bytes:
+    async def _get_directory(self, path: str) -> bytes:
         prefix = f"{path.rstrip('/')}/"
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as archive:
+            root = tarfile.TarInfo(".")
+            root.type = tarfile.DIRTYPE
+            archive.addfile(root)
             for name, data in sorted(self.files.items()):
                 if name.startswith(prefix):
-                    info = tarfile.TarInfo(name[len(prefix) :])
+                    info = tarfile.TarInfo(f"./{name[len(prefix) :]}")
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))
         return buffer.getvalue()
 
-    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
         prefix = f"{path.rstrip('/')}/"
         names = {name[len(prefix) :].split("/", 1)[0] for name in self.files if name.startswith(prefix)}
         return [

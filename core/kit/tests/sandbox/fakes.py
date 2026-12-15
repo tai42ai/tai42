@@ -32,8 +32,6 @@ from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
-    SandboxPlatformPathError,
-    SandboxSession,
     SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
@@ -43,6 +41,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import (
     ClaimRenewal,
+    KitSandboxSession,
     ListedCompute,
     ListedEnvironment,
     ManagedSandbox,
@@ -113,10 +112,17 @@ def _late_marker(door: str) -> str:
     return conformance_bounds._LATE_MARKERS[door]
 
 
-def _environment(*exports: bytes) -> dict[str, str]:
+def exported_environment(*exports: bytes) -> dict[str, str]:
     """The environment ``exports``' ``export`` lines leave, a later one over an earlier."""
     words = [word for export in exports for word in shlex.split(export.decode()) if word != "export"]
     return dict(word.split("=", 1) for word in words)
+
+
+def _printenv(name: str, env: Mapping[str, str]) -> ExecResult:
+    """The result of ``printenv name`` run in ``env``."""
+    if name not in env:
+        return ExecResult(exit_code=1, stdout="", stderr="")
+    return ExecResult(exit_code=0, stdout=f"{env[name]}\n", stderr="")
 
 
 def _cut_block(stdin: bytes, length: int) -> tuple[bytes, bytes]:
@@ -162,6 +168,7 @@ class FakeExecHandle(SandboxExecHandle):
     :data:`~tai42_kit.sandbox.exec_kill.OUTPUT_HELD_NOTE`.
 
     An exec under an environment block (:meth:`await_block`) takes it off its stdin before its command's own.
+    One whose command ends by itself with its output (:meth:`end_with`) ends there.
     """
 
     def __init__(
@@ -176,8 +183,10 @@ class FakeExecHandle(SandboxExecHandle):
         self.argv = list(argv)
         self._buffer = bytearray(output)
         self._held = held
+        self._exit_code = 0
         self._block_length = 0
         self._block: bytes | None = b""
+        self._on_block: Callable[[bytes], None] | None = None
         self._timeout_seconds = timeout_seconds
         self._ended = asyncio.Event()
         self._timed_out = False
@@ -189,10 +198,21 @@ class FakeExecHandle(SandboxExecHandle):
             delay, effect = late
             self._timers.append(loop.call_later(delay, self._run_late, effect))
 
-    def await_block(self, length: int) -> None:
-        """Read the first write as the environment block of ``length`` bytes, where ``length`` is above 0."""
+    def await_block(self, length: int, on_block: Callable[[bytes], None]) -> None:
+        """Read the first write as the environment block of ``length`` bytes, none where ``length`` is 0.
+
+        ``on_block`` is called with the block once it is read.
+        """
         if length:
-            self._block_length, self._block = length, None
+            self._block_length, self._block, self._on_block = length, None, on_block
+        else:
+            on_block(b"")
+
+    def end_with(self, output: bytes, *, exit_code: int) -> None:
+        """End the exec, its command having written ``output`` and exited with ``exit_code``."""
+        self._buffer.extend(output)
+        self._exit_code = exit_code
+        self._end()
 
     @property
     def block(self) -> bytes:
@@ -218,6 +238,8 @@ class FakeExecHandle(SandboxExecHandle):
             raise SandboxError("interactive exec has already exited")
         if self._block is None:
             self._block, data = _cut_block(data, self._block_length)
+            assert self._on_block is not None
+            self._on_block(self._block)
         self._buffer.extend(data)
 
     async def close_stdin(self) -> None:
@@ -237,7 +259,7 @@ class FakeExecHandle(SandboxExecHandle):
             if self._held:
                 timeout.add_note(OUTPUT_HELD_NOTE)
             raise timeout
-        yield SandboxStreamExit(exit_code=0)
+        yield SandboxStreamExit(exit_code=self._exit_code)
 
     @property
     def running(self) -> bool:
@@ -310,10 +332,10 @@ class FakeSandboxSession(ManagedSandboxSession):
         return "/scratch"
 
     async def end(self) -> None:
-        """End the compute's execs: each interactive one killed, a one-shot one at its next step."""
+        """End the compute's execs: each interactive one stopped, a one-shot one at its next step."""
         self._ended = True
         for handle in self.handles:
-            await handle.kill()
+            handle.stop()
 
     def _run_marker_command(self, cmd: list[str]) -> ExecResult | None:
         """The result of a disk marker command over this session's two disks; ``None`` for any other."""
@@ -353,6 +375,37 @@ class FakeSandboxSession(ManagedSandboxSession):
             return ExecResult(exit_code=1, stdout="", stderr=f"cat: {cmd[-1]}: No such file or directory")
         return done
 
+    def _run_tree_command(self, cmd: list[str]) -> ExecResult | None:
+        """The result of a command that makes, modes or removes an entry of the workspace; ``None`` for any other."""
+        match cmd:
+            case ["ln", "-s", target, name]:
+                self._links[self._resolve(name)] = target
+            case ["ln", linked, name]:
+                shared, path = self._resolve(linked), self._resolve(name)
+                self._files[path] = self._files[shared]
+                held = self._members.get(shared, tarfile.TarInfo())
+                self._set_member(path, tarfile.LNKTYPE, held.mode).linkname = shared
+            case ["mkfifo", "-m", mode, name]:
+                self._set_member(self._resolve(name), tarfile.FIFOTYPE, int(mode, 8))
+            case ["mkdir", "-m", mode, name]:
+                self._set_member(self._resolve(name), tarfile.DIRTYPE, int(mode, 8))
+            case ["chmod", mode, name]:
+                path = self._resolve(name)
+                self._set_member(path, tarfile.REGTYPE if path in self._files else tarfile.DIRTYPE, int(mode, 8))
+            case ["rm", "-r", name]:
+                path = self._resolve(name)
+                for under in (path, *self._paths_under(path)):
+                    for held_by_path in (self._files, self._links, self._members):
+                        held_by_path.pop(under, None)
+            case _:
+                return None
+        return ExecResult(exit_code=0, stdout="", stderr="")
+
+    def _set_member(self, path: str, kind: bytes, mode: int) -> tarfile.TarInfo:
+        member = self._members[path] = tarfile.TarInfo()
+        member.type, member.mode = kind, mode
+        return member
+
     def _resolve(self, path: str) -> str:
         return path if path.startswith("/") else f"{self.workspace_path}/{path}"
 
@@ -388,9 +441,13 @@ class FakeSandboxSession(ManagedSandboxSession):
         block, stdin = _cut_block(stdin or b"", length)
         if command == conformance_bounds.past_bound_argv("one-shot") and max_output_bytes >= _PAST_BOUND_LEN:
             self._files[self._resolve(_late_marker("one-shot"))] = b""
-        env = _environment(self.scratch.get(env_file, b""), block)
+        env = self._exec_environment(block, interactive=False)
         result = await self._run(command, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
         return _bounded(result, max_output_bytes)
+
+    def _exec_environment(self, block: bytes, *, interactive: bool) -> dict[str, str]:
+        """The environment an exec under ``block`` runs in: the base-env file's, the block's over it."""
+        return exported_environment(self.scratch.get(base_env_path(self.scratch_path), b""), block)
 
     def _start_exec(self, argv: Sequence[str]) -> tuple[list[str], int]:
         """Record the exec of ``argv``; return the command it runs and the length of its environment block."""
@@ -416,9 +473,9 @@ class FakeSandboxSession(ManagedSandboxSession):
         timeout_seconds: float,
     ) -> ExecResult:
         cmd = list(argv)
-        on_disk = self._run_disk_command(cmd, stdin)
-        if on_disk is not None:
-            return on_disk
+        ran = self._run_disk_command(cmd, stdin) or self._run_tree_command(cmd)
+        if ran is not None:
+            return ran
         if cmd[0] == "dial":
             return ExecResult(exit_code=0 if cmd[1] in self._reach else 1, stdout="", stderr="")
         if tuple(cmd) == conformance_exec._PROCESS_LIST_ARGV:
@@ -432,17 +489,11 @@ class FakeSandboxSession(ManagedSandboxSession):
             # Its output passes any bound the suite sets; held to it, the exec is killed before its marker.
             return ExecResult(exit_code=0, stdout="\0" * _PAST_BOUND_LEN, stderr="")
         if cmd[0] == "printenv":
-            name = cmd[1]
-            if name not in env:
-                return ExecResult(exit_code=1, stdout="", stderr="")
-            return ExecResult(exit_code=0, stdout=f"{env[name]}\n", stderr="")
+            return _printenv(cmd[1], env)
         if cmd[0] == "pwd":
             return ExecResult(exit_code=0, stdout=f"{cwd}\n", stderr="")
         if cmd[0] == "cat":
             return ExecResult(exit_code=0, stdout=stdin.decode(), stderr="")
-        if cmd[:2] == ["ln", "-s"]:
-            self._links[self._resolve(cmd[3])] = cmd[2]
-            return ExecResult(exit_code=0, stdout="", stderr="")
         if cmd[:2] == ["head", "-c"]:
             return ExecResult(exit_code=0, stdout=stdin[: int(cmd[2])].decode(), stderr="")
         if cmd[:3] == ["sh", "-c", conformance_harness._FILE_LOOK_SCRIPT]:
@@ -512,9 +563,15 @@ class FakeSandboxSession(ManagedSandboxSession):
     async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
         command, length = self._start_exec(argv)
         handle = self._interactive(command, timeout_seconds=timeout_seconds)
-        handle.await_block(length)
+        handle.await_block(length, lambda block: self._run_interactive(handle, command, block))
         self.handles.append(handle)
         return handle
+
+    def _run_interactive(self, handle: FakeExecHandle, argv: Sequence[str], block: bytes) -> None:
+        """Run what the interactive exec ``argv`` does once its environment ``block`` is read."""
+        if argv[0] == "printenv":
+            printed = _printenv(argv[1], self._exec_environment(block, interactive=True))
+            handle.end_with(printed.stdout.encode(), exit_code=printed.exit_code)
 
     def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
         if list(argv) == conformance_bounds.past_bound_argv("interactive"):
@@ -1066,3 +1123,14 @@ def permissive_sandbox_of(session_cls: type[FakeSandboxSession]) -> FakeSandbox:
         f"{session_cls.__name__}Sandbox", (FakeSandbox,), {"session_cls": session_cls}
     )
     return with_permissive_policy(sandbox_cls())
+
+
+def permissive_sandbox_handing(handle_cls: type[KitSandboxSession]) -> FakeSandbox:
+    """A fake provider that hands out each session as a ``handle_cls``, its permissive policy bound."""
+
+    class _Handing(FakeSandbox):
+        async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+            session = await super().create_session(spec)
+            return handle_cls(sandbox=self, row=await self.read_session(session.id), policy=session.policy)
+
+    return with_permissive_policy(_Handing())

@@ -12,7 +12,6 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError
 
 from tai42_kit.sandbox import ManagedSandbox, SandboxConformanceConfig, conformance_deadline, conformance_output_holder
@@ -54,22 +53,19 @@ def _is_judged_exec(argv: Sequence[str]) -> bool:
 class _NeverReachesSession(FakeSandboxSession):
     """Runs every deadline case's exec to its deadline, its command getting nowhere: no file left, no output given."""
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if _is_judged_exec(argv):
             await asyncio.sleep(timeout_seconds)
             raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
     def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
         if _is_judged_exec(argv):

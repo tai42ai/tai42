@@ -1,8 +1,7 @@
 """The session-lifecycle checks of the sandbox conformance suite.
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox` through one part of a
-session's life every consumer relies on: the facets offered, file transfer, ``list_dir`` and the directory form of a
-transfer (or their refusal where the config names them), workspace-path resolution, the
+session's life every consumer relies on: the facets offered, file transfer, workspace-path resolution, the
 consumer-label round-trip, ``touch``'s keep-alive, a persistent session's disks surviving its
 reap and an ephemeral one's one disk dying with it, the TTL reap and an idempotent ``destroy_session``, the
 loud rejection of a spec the provider cannot honor, and two sessions executing at once, each in
@@ -12,8 +11,6 @@ its own workspace.
 from __future__ import annotations
 
 import asyncio
-import io
-import tarfile
 from datetime import timedelta
 
 from tai42_contract.sandbox import (
@@ -26,11 +23,9 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
-    EMPTY_TAR,
     SandboxConformanceConfig,
     conformance_spec,
     expect_file_as_put,
-    expect_refused,
     make_symbolic_link,
     moved_clock,
     peer_of,
@@ -94,32 +89,6 @@ async def _get_refusal[E: SandboxError](session: KitSandboxSession, path: str, r
     except SandboxError as exc:
         raise AssertionError(f"get_file of {what} raised {type(exc).__name__}, not {refusal.__name__}") from exc
     raise AssertionError(f"get_file of {what} did not raise {refusal.__name__}")
-
-
-async def check_list_dir_and_directory_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """``list_dir`` lists a workspace directory and a directory moves as a tar stream, or each is refused."""
-    session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-dir"))
-    try:
-        await session.put_file("dir/a.txt", b"abc")
-        if "list_dir" in config.refused_verbs:
-            await expect_refused(sandbox, "list_dir", session.list_dir("dir"))
-        else:
-            entries = {entry.name: entry for entry in await session.list_dir("dir")}
-            if "a.txt" not in entries or entries["a.txt"].kind != "file" or entries["a.txt"].bytes != 3:
-                raise AssertionError("list_dir did not report the directory's file")
-        if "directory_transfer" in config.refused_verbs:
-            await expect_refused(sandbox, "directory_transfer", session.get_file("dir", directory=True))
-            await expect_refused(sandbox, "directory_transfer", session.put_file("copy", EMPTY_TAR, directory=True))
-            return
-        stream = await session.get_file("dir", directory=True)
-        with tarfile.open(fileobj=io.BytesIO(stream)) as archive:
-            names = {member.name.removeprefix("./") for member in archive.getmembers() if member.isfile()}
-        if "a.txt" not in names:
-            raise AssertionError("a directory's tar stream did not carry its file")
-        await session.put_file("copy", stream, directory=True)
-        await expect_file_as_put(session, "copy/a.txt", b"abc", "a directory put as a tar stream did not land")
-    finally:
-        await session.destroy()
 
 
 async def check_workspace_path(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:

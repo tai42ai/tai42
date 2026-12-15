@@ -66,13 +66,13 @@ class _HomeHoldingSandbox(FakeSandbox):
 class _ServedHomeSession(_HomeHoldingSession):
     """A home-holding session whose file verbs serve the home's files."""
 
-    async def stat_path(self, path: str) -> PathEntry | None:
+    async def _stat(self, path: str) -> PathEntry | None:
         if path == self.home_path:
             return PathEntry("directory", None)
         disk, name = self._on_disk(path)
-        return PathEntry("file", None) if name in disk else await super().stat_path(path)
+        return PathEntry("file", None) if name in disk else await super()._stat(path)
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         disk, name = self._on_disk(path)
         return disk[name]
 

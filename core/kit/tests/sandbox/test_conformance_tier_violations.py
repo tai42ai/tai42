@@ -53,7 +53,7 @@ class _TieredSandbox(FakeSandbox):
         tiers = [spec.network for spec in self.created_specs]
         commands = [[line.split() for line in session.command_lines] for session in self.sessions.values()]
         return {
-            tier: [words[1] for words in lines if words[0] == "dial"]
+            tier: [words[-1] for words in lines if words[-2] == "dial"]
             for tier, lines in zip(tiers, commands, strict=True)
         }
 

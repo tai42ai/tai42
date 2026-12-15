@@ -8,8 +8,9 @@ and get the same behaviour every consumer relies on, item by item as ``_ITEMS`` 
 facet the provider does not offer and a verb the config names refused are asserted refused in their
 item's place; an item with no such refusal to assert is left out and named.
 
-The checks live by concern: the session-lifecycle checks, the files verbs and two sessions at
-once among them, in :mod:`~tai42_kit.sandbox.conformance_session`; a create that does not reach its
+The checks live by concern: the session-lifecycle checks, a file's transfer and two sessions at
+once among them, in :mod:`~tai42_kit.sandbox.conformance_session`; a directory's listing and its
+transfer in :mod:`~tai42_kit.sandbox.conformance_directories`; a create that does not reach its
 running session in :mod:`~tai42_kit.sandbox.conformance_create`; a key another act holds in
 :mod:`~tai42_kit.sandbox.conformance_holds`; the two disks and the wake over them in
 :mod:`~tai42_kit.sandbox.conformance_disks`; whose disks a create comes up over in
@@ -43,6 +44,7 @@ from tai42_kit.sandbox import (
     conformance_bounds,
     conformance_create,
     conformance_deadline,
+    conformance_directories,
     conformance_disks,
     conformance_exec,
     conformance_group_stop,
@@ -130,8 +132,11 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_exec.check_credential_channels_are_invisible),
     _Item(conformance_bounds.check_exec_output_bound),
     _Item(conformance_bounds.check_put_file_bound),
+    _Item(conformance_bounds.check_transfer_timeout),
     _Item(conformance_bounds.check_file_path_containment),
-    _Item(conformance_session.check_list_dir_and_directory_transfer),
+    _Item(conformance_directories.check_list_dir),
+    _Item(conformance_directories.check_directory_transfer),
+    _Item(conformance_directories.check_directory_put_containment),
     _Item(conformance_bounds.check_the_marker_is_the_platform_s),
     _Item(conformance_disks.check_the_home_is_served_by_no_file_verb, needs="persistent"),
     _Item(conformance_disks.check_the_home_is_at_the_spec_s_home_path, needs="home_path"),

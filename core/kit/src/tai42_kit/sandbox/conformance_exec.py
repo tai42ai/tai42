@@ -1,8 +1,8 @@
 """The exec checks of the sandbox conformance suite: the exec seam itself.
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox`'s execs through one
-behaviour every consumer relies on: ``spec.env`` as every exec's base env, the three credential
-channels' invisibility, a one-shot exec's stdin
+behaviour every consumer relies on: the session's ``HOME`` and ``spec.env`` as every exec's base env
+and an exec's own ``env`` over it, the three credential channels' invisibility, a one-shot exec's stdin
 (far past any buffer, and left unread by its command), and the interactive byte-stream seam (stdin
 echo, one exit item, an idempotent ``kill`` after exit, the output received before a ``kill`` read
 after it). What an exec's deadline does is checked in :mod:`~tai42_kit.sandbox.conformance_deadline`.
@@ -27,6 +27,7 @@ from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
     overridden_settings,
+    runtime_of,
     stop_descendant,
 )
 
@@ -69,16 +70,51 @@ _STOP_KILL_HOLDER_ARGV = ("sh", "-c", f'kill -KILL "$(cat {_KILL_HOLDER_PIDFILE}
 
 
 async def check_exec_and_env(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A session runs ``exec`` to completion, with ``spec.env`` visible as that exec's base env."""
-    session = await sandbox.create_session(conformance_spec(config, env={"CONF_SECRET": SecretStr("conf-value")}))
+    """Every exec runs with ``HOME`` at the session's home and ``spec.env``, its own ``env`` winning over both.
+
+    It holds on a one-shot and on an interactive exec. An exec's ``env`` leaves the rest of the base env
+    as it is and reaches no other exec.
+    """
+    session = await sandbox.create_session(
+        conformance_spec(config, env={"CONF_SECRET": SecretStr("conf-value"), "CONF_KEPT": SecretStr("conf-kept")})
+    )
     try:
-        result = await session.exec(["printenv", "CONF_SECRET"], timeout_seconds=30)
-        if result.exit_code != 0:
-            raise AssertionError(f"printenv exited {result.exit_code}")
-        if "conf-value" not in result.stdout:
-            raise AssertionError("spec.env value was not the exec's base env")
+        base = {"CONF_SECRET": "conf-value", "CONF_KEPT": "conf-kept", "HOME": (await runtime_of(session)).home_path}
+        overlay = {"CONF_SECRET": "conf-overlay", "HOME": "/conf-overlay-home"}
+        for door, printed in (("one-shot", _printed), ("interactive", _printed_interactively)):
+            for env, expected, clause in (
+                ({}, base, "spec.env and the home were not the base env of"),
+                (overlay, base | overlay, "an exec's own env did not win over the base env of"),
+                ({}, base, "an earlier exec's own env reached"),
+            ):
+                given = {name: SecretStr(value) for name, value in env.items()}
+                found = {name: await printed(session, name, given) for name in expected}
+                if found != expected:
+                    raise AssertionError(f"{clause} the {door} exec: {found}, not {expected}")
     finally:
         await session.destroy()
+
+
+async def _printed(session: SandboxSession, name: str, env: dict[str, SecretStr]) -> str:
+    """The value of the variable ``name`` in a one-shot exec given ``env``."""
+    result = await session.exec(["printenv", name], env=env, timeout_seconds=30)
+    if result.exit_code != 0:
+        raise AssertionError(f"printenv {name} exited {result.exit_code}")
+    return result.stdout.removesuffix("\n")
+
+
+async def _printed_interactively(session: SandboxSession, name: str, env: dict[str, SecretStr]) -> str:
+    """The value of the variable ``name`` in an interactive exec given ``env``."""
+    handle = await session.exec_start(["printenv", name], env=env, timeout_seconds=30)
+    try:
+        items = [item async for item in handle.output]
+    finally:
+        await handle.kill()
+    exits = [item.exit_code for item in items if isinstance(item, SandboxStreamExit)]
+    if exits != [0]:
+        raise AssertionError(f"the interactive printenv {name} exited {exits}")
+    stdout = b"".join(item.data for item in items if isinstance(item, SandboxStreamChunk) and item.stream == "stdout")
+    return stdout.decode().removesuffix("\n")
 
 
 async def check_one_shot_large_stdin(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:

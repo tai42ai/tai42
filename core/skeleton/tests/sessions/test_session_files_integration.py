@@ -175,12 +175,12 @@ async def test_the_door_answers_every_other_refusal_by_its_kind_with_its_own_tex
 async def test_the_door_refuses_a_file_verb_at_another_kind_than_a_regular_file(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answered = TarringSession.stat_path
+    answered = TarringSession._stat
 
     async def a_pipe(self: TarringSession, path: str) -> PathEntry | None:
         return PathEntry("other", None) if path.endswith("/pipe") else await answered(self, path)
 
-    monkeypatch.setattr(TarringSession, "stat_path", a_pipe)
+    monkeypatch.setattr(TarringSession, "_stat", a_pipe)
     session_id = await world.opened()
     with pytest.raises(ConflictError, match=r"^path 'pipe' is not a regular file$"):
         await get_session_file(session_id, "pipe")
@@ -208,7 +208,7 @@ async def test_a_failure_of_the_runtime_is_the_interrupted_transfer(
     async def a_failing_read(self: TarringSession, path: str) -> bytes:
         raise SandboxError("boom")
 
-    monkeypatch.setattr(TarringSession, "get_file", a_failing_read)
+    monkeypatch.setattr(TarringSession, "_get_file", a_failing_read)
     session_id = await world.opened()
     await put_session_file(session_id, "notes.txt", b"n", directory=False)
     with pytest.raises(UnavailableError, match=r"^the transfer was interrupted: boom$"):
@@ -237,7 +237,7 @@ async def test_a_get_of_a_directory_with_no_accept_answers_its_tar(world: Sessio
     response = await router.get_session_file(make_request("GET", path_params=params))
     assert (response.status_code, response.media_type) == (200, "application/x-tar")
     with tarfile.open(fileobj=io.BytesIO(bytes(response.body))) as archive:
-        member = archive.extractfile("a.md")
+        member = archive.extractfile("./a.md")
         assert member is not None
         assert member.read() == b"a"
     file_response = await router.get_session_file(make_request("GET", path_params={**params, "path": "skills/a.md"}))

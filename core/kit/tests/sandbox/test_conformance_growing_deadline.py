@@ -8,7 +8,6 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult
 
 from tai42_kit.sandbox.conformance_growing_deadline import (
@@ -75,21 +74,18 @@ async def test_a_case_unjudged_at_its_last_deadline_fails_as_never_judged() -> N
 class _SlowRemovalSession(FakeSandboxSession):
     """Takes :data:`_REMOVAL_SECONDS` over each removal of files."""
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if list(argv[:2]) == ["rm", "-f"]:
             await asyncio.sleep(_REMOVAL_SECONDS)
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 @in_virtual_time

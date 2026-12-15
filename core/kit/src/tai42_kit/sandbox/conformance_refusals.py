@@ -80,7 +80,10 @@ async def check_refusals(sandbox: ManagedSandbox, config: SandboxConformanceConf
             refusal=SandboxWorkspaceHeldBySessionError,
         )
         await expect_refusal(
-            session.get_file("../out.txt"), "a path outside the workspace", refusal=SandboxPathOutsideWorkspaceError
+            session.get_file("../out.txt"),
+            "a path outside the workspace",
+            "path ../out.txt leaves the workspace",
+            refusal=SandboxPathOutsideWorkspaceError,
         )
         await expect_refusal(
             session.get_file(SESSION_MARKER_NAME),
@@ -90,7 +93,10 @@ async def check_refusals(sandbox: ManagedSandbox, config: SandboxConformanceConf
         )
         with overridden_settings(sandbox, put_file_max_bytes=1):
             await expect_refusal(
-                session.put_file("big.bin", b"xx"), "a put past the bound", refusal=SandboxPutFileBoundError
+                session.put_file("big.bin", b"xx"),
+                "a put past the bound",
+                "a put of 2 bytes passes the bound 1",
+                refusal=SandboxPutFileBoundError,
             )
     finally:
         await session.destroy()

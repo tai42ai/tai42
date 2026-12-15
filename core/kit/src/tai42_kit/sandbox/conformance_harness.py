@@ -69,6 +69,9 @@ _FILE_READ_SCRIPT = 'test -e "$1" || exit 3; cat "$1"'
 # A tar of no entry: its two end-of-archive blocks.
 EMPTY_TAR = bytes(1024)
 
+# The kinds of entry :func:`tar_of` writes with no value, to the type each has in a tar.
+_VALUELESS_TYPES = {"dir": tarfile.DIRTYPE, "fifo": tarfile.FIFOTYPE, "chr": tarfile.CHRTYPE}
+
 # The files verbs a provider may answer with the refusal of a verb it lacks, as a config names them.
 REFUSABLE_VERBS: frozenset[str] = frozenset({"list_dir", "directory_transfer"})
 
@@ -550,7 +553,8 @@ def peer_of(config: SandboxConformanceConfig) -> ManagedSandbox:
 def tar_of(*entries: tuple[str, str, bytes | str | None]) -> bytes:
     """A tar stream of ``(kind, name, value)`` entries.
 
-    A ``file`` holds the bytes ``value``; a ``dir`` takes no value; a ``sym`` or a ``hard`` links to ``value``.
+    A ``file`` holds the bytes ``value``; a ``sym`` or a ``hard`` links to ``value``; a ``dir``, a ``fifo`` and a
+    ``chr``, a character device, take no value.
     """
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as archive:
@@ -561,10 +565,10 @@ def tar_of(*entries: tuple[str, str, bytes | str | None]) -> bytes:
                     raise TypeError(f"the file entry {name!r} holds {value!r}, not bytes")
                 entry.size = len(value)
                 archive.addfile(entry, io.BytesIO(value))
-            elif kind == "dir":
+            elif kind in _VALUELESS_TYPES:
                 if value is not None:
-                    raise TypeError(f"the dir entry {name!r} holds {value!r}, but a dir takes no value")
-                entry.type = tarfile.DIRTYPE
+                    raise TypeError(f"the {kind} entry {name!r} holds {value!r}, but a {kind} takes no value")
+                entry.type = _VALUELESS_TYPES[kind]
                 archive.addfile(entry)
             elif kind in ("sym", "hard"):
                 if not isinstance(value, str):

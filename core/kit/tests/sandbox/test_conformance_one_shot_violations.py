@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError
 
 from tai42_kit.sandbox import conformance_deadline, conformance_output_holder
@@ -35,22 +34,19 @@ class _OneShotSession(FakeSandboxSession):
     async def one_shot(self, argv: tuple[str, ...], timeout_seconds: float) -> ExecResult | None:
         return None
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         result = await self.one_shot(tuple(argv), timeout_seconds)
         if result is not None:
             return result
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
     def record_written(self) -> None:
         self._files[self._resolve(conformance_deadline._WRITTEN_RECORD)] = str(_WRITTEN).encode()
