@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import Sandbox
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -43,7 +43,7 @@ class LoopPasses:
             self.hold_next = False
             self.holding.set()
             try:
-                await self.let_go.wait()
+                await park_until(self.let_go)
             except asyncio.CancelledError:
                 self.ended.append("cancelled")
                 raise
@@ -51,7 +51,7 @@ class LoopPasses:
 
     async def held(self) -> None:
         """Wait until the pass asked to hold is held."""
-        await asyncio.wait_for(self.holding.wait(), timeout=WAIT_TIMEOUT_S)
+        await wait_reached(self.holding, "the held pass")
 
     async def ticked(self, times: int = 3) -> None:
         """Wait until the loop went through ``times`` whole ticks more."""
@@ -59,9 +59,7 @@ class LoopPasses:
         await self.reached(lambda: self.ticks >= until)
 
     async def reached(self, condition: Callable[[], bool]) -> None:
-        async with asyncio.timeout(WAIT_TIMEOUT_S):
-            while not condition():
-                await asyncio.sleep(0.005)
+        await poll_until(condition)
 
 
 def fast_ticks(monkeypatch: pytest.MonkeyPatch, loop_module: ModuleType) -> LoopPasses:
