@@ -8,7 +8,6 @@ provider writes another list at its create or at an apply, or another session's 
 from __future__ import annotations
 
 import re
-import socket
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, ClassVar
@@ -16,7 +15,7 @@ from typing import Any, ClassVar
 import pytest
 from tai42_contract.sandbox import ProviderCapabilities, SandboxNetwork, SandboxSessionSpec, SandboxSpecRejectedError
 
-from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, SandboxConformanceConfig, SandboxSettings
+from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, SandboxSettings
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_network import (
     check_a_kind_whose_engine_hosts_raise,
@@ -32,9 +31,10 @@ from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import NetfilterRule, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import reach_in_force
 
-from . import fake_network
-from .fake_network import INTERNAL_CIDRS, NETWORK_PROBE, session_rules
-from .fakes import FakeSandbox, NetworkSandbox, fake_config
+from .fake_network import NETWORK_PROBE, session_rules
+from .fakes import FakeSandbox, NetworkSandbox, fake_config, network_probe_config, on_the_private_network
+
+pytestmark = pytest.mark.usefixtures("platform_resolver")
 
 _PROBE = NETWORK_PROBE
 _ALLOW_HOST = str(_PROBE.allow_host)
@@ -42,12 +42,6 @@ _DENY_HOST = str(_PROBE.deny_host)
 _WAY_HOST = str(_PROBE.way_host)
 
 type _Rules = Callable[[SandboxNetwork, Sequence[str], ReachPolicy, Sequence[str]], list[NetfilterRule]]
-
-
-@pytest.fixture(autouse=True)
-def platform_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The platform's resolver is the fake network's."""
-    monkeypatch.setattr(socket, "getaddrinfo", fake_network.getaddrinfo)
 
 
 class _RulesSandbox(NetworkSandbox):
@@ -67,12 +61,8 @@ def _rules_sandbox(rules: _Rules) -> FakeSandbox:
 
 
 def _network[S: FakeSandbox](sandbox_cls: type[S], **kwargs: Any) -> S:
-    """A provider of ``sandbox_cls`` stating the deployment's private network, its permissive policy bound."""
-    return with_permissive_policy(sandbox_cls(settings=SandboxSettings(internal_cidrs=INTERNAL_CIDRS), **kwargs))
-
-
-def _config(sandbox: FakeSandbox) -> SandboxConformanceConfig:
-    return fake_config(sandbox, network_probe=_PROBE)
+    """A provider of ``sandbox_cls`` on the private network, its permissive policy bound."""
+    return with_permissive_policy(on_the_private_network(sandbox_cls, **kwargs))
 
 
 def _as_tier(tier: SandboxNetwork, as_tier: SandboxNetwork) -> _Rules:
@@ -150,7 +140,7 @@ def _nothing_public_while_an_entry_is_unbuilt(
 
 async def test_tiers_reaching_what_each_means_pass() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_each_tier_s_reach(sandbox, _config(sandbox))
+    await check_each_tier_s_reach(sandbox, network_probe_config(sandbox))
     assert [spec.network for spec in sandbox.created_specs] == ["none", "internal", "egress"]
     assert {tuple(spec.engine_hosts) for spec in sandbox.created_specs} == {(_PROBE.engine_host.host,)}
 
@@ -198,7 +188,7 @@ async def test_tiers_reaching_what_each_means_pass() -> None:
 async def test_a_tier_reaching_past_or_short_of_its_meaning_is_caught(rules: _Rules, caught: str) -> None:
     sandbox = _rules_sandbox(rules)
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_each_tier_s_reach(sandbox, _config(sandbox))
+        await check_each_tier_s_reach(sandbox, network_probe_config(sandbox))
 
 
 class _EgressOnlySandbox(NetworkSandbox):
@@ -211,19 +201,19 @@ class _EgressOnlySandbox(NetworkSandbox):
 
 async def test_a_tier_the_provider_cannot_hold_is_asserted_refused() -> None:
     sandbox = _network(_EgressOnlySandbox)
-    await check_each_tier_s_reach(sandbox, _config(sandbox))
+    await check_each_tier_s_reach(sandbox, network_probe_config(sandbox))
     assert [spec.network for spec in sandbox.created_specs] == ["egress"]
 
 
 async def test_an_internal_tier_with_no_private_network_stated_is_asserted_refused() -> None:
     sandbox = with_permissive_policy(NetworkSandbox(settings=SandboxSettings(internal_cidrs=[])))
-    await check_each_tier_s_reach(sandbox, _config(sandbox))
+    await check_each_tier_s_reach(sandbox, network_probe_config(sandbox))
     assert [spec.network for spec in sandbox.created_specs] == ["none", "egress"]
 
 
 async def test_each_check_leaves_the_reach_of_the_settings_and_no_kind_in_force() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_each_tier_s_reach(sandbox, _config(sandbox))
+    await check_each_tier_s_reach(sandbox, network_probe_config(sandbox))
     assert reach_in_force() == ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
     assert sandbox.applied_reaches[-1] == reach_in_force()
 
@@ -233,13 +223,13 @@ async def test_each_check_leaves_the_reach_of_the_settings_and_no_kind_in_force(
 
 async def test_a_provider_enforcing_the_allow_list_reaches_what_it_allows_from_a_running_and_a_new_session() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_egress_allow_list(sandbox, _config(sandbox))
+    await check_egress_allow_list(sandbox, network_probe_config(sandbox))
     assert [spec.workspace_key for spec in sandbox.created_specs] == ["conf-net-allow-running", "conf-net-allow"]
 
 
 async def test_a_provider_refusing_under_the_allow_list_with_the_contract_s_text_passes() -> None:
     sandbox = _network(FakeSandbox)
-    await check_egress_allow_list(sandbox, _config(sandbox))
+    await check_egress_allow_list(sandbox, network_probe_config(sandbox))
     assert sandbox.created_specs == []
 
 
@@ -255,7 +245,7 @@ class _OtherTextAllowListSandbox(FakeSandbox):
 async def test_an_allow_list_refusal_with_another_text_is_caught() -> None:
     sandbox = _network(_OtherTextAllowListSandbox)
     with pytest.raises(AssertionError, match="does not carry the contract's text: no allow-list here"):
-        await check_egress_allow_list(sandbox, _config(sandbox))
+        await check_egress_allow_list(sandbox, network_probe_config(sandbox))
 
 
 class _UnappliedSandbox(NetworkSandbox):
@@ -278,14 +268,14 @@ async def test_a_reload_that_does_not_reach_a_running_session_is_caught() -> Non
     sandbox = _network(_UnappliedSandbox)
     caught = f"a running egress session after a reload to the allow-list reached its deny_host target {_DENY_HOST}"
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_egress_allow_list(sandbox, _config(sandbox))
+        await check_egress_allow_list(sandbox, network_probe_config(sandbox))
 
 
 async def test_a_provider_not_holding_the_list_is_caught() -> None:
     sandbox = _rules_sandbox(_everything_public)
     caught = f"a running egress session after a reload to the allow-list reached its deny_host target {_DENY_HOST}"
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_egress_allow_list(sandbox, _config(sandbox))
+        await check_egress_allow_list(sandbox, network_probe_config(sandbox))
 
 
 class _ListIgnoredAtCreateSandbox(NetworkSandbox):
@@ -306,13 +296,13 @@ async def test_a_create_that_does_not_write_the_list_is_caught() -> None:
     sandbox = _network(_ListIgnoredAtCreateSandbox)
     caught = f"an egress session under the allow-list reached its deny_host target {_DENY_HOST}"
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_egress_allow_list(sandbox, _config(sandbox))
+        await check_egress_allow_list(sandbox, network_probe_config(sandbox))
 
 
 async def test_an_apply_that_ends_a_session_is_caught() -> None:
     sandbox = _network(_UntakingSandbox)
     with pytest.raises(AssertionError, match=r"^the reach's apply ended sessions whose compute did not take it: "):
-        await check_egress_allow_list(sandbox, _config(sandbox))
+        await check_egress_allow_list(sandbox, network_probe_config(sandbox))
 
 
 # --- a reload with an entry that does not build -------------------------------------
@@ -320,7 +310,7 @@ async def test_an_apply_that_ends_a_session_is_caught() -> None:
 
 async def test_a_reload_with_an_entry_that_does_not_build_applies_the_others_and_refuses_what_needs_it() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_a_reload_with_an_entry_that_does_not_build(sandbox, _config(sandbox))
+    await check_a_reload_with_an_entry_that_does_not_build(sandbox, network_probe_config(sandbox))
     made = [(spec.workspace_key, spec.network) for spec in sandbox.created_specs]
     assert made == 3 * [
         ("conf-net-unbuilt-running", "egress"),
@@ -336,7 +326,7 @@ async def test_a_provider_reaching_nothing_public_while_an_entry_is_unbuilt_is_c
         f"its allow_host target {_ALLOW_HOST}"
     )
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_a_reload_with_an_entry_that_does_not_build(sandbox, _config(sandbox))
+        await check_a_reload_with_an_entry_that_does_not_build(sandbox, network_probe_config(sandbox))
 
 
 class _RefusingUnderAnUnbuiltEntrySandbox(NetworkSandbox):
@@ -353,7 +343,7 @@ class _RefusingUnderAnUnbuiltEntrySandbox(NetworkSandbox):
 async def test_a_provider_refusing_a_none_create_under_an_unbuilt_entry_is_caught() -> None:
     sandbox = _network(_RefusingUnderAnUnbuiltEntrySandbox)
     with pytest.raises(SandboxSpecRejectedError, match="an entry of the list is unbuilt"):
-        await check_a_reload_with_an_entry_that_does_not_build(sandbox, _config(sandbox))
+        await check_a_reload_with_an_entry_that_does_not_build(sandbox, network_probe_config(sandbox))
 
 
 # --- the engine hosts' builds -------------------------------------------------------
@@ -361,7 +351,7 @@ async def test_a_provider_refusing_a_none_create_under_an_unbuilt_entry_is_caugh
 
 async def test_an_engine_host_that_does_not_resolve_refuses_its_kind_alone_until_a_tick_builds_it() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_an_engine_host_that_does_not_resolve(sandbox, _config(sandbox))
+    await check_an_engine_host_that_does_not_resolve(sandbox, network_probe_config(sandbox))
     made = [(spec.network, tuple(spec.engine_hosts)) for spec in sandbox.created_specs]
     engine, late = (_PROBE.engine_host.host,), ("late-engine.conformance.invalid",)
     assert made == [
@@ -381,12 +371,12 @@ async def test_a_tick_that_does_not_reach_a_running_session_is_caught() -> None:
         f"engine host target {_DENY_HOST}"
     )
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_an_engine_host_that_does_not_resolve(sandbox, _config(sandbox))
+        await check_an_engine_host_that_does_not_resolve(sandbox, network_probe_config(sandbox))
 
 
 async def test_a_kind_whose_engine_hosts_raise_refuses_its_host_alone_until_a_tick_reads_them() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_a_kind_whose_engine_hosts_raise(sandbox, _config(sandbox))
+    await check_a_kind_whose_engine_hosts_raise(sandbox, network_probe_config(sandbox))
     made = [(spec.network, tuple(spec.engine_hosts)) for spec in sandbox.created_specs]
     engine, raising = (_PROBE.engine_host.host,), (_PROBE.deny_host.host,)
     assert made == [
@@ -404,7 +394,7 @@ async def test_a_kind_whose_engine_hosts_raise_refuses_its_host_alone_until_a_ti
 
 async def test_a_session_reaching_its_own_way_hosts_alone_passes() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_a_session_s_own_way_hosts(sandbox, _config(sandbox))
+    await check_a_session_s_own_way_hosts(sandbox, network_probe_config(sandbox))
     assert [spec.way_hosts for spec in sandbox.created_specs] == [[_PROBE.way_host.host], []]
 
 
@@ -466,12 +456,12 @@ class _WayHostsDroppedAtApplySandbox(NetworkSandbox):
 )
 async def test_a_way_host_reached_by_the_wrong_session_is_caught(sandbox: FakeSandbox, caught: str) -> None:
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_a_session_s_own_way_hosts(sandbox, _config(sandbox))
+        await check_a_session_s_own_way_hosts(sandbox, network_probe_config(sandbox))
 
 
 async def test_a_wake_reaching_the_way_hosts_of_its_own_spec_alone_passes() -> None:
     sandbox = _network(NetworkSandbox)
-    await check_a_woken_session_s_own_way_hosts(sandbox, _config(sandbox))
+    await check_a_woken_session_s_own_way_hosts(sandbox, network_probe_config(sandbox))
     way = [_PROBE.way_host.host]
     assert [spec.way_hosts for spec in sandbox.created_specs] == [way, [], way]
 
@@ -480,7 +470,7 @@ async def test_a_wake_keeping_an_earlier_create_s_way_hosts_is_caught() -> None:
     sandbox = _network(_FirstWayHostsSandbox)
     caught = f"a session woken under a spec naming no way host reached its way_host target {_WAY_HOST}"
     with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
-        await check_a_woken_session_s_own_way_hosts(sandbox, _config(sandbox))
+        await check_a_woken_session_s_own_way_hosts(sandbox, network_probe_config(sandbox))
 
 
 @pytest.mark.parametrize(
@@ -488,7 +478,7 @@ async def test_a_wake_keeping_an_earlier_create_s_way_hosts_is_caught() -> None:
 )
 async def test_a_way_host_on_a_provider_without_the_none_tier_is_asserted_refused(check: Any) -> None:
     sandbox = _network(_EgressOnlySandbox)
-    await check(sandbox, _config(sandbox))
+    await check(sandbox, network_probe_config(sandbox))
     assert sandbox.created_specs == []
 
 

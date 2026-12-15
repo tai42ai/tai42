@@ -47,6 +47,7 @@ from .fakes import (
     FakeSandboxSession,
     ReadFailingSandbox,
     fake_config,
+    network_probe_config,
 )
 
 
@@ -275,7 +276,7 @@ async def test_a_refused_wake_that_drops_its_row_is_caught() -> None:
 
 async def test_a_wake_whose_compute_stays_on_its_first_tier_is_caught() -> None:
     sandbox = with_permissive_policy(_FirstSpecComputeSandbox(["network"], reject_caps=False))
-    config = fake_config(sandbox, network_probe=NETWORK_PROBE)
+    config = network_probe_config(sandbox)
     public_host = re.escape(str(NETWORK_PROBE.public_host))
     with pytest.raises(
         AssertionError, match=f"^a session woken on the 'none' tier reached its public_host target {public_host}$"

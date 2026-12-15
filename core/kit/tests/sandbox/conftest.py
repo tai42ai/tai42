@@ -1,4 +1,5 @@
-"""The sandbox tests' shared fixtures: the ledger's in-process Redis, and the commands an image's scripts use."""
+"""The sandbox tests' shared fixtures: the ledger's in-process Redis, the commands an image's scripts use, and the
+platform's resolver."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from tai42_kit.sandbox.conformance_harness import ledger_on
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 
+from . import fake_network
 from .host_tools import host_tool
 
 # Where a session image's commands come from: the host's own, or busybox's applets.
@@ -66,6 +68,12 @@ def open_reach() -> Iterator[None]:
     put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
     yield
     put_reach_in_force(None)
+
+
+@pytest.fixture
+def platform_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The platform's resolver is the fake network's."""
+    monkeypatch.setattr(socket, "getaddrinfo", fake_network.getaddrinfo)
 
 
 @pytest.fixture

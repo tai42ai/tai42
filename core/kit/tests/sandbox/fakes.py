@@ -73,7 +73,7 @@ from tai42_kit.sandbox.reach_in_force import reach_in_force
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.time_testing import park_until
 
-from .fake_network import FakeSessionNetwork, answer_probe, session_rules
+from .fake_network import INTERNAL_CIDRS, NETWORK_PROBE, FakeSessionNetwork, answer_probe, session_rules
 
 # The cases of the group-stop checks, each with its own exec and markers.
 _GROUP_STOP_CASES = ("one-shot", "interactive", "kill")
@@ -929,6 +929,11 @@ class NetworkSandbox(FakeSandbox):
         return super().facets.model_copy(update={"egress_allow_list": True, "internal_cidrs": True})
 
 
+def on_the_private_network[S: FakeSandbox](sandbox_cls: type[S], **kwargs: Any) -> S:
+    """A provider of ``sandbox_cls`` stating the deployment's private network, :data:`INTERNAL_CIDRS`."""
+    return sandbox_cls(settings=SandboxSettings(internal_cidrs=INTERNAL_CIDRS), **kwargs)
+
+
 class VerbLackingSession(FakeSandboxSession):
     """A session of a provider that lacks the directory verbs and ``list_dir``: the base's refusals stand."""
 
@@ -1101,6 +1106,11 @@ def fake_config(sandbox: FakeSandbox, **fields: Any) -> SandboxConformanceConfig
         supports=sandbox.facets,
         **fields,
     )
+
+
+def network_probe_config(sandbox: FakeSandbox) -> SandboxConformanceConfig:
+    """The conformance config of ``sandbox`` giving the fake network's probe, :data:`NETWORK_PROBE`."""
+    return fake_config(sandbox, network_probe=NETWORK_PROBE)
 
 
 # The config the kit's tests run a check under that needs neither a peer nor the hosting layer's account.

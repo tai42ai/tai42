@@ -12,24 +12,23 @@ from __future__ import annotations
 import importlib
 import inspect
 import pkgutil
-import socket
 
 import pytest
 from tai42_contract.sandbox import ProviderCapabilities
 
 import tai42_kit.sandbox
-from tai42_kit.sandbox import SandboxSettings, run_sandbox_conformance
+from tai42_kit.sandbox import run_sandbox_conformance
 from tai42_kit.sandbox.conformance import _ITEMS
 from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS
 
-from . import fake_network
-from .fake_network import INTERNAL_CIDRS, NETWORK_PROBE
 from .fakes import (
     EphemeralOwnNameSandbox,
     FakeSandbox,
     NetworkSandbox,
     VerbLackingSandbox,
     fake_config,
+    network_probe_config,
+    on_the_private_network,
     session_spec,
 )
 
@@ -42,24 +41,19 @@ def _left_out(need: str, reason: str) -> list[str]:
 _NETWORK_OFF = _left_out("network", "the config gives no network probe")
 
 
-async def test_the_fake_offering_every_facet_is_certified_on_every_item(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", fake_network.getaddrinfo)
-    sandbox = NetworkSandbox(reject_caps=False, settings=SandboxSettings(internal_cidrs=INTERNAL_CIDRS))
-    assert await run_sandbox_conformance(sandbox, fake_config(sandbox, network_probe=NETWORK_PROBE)) == []
-
-
 class _NetworkEphemeralOwnNameSandbox(EphemeralOwnNameSandbox, NetworkSandbox):
     """A provider that names each ephemeral compute its own and offers every network facet."""
 
 
-async def test_a_provider_whose_ephemeral_create_meets_no_conflict_on_its_name_is_certified_on_every_item(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", fake_network.getaddrinfo)
-    sandbox = _NetworkEphemeralOwnNameSandbox(
-        reject_caps=False, settings=SandboxSettings(internal_cidrs=INTERNAL_CIDRS)
-    )
-    assert await run_sandbox_conformance(sandbox, fake_config(sandbox, network_probe=NETWORK_PROBE)) == []
+@pytest.mark.usefixtures("platform_resolver")
+@pytest.mark.parametrize(
+    "sandbox_cls",
+    [NetworkSandbox, _NetworkEphemeralOwnNameSandbox],
+    ids=["the-fake", "ephemeral-own-name"],
+)
+async def test_a_provider_offering_every_facet_is_certified_on_every_item(sandbox_cls: type[NetworkSandbox]) -> None:
+    sandbox = on_the_private_network(sandbox_cls, reject_caps=False)
+    assert await run_sandbox_conformance(sandbox, network_probe_config(sandbox)) == []
 
 
 class _NoEnvironmentSandbox(FakeSandbox):
