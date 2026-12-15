@@ -71,7 +71,7 @@ class Hold:
                 act_failed=self._act_failed,
             ),
         )
-        self.failed: list[Exception] = []
+        self.failed: list[BaseException] = []
         self.requests = EngineRequests(
             self.delivery, runtime_of_turn=self._runtime_of_turn, runtime_of_work=lambda rt, work_id: rt.work(work_id)
         )
@@ -83,7 +83,7 @@ class Hold:
     async def _act(self, runtime: SessionRuntime, frame: Any, frame_id: str) -> None:
         self.requests.start(runtime, frame, frame_id)
 
-    async def _act_failed(self, runtime: SessionRuntime, error: Exception) -> None:
+    async def _act_failed(self, runtime: SessionRuntime, error: BaseException) -> None:
         self.failed.append(error)
 
     def _runtime_of_turn(self, runtime: SessionRuntime, turn: int) -> SessionRuntime | TurnRuntime | None:

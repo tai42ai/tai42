@@ -142,7 +142,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         await rt.fail(ErrorCode.RELAY_KILLED, message)
         return False
 
-    async def _act_failed(self, rt: SessionRuntime, error: Exception) -> None:
+    async def _act_failed(self, rt: SessionRuntime, error: BaseException) -> None:
         # The engine may live, and nothing more of it is read.
         logger.error("session %s: an act on the engine's frames failed", rt.session.id, exc_info=error)
         message = f"the engine's frames are read no further: {str(error) or type(error).__name__}"

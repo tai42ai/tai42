@@ -1,8 +1,7 @@
 """The engine's requests to the platform: a call of a tool, a tool's definition, a question to the session's person.
 
 Each is acted on as whoever made it, beside the reading of the next frames, and ends in one answer to its frame: what
-the platform gave, or the text of what it refused. An act that fails on anything else ends the relays, as an act that
-raises does.
+the platform gave, or the text of what it refused.
 """
 
 from __future__ import annotations
@@ -48,18 +47,13 @@ class EngineRequests:
         self._running: dict[asyncio.Task[None], RequestFrame] = {}
 
     def start(self, rt: SessionRuntime, frame: RequestFrame, frame_id: str) -> None:
-        """Act on ``frame`` and answer it when the act ends; ``frame_id`` is its id, as ``act`` was given it."""
-        # Started at once, so the act is of the turn or the work as it stands before the next frame is read.
-        loop = asyncio.get_running_loop()
-        task = asyncio.Task(self._answer(rt, frame, frame_id), loop=loop, eager_start=True)
-        self._running[task] = frame
-        task.add_done_callback(self._ended)
+        """Act on ``frame`` and answer it when the act ends; ``frame_id`` is its id, as ``act`` was given it.
 
-    def _ended(self, task: asyncio.Task[None]) -> None:
-        self._running.pop(task)
-        # Of the failures no exception is, asyncio raises out of the loop already.
-        if not task.cancelled() and isinstance(error := task.exception(), Exception):
-            self._delivery.end_for_act_failure(error)
+        The act is of the turn or the work as it stands before the next frame is read.
+        """
+        task = self._delivery.act_beside(frame_id, self._answer(rt, frame, frame_id))
+        self._running[task] = frame
+        task.add_done_callback(self._running.pop)
 
     async def wait_turn_calls_answered(self, turn: int) -> None:
         """Wait until each call ``turn`` made itself is answered; one of open work goes on."""

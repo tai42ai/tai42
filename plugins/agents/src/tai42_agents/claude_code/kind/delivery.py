@@ -12,9 +12,9 @@ import asyncio
 import contextlib
 import logging
 import weakref
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Final
+from typing import Any, Final
 
 from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
 from tai42_contract.sandbox import SandboxError, SessionSandbox
@@ -106,7 +106,7 @@ class DeliveryEndedError(Exception):
     ``cause`` is the end: ``EngineGoneError``, ``RelayFailedError``, ``HoldDroppedError``, or what an act raised.
     """
 
-    def __init__(self, cause: Exception) -> None:
+    def __init__(self, cause: BaseException) -> None:
         """Take the cause, its text as this one's."""
         super().__init__(str(cause))
         self.cause = cause
@@ -122,9 +122,9 @@ class DeliveryActs:
 
     ``act`` is given the frame and its id, which names it over every engine life, and is awaited before the next frame
     is read. It returns for a ``LoggedFrame`` once the log holds it, and for an ``AskingFrame`` once its act is
-    started, the act's later failure handed to ``Delivery.end_for_act_failure``. What it raises ends the relays and is
-    ``act_failed``'s. ``fail`` is the engine's ``fail``, acted on as ``act`` is. A ``HoldEnded`` any act raises ends the
-    relays as the hold's end: its frame is answered nothing and acknowledged by nothing, and no end is reported.
+    started, through ``Delivery.act_beside`` where the act goes on beside the reading. What it raises ends the relays
+    and is ``act_failed``'s. ``fail`` is the engine's ``fail``, acted on as ``act`` is. A ``HoldEnded`` any act raises
+    ends the relays as the hold's end: its frame is answered nothing and acknowledged by nothing, and no end is reported.
 
     ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``protocol_fault``, with what was
     read, and ``act_failed`` are called once the relays ended and the waiting members are released; a
@@ -138,7 +138,7 @@ class DeliveryActs:
     engine_gone: Callable[[SessionRuntime, str], Awaitable[None]]
     protocol_fault: Callable[[SessionRuntime, str], Awaitable[None]]
     relay_killed: Callable[[SessionRuntime, str], Awaitable[bool]]
-    act_failed: Callable[[SessionRuntime, Exception], Awaitable[None]]
+    act_failed: Callable[[SessionRuntime, BaseException], Awaitable[None]]
 
 
 @dataclass
@@ -178,10 +178,12 @@ class Delivery:
         self._writing = asyncio.Lock()
         self._reading: asyncio.Task[None] | None = None
         # The end, and whether it reached the acts.
-        self._ended: asyncio.Future[tuple[Exception, bool]] | None = None
+        self._ended: asyncio.Future[tuple[BaseException, bool]] | None = None
         self._end_is_unreported = False
+        # The acts beside the reading, kept while they run.
+        self._beside: set[asyncio.Task[None]] = set()
         # The failure of an act beside the reading that the reading's cancel ends the relays on.
-        self._failed_beside: Exception | None = None
+        self._failed_beside: BaseException | None = None
 
     # --- The relays -------------------------------------------------------------------------
 
@@ -215,14 +217,14 @@ class Delivery:
                 self._relay = None
                 self._end(HoldDroppedError(RELAY_CLOSED))
 
-    async def wait_end(self) -> Exception | None:
+    async def wait_end(self) -> BaseException | None:
         """Wait until the relays end for good; the end as ``DeliveryEndedError.cause`` gives it.
 
         ``None`` where no ``open`` came before.
         """
         return None if self._ended is None else (await asyncio.shield(self._ended))[0]
 
-    async def wait_unreported_end(self) -> Exception | None:
+    async def wait_unreported_end(self) -> BaseException | None:
         """Wait until the relays end for good; the end where it reached none of the acts, ``None`` where it did.
 
         ``None`` too where no ``open`` came before.
@@ -244,12 +246,31 @@ class Delivery:
         finally:
             self._end_is_unreported = False
 
-    def end_for_act_failure(self, error: Exception) -> None:
-        """End the relays on ``error``, raised by an act beside the reading, as a raise of ``act`` ends them."""
+    def act_beside(self, asked: str, act: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+        """Run ``act``, the act on the frame of the id ``asked``, beside the reading; its task.
+
+        It is started at once: what it does before its first wait is done before the next frame is read. Every end of
+        it but its cancel that leaves the frame unanswered is its failure, and ends the relays of the engine that asked
+        as a raise of ``act`` does; a failure no engine waits on, or with those relays ending or ended, is logged.
+        """
+        task = asyncio.Task(act, loop=self._loop, eager_start=True)
+        self._beside.add(task)
+        task.add_done_callback(lambda ended: self._act_beside_ended(asked, ended))
+        return task
+
+    def _act_beside_ended(self, asked: str, task: asyncio.Task[None]) -> None:
+        self._beside.discard(task)
+        if task.cancelled() or (error := task.exception()) is None:
+            return
+        engine = self._engine
+        if engine is None or asked not in engine.answers or engine.answers[asked] is not None:
+            logger.error("the act on %s failed with no engine waiting for its answer", asked, exc_info=error)
+            return
+        # The engine presents the frame again on the next relay, as after a raise of ``act``.
+        del engine.answers[asked]
         reading = self._reading
         if reading is None or self._failed_beside is not None:
-            # The relays end, or ended, already: all the failure would end.
-            logger.error("an act failed with the engine's relays ending or ended", exc_info=error)
+            logger.error("the act on %s failed with the engine's relays ending or ended", asked, exc_info=error)
             return
         self._failed_beside = error
         reading.cancel()
@@ -436,6 +457,8 @@ class Delivery:
             task = asyncio.current_task()
             # A cancel beside the act's failure (a close, the runtime's collection) is the hold's end.
             if failed is None or (task is not None and task.uncancel() > 0):
+                if failed is not None:
+                    logger.exception("an act failed as the session's hold ended the engine's relays", exc_info=failed)
                 self._end(HoldDroppedError(RELAY_CLOSED))
                 raise
             await self._end_and_report(_relays_end(failed))
@@ -445,7 +468,7 @@ class Delivery:
             self._forget_engine()
             self._end(EngineGoneError("the engine was shut down", shut_down=True))
 
-    def _end(self, cause: Exception, *, reported: bool = False) -> None:
+    def _end(self, cause: BaseException, *, reported: bool = False) -> None:
         self._reading = None
         assert self._ended is not None  # noqa: S101 - set at the open this end follows
         self._ended.set_result((cause, reported))
@@ -453,7 +476,7 @@ class Delivery:
             if not reply.done():
                 reply.set_exception(DeliveryEndedError(cause))
 
-    async def _end_and_report(self, error: Exception) -> None:
+    async def _end_and_report(self, error: BaseException) -> None:
         end = self._hold_end(error)
         runtime = self._runtime()
         if self._end_is_unreported or (isinstance(error, EngineGoneError) and error.shut_down):
@@ -485,7 +508,7 @@ class Delivery:
             # other report is left.
             logger.exception("session %s: the end of the engine's relay was not reported", runtime.session.id)
 
-    def _hold_end(self, error: Exception) -> Exception:
+    def _hold_end(self, error: BaseException) -> BaseException:
         """The hold's end where the hold or its compute is gone or ``error`` is an act it cut; ``error`` otherwise."""
         try:
             self._sandbox()
@@ -554,11 +577,11 @@ class Delivery:
             raise ProtocolFault("a frame out of its place", frame.type.encode())
 
 
-def _log_hold_end(error: Exception) -> None:
+def _log_hold_end(error: BaseException) -> None:
     logger.info("the engine's relay ended with the session's hold: %s", error)
 
 
-def _relays_end(error: Exception) -> Exception:
+def _relays_end(error: BaseException) -> BaseException:
     """The end of the relays an error of the reading or of an act is: a fault of the protocol is the kind's own."""
     if isinstance(error, ProtocolFault):
         return RelayFailedError(ErrorCode.ENGINE_PROTOCOL, str(error))

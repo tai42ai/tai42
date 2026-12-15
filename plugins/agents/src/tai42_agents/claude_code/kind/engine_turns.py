@@ -1,13 +1,10 @@
 """The turns the engine originates in one hold: each opened through the platform, its runtime kept while it runs.
 
 An ``engine_turn`` is opened beside the reading and answered with the turn's number or the refusal's text: every
-refusal the platform raises is answered so, and nothing else is done of it. An open that fails on anything else ends
-the relays, as an act that raises does.
+refusal the platform raises is answered so, and nothing else is done of it.
 """
 
 from __future__ import annotations
-
-import asyncio
 
 from tai42_contract.agent_kinds import (
     EngineOrigin,
@@ -30,14 +27,13 @@ class EngineTurns:
         """Hold no turn."""
         self._delivery = delivery
         self._running: dict[int, TurnRuntime] = {}
-        self._opening: set[asyncio.Task[None]] = set()
 
     def open(self, rt: SessionRuntime, frame: EngineTurnFrame, frame_id: str) -> None:
-        """Open the turn ``frame`` asks for, and answer it when the open ends."""
-        # Started at once: the open's command is written before any frame read after it.
-        task = asyncio.Task(self._open(rt, frame, frame_id), loop=asyncio.get_running_loop(), eager_start=True)
-        self._opening.add(task)
-        task.add_done_callback(self._opened)
+        """Open the turn ``frame`` asks for, and answer it when the open ends.
+
+        The open's command is written before any frame read after it.
+        """
+        self._delivery.act_beside(frame_id, self._open(rt, frame, frame_id))
 
     async def _open(self, rt: SessionRuntime, frame: EngineTurnFrame, frame_id: str) -> None:
         try:
@@ -48,12 +44,6 @@ class EngineTurns:
             self._running[turn.turn] = turn
             answer = TurnOpenedFrame(seq=frame.seq, turn=turn.turn)
         await self._delivery.answer(frame_id, answer)
-
-    def _opened(self, task: asyncio.Task[None]) -> None:
-        self._opening.discard(task)
-        # Of the failures no exception is, asyncio raises out of the loop already.
-        if not task.cancelled() and isinstance(error := task.exception(), Exception):
-            self._delivery.end_for_act_failure(error)
 
     async def take_up(self, rt: SessionRuntime, frame_id: str) -> None:
         """Bind the turn the log holds open for the ``engine_turn`` of ``frame_id``, as ``open_turn`` returns it."""

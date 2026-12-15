@@ -107,7 +107,7 @@ class Kind:
     async def protocol_fault(self, runtime: SessionRuntime, message: str) -> None:
         await self._ended("protocol_fault", message)
 
-    async def act_failed(self, runtime: SessionRuntime, error: Exception) -> None:
+    async def act_failed(self, runtime: SessionRuntime, error: BaseException) -> None:
         await self._ended("act_failed", error)
 
     async def relay_killed(self, runtime: SessionRuntime, message: str) -> bool:
@@ -192,7 +192,7 @@ def run(scenario: Callable[[Hold], Coroutine[Any, Any, None]]) -> None:
     asyncio.run(main())
 
 
-async def cause_of(waiting: asyncio.Task[Any]) -> Exception:
+async def cause_of(waiting: asyncio.Task[Any]) -> BaseException:
     with pytest.raises(DeliveryEndedError) as raised:
         await asyncio.wait_for(waiting, DEADLINE_SECONDS)
     assert str(raised.value) == str(raised.value.cause)
@@ -812,6 +812,29 @@ def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpF
     run(scenario)
 
 
+class _OddEnd(BaseException):
+    """An end of an act that is no ``Exception``, and none asyncio raises out of the loop."""
+
+
+async def _raise(failure: BaseException) -> None:
+    raise failure
+
+
+async def _when(failing: asyncio.Future[None]) -> None:
+    await failing
+
+
+async def _acting_on(hold: Hold, handle: FakeExecHandle, frame: UpFrame) -> str:
+    """Send ``frame`` and wait until the kind acted on it; its id."""
+    send(handle, frame)
+    await until(lambda: frame in hold.kind.acted)
+    return asked(frame)
+
+
+def _logged_failures(caplog: pytest.LogCaptureFixture, failure: BaseException) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.exc_info and record.exc_info[1] is failure]
+
+
 @pytest.mark.parametrize(
     ("failure", "report"),
     [
@@ -820,22 +843,31 @@ def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpF
             ProtocolFault("an answer format of no kind", b"riddle"),
             ("protocol_fault", "an answer format of no kind: riddle"),
         ),
+        (_OddEnd("an odd end"), ("act_failed", "an odd end")),
     ],
-    ids=["failure", "protocol_fault"],
+    ids=["failure", "protocol_fault", "no_exception"],
 )
 def test_an_act_beside_the_reading_that_fails_ends_the_relays_as_an_act_that_raises(
-    failure: Exception, report: tuple[str, str]
+    failure: BaseException, report: tuple[str, str]
 ) -> None:
     async def scenario(hold: Hold) -> None:
         handle = await hold.opened()
         waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
         await read(handle)
-        hold.delivery.end_for_act_failure(failure)
+        frame_of = await _acting_on(hold, handle, call(1))
+        hold.delivery.act_beside(frame_of, _raise(failure))
         assert str(await cause_of(waiting)) == report[1]
         await hold.wait_closed()
         assert hold.kind.ends == [report]
         assert handle.killed
         assert await hold.delivery.wait_unreported_end() is None
+        # Unanswered, the frame is not held: the engine presents it again.
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        second = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
+        assert (await read(second))["held"] == []
+        send(second, HELLO, call(1))
+        await opening
+        await until(lambda: len(hold.kind.acted) == 2)
 
     run(scenario)
 
@@ -846,17 +878,84 @@ def test_an_act_beside_the_reading_that_fails_once_the_relays_ended_is_logged(
     failure = RuntimeError("the platform broke")
 
     async def scenario(hold: Hold) -> None:
-        await hold.opened()
+        handle = await hold.opened()
+        failing = asyncio.get_running_loop().create_future()
+        hold.delivery.act_beside(await _acting_on(hold, handle, call(1)), _when(failing))
         await hold.delivery.close()
-        hold.delivery.end_for_act_failure(failure)
+        failing.set_exception(failure)
+        await let_run(10)
         assert hold.kind.ends == []
 
     with caplog.at_level(logging.ERROR):
         run(scenario)
-    [record] = caplog.records
-    assert record.getMessage() == "an act failed with the engine's relays ending or ended"
-    assert record.exc_info is not None
-    assert record.exc_info[1] is failure
+    assert _logged_failures(caplog, failure) == ["the act on life/1 failed with the engine's relays ending or ended"]
+
+
+def test_an_act_of_an_engine_replaced_since_that_fails_is_logged_and_the_relays_go_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    failure = RuntimeError("the first life's call broke")
+
+    async def scenario(hold: Hold) -> None:
+        first = await hold.opened()
+        failing = asyncio.get_running_loop().create_future()
+        hold.delivery.act_beside(await _acting_on(hold, first, call(1)), _when(failing))
+        first.exit(1)
+        second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle", unanswered=[]))
+        await let_run(10)
+        failing.set_exception(failure)
+        await let_run(10)
+        assert hold.delivery.is_open
+        assert not second.killed
+        assert hold.kind.ends == []
+
+    with caplog.at_level(logging.ERROR):
+        run(scenario)
+    assert _logged_failures(caplog, failure) == ["the act on life/1 failed with no engine waiting for its answer"]
+
+
+def test_an_act_that_fails_after_a_rejoin_to_its_engine_ends_that_opens_relays() -> None:
+    failure = RuntimeError("the platform broke")
+
+    async def scenario(hold: Hold) -> None:
+        first = await hold.opened()
+        failing = asyncio.get_running_loop().create_future()
+        frame_of = await _acting_on(hold, first, call(1))
+        hold.delivery.act_beside(frame_of, _when(failing))
+        await hold.delivery.close()
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        second = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
+        assert (await read(second))["held"] == [frame_of]
+        send(second, hello(frame_of))
+        await opening
+        failing.set_exception(failure)
+        await hold.wait_closed()
+        assert hold.kind.ends == [("act_failed", "the platform broke")]
+        assert second.killed
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("close_first", [False, True], ids=["failure_then_close", "close_then_failure"])
+def test_an_act_that_fails_beside_a_close_is_logged_and_the_close_is_the_end(
+    caplog: pytest.LogCaptureFixture, close_first: bool
+) -> None:
+    failure = RuntimeError("the platform broke")
+
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        hold.delivery.act_beside(await _acting_on(hold, handle, call(1)), _raise(failure))
+        if not close_first:
+            # The failure's cancel of the reading is made, and the reading has not run since.
+            await asyncio.sleep(0)
+        await hold.delivery.close()
+        assert isinstance(await hold.delivery.wait_end(), HoldDroppedError)
+        await let_run(10)
+        assert hold.kind.ends == []
+
+    with caplog.at_level(logging.ERROR):
+        run(scenario)
+    assert _logged_failures(caplog, failure) == ["an act failed as the session's hold ended the engine's relays"]
 
 
 async def _cut_act(hold: Hold, handle: FakeExecHandle, frame: UpFrame) -> None:
