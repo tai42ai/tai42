@@ -38,7 +38,6 @@ traceability, never used to govern the runtime.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import shutil
 from collections.abc import Sequence
@@ -67,11 +66,11 @@ from tai42_kit.sandbox import (
     StandingCompute,
     compute_directory_of,
     destroy_recorded_compute,
-    list_compute_directories,
     list_compute_objects,
     make_compute_directory,
     read_session_facts,
     remove_compute_directory,
+    remove_computes_left_on_key,
     write_session_facts,
 )
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
@@ -79,8 +78,6 @@ from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_sandbox_local.execs import ComputeExecs
 from tai42_sandbox_local.sessions import LocalSandboxSession
 from tai42_sandbox_local.settings import SandboxLocalSettings, sandbox_local_settings
-
-logger = logging.getLogger(__name__)
 
 # The control directory under the root: the compute directories and the disks' sidecars. The
 # workspace-key charset forbids a leading dot, so it can never be a real workspace name, and a
@@ -241,7 +238,7 @@ class LocalSandbox(ManagedSandbox):
         disk = _workspace_disk(settings.root, row.workspace_key)
         if spec.durability == "persistent" and not disk.is_dir():
             raise SandboxDiskGoneError("workspace")
-        await self._remove_leftovers(parent, row.workspace_key, renew)
+        await remove_computes_left_on_key(parent, row.workspace_key, renew=renew, end_holder=self._end_held_compute)
         markers = ComputeMarkers.of_session(
             workspace_key=row.workspace_key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)
         )
@@ -259,22 +256,6 @@ class LocalSandbox(ManagedSandbox):
                 failed.add_note(str(left))
             raise
         return made.provider_ref
-
-    async def _remove_leftovers(self, parent: Path, workspace_key: str, renew: ClaimRenewal) -> None:
-        """Remove every compute standing on ``workspace_key``: what a creator that stopped left behind.
-
-        The caller's claim is renewed first, so a creator whose claim lapsed removes nothing.
-        """
-        leftovers = [
-            directory
-            for directory in list_compute_directories(parent)
-            if directory.name.partition(".")[0] == workspace_key
-        ]
-        if leftovers:
-            await renew()
-        for directory in leftovers:
-            if await remove_compute_directory(directory, end_holder=self._end_held_compute):
-                logger.warning("removed the compute %s left on workspace %s", directory, workspace_key)
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         directory = compute_directory_of(provider_ref)

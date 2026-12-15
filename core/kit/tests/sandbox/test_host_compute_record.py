@@ -33,13 +33,15 @@ from tai42_kit.sandbox import (
     destroy_recorded_compute,
     host_compute_record,
     list_compute_directories,
+    list_compute_directories_of_key,
     list_compute_objects,
     make_compute_directory,
     read_standing_computes,
     remove_compute_directory,
+    remove_computes_left_on_key,
     write_compute_record,
 )
-from tai42_kit.sandbox.claims import Claim, run_under_claim
+from tai42_kit.sandbox.claims import Claim, ClaimLostError, run_under_claim
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
@@ -707,6 +709,92 @@ async def test_a_compute_directory_whose_record_cannot_be_written_nor_its_direct
 
 def test_the_compute_directories_of_a_parent_not_there_are_none(tmp_path: Path) -> None:
     assert list_compute_directories(tmp_path / "absent") == []
+
+
+async def test_the_compute_directories_of_a_key_are_those_made_for_it_alone(tmp_path: Path) -> None:
+    first = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=_Ends())
+    second = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=_Ends())
+    await make_compute_directory(tmp_path, _markers("ws-2", "persistent"), end_holder=_Ends())
+    (tmp_path / "ws").mkdir()
+
+    assert list_compute_directories_of_key(tmp_path, "ws") == sorted([first.directory, second.directory])
+    assert list_compute_directories_of_key(tmp_path / "absent", "ws") == []
+
+
+async def test_the_computes_left_on_a_key_are_removed_after_the_renewal_another_key_s_kept(
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+) -> None:
+    left = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=ends)
+    other = await make_compute_directory(tmp_path, _markers("ws-2", "persistent"), end_holder=ends)
+    standing_at_the_renewal: list[bool] = []
+
+    async def _renew() -> None:
+        standing_at_the_renewal.append(left.directory.is_dir())
+
+    with caplog.at_level(logging.WARNING, logger=host_compute_record.__name__):
+        await remove_computes_left_on_key(tmp_path, "ws", renew=_renew, end_holder=ends)
+
+    assert standing_at_the_renewal == [True]
+    assert not left.directory.exists()
+    assert other.directory.is_dir()
+    assert [compute.directory for compute in ends.ended] == [left.directory]
+    assert [r.getMessage() for r in caplog.records if r.name == host_compute_record.__name__] == [
+        f"removed the compute {left.directory} left on key ws"
+    ]
+
+
+async def test_a_key_where_nothing_stands_takes_no_renewal(tmp_path: Path, ends: _Ends) -> None:
+    other = await make_compute_directory(tmp_path, _markers("ws-2", "persistent"), end_holder=ends)
+
+    async def _lost() -> None:
+        raise ClaimLostError("the claim of the create was lost at its renewal")
+
+    await remove_computes_left_on_key(tmp_path, "ws", renew=_lost, end_holder=ends)
+
+    assert other.directory.is_dir()
+
+
+async def test_a_leftover_this_call_did_not_remove_is_not_reported(
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+) -> None:
+    recordless = tmp_path / "ws.0123"
+    recordless.mkdir()
+    renewals: list[None] = []
+
+    async def _renew() -> None:
+        renewals.append(None)
+
+    with caplog.at_level(logging.WARNING, logger=host_compute_record.__name__):
+        await remove_computes_left_on_key(tmp_path, "ws", renew=_renew, end_holder=ends)
+
+    assert renewals == [None]
+    assert recordless.is_dir()
+    assert [r for r in caplog.records if r.name == host_compute_record.__name__] == []
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        ClaimLostError("the claim of the create was lost at its renewal"),
+        SandboxError("the ledger did not answer"),
+        asyncio.CancelledError(),
+    ],
+    ids=["claim-taken", "renewal-failed", "cancelled"],
+)
+async def test_a_renewal_that_raises_removes_nothing_and_its_error_propagates(
+    tmp_path: Path, ends: _Ends, stop: BaseException
+) -> None:
+    standing = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=ends)
+
+    async def _renew() -> None:
+        raise stop
+
+    with pytest.raises(type(stop)) as stopped:
+        await remove_computes_left_on_key(tmp_path, "ws", renew=_renew, end_holder=ends)
+
+    assert stopped.value is stop
+    assert standing.directory.is_dir()
+    assert ends.ended == []
 
 
 async def test_the_compute_objects_of_a_parent_are_its_standing_computes_its_dead_one_removed(

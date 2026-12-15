@@ -211,18 +211,13 @@ async def test_a_compute_whose_facts_cannot_be_written_is_removed(
     assert list((local_root / ".tai-sandbox").iterdir()) == []
 
 
-async def test_a_compute_left_on_the_key_is_removed_and_another_key_s_kept(
-    sandbox: LocalSandbox, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_a_compute_left_on_the_key_is_removed_and_another_key_s_kept(sandbox: LocalSandbox) -> None:
     left = await _compute(sandbox)
     other = await _compute(sandbox, _row("ws-2"))
     ref = await _compute(sandbox)
     assert not compute_directory_of(left).exists()
     assert compute_directory_of(other).is_dir()
     assert compute_directory_of(ref).is_dir()
-    assert [r.getMessage() for r in caplog.records if r.name == provider_module.__name__] == [
-        f"removed the compute {compute_directory_of(left)} left on workspace ws"
-    ]
 
 
 async def test_a_create_over_a_compute_left_on_the_key_renews_its_claim_before_removing_it(

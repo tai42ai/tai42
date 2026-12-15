@@ -18,8 +18,10 @@ A provider whose execs run as host processes builds them on
 host-process compute record of :mod:`~tai42_kit.sandbox.host_compute_record`
 (:func:`~tai42_kit.sandbox.host_compute_record.make_compute_directory`,
 :func:`~tai42_kit.sandbox.host_compute_record.list_compute_directories`,
+:func:`~tai42_kit.sandbox.host_compute_record.list_compute_directories_of_key`,
 :func:`~tai42_kit.sandbox.host_compute_record.read_standing_computes`,
 :func:`~tai42_kit.sandbox.host_compute_record.remove_compute_directory`,
+:func:`~tai42_kit.sandbox.host_compute_record.remove_computes_left_on_key`,
 :func:`~tai42_kit.sandbox.host_compute_record.list_compute_objects`,
 :func:`~tai42_kit.sandbox.host_compute_record.destroy_recorded_compute`), and keeps beside each
 compute's record its session's facts (:mod:`~tai42_kit.sandbox.host_session_facts`). Every
@@ -66,10 +68,12 @@ from tai42_kit.sandbox.host_compute_record import (
     compute_directory_of,
     destroy_recorded_compute,
     list_compute_directories,
+    list_compute_directories_of_key,
     list_compute_objects,
     make_compute_directory,
     read_standing_computes,
     remove_compute_directory,
+    remove_computes_left_on_key,
     write_compute_record,
 )
 from tai42_kit.sandbox.host_exec import HostExecHandle, run_host_process
@@ -137,6 +141,7 @@ __all__ = [
     "destroy_recorded_compute",
     "image_of",
     "list_compute_directories",
+    "list_compute_directories_of_key",
     "list_compute_objects",
     "make_compute_directory",
     "permissive_policy",
@@ -144,6 +149,7 @@ __all__ = [
     "read_standing_computes",
     "read_while_feeding",
     "remove_compute_directory",
+    "remove_computes_left_on_key",
     "remove_fallen_compute",
     "run_host_process",
     "run_sandbox_conformance",

@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import logging
 import os
 import tarfile
 from collections.abc import Sequence
@@ -87,10 +86,12 @@ from tai42_kit.sandbox import (
     StandingCompute,
     compute_directory_of,
     destroy_recorded_compute,
+    list_compute_directories_of_key,
     list_compute_objects,
     make_compute_directory,
     read_session_facts,
     remove_compute_directory,
+    remove_computes_left_on_key,
     run_host_process,
     write_session_facts,
 )
@@ -100,7 +101,7 @@ from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.session_marker import marker_refusing_filter
 
-from tai42_e2e_fixtures.sandbox_computes import compute_directories, compute_parent
+from tai42_e2e_fixtures.sandbox_computes import compute_parent
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, make_dir, remove_tree, workspace_disk
 from tai42_e2e_fixtures.sandbox_environments import (
     make_home,
@@ -123,8 +124,6 @@ from tai42_e2e_fixtures.sandbox_switches import (
     holds_read,
     read_hold,
 )
-
-logger = logging.getLogger(__name__)
 
 # A fixed PATH base so a spawned subprocess never inherits the host environment; the home, the
 # session's ``spec.env`` and any per-exec overlay are layered on top of it.
@@ -390,7 +389,9 @@ class FakeSandbox(ManagedSandbox):
 
     def compute_dirs(self, workspace_key: str) -> list[str]:
         """The compute directories of ``workspace_key`` there now."""
-        return [str(directory) for directory in compute_directories(self._root, workspace_key)]
+        return [
+            str(directory) for directory in list_compute_directories_of_key(compute_parent(self._root), workspace_key)
+        ]
 
     def prepared_dir(self, cache_key: str) -> str:
         """The directory a prepared environment of ``cache_key`` is materialised in."""
@@ -442,7 +443,9 @@ class FakeSandbox(ManagedSandbox):
                 raise SandboxDiskGoneError("workspace")
             if not os.path.isdir(self.home_disk(key)):
                 raise SandboxDiskGoneError("home")
-        await self._remove_leftovers(key, renew)
+        await remove_computes_left_on_key(
+            compute_parent(self._root), key, renew=renew, end_holder=self._end_held_compute
+        )
         made = await make_compute_directory(
             compute_parent(self._root),
             ComputeMarkers.of_session(workspace_key=key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)),
@@ -470,18 +473,6 @@ class FakeSandbox(ManagedSandbox):
                 failed.add_note(str(left))
             raise
         return made.provider_ref
-
-    async def _remove_leftovers(self, workspace_key: str, renew: ClaimRenewal) -> None:
-        """Remove every compute standing on ``workspace_key``: what a creator that stopped left behind.
-
-        The caller's claim is renewed first, so a creator whose claim lapsed removes nothing.
-        """
-        leftovers = compute_directories(self._root, workspace_key)
-        if leftovers:
-            await renew()
-        for directory in leftovers:
-            if await remove_compute_directory(directory, end_holder=self._end_held_compute):
-                logger.warning("removed the compute %s left on workspace %s", directory, workspace_key)
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> FakeSandboxSession:
         directory = compute_directory_of(provider_ref)

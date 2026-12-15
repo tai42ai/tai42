@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import fcntl
+import logging
 import os
 import shutil
 import tempfile
@@ -28,9 +29,12 @@ from typing import Annotated, Final
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from tai42_contract.sandbox import SandboxError
 
+from tai42_kit.sandbox.claims import ClaimRenewal
 from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
 from tai42_kit.sandbox.markers import ComputeMarkers, EnvironmentMarkers
 from tai42_kit.sandbox.provider_seam import ListedCompute, ListedEnvironment, ProviderObject, ProviderRef
+
+logger = logging.getLogger(__name__)
 
 RECORD_NAME = "compute.json"
 LOCK_WAIT_SECONDS: Final[float] = 0.05
@@ -216,6 +220,25 @@ def list_compute_directories(parent: Path) -> list[Path]:
         return []
     except OSError as exc:
         raise SandboxError(f"the compute directories in {parent} cannot be read: {exc}") from exc
+
+
+def list_compute_directories_of_key(parent: Path, key: str) -> list[Path]:
+    """The directories of the resolved ``parent`` that :func:`make_compute_directory` made for ``key``, sorted."""
+    return [directory for directory in list_compute_directories(parent) if directory.name.rpartition(".")[0] == key]
+
+
+async def remove_computes_left_on_key(parent: Path, key: str, *, renew: ClaimRenewal, end_holder: EndHolder) -> None:
+    """Remove every compute standing under ``parent`` on ``key``: what a creator that stopped left behind.
+
+    Where any stands, ``renew`` is awaited before the first removal, so a creator whose claim lapsed
+    removes nothing; where none stands it is not called.
+    """
+    leftovers = list_compute_directories_of_key(parent, key)
+    if leftovers:
+        await renew()
+    for directory in leftovers:
+        if await remove_compute_directory(directory, end_holder=end_holder):
+            logger.warning("removed the compute %s left on key %s", directory, key)
 
 
 async def read_standing_computes(directories: Iterable[Path], *, end_holder: EndHolder) -> list[StandingCompute]:
