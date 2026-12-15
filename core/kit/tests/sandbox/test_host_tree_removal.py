@@ -10,9 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
-
-from .closed_directories import make_unwritable_directory
 
 
 def _closed_to_its_owner(tree: Path) -> None:

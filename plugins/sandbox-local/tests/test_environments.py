@@ -27,6 +27,7 @@ from tai42_kit.sandbox import (
     compute_directory_of,
     put_reach_in_force,
 )
+from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.settings import reset_all_settings
@@ -41,7 +42,7 @@ from tai42_sandbox_local.network import rule_lists, write_rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount
 
-from .conftest import all_ended, create_compute, make_unwritable_directory, session_row, session_spec, standing
+from .conftest import all_ended, create_compute, session_row, session_spec, standing
 from .fake_host import FakeHost
 
 _NO_REACH = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())

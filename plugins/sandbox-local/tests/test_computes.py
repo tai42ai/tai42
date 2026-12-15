@@ -30,14 +30,13 @@ from tai42_kit.sandbox import (
     ProviderRef,
     write_compute_record,
 )
+from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, wait_reached
 
 from tai42_sandbox_local import computes as computes_module
 from tai42_sandbox_local.computes import HostComputes, RecordedHolder, end_compute, record_holder
-
-from .conftest import make_unwritable_directory
 
 _OTHER_BOOT = "00000000-0000-0000-0000-000000000000"
 _CACHE_KEY = "sha256:" + "ab" * 32

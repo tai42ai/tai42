@@ -31,6 +31,7 @@ from tai42_kit.sandbox import (
     put_reach_in_force,
     write_compute_record,
 )
+from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
@@ -46,7 +47,6 @@ from .conftest import (
     all_ended,
     create_compute,
     local_sandbox,
-    make_unwritable_directory,
     session_row,
     session_spec,
     standing,

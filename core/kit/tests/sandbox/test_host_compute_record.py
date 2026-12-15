@@ -42,10 +42,10 @@ from tai42_kit.sandbox import (
     write_compute_record,
 )
 from tai42_kit.sandbox.claims import Claim, ClaimLostError, run_under_claim
+from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
-from .closed_directories import make_unwritable_directory
 from .proc_stat import stat_start_time
 
 _FIELDS = {"image": "img:1", "parts": [1, "two", None], "nested": {"ok": True}}
