@@ -20,7 +20,7 @@ from tai42_contract.sessions import AgentTemplate
 
 from tai42_agents.claude_code.declaration import ClaudeCodeDeclaration
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
-from tai42_agents.claude_code.engine.protocol import FiguresFrame
+from tai42_agents.claude_code.engine.protocol import FailFrame, FiguresFrame
 from tai42_agents.claude_code.kind.build import build_session
 from tai42_agents.claude_code.kind.credentials import place_credentials
 from tai42_agents.claude_code.kind.delivery import (
@@ -46,6 +46,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         self._deliveries = Deliveries(
             DeliveryActs(
                 act=_act,
+                fail=_fail,
                 engine_gone=_engine_gone,
                 protocol_fault=_protocol_fault,
                 relay_killed=_relay_killed,
@@ -104,8 +105,12 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         return await shut_down_engine(rt, self._deliveries.of(rt))
 
 
-async def _act(rt: SessionRuntime, frame: LoggedFrame | AskingFrame | FiguresFrame) -> None:
+async def _act(rt: SessionRuntime, frame: LoggedFrame | AskingFrame | FiguresFrame, frame_id: str) -> None:
     raise NotImplementedError
+
+
+async def _fail(rt: SessionRuntime, frame: FailFrame) -> None:
+    await rt.fail(frame.code, frame.message)
 
 
 async def _engine_gone(rt: SessionRuntime, message: str) -> None:

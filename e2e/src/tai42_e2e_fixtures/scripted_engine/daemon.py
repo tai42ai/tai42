@@ -11,11 +11,10 @@ from engine.engine_socket import EngineSocket
 from engine.life import live
 from engine.protocol import ShutdownFrame, StartFrame
 from engine.shutdown import Shutdown
+from engine.tai_engine import ENGINE_HOME, pay_owed_redaction
 
 from tai42_e2e_fixtures.scripted_engine.case import EngineCase
 from tai42_e2e_fixtures.scripted_engine.engine import ScriptedEngine
-from tai42_e2e_fixtures.scripted_engine.owed_steps import scripted_redaction
-from tai42_e2e_fixtures.scripted_engine.paths import ENGINE_HOME
 from tai42_e2e_fixtures.scripted_engine.received import ReceivedFrames
 
 
@@ -38,7 +37,7 @@ class CaseLife:
             end_acts=self._end_play,
             disconnect=_no_claude_code,
             end_turn=self._engine.end_open_turn,
-            redact_owed=scripted_redaction(ENGINE_HOME, case.rewrite_transcript),
+            redact_owed=pay_owed_redaction,
         )
         self._socket = EngineSocket(
             ENGINE_HOME,

@@ -12,7 +12,7 @@ import pytest
 from tai42_contract.agent_kinds import SessionRuntime
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError
 
-from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_bytes, write_up_frame
+from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_bytes, frame_id, write_up_frame
 from tai42_agents.claude_code.engine.protocol import (
     AnswerFrame,
     AskFrame,
@@ -72,6 +72,7 @@ class Kind:
 
     def __init__(self) -> None:
         self.acted: list[Any] = []
+        self.ids: list[str] = []
         self.ends: list[tuple[str, str]] = []
         self.kills: list[str] = []
         self.starts_the_next_relay = True
@@ -81,11 +82,15 @@ class Kind:
         self.hold = asyncio.Event()
         self.hold.set()
 
-    async def act(self, runtime: SessionRuntime, frame: Any) -> None:
+    async def act(self, runtime: SessionRuntime, frame: Any, frame_id: str) -> None:
         self.acted.append(frame)
+        self.ids.append(frame_id)
         await self.hold.wait()
         if self.act_error is not None:
             raise self.act_error
+
+    async def fail(self, runtime: SessionRuntime, frame: FailFrame) -> None:
+        await runtime.fail(frame.code, frame.message)
 
     async def _ended(self, name: str, cause: object) -> None:
         self.ends.append((name, str(cause)))
@@ -110,6 +115,7 @@ class Kind:
     def acts(self) -> DeliveryActs:
         return DeliveryActs(
             act=self.act,
+            fail=self.fail,
             engine_gone=self.engine_gone,
             protocol_fault=self.protocol_fault,
             relay_killed=self.relay_killed,
@@ -165,6 +171,11 @@ async def read(handle: FakeExecHandle) -> dict[str, Any]:
 
 def event(seq: int) -> EventFrame:
     return EventFrame(seq=seq, turn=1, event=EngineEvent(name="message.final", data={"text": str(seq)}))
+
+
+def asked(frame: Any, engine_id: str = "life") -> str:
+    """The id an engine life's frame is acted on and answered by."""
+    return frame_id(engine_id, frame.seq)
 
 
 def ack(seq: int) -> dict[str, Any]:
@@ -232,15 +243,15 @@ def test_a_frame_presented_again_is_answered_again_and_acted_on_once() -> None:
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(*presented)
         assert [await read(first), await read(first)] == [ack(1), ack(5)]
-        await hold.delivery.answer(ask, AskRaisedFrame(seq=2, ask_id="a"))
-        await hold.delivery.answer(opens, TurnOpenedFrame(seq=3, turn=7))
+        await hold.delivery.answer(asked(ask), AskRaisedFrame(seq=2, ask_id="a"))
+        await hold.delivery.answer(asked(opens), TurnOpenedFrame(seq=3, turn=7))
         first.exit(0)
         second = await hold.relay(HELLO, *presented)
         raised, opened = {"type": "ask_raised", "seq": 2, "ask_id": "a"}, {"type": "turn_opened", "seq": 3, "turn": 7}
         assert [await read(second) for _ in range(4)] == [ack(1), raised, opened, ack(5)]
         assert hold.kind.acted == [event(1), ask, opens, waiting]
         assert hold.runtime.failures == [("resume_failed", "no")]
-        await hold.delivery.answer(waiting, CallResultFrame(call_id="c", ok=True, result=1))
+        await hold.delivery.answer(asked(waiting), CallResultFrame(call_id="c", ok=True, result=1))
         assert await read(second) == {"type": "call_result", "call_id": "c", "ok": True, "result": 1}
 
     run(scenario)
@@ -255,8 +266,8 @@ def test_an_answered_call_or_describe_presented_again_is_acted_on_again() -> Non
         assert await read(first) == ack(3)
         first.exit(0)
         # Neither answer finds a relay that takes it.
-        await hold.delivery.answer(call, CallResultFrame(call_id="c", ok=False, error="no"))
-        await hold.delivery.answer(describe, DescribeResultFrame(name="relay_send", error="no"))
+        await hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=False, error="no"))
+        await hold.delivery.answer(asked(describe), DescribeResultFrame(name="relay_send", error="no"))
         second = await hold.relay(HELLO, call, describe, event(4))
         assert await read(second) == ack(4)
         assert hold.kind.acted == [call, describe, event(3), call, describe, event(4)]
@@ -285,33 +296,44 @@ def test_an_answer_json_has_no_form_for_is_the_callers_to_replace() -> None:
         handle = await hold.opened(call, event(2))
         assert await read(handle) == ack(2)
         with pytest.raises(UnsendableFrameError) as raised:
-            await hold.delivery.answer(call, CallResultFrame(call_id="c", ok=True, result=float("nan")))
+            await hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=True, result=float("nan")))
         assert str(raised.value) == "Out of range float values are not JSON compliant: nan"
         with pytest.raises(UnsendableFrameError, match=r"^Object of type set is not JSON serializable$"):
-            await hold.delivery.answer(call, CallResultFrame(call_id="c", ok=True, result=set()))
+            await hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=True, result=set()))
         assert handle.written.empty()
-        await hold.delivery.answer(call, CallResultFrame(call_id="c", ok=False, error=str(raised.value)))
+        await hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=False, error=str(raised.value)))
         assert (await read(handle))["error"] == str(raised.value)
 
     run(scenario)
 
 
 def test_an_answer_to_an_engine_that_ended_goes_nowhere() -> None:
-    call = CallFrame(seq=1, turn=1, call_id="c", name="relay_send", arguments={})
-    result = CallResultFrame(call_id="c", ok=True, result=None)
+    old_call = CallFrame(seq=1, turn=1, call_id="old", name="relay_send", arguments={})
+    old_ask = AskFrame(seq=2, turn=1, question="Old?", answer_format="text")
+    new_call = CallFrame(seq=1, turn=2, call_id="new", name="relay_send", arguments={})
+    new_ask = AskFrame(seq=2, turn=2, question="New?", answer_format="text")
 
     async def scenario(hold: Hold) -> None:
-        first = await hold.opened(call, event(2))
-        await read(first)
+        first = await hold.opened(old_call, old_ask)
+        while len(hold.kind.acted) < 2:
+            await asyncio.sleep(0)
         first.exit(0)
         await hold.refuse()
         await hold.wait_closed()
-        await hold.delivery.answer(call, result)
+        await hold.delivery.answer(asked(old_call), CallResultFrame(call_id="old", ok=True, result=None))
         opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
-        second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle"), event(1))
+        second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle"), new_call, new_ask)
         await opening
-        await hold.delivery.answer(call, result)
-        assert await read(second) == ack(1)
+        while len(hold.kind.acted) < 4:
+            await asyncio.sleep(0)
+        assert hold.kind.ids == ["life/1", "life/2", "next/1", "next/2"]
+        # The ended life's acts end after the next life asked under the same numbers.
+        await hold.delivery.answer(asked(old_call), CallResultFrame(call_id="old", ok=True, result=None))
+        await hold.delivery.answer(asked(old_ask), AskRaisedFrame(seq=2, ask_id="old-ask"))
+        await hold.delivery.answer(asked(new_call, "next"), CallResultFrame(call_id="new", ok=True, result=None))
+        await hold.delivery.answer(asked(new_ask, "next"), AskRaisedFrame(seq=2, ask_id="new-ask"))
+        assert await read(second) == {"type": "call_result", "call_id": "new", "ok": True, "result": None}
+        assert await read(second) == {"type": "ask_raised", "seq": 2, "ask_id": "new-ask"}
 
     run(scenario)
 
@@ -395,7 +417,7 @@ def test_the_engine_is_told_again_of_what_a_kept_frame_names_before_the_frame(
         while not hold.kind.acted:
             await asyncio.sleep(0)
         # Lost with the first relay: the engine presents its frame again.
-        await hold.delivery.answer(asking, told)
+        await hold.delivery.answer(asked(asking), told)
         if sent == "before the relay ends":
             await hold.delivery.post(naming)
         first.exit(0)
@@ -422,7 +444,7 @@ def test_an_answer_given_while_a_kept_frame_is_written_loses_neither(monkeypatch
         handle = await hold.opened(opens, call)
         while len(hold.kind.acted) < 2:
             await asyncio.sleep(0)
-        await hold.delivery.answer(opens, TurnOpenedFrame(seq=1, turn=7))
+        await hold.delivery.answer(asked(opens), TurnOpenedFrame(seq=1, turn=7))
         assert (await read(handle))["type"] == "turn_opened"
         written, takes = handle.write_stdin, asyncio.Event()
 
@@ -433,7 +455,9 @@ def test_an_answer_given_while_a_kept_frame_is_written_loses_neither(monkeypatch
         monkeypatch.setattr(handle, "write_stdin", write_slowly)
         posting = asyncio.create_task(hold.delivery.post(InterruptFrame(id="1", turn=7)))
         assert (await read(handle))["type"] == "turn_opened"
-        answering = asyncio.create_task(hold.delivery.answer(call, CallResultFrame(call_id="c", ok=True, result=1)))
+        answering = asyncio.create_task(
+            hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=True, result=1))
+        )
         await asyncio.sleep(0)
         takes.set()
         await asyncio.gather(posting, answering)
@@ -449,7 +473,7 @@ def test_an_engine_is_told_again_of_nothing_a_frame_does_not_name_nor_of_what_an
         first = await hold.opened(ask)
         while not hold.kind.acted:
             await asyncio.sleep(0)
-        await hold.delivery.answer(ask, AskRaisedFrame(seq=1, ask_id="a"))
+        await hold.delivery.answer(asked(ask), AskRaisedFrame(seq=1, ask_id="a"))
         await hold.delivery.post(AnswerFrame(id="1", ask_id="b", outcome="expired"))
         await hold.delivery.post(ShutdownFrame(id="2"))
         assert [(await read(first))["type"] for _ in range(3)] == ["ask_raised", "answer", "shutdown"]

@@ -15,6 +15,7 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING, resolve_launch
+from tai42_e2e_fixtures.scripted_engine.left_on_home import leave_owed_transcript, leave_unwritable_transcript
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
 from tai42_e2e_fixtures.scripted_engine.wire import codec, commands, placed_values, protocol
 
@@ -556,19 +557,17 @@ async def test_a_relay_that_does_not_attach_first_ends_the_engine(home: EngineHo
 async def test_a_shutdown_ends_the_open_turn_and_waits_for_every_answer(home: EngineHome) -> None:
     (home.path / "creds" / "files").mkdir(parents=True)
     (home.path / "creds" / "files" / "ACME_KEY").write_text("value")
-    (home.path / placed_values.PLACED_VALUES_FILE).write_text("value\n")
+    transcript = leave_owed_transcript(home.path)
     relay = await home.started("""
-CASE["rewrite_transcript"] = lambda home: (home / "rewritten").touch()
 async def play(engine):
     turn = (await engine.next_turn()).turn
     engine.send_event(turn, "message.delta", {})
     await engine.open_turn(None)
 """)
     # The start paid what a dead life owed; the values this life placed are owed again.
-    assert (home.path / "rewritten").exists()
+    assert transcript.read_text() == "[REDACTED]"
     assert not (home.path / placed_values.PLACED_VALUES_FILE).exists()
-    (home.path / "rewritten").unlink()
-    (home.path / placed_values.PLACED_VALUES_FILE).write_text("value\n")
+    leave_owed_transcript(home.path)
     await relay.send(turn_frame(1))
     await relay.read_a(protocol.TakenFrame)
     await relay.read_a(protocol.EventFrame)
@@ -586,25 +585,25 @@ async def play(engine):
     assert await following.read() == protocol.ShutdownResultFrame(id="s", ok=True)
     assert await following.ended() == (0, "")
     await home.wait_until_free()
-    assert (home.path / "rewritten").exists()
+    assert transcript.read_text() == "[REDACTED]"
     assert not (home.path / "creds").exists()
     assert not (home.path / placed_values.PLACED_VALUES_FILE).exists()
     assert not (home.path / "engine.sock").exists()
 
 
-_REWRITE_FAILS = """
-CASE["rewrite_transcript"] = lambda home: "OSError: full at /store/one"
-"""
+def _unwritable(transcript: Path) -> str:
+    """What the redaction says of a transcript ``leave_unwritable_transcript`` left."""
+    return f"IsADirectoryError: [Errno 21] Is a directory: '{transcript}.redacting' at {transcript}"
 
 
 async def test_a_shutdown_names_each_owed_step_that_failed(home: EngineHome) -> None:
-    relay = await home.started(_REWRITE_FAILS)
-    (home.path / placed_values.PLACED_VALUES_FILE).write_text("value\n")
+    relay = await home.started("")
+    transcript, _ = leave_unwritable_transcript(home.path)
     (home.path / "creds").write_text("no directory")
     await relay.send(protocol.ShutdownFrame(id="s"))
     result = await relay.read_a(protocol.ShutdownResultFrame)
     assert result.errors == [
-        protocol.FrameError(code="transcript_redaction_failed", message="OSError: full at /store/one"),
+        protocol.FrameError(code="transcript_redaction_failed", message=_unwritable(transcript)),
         protocol.FrameError(
             code="credential_removal_failed",
             message="NotADirectoryError: [Errno 20] Not a directory: 'creds' at creds",
@@ -614,11 +613,10 @@ async def test_a_shutdown_names_each_owed_step_that_failed(home: EngineHome) -> 
 
 
 async def test_a_start_that_cannot_redact_is_refused(home: EngineHome) -> None:
-    (home.path / placed_values.PLACED_VALUES_FILE).write_text("value\n")
-    home.play(_REWRITE_FAILS)
+    transcript, _ = leave_unwritable_transcript(home.path)
     assert await home.start() == (
         1,
-        "the engine cannot start until the kept transcript is redacted: OSError: full at /store/one;"
+        f"the engine cannot start until the kept transcript is redacted: {_unwritable(transcript)};"
         " closing the session removes its disks\n",
     )
     assert (home.path / placed_values.PLACED_VALUES_FILE).exists()

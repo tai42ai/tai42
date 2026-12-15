@@ -10,7 +10,7 @@ from typing import Any
 from tai42_contract.agent_kinds import SessionRuntime
 
 from tai42_agents.claude_code.engine.codec import write_up_frame
-from tai42_agents.claude_code.engine.protocol import CLAUDE_AGENT_SDK_VERSION, HelloFrame, UpFrame
+from tai42_agents.claude_code.engine.protocol import CLAUDE_AGENT_SDK_VERSION, FailFrame, HelloFrame, UpFrame
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
 
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
@@ -33,6 +33,7 @@ class Hold:
             runtime,
             DeliveryActs(
                 act=self._act,
+                fail=self._fail,
                 engine_gone=self._report("engine_gone"),
                 protocol_fault=self._report("protocol_fault"),
                 relay_killed=self._relay_killed,
@@ -44,9 +45,12 @@ class Hold:
     def sandbox(self) -> FakeSessionSandbox:
         return self.runtime.sandbox
 
-    async def _act(self, runtime: SessionRuntime, frame: object) -> None:
+    async def _act(self, runtime: SessionRuntime, frame: object, frame_id: str) -> None:
         if self.act_error is not None:
             raise self.act_error
+
+    async def _fail(self, runtime: SessionRuntime, frame: FailFrame) -> None:
+        await runtime.fail(frame.code, frame.message)
 
     def _report(self, name: str) -> Callable[[SessionRuntime, object], Coroutine[Any, Any, None]]:
         async def report(runtime: SessionRuntime, cause: object) -> None:

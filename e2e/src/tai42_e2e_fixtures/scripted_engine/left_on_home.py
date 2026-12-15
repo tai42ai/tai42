@@ -33,13 +33,20 @@ def leave_placed_values(home: Path) -> None:
     (home / PLACED_VALUES_FILE).write_text(f'"{PLACED_VALUE}"\n', encoding="utf-8")
 
 
+def leave_owed_transcript(home: Path) -> Path:
+    """Leave a kept transcript that holds the placed value, its redaction owed; the transcript."""
+    leave_placed_values(home)
+    # The engine's own home is the working directory, whose parent a relative path does not name.
+    transcript = home.absolute().parent / ".claude" / "projects" / "kept.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text(PLACED_VALUE, encoding="utf-8")
+    return transcript
+
+
 def leave_unwritable_transcript(home: Path) -> tuple[Path, Path]:
     """Leave an owed redaction that fails at the kept transcript; the transcript, and the directory whose removal
     lets the redaction write it."""
-    leave_placed_values(home)
-    transcript = home.parent / ".claude" / "projects" / "kept.jsonl"
-    transcript.parent.mkdir(parents=True)
-    transcript.write_text(PLACED_VALUE, encoding="utf-8")
+    transcript = leave_owed_transcript(home)
     # The place the redaction writes the new content to before it takes the transcript's name.
     in_the_way = transcript.with_name(f"{transcript.name}.redacting")
     in_the_way.mkdir()

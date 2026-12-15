@@ -12,7 +12,6 @@ import pytest
 from tai42_e2e_fixtures.scripted_engine.left_on_home import (
     leave_endless_placed_values,
     leave_irremovable_credentials,
-    leave_placed_values,
     leave_unwritable_transcript,
 )
 from tai42_e2e_fixtures.scripted_engine.wire import error_codes, protocol
@@ -76,10 +75,11 @@ async def test_the_engine_on_another_sdk_says_so(home: EngineHome) -> None:
 async def test_the_engine_that_cannot_redact_fails_that_step_of_its_shutdown(home: EngineHome) -> None:
     home.play_script(_SCRIPTS / "cannot_redact.py")
     assert await home.start() == (0, "")
+    transcript = home.path.parent / ".claude" / "projects" / "kept.jsonl"
     assert await _shutdown_errors(home) == [
         protocol.FrameError(
             code=error_codes.ErrorCode.TRANSCRIPT_REDACTION_FAILED,
-            message="PermissionError: not writable at /home/sandbox/.claude/projects/kept.jsonl",
+            message=f"IsADirectoryError: [Errno 21] Is a directory: '{transcript}.redacting' at {transcript}",
         )
     ]
 
@@ -120,13 +120,6 @@ async def test_the_engine_that_answers_and_never_ends_stays_up_after_its_answer(
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(relay.read(), timeout=1)
     assert not home.is_free()
-
-
-async def test_the_engine_that_redacts_does_so_at_a_start_where_a_life_left_it_owed(home: EngineHome) -> None:
-    home.play_script(_SCRIPTS / "redacts.py")
-    leave_placed_values(home.path)
-    assert await home.start() == (0, "")
-    assert [(home.path / name).exists() for name in ("redacted", "placed-values")] == [True, False]
 
 
 async def test_settle_on_a_home_whose_credentials_cannot_be_removed_names_that_step(home: EngineHome) -> None:

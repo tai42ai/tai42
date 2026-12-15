@@ -237,6 +237,7 @@ class Hold:
             self.runtime,
             DeliveryActs(
                 act=_unused,
+                fail=_unused,
                 engine_gone=self._report,
                 protocol_fault=self._report,
                 relay_killed=_unused,
@@ -400,10 +401,9 @@ def test_the_files_are_one_exec_that_removes_the_others_before_the_engine_is_tol
         assert call.argv == [
             "sh",
             "-c",
-            f"mkdir -p {creds} && staged=$(mktemp -d /home/sandbox/.tai42/.replacing.XXXXXX) && "
-            """trap 'rm -rf "$staged"' EXIT && tar -x -C "$staged" && """
+            f'mkdir -p {creds} && staged=$(mktemp -d {creds}/.replacing.XXXXXX) && tar -x -C "$staged" && '
             f'mv -f "$staged"/ANTHROPIC_API_KEY {creds}/ANTHROPIC_API_KEY && '
-            f"find {creds} ! -type d ! -path {creds}/ANTHROPIC_API_KEY -delete",
+            f"find {creds} -mindepth 1 ! -path {creds}/ANTHROPIC_API_KEY -delete",
         ]
         assert call.timeout_seconds == 60
 

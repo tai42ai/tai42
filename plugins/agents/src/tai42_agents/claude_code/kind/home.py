@@ -66,24 +66,24 @@ async def write_home_tree(
 async def replace_home_tree(
     sandbox: SessionSandbox, directory: str, tree: Mapping[str, bytes], *, timeout_seconds: float
 ) -> None:
-    """Write ``tree`` as ``write_home_tree`` does, and remove every other file under ``directory``.
+    """Write ``tree`` as ``write_home_tree`` does, and remove everything else under ``directory``.
 
     A file of ``tree`` stands at its path throughout, the old one or the new one whole: an engine that runs may read
-    it. Each is unpacked in a folder beside ``directory``, never under it, where an engine may list, and renamed over
-    its path, which holds while ``directory`` is no mount point.
+    it. Each is unpacked in a new folder of ``directory`` and renamed over its path. A write cut short leaves that
+    folder, which the next replace removes, as does any removal of ``directory``.
     """
-    made = [
-        directory,
-        *(f"{directory}/{parent}" for parent in sorted({posixpath.dirname(path) for path in tree}) if parent),
-    ]
+    folders = sorted({folder for path in tree for folder in _folders_of(path)})
+    made = [directory, *(f"{directory}/{folder}" for folder in folders)]
     moves = "".join(
         f' && mv -f "$staged"/{shlex.quote(path)} {shlex.quote(f"{directory}/{path}")}' for path in sorted(tree)
     )
-    kept = "".join(f" ! -path {shlex.quote(_literal_pattern(f'{directory}/{path}'))}" for path in sorted(tree))
-    staging = shlex.quote(f"{posixpath.dirname(directory)}/.replacing.XXXXXX")
+    kept = "".join(
+        f" ! -path {shlex.quote(_literal_pattern(f'{directory}/{path}'))}" for path in [*folders, *sorted(tree)]
+    )
+    staging = shlex.quote(f"{directory}/.replacing.XXXXXX")
     command = (
-        f"mkdir -p {shlex.join(made)} && staged=$(mktemp -d {staging}) && trap 'rm -rf \"$staged\"' EXIT"
-        f' && tar -x -C "$staged"{moves} && find {shlex.quote(directory)} ! -type d{kept} -delete'
+        f'mkdir -p {shlex.join(made)} && staged=$(mktemp -d {staging}) && tar -x -C "$staged"{moves}'
+        f" && find {shlex.quote(directory)} -mindepth 1{kept} -delete"
     )
     await run_session_command(sandbox, ["sh", "-c", command], stdin=_tar_stream(tree), timeout_seconds=timeout_seconds)
 
@@ -100,6 +100,12 @@ async def write_engine_code(sandbox: SessionSandbox, *, timeout_seconds: float) 
 def _unpack_command(directory: str) -> str:
     quoted = shlex.quote(directory)
     return f"mkdir -p {quoted} && tar -x -C {quoted}"
+
+
+def _folders_of(path: str) -> list[str]:
+    """Each folder ``path`` lies in, under the tree's root."""
+    parts = path.split("/")[:-1]
+    return ["/".join(parts[: depth + 1]) for depth in range(len(parts))]
 
 
 def _literal_pattern(path: str) -> str:

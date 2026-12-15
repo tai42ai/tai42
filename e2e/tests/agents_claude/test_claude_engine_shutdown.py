@@ -64,10 +64,8 @@ _IRREMOVABLE = (
     f"credential files not removed: NotADirectoryError: [Errno 20] Not a directory: 'creds' at creds; {_VALUES_STAY}"
 )
 _TRANSCRIPT = f"{SANDBOX_HOME}/.claude/projects/kept.jsonl"
-_UNWRITABLE = (
-    f"transcript rewrite failed: IsADirectoryError: [Errno 21] Is a directory: '{_TRANSCRIPT}.redacting' at "
-    f"{_TRANSCRIPT}; {_TRANSCRIPT_MAY_HOLD}"
-)
+_UNWRITABLE_CAUSE = f"IsADirectoryError: [Errno 21] Is a directory: '{_TRANSCRIPT}.redacting' at {_TRANSCRIPT}"
+_UNWRITABLE = f"transcript rewrite failed: {_UNWRITABLE_CAUSE}; {_TRANSCRIPT_MAY_HOLD}"
 
 
 def _leave_unwritable_transcript_and_irremovable_credentials(home: Path) -> None:
@@ -145,10 +143,7 @@ async def test_a_close_ends_cleanly_with_the_engine_up_and_with_none_up(
 @pytest.mark.parametrize(
     ("script", "cause"),
     [
-        (
-            "cannot_redact.py",
-            f"transcript rewrite failed: PermissionError: not writable at {_TRANSCRIPT}; {_TRANSCRIPT_MAY_HOLD}",
-        ),
+        ("cannot_redact.py", _UNWRITABLE),
         ("cannot_remove_credentials.py", _IRREMOVABLE),
     ],
 )
@@ -320,27 +315,28 @@ async def test_a_life_that_ends_without_its_shutdown_is_redacted_by_the_next_sta
     record = home / placed_values.PLACED_VALUES_FILE
     assert (engine_lives(home), record.exists()) == (False, True)
 
-    play(stack, ENGINE_SCRIPTS / "cannot_redact.py")
+    transcript, in_the_way = leave_unwritable_transcript(home)
+    play(stack, ENGINE_SCRIPTS / "stays_up.py")
     await wake(api, session_id)
     refused = await event(api, session_id, "session.failed", count=2)
     assert refused["data"] == {
         "code": "engine_start_failed",
         "message": (
-            "the engine cannot start until the kept transcript is redacted: PermissionError: not writable at "
-            f"{_TRANSCRIPT}; closing the session removes its disks"
+            f"the engine cannot start until the kept transcript is redacted: {_UNWRITABLE_CAUSE}; "
+            "closing the session removes its disks"
         ),
     }
     await state(api, session_id, "failed", compute="none")
     assert record.exists()
 
-    play(stack, ENGINE_SCRIPTS / "redacts.py")
+    in_the_way.rmdir()
     await file_put(api, session_id, "notes.txt", b"awake")
 
     async def redacted() -> bool:
         return not record.exists()
 
     await wait_for_async(redacted, deadline=30, message=f"{record} was never removed")
-    assert (home / "redacted").exists()
+    assert transcript.read_text(encoding="utf-8") == "[REDACTED]"
     await event(api, session_id, "session.asleep")
     assert not (home / "creds").exists()
     assert (await event_names(api, session_id)).count("session.failed") == 2

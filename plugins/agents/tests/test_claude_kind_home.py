@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
+import signal
 import subprocess
 import tarfile
 import threading
@@ -90,7 +92,7 @@ def test_a_replaced_tree_is_unpacked_and_every_other_file_removed_in_one_exec(tm
         asyncio.run(replace_home_tree(sandbox, str(directory), tree, timeout_seconds=7))
         return {str(path.relative_to(directory)): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
 
-    tree = {"KEY": b"\x00one\n", "files/KEY": b"two", "a?c": b"", "ab\\c": b""}
+    tree = {"KEY": b"\x00one\n", "files/KEY": b"two", "deep/er/KEY": b"four", "a?c": b"", "ab\\c": b""}
     assert _replace(tree) == tree
     (directory / "abc").write_bytes(b"a pattern's match")
     (directory / ".hidden").write_bytes(b"")
@@ -99,6 +101,7 @@ def test_a_replaced_tree_is_unpacked_and_every_other_file_removed_in_one_exec(tm
     assert _replace(changed) == changed
     assert not (directory / "link").is_symlink()
     assert _replace({}) == {}
+    assert list(directory.iterdir()) == []
     assert len(sandbox.execs) == 3
 
 
@@ -131,6 +134,40 @@ def test_a_replaced_file_is_whole_at_its_path_for_a_reader_throughout(tmp_path: 
     assert {read for read in seen if read != key} == set()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["creds"]
     assert sorted(path.name for path in directory.iterdir()) == ["VARIABLE", "files"]
+
+
+def test_what_a_replace_cut_short_wrote_is_under_its_directory_until_the_next_removes_it(tmp_path: Path) -> None:
+    sandbox = FakeSessionSandbox()
+    directory = tmp_path / "creds"
+    secret = b"acme-secret"
+    asyncio.run(
+        replace_home_tree(sandbox, str(directory), {"KEY": secret, "LARGE": b"x" * (4 << 20)}, timeout_seconds=7)
+    )
+    [call] = sandbox.execs
+    assert call.stdin is not None
+    # Ended as the sandbox ends an exec at its deadline: its process group killed, the unpack under way.
+    process = subprocess.Popen(call.argv, stdin=subprocess.PIPE, start_new_session=True)
+    assert process.stdin is not None
+    process.stdin.write(call.stdin[:65536])
+    process.stdin.flush()
+
+    def _holding_the_secret() -> list[Path]:
+        return [path for path in tmp_path.rglob("*") if path.is_file() and path.read_bytes() == secret]
+
+    deadline = time.monotonic() + 20
+    while not _holding_the_secret():
+        assert time.monotonic() < deadline, "the unpack never wrote the secret"
+        time.sleep(0.01)
+    os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+    process.stdin.close()
+    left = _holding_the_secret()
+    assert left
+    assert all(path.is_relative_to(directory) for path in left)
+
+    sandbox.on_exec = _run_here
+    asyncio.run(replace_home_tree(sandbox, str(directory), {"OTHER": b"value"}, timeout_seconds=7))
+    assert [str(path.relative_to(tmp_path)) for path in sorted(tmp_path.rglob("*"))] == ["creds", "creds/OTHER"]
 
 
 def test_a_trees_files_carry_the_time_of_their_write(monkeypatch: pytest.MonkeyPatch) -> None:

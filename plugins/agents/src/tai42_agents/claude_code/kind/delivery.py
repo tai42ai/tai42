@@ -18,7 +18,7 @@ from typing import Final
 from tai42_contract.agent_kinds import SessionRuntime
 from tai42_contract.sandbox import SandboxError, SessionSandbox
 
-from tai42_agents.claude_code.engine.codec import ProtocolFault, write_down_frame
+from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_id, write_down_frame
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
@@ -118,15 +118,18 @@ class UnsendableFrameError(Exception):
 class DeliveryActs:
     """What the kind does with what the engine sends, and with the relays' end; each is given the hold's runtime.
 
-    ``act`` is awaited before the next frame is read. It returns for a ``LoggedFrame`` once the log holds it, and for
-    an ``AskingFrame`` once its act is started. What it raises ends the relays and is ``act_failed``'s.
+    ``act`` is given the frame and its id, which names it over every engine life, and is awaited before the next frame
+    is read. It returns for a ``LoggedFrame`` once the log holds it, and for an ``AskingFrame`` once its act is
+    started. What it raises ends the relays and is ``act_failed``'s. ``fail`` is the engine's ``fail``, acted on as
+    ``act`` is.
 
     ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``protocol_fault``, with what was
     read, and ``act_failed`` are called once the relays ended and the waiting members are released. ``relay_killed``
     returns whether the next relay is started. None of these four is called inside ``Delivery.end_unreported``.
     """
 
-    act: Callable[[SessionRuntime, LoggedFrame | AskingFrame | FiguresFrame], Awaitable[None]]
+    act: Callable[[SessionRuntime, LoggedFrame | AskingFrame | FiguresFrame, str], Awaitable[None]]
+    fail: Callable[[SessionRuntime, FailFrame], Awaitable[None]]
     engine_gone: Callable[[SessionRuntime, str], Awaitable[None]]
     protocol_fault: Callable[[SessionRuntime, str], Awaitable[None]]
     relay_killed: Callable[[SessionRuntime, str], Awaitable[bool]]
@@ -148,8 +151,8 @@ class _Engine:
     engine_id: str
     #: The highest ``seq`` of the frames acknowledged by ``ack``, which arrive in ``seq`` order.
     acted_through: int = 0
-    #: The ``AskingFrame``s acted on, by ``seq``: the answer, or ``None`` while there is none.
-    answers: dict[int, Answer | None] = field(default_factory=dict)
+    #: The ``AskingFrame``s acted on, by their id: the answer, or ``None`` while there is none.
+    answers: dict[str, Answer | None] = field(default_factory=dict)
 
 
 class Delivery:
@@ -302,7 +305,7 @@ class Delivery:
         """Drop what was for an engine that ended."""
         self._engine = None
         self._fatal = None
-        self._kept = {frame_id: kept for frame_id, kept in self._kept.items() if not kept.of_engine}
+        self._kept = {kept_id: kept for kept_id, kept in self._kept.items() if not kept.of_engine}
 
     # --- Down frames ------------------------------------------------------------------------
 
@@ -321,9 +324,9 @@ class Delivery:
     def _drop_credentials(self) -> None:
         # The files an earlier frame tells of are written over: the engine would miss a secret it names.
         self._kept = {
-            frame_id: kept
-            for frame_id, kept in self._kept.items()
-            if frame_id in self._waiting or not isinstance(kept.frame, CredentialsFrame)
+            kept_id: kept
+            for kept_id, kept in self._kept.items()
+            if kept_id in self._waiting or not isinstance(kept.frame, CredentialsFrame)
         }
 
     async def request(self, frame: KeptFrame) -> Reply | None:
@@ -343,20 +346,20 @@ class Delivery:
         finally:
             self._waiting.pop(frame.id, None)
 
-    async def answer(self, frame: AskingFrame, answer: Answer) -> None:
-        """Give the engine the answer to ``frame``.
+    async def answer(self, asked: str, answer: Answer) -> None:
+        """Give the engine the answer to the frame of the id ``asked``, as ``act`` was given it.
 
-        Raises ``UnsendableFrameError`` with ``frame`` still unanswered: the caller answers with that failure.
+        Raises ``UnsendableFrameError`` with the frame still unanswered: the caller answers with that failure.
         """
         data = _frame_data(answer)
         engine = self._engine
-        if engine is None or frame.seq not in engine.answers:
+        if engine is None or asked not in engine.answers:
             return  # The engine that asked has ended.
         if isinstance(answer, AskRaisedFrame | TurnOpenedFrame):
-            engine.answers[frame.seq] = answer
+            engine.answers[asked] = answer
         else:
             # Its act runs again where it is presented again: the platform answers a ``call_id`` from its log.
-            del engine.answers[frame.seq]
+            del engine.answers[asked]
         async with self._writing:
             await self._write(data)
 
@@ -473,22 +476,23 @@ class Delivery:
         if isinstance(frame, EventFrame | TurnDoneFrame | FailFrame):
             if frame.seq > engine.acted_through:
                 if isinstance(frame, FailFrame):
-                    await self._held().fail(frame.code, frame.message)
+                    await self._acts.fail(self._held(), frame)
                 else:
-                    await self._acts.act(self._held(), frame)
+                    await self._acts.act(self._held(), frame, frame_id(engine.engine_id, frame.seq))
                 engine.acted_through = frame.seq
             await self._acknowledge(AckFrame(seq=frame.seq))
         elif isinstance(frame, FiguresFrame):
-            await self._acts.act(self._held(), frame)
+            await self._acts.act(self._held(), frame, frame_id(engine.engine_id, frame.seq))
         elif isinstance(frame, AskingFrame):
-            if frame.seq not in engine.answers:
-                engine.answers[frame.seq] = None
+            asked = frame_id(engine.engine_id, frame.seq)
+            if asked not in engine.answers:
+                engine.answers[asked] = None
                 try:
-                    await self._acts.act(self._held(), frame)
+                    await self._acts.act(self._held(), frame, asked)
                 except BaseException:
-                    del engine.answers[frame.seq]
+                    del engine.answers[asked]
                     raise
-            elif (answer := engine.answers[frame.seq]) is not None:
+            elif (answer := engine.answers[asked]) is not None:
                 await self._acknowledge(answer)
         else:
             raise ProtocolFault("a frame out of its place", frame.type.encode())
