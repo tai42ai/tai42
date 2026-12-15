@@ -12,6 +12,9 @@ steps once the holder acknowledged that ``turn_done``; a text that is no such ob
 - ``{"interrupted": true}``: the step ends once the holder stopped the turn;
 - ``{"engine_turn": kind, "turn"?: [...], "origin_kind"?: kind}``: a turn of the engine's own, its answer written down
   as one line of ``engine-turns``; an opened one plays its steps and ends naming ``origin_kind`` where the step has it;
+- ``{"kept": true}``: the secret values of the last ``credentials`` frame kept in Claude Code's store, as a turn
+  that read them keeps them, and recorded as placed where the start asked for the store's redaction; the kept file
+  written down as one line of ``kept``, its path from the home's parent;
 - ``{"fail": code, "message": text}``: the session's failure, outside a turn;
 - ``{"fatal": text}``: the engine ends with a ``fatal`` of the text; ``{"exit": status}``: the daemon dies.
 
@@ -30,6 +33,7 @@ from typing import Any
 
 from tai42_e2e_fixtures.scripted_engine.case import EngineCase
 from tai42_e2e_fixtures.scripted_engine.engine import ScriptedEngine
+from tai42_e2e_fixtures.scripted_engine.left_on_home import keep_values
 from tai42_e2e_fixtures.scripted_engine.start import start_engine
 from tai42_e2e_fixtures.scripted_engine.wire import protocol
 
@@ -58,6 +62,16 @@ def _credential_files(home: Path) -> dict[str, str]:
         for path in sorted(folder.rglob("*"))
         if path.is_file()
     }
+
+
+def _keep_secrets(engine: ScriptedEngine) -> None:
+    """Keep the values the last ``credentials`` frame names secret in a file of the store, and record them placed
+    where the start asked for the store's redaction."""
+    *_, last = (engine.home / "credentials").read_text(encoding="utf-8").splitlines()
+    handed = json.loads(last)
+    values = {name: handed["files"][name] for name in handed["frame"]["secret"]}
+    kept = keep_values(engine.home, values, redaction_owed=engine.start.scrub_transcript)
+    _write_down(engine, "kept", {"path": str(kept.relative_to(engine.home.absolute().parent))})
 
 
 def _work(step: dict[str, Any]) -> str | protocol.Absent:
@@ -105,6 +119,8 @@ async def _play(engine: ScriptedEngine, turn: int, steps: list[dict[str, Any]]) 
             await engine.interrupted(turn)
         elif "engine_turn" in step:
             await _engine_turn(engine, step)
+        elif "kept" in step:
+            _keep_secrets(engine)
         elif "fail" in step:
             await engine.fail(step["fail"], step["message"])
         elif "fatal" in step:

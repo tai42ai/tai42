@@ -5,7 +5,9 @@ Each way a step is kept from its end is the home's own state, so it meets whatev
 
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
@@ -35,12 +37,29 @@ def leave_placed_values(home: Path) -> None:
     record_placed_values(home, {"ANTHROPIC_API_KEY": PLACED_VALUE})
 
 
-def leave_owed_transcript(home: Path) -> Path:
-    """Leave a kept transcript that holds the placed value, its redaction owed; the transcript."""
-    leave_placed_values(home)
+def kept_transcript(home: Path) -> Path:
+    """The transcript Claude Code keeps beside the engine's ``home``, its folder made."""
     # The engine's own home is the working directory, whose parent a relative path does not name.
     transcript = projects_directory(home.absolute().parent / CLAUDE_CODE_DIRECTORY) / "kept.jsonl"
     transcript.parent.mkdir(parents=True, exist_ok=True)
+    return transcript
+
+
+def keep_values(home: Path, values: Mapping[str, str], *, redaction_owed: bool) -> Path:
+    """Add ``values`` to the kept transcript as one JSON line and, where ``redaction_owed``, to the record of the
+    values placed; the transcript."""
+    if redaction_owed:
+        record_placed_values(home, values)
+    transcript = kept_transcript(home)
+    with transcript.open("a", encoding="utf-8") as kept:
+        print(json.dumps(dict(values)), file=kept)
+    return transcript
+
+
+def leave_owed_transcript(home: Path) -> Path:
+    """Leave a kept transcript that holds the placed value, its redaction owed; the transcript."""
+    leave_placed_values(home)
+    transcript = kept_transcript(home)
     transcript.write_text(PLACED_VALUE, encoding="utf-8")
     return transcript
 

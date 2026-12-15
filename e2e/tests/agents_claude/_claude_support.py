@@ -49,6 +49,50 @@ def play(stack: TaiStack, case_script: Path) -> None:
     put_case(case_slot(Path(stack.resources.storage_root)), case_script)
 
 
+_GATEWAY = "https://gateway.acme.test/models"
+_AWS_KEYS = {"aws_access_key_id": "acme-id", "aws_secret_access_key": "acme-secret", "aws_region": "eu-west-1"}
+_SERVICE_ACCOUNT = {"google_application_credentials": '{"type": "service_account"}'}
+_VERTEX = {**_SERVICE_ACCOUNT, "anthropic_vertex_project_id": "acme-project"}
+
+#: The fields each way requires.
+WAY_FIELDS = {
+    "api_key": {"anthropic_api_key": "acme"},
+    "auth_token": {"anthropic_auth_token": "acme"},
+    "setup_token": {"claude_code_oauth_token": "acme"},
+    "login": {},
+    "bedrock_api_key": {"aws_bearer_token_bedrock": "acme", "aws_region": "eu-west-1"},
+    "bedrock_aws_keys": _AWS_KEYS,
+    "mantle_aws_keys": _AWS_KEYS,
+    "anthropic_aws_api_key": {
+        "anthropic_aws_api_key": "acme",
+        "anthropic_aws_workspace_id": "acme-workspace",
+        "aws_region": "eu-west-1",
+    },
+    "anthropic_aws_keys": {**_AWS_KEYS, "anthropic_aws_workspace_id": "acme-workspace"},
+    "vertex_service_account": {**_VERTEX, "cloud_ml_region": "global"},
+    "google_cloud_service_account": {
+        **_SERVICE_ACCOUNT,
+        "anthropic_google_cloud_project": "acme-project",
+        "anthropic_google_cloud_workspace_id": "acme-workspace",
+    },
+    "foundry_api_key": {"anthropic_foundry_api_key": "acme", "anthropic_foundry_resource": "acme"},
+    "foundry_auth_token": {"anthropic_foundry_auth_token": "acme", "anthropic_foundry_resource": "acme"},
+    "bedrock_gateway": {"anthropic_bedrock_base_url": _GATEWAY},
+    "mantle_gateway": {"anthropic_bedrock_mantle_base_url": _GATEWAY},
+    "anthropic_aws_gateway": {"anthropic_aws_base_url": _GATEWAY, "anthropic_aws_workspace_id": "acme-workspace"},
+    "vertex_gateway": {
+        "anthropic_vertex_base_url": _GATEWAY,
+        "anthropic_vertex_project_id": "acme-project",
+        "cloud_ml_region": "global",
+    },
+    "google_cloud_gateway": {
+        "anthropic_google_cloud_base_url": _GATEWAY,
+        "anthropic_google_cloud_project": "acme-project",
+    },
+    "foundry_gateway": {"anthropic_foundry_base_url": _GATEWAY},
+}
+
+
 async def signed_in(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
     """A person holding their own connection of the kind's connector, by its ``api_key`` way."""
     api = person(stack, uniq)
@@ -106,6 +150,17 @@ async def turn_ended(
         return ended[0] if ended else None
 
     return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never ended turn {turn}")
+
+
+def engine_tool_results(count: int, size: int) -> list[dict[str, Any]]:
+    """The steps of ``count`` results of the engine's own tool calls, each ``size`` characters long."""
+    return [
+        {
+            "event": "tool.result",
+            "data": {"call_id": f"toolu_{n}", "name": "Read", "ok": True, "result": str(n) * size, "error": None},
+        }
+        for n in range(count)
+    ]
 
 
 async def played(

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from tai42_e2e_fixtures.scripted_engine.left_on_home import (
 )
 from tai42_e2e_fixtures.scripted_engine.wire import error_codes, protocol
 
-from ._engine_home import EngineHome, start_input
+from ._engine_home import EngineHome, start_frame, start_input
 
 _SCRIPTS = Path(__file__).parents[1] / "agents_claude" / "engine_scripts"
 
@@ -267,3 +268,32 @@ async def test_the_engine_that_plays_each_input_ends_with_the_fatal_a_step_names
     fatal = await relay.read_a(protocol.FatalFrame)
     assert fatal.message.startswith("RuntimeError: the vendor's process failed")
     await home.wait_until_free()
+
+
+@pytest.mark.parametrize("scrub", [True, False])
+async def test_the_engine_that_plays_each_input_keeps_the_secret_values_and_redacts_them_at_its_shutdown_when_asked(
+    home: EngineHome, scrub: bool
+) -> None:
+    home.play_script(_SCRIPTS / "plays_each_input.py")
+    assert await home.start(replace(start_frame(), scrub_transcript=scrub)) == (0, "")
+    relay = await home.attach()
+    (home.path / "creds").mkdir(exist_ok=True)
+    (home.path / "creds" / "ANTHROPIC_API_KEY").write_text("acme-secret", encoding="utf-8")
+    signin = protocol.ConnectionSignin(way="api_key", label="API key")
+    await relay.send(protocol.CredentialsFrame(id="creds-1", signin=signin, secret=["ANTHROPIC_API_KEY"], options={}))
+    await relay.read_a(protocol.TakenFrame)
+    await _written_down(home, "credentials")
+    await relay.send(_input_turn(1, {"turn": [{"kept": True}]}))
+    await relay.read_a(protocol.TakenFrame)
+    done = await relay.read_a(protocol.TurnDoneFrame)
+    await relay.ack(done.seq)
+    (kept,) = await _written_down(home, "kept")
+    store = home.path.parent / str(kept["path"])
+    assert json.loads(store.read_text(encoding="utf-8")) == {"ANTHROPIC_API_KEY": "acme-secret"}
+    assert (home.path / "placed-values").exists() is scrub
+
+    await relay.send(protocol.ShutdownFrame(id="end"))
+    assert (await relay.read_a(protocol.ShutdownResultFrame)).errors is protocol.ABSENT
+    await home.wait_until_free()
+    kept_value = "[REDACTED]" if scrub else "acme-secret"
+    assert json.loads(store.read_text(encoding="utf-8")) == {"ANTHROPIC_API_KEY": kept_value}

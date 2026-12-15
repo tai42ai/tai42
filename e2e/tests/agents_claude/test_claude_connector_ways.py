@@ -19,7 +19,7 @@ from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
-from ._claude_support import CLAUDE_CODE, claude_session
+from ._claude_support import CLAUDE_CODE, WAY_FIELDS, claude_session
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code")
 
@@ -46,49 +46,6 @@ _LABELS = {
     "foundry_gateway": "Microsoft Foundry through a gateway",
 }
 
-_GATEWAY = "https://gateway.acme.test/models"
-_AWS_KEYS = {"aws_access_key_id": "acme-id", "aws_secret_access_key": "acme-secret", "aws_region": "eu-west-1"}
-_SERVICE_ACCOUNT = {"google_application_credentials": '{"type": "service_account"}'}
-_VERTEX = {**_SERVICE_ACCOUNT, "anthropic_vertex_project_id": "acme-project"}
-
-#: The fields each way requires.
-_REQUIRED_FIELDS = {
-    "api_key": {"anthropic_api_key": "acme"},
-    "auth_token": {"anthropic_auth_token": "acme"},
-    "setup_token": {"claude_code_oauth_token": "acme"},
-    "login": {},
-    "bedrock_api_key": {"aws_bearer_token_bedrock": "acme", "aws_region": "eu-west-1"},
-    "bedrock_aws_keys": _AWS_KEYS,
-    "mantle_aws_keys": _AWS_KEYS,
-    "anthropic_aws_api_key": {
-        "anthropic_aws_api_key": "acme",
-        "anthropic_aws_workspace_id": "acme-workspace",
-        "aws_region": "eu-west-1",
-    },
-    "anthropic_aws_keys": {**_AWS_KEYS, "anthropic_aws_workspace_id": "acme-workspace"},
-    "vertex_service_account": {**_VERTEX, "cloud_ml_region": "global"},
-    "google_cloud_service_account": {
-        **_SERVICE_ACCOUNT,
-        "anthropic_google_cloud_project": "acme-project",
-        "anthropic_google_cloud_workspace_id": "acme-workspace",
-    },
-    "foundry_api_key": {"anthropic_foundry_api_key": "acme", "anthropic_foundry_resource": "acme"},
-    "foundry_auth_token": {"anthropic_foundry_auth_token": "acme", "anthropic_foundry_resource": "acme"},
-    "bedrock_gateway": {"anthropic_bedrock_base_url": _GATEWAY},
-    "mantle_gateway": {"anthropic_bedrock_mantle_base_url": _GATEWAY},
-    "anthropic_aws_gateway": {"anthropic_aws_base_url": _GATEWAY, "anthropic_aws_workspace_id": "acme-workspace"},
-    "vertex_gateway": {
-        "anthropic_vertex_base_url": _GATEWAY,
-        "anthropic_vertex_project_id": "acme-project",
-        "cloud_ml_region": "global",
-    },
-    "google_cloud_gateway": {
-        "anthropic_google_cloud_base_url": _GATEWAY,
-        "anthropic_google_cloud_project": "acme-project",
-    },
-    "foundry_gateway": {"anthropic_foundry_base_url": _GATEWAY},
-}
-
 
 async def test_the_directory_offers_each_way_by_its_label_in_order(claude_agent_stack: TaiStack) -> None:
     entry = (await connector_directory(claude_agent_stack.api()))[CLAUDE_CODE]
@@ -107,13 +64,13 @@ def _field_options(fields: dict[str, str]) -> list[str]:
     return [option for key, value in fields.items() for option in ("--field", f"{key}={value}")]
 
 
-@pytest.mark.parametrize("way", list(_REQUIRED_FIELDS))
+@pytest.mark.parametrize("way", list(WAY_FIELDS))
 async def test_a_person_connects_by_each_way_through_the_cli_with_the_fields_it_requires(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path, way: str
 ) -> None:
     stack = claude_agent_stack
     key = person_key(stack, uniq)
-    connect = ["connections", "connect", CLAUDE_CODE, "--way", way, *_field_options(_REQUIRED_FIELDS[way])]
+    connect = ["connections", "connect", CLAUDE_CODE, "--way", way, *_field_options(WAY_FIELDS[way])]
     record = _tai(stack, key.token, tmp_path, *connect)
     (connection,) = await connections_of(key.api(stack.base_url()), CLAUDE_CODE)
     assert (connection["connection_id"], connection["way"]) == (record["connection_id"], way)
@@ -124,11 +81,9 @@ async def test_a_reconnect_through_the_cli_under_another_way_re_makes_the_connec
 ) -> None:
     stack = claude_agent_stack
     key = person_key(stack, uniq)
-    record = await start_connect(
-        key.api(stack.base_url()), CLAUDE_CODE, way="api_key", fields=_REQUIRED_FIELDS["api_key"]
-    )
+    record = await start_connect(key.api(stack.base_url()), CLAUDE_CODE, way="api_key", fields=WAY_FIELDS["api_key"])
     reconnect = ["connections", "reconnect", record["connection_id"], "--way", "auth_token"]
-    remade = _tai(stack, key.token, tmp_path, *reconnect, *_field_options(_REQUIRED_FIELDS["auth_token"]))
+    remade = _tai(stack, key.token, tmp_path, *reconnect, *_field_options(WAY_FIELDS["auth_token"]))
     assert (remade["connection_id"], remade["way"]) == (record["connection_id"], "auth_token")
     (connection,) = await connections_of(key.api(stack.base_url()), CLAUDE_CODE)
     assert (connection["connection_id"], connection["way"]) == (record["connection_id"], "auth_token")
@@ -183,7 +138,7 @@ async def test_a_session_s_create_carries_the_hosts_of_its_owner_s_way(
 ) -> None:
     stack = claude_agent_stack
     api = person(stack, uniq)
-    await start_connect(api, CLAUDE_CODE, way=way, fields={**_REQUIRED_FIELDS[way], **fields})
+    await start_connect(api, CLAUDE_CODE, way=way, fields={**WAY_FIELDS[way], **fields})
     session_id = await claude_session(api, uniq)
     assert created_hosts(stack.config.env[ROOT_SETTING], session_id, "way_hosts") == hosts
     await close(api, session_id)
