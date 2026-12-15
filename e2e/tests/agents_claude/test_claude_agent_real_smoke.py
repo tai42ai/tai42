@@ -119,6 +119,17 @@ def _transcript_uuids(stack: TaiStack, session_id: str) -> list[str]:
     return [str(row["uuid"]) for row in rows if "uuid" in row]
 
 
+def _assert_the_file_as_it_stood(copy: list[str], sent_at: list[str], source: list[str]) -> None:
+    """Assert the forked transcript ``copy`` begins with the source's transcript as it stood once the fork was sent:
+    ``sent_at`` whole, then only rows the source holds in that order, and none of the source's after them."""
+    shared = 0
+    while shared < min(len(copy), len(source)) and copy[shared] == source[shared]:
+        shared += 1
+    assert copy[: len(sent_at)] == sent_at, "the fork's transcript does not begin with the source's as it was sent"
+    assert shared >= len(sent_at)
+    assert not set(copy[shared:]) & set(source), "the fork's transcript holds the source's rows out of their order"
+
+
 def _of_turn(logged: list[dict[str, Any]], name: str, turn: int) -> list[dict[str, Any]]:
     """The frames ``name`` of turn ``turn`` in ``logged``, in order."""
     return [frame for frame in logged if frame["event"] == name and frame["turn"] == turn]
@@ -361,6 +372,7 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     stack = claude_agent_stack
     api = person(stack, uniq)
     source = await _background_task_finished(api, uniq)
+    sent_at = _transcript_uuids(stack, source)
     forked = await api.request_raw("POST", f"/api/sessions/{source}/fork", json={})
     started, ended = await _engine_turn(api, source)
     if forked.status_code == 409:
@@ -387,9 +399,12 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
         assert _errors(logged) == []
         (final,) = [frame for frame in logged if frame["event"] == "message.final"]
         assert final["data"]["text"].strip()
+        copy = _transcript_uuids(stack, fork)
         if _notification_echoed(started, ended):
             echo = _first_message(stack, source, started["turn"])
-            assert echo not in _transcript_uuids(stack, fork)
+            assert echo not in copy
+        else:
+            _assert_the_file_as_it_stood(copy, sent_at, _transcript_uuids(stack, source))
     await close(api, fork)
     await close(api, source)
 
