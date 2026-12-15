@@ -79,9 +79,42 @@ async def test_the_reach_is_built_and_applied_after_the_recovery(
     assert reach_in_force().public_reach.is_list
 
 
-async def test_a_failed_recovery_builds_no_reach(provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_failed_recovery_still_builds_and_applies_the_reach_then_raises(
+    provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(recovery, "recover_orphans", _refuse)
+    monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["192.0.2.0/24"]')
+    reset_all_settings()
     with tai42_app.bound(app), pytest.raises(SandboxError, match="recovery refused"):
+        await recover_and_reach_registered_sandbox()
+    assert provider.applied_reaches == [reach_in_force()]
+    assert reach_in_force().public_reach.is_list
+
+
+async def test_a_failed_recovery_and_a_failed_apply_are_raised_together(
+    provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable(reach: ReachPolicy) -> list[str]:
+        raise RuntimeError("a record could not be read")
+
+    monkeypatch.setattr(recovery, "recover_orphans", _refuse)
+    monkeypatch.setattr(provider, "_apply_reach_policy", unreadable)
+    monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["192.0.2.0/24"]')
+    reset_all_settings()
+    with tai42_app.bound(app), pytest.raises(SandboxError) as raised:
+        await recover_and_reach_registered_sandbox()
+    assert isinstance(raised.value, ExceptionGroup)
+    assert [str(error) for error in raised.value.exceptions] == ["recovery refused", "a record could not be read"]
+
+
+async def test_a_cancelled_recovery_builds_no_reach_and_the_cancellation_goes_on(
+    provider: InMemorySandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled(_sandbox: ManagedSandbox) -> list[str]:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(recovery, "recover_orphans", cancelled)
+    with tai42_app.bound(app), pytest.raises(asyncio.CancelledError):
         await recover_and_reach_registered_sandbox()
     assert provider.applied_reaches == []
 
@@ -175,6 +208,35 @@ def test_a_reload_whose_inputs_are_the_reachs_applies_nothing_and_keeps_the_reac
     run_in_app_context(_MANIFEST, body)
 
 
+@pytest.mark.usefixtures("process_env_restored", "ledger_redis")
+def test_a_reload_whose_recovery_fails_still_takes_the_new_allow_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def body() -> None:
+        assert not reach_in_force().public_reach.is_list
+        monkeypatch.setattr(recovery, "recover_orphans", _refuse)
+        monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["192.0.2.0/24"]')
+        await run_reload(monkeypatch, _MANIFEST)
+        reloaded = app.sandboxes.sandbox
+        assert isinstance(reloaded, InMemorySandbox)
+        assert reloaded.applied_reaches == [reach_in_force()]
+        assert reach_in_force().public_reach.is_list
+
+    run_in_app_context(_MANIFEST, body)
+
+
+@pytest.mark.usefixtures("process_env_restored", "ledger_redis")
+def test_a_provider_that_first_arrives_by_a_reload_whose_recovery_fails_gets_the_reach(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def body() -> None:
+        monkeypatch.setattr(recovery, "recover_orphans", _refuse)
+        await run_reload(monkeypatch, _MANIFEST)
+        arrived = app.sandboxes.sandbox
+        assert isinstance(arrived, InMemorySandbox)
+        assert arrived.applied_reaches == [reach_in_force()]
+
+    run_in_app_context(_NO_PROVIDER, body)
+
+
 @pytest.mark.usefixtures("process_env_restored", "ledger_redis", "recoveries")
 def test_a_failed_apply_fails_the_boot(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unreadable(self: InMemorySandbox, reach: ReachPolicy) -> list[str]:
@@ -202,7 +264,9 @@ def test_a_recovery_that_fails_after_a_reload_is_logged_at_error_and_the_new_gen
         _the_running_loop()
         assert any(
             rec.levelno == logging.ERROR
-            and "recover_and_reach_registered_sandbox: recovery refused" in rec.getMessage()
+            and "recover_and_reach_registered_sandbox: " in rec.getMessage()
+            and "the recovery: " in rec.getMessage()
+            and "recovery refused" in rec.getMessage()
             for rec in caplog.records
         )
 

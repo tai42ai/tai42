@@ -18,12 +18,14 @@ serves, whose committed agent kinds are then the ones installed.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import functools
+from collections.abc import Awaitable, Callable
 from typing import cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import Sandbox, SandboxUnavailableError
 from tai42_kit.sandbox import ManagedSandbox, apply_reach
+from tai42_kit.sandbox.interval_acts import act_on_each
 
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 from tai42_skeleton.sessions.kind_registry import installed_kinds
@@ -42,12 +44,22 @@ def registered_managed_sandbox() -> ManagedSandbox | None:
 async def recover_and_reach_registered_sandbox() -> None:
     """Reconcile the registered provider's ledger with its objects, then build and apply the reach; nothing with none.
 
-    A recovery or an apply that fails raises: the boot fails on it.
+    The reach is built and applied whatever the recovery did, so no reload keeps the reach of a setting
+    value it no longer holds. A recovery or an apply that fails raises, both failures together, once
+    both ran: the boot fails on it.
     """
     sandbox = registered_managed_sandbox()
-    if sandbox is not None:
-        await sandbox.recover_orphans()
-        await apply_reach(sandbox, installed_engine_hosts, tick=False)
+    if sandbox is None:
+        return
+    acts: dict[str, Callable[[], Awaitable[list[str]]]] = {
+        "the recovery": sandbox.recover_orphans,
+        "the reach's build and apply": functools.partial(apply_reach, sandbox, installed_engine_hosts, tick=False),
+    }
+
+    async def run(name: str, made: list[str]) -> None:
+        made.extend(await acts[name]())
+
+    await act_on_each(acts, run, label=str, what="the sandbox's registration")
 
 
 class SandboxHolder:
