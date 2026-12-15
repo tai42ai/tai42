@@ -111,17 +111,30 @@ def _first_message(stack: TaiStack, session_id: str, turn: int) -> str:
     return uuid
 
 
-def _transcript_uuids(stack: TaiStack, session_id: str) -> list[str]:
-    """The uuid of each row of the transcript of the conversation the session's engine goes on with, in order."""
+def _transcript_rows(stack: TaiStack, session_id: str) -> list[dict[str, Any]]:
+    """The rows of the transcript of the conversation the session's engine goes on with, in order."""
     conversation = (engine_home(stack, session_id) / "sdk-session-id").read_text(encoding="utf-8").strip()
     (transcript,) = (_home(stack, session_id) / ".claude" / "projects").glob(f"*/{conversation}.jsonl")
-    rows = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return [str(row["uuid"]) for row in rows if "uuid" in row]
+    return [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _copyable(rows: list[dict[str, Any]]) -> list[str]:
+    """The uuid of each row of ``rows`` a fork copies, in order: it leaves out a subagent's rows and progress rows."""
+    return [
+        str(row["uuid"])
+        for row in rows
+        if "uuid" in row and not row.get("isSidechain") and row.get("type") != "progress"
+    ]
+
+
+def _copied(rows: list[dict[str, Any]]) -> list[str]:
+    """The source's uuid of each row of ``rows`` a fork copied, in order; the copy gives each row a uuid of its own."""
+    return [str(row["forkedFrom"]["messageUuid"]) for row in rows if "forkedFrom" in row]
 
 
 def _assert_the_file_as_it_stood(copy: list[str], sent_at: list[str], source: list[str]) -> None:
-    """Assert the forked transcript ``copy`` begins with the source's transcript as it stood once the fork was sent:
-    ``sent_at`` whole, then only rows the source holds in that order, and none of the source's after them."""
+    """Assert the rows a fork copied, ``copy``, begin with the source's rows ``source`` as they stood once the fork
+    was sent: ``sent_at`` whole, then only rows the source holds in that order, and none of the source's after them."""
     shared = 0
     while shared < min(len(copy), len(source)) and copy[shared] == source[shared]:
         shared += 1
@@ -372,7 +385,7 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     stack = claude_agent_stack
     api = person(stack, uniq)
     source = await _background_task_finished(api, uniq)
-    sent_at = _transcript_uuids(stack, source)
+    sent_at = _copyable(_transcript_rows(stack, source))
     forked = await api.request_raw("POST", f"/api/sessions/{source}/fork", json={})
     started, ended = await _engine_turn(api, source)
     if forked.status_code == 409:
@@ -399,12 +412,14 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
         assert _errors(logged) == []
         (final,) = [frame for frame in logged if frame["event"] == "message.final"]
         assert final["data"]["text"].strip()
-        copy = _transcript_uuids(stack, fork)
+        copy = _copied(_transcript_rows(stack, fork))
+        rows = _copyable(_transcript_rows(stack, source))
         if _notification_echoed(started, ended):
             echo = _first_message(stack, source, started["turn"])
-            assert echo not in copy
+            assert copy == rows[: len(copy)], "the fork's transcript is not the source's up to a point"
+            assert echo in rows[len(copy) :], "the fork's transcript does not end before the notification's echo"
         else:
-            _assert_the_file_as_it_stood(copy, sent_at, _transcript_uuids(stack, source))
+            _assert_the_file_as_it_stood(copy, sent_at, rows)
     await close(api, fork)
     await close(api, source)
 
