@@ -1,194 +1,233 @@
-"""``TAI_AGENTS_CLAUDE_*`` operator settings for the ``claude_code`` agent.
-
-The concrete ``TaiBaseSettings`` subclass self-registers with the settings registry (like
-``AgentsLimitsSettings``), so a live-reload reset re-reads the env with no extra wiring.
-
-Two invariants are enforced HERE, at settings-resolution time — BEFORE any sandbox session is
-acquired, so a misconfiguration fails loudly at run start rather than mid-drive:
-
-* **Exactly-one model auth** — ``api_key`` XOR ``oauth_token``. Neither or both is a loud
-  config error (no silent precedence). The matching env var (``ANTHROPIC_API_KEY`` XOR
-  ``CLAUDE_CODE_OAUTH_TOKEN``) is the ONLY model credential injected into the session.
-* **Digest-only session image** — ``session_image`` MUST be a ``...@sha256:<64 hex>`` digest
-  reference; a bare tag is rejected (the claude session image is published and pinned by digest).
-
-``SessionCredSpec`` is the operator's session-cred entry (a discriminated union of a plain
-static value and a per-caller connection reference); the agent injects ONLY this list plus the
-one model credential into a CLEAN session env — never the host env.
-"""
+"""The deployment's settings of the ``claude_code`` agent kind, ``TAI_AGENTS_CLAUDE_*``."""
 
 from __future__ import annotations
 
+import json
 import re
-from typing import ClassVar
+from collections import Counter
+from typing import Annotated, Any
 
-from pydantic import Field, SecretStr, model_validator
-from pydantic_settings import SettingsConfigDict
-from tai42_contract.sandbox import SandboxNetwork
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
+from pydantic_core import ErrorDetails
+from pydantic_settings import NoDecode, SettingsConfigDict
+from tai42_contract.errors import UnavailableError
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
-from tai42_agents._internal.session_cred import ConnectionCred, SessionCredSpec, StaticCred
+from tai42_agents.claude_code.connector import KIND_NAME, engine_settings_refusals, variable_refusal
 
-# Re-exported so importers of the ``claude_code`` settings surface see the canonical shared
-# cred model (defined once in ``_internal.session_cred``, parsed identically by both agents).
-__all__ = [
-    "ANTHROPIC_API_KEY_ENV",
-    "CLAUDE_CODE_OAUTH_TOKEN_ENV",
-    "ClaudeCodeSettings",
-    "ConnectionCred",
-    "SessionCredSpec",
-    "StaticCred",
-    "claude_code_crash_resume",
-    "claude_code_settings",
-]
+ENV_PREFIX = "TAI_AGENTS_CLAUDE_"
+CONNECTIONS_SETTING = f"{ENV_PREFIX}CONNECTIONS"
+SIGNIN_FALLBACK_SETTING = f"{ENV_PREFIX}DEPLOYMENT_CREDENTIAL"
 
-# A digest reference pins the exact image bytes: ``<name>@sha256:<64 lowercase hex>``. A bare
-# tag (mutable) is refused so a session can never silently run a re-pushed image.
-_DIGEST_RE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
+_DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+_URL: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 
-# The env var each auth mode injects into the session — the SDK reads these natively.
-ANTHROPIC_API_KEY_ENV = "ANTHROPIC_API_KEY"
-CLAUDE_CODE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"  # noqa: S105 constant identifier, not a secret value
+
+def _model_service_host(settings: dict[str, Any]) -> str | None:
+    """The host a Claude Code ``settings`` object sends the model calls to; ``None`` where it names none."""
+    address = settings.get("env", {}).get("ANTHROPIC_BASE_URL")
+    if address is None or address == "":
+        return None
+    try:
+        host = _URL.validate_python(address).host
+    except ValidationError:
+        host = None
+    if host is None:
+        raise ValueError("env.ANTHROPIC_BASE_URL is not an http or https URL that names a host")
+    return host.strip("[]")
+
+
+class SharedConnection(BaseModel):
+    """A shared connection the engine receives, and the environment variable it reads it as."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    connection_id: str = Field(min_length=1)
+    env: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class ClaudeCodeSettings(TaiBaseSettings):
-    """Operator settings for the ``claude_code`` agent (``TAI_AGENTS_CLAUDE_*``).
+    """What a deployment says for the ``claude_code`` kind.
 
-    Part of the plugin's ``TAI_AGENTS_`` family (the park Redis is ``TAI_AGENTS_REDIS_*``).
+    A validator here raises its reasons one a line and names no setting: ``deployment_settings`` puts the name before
+    each.
     """
 
-    model_config = SettingsConfigDict(env_prefix="TAI_AGENTS_CLAUDE_")
+    model_config = SettingsConfigDict(env_prefix=ENV_PREFIX)
 
-    api_key: SecretStr | None = Field(
-        default=None,
-        description="Anthropic API key the coding agent uses (billed per use). Set this or oauth_token, not both.",
+    base_image: str = Field(
+        description="The image a session's engine runs on, by digest: <name>@sha256:<64 hex>.",
     )
-    oauth_token: SecretStr | None = Field(
+    # The platform reads and refuses this value: it is a credential of the kind's sign-in connector.
+    deployment_credential: SecretStr | None = Field(
         default=None,
         description=(
-            "Claude subscription token the coding agent uses, made with `claude setup-token`. Set this or api_key, not "
-            "both."
+            "The model credential the deployment pays for, an object {way, fields}: a turn runs under it where its "
+            "owner has no connection."
         ),
     )
-
-    session_image: str = Field(
-        description="Container image coding sessions run, pinned by digest (image@sha256:...); a bare tag is refused."
-    )
-
-    creds: list[SessionCredSpec] = Field(
+    connections: Annotated[list[SharedConnection], NoDecode] = Field(
         default_factory=list,
         description=(
-            "Credentials put into each coding session as environment variables or bearer files: fixed values, or a "
-            "caller's connection resolved per run. JSON list."
+            "The shared connections the engine receives, [{connection_id, env}]: env is the environment variable "
+            "the engine reads the connection as."
         ),
     )
-
-    hook_settings: dict | None = Field(
-        default=None,
-        description=(
-            "Claude Code hooks configuration written as-is into each session's .claude/settings.json. Its shell "
-            "commands run inside the session."
-        ),
-    )
-
     model: str | None = Field(
-        default=None, description="Model the coding agent uses; unset uses the SDK's default. Pin it in production."
+        default=None,
+        description="The model a template that names none runs; unset, Claude Code's default.",
     )
-
-    max_turns: int = Field(default=100, gt=0, description="Most model turns one coding run may take.")
+    max_turns: int = Field(
+        default=100,
+        gt=0,
+        description="The most model turns one reply may take: a template's default and its bound.",
+    )
     max_budget_usd: float | None = Field(
-        default=None, description="Most a coding run may spend, in US dollars; unset sets no limit."
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="The most one reply may cost, in USD: a template's default and its bound; unset, no bound.",
     )
-
-    run_timeout_seconds: int = Field(
+    turn_timeout_seconds: int = Field(
         default=3600,
         gt=0,
-        description=(
-            "Longest one coding run may take, in seconds; past it the run fails with a timeout. Set it at or above the "
-            "platform turn budget."
-        ),
+        description="The longest a turn's engine runs.",
     )
-
-    session_ttl_seconds: int = Field(
-        default=86400,
+    exec_timeout_seconds: int = Field(
+        default=60,
         gt=0,
-        description="Seconds an idle coding session and its workspace are kept before they are removed.",
+        description="The deadline of each one-shot command the kind runs in a session.",
     )
-
-    network: SandboxNetwork | None = Field(
-        default=None,
+    lock_wait_interval_seconds: float = Field(
+        default=0.2,
+        gt=0,
+        allow_inf_nan=False,
+        description="How often an engine process refused the home's engine lock tries again.",
+    )
+    frame_max_bytes: int = Field(
+        default=262144,
+        gt=0,
+        description="The largest frame of the engine protocol; a larger value travels as a workspace file.",
+    )
+    exec_output_bytes: int = Field(
+        default=786432,
+        gt=0,
         description=(
-            "Network access of coding sessions: none, internal or egress. Unset uses the platform setting; a value may "
-            "only be stricter than it."
+            "The most output one command of the kind's passes; set it under the sandbox's "
+            "TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES, which kills a command that passes it."
         ),
     )
-
-    crash_resume: bool = Field(
-        default=False,
-        json_schema_extra={"reload": "recycle"},
-        description="Whether a coding run cut off by a worker restart is started again from the beginning.",
+    settings: Annotated[dict[str, Any] | None, NoDecode] = Field(
+        default=None,
+        description="A Claude Code settings object for every session; its keys win over a template's.",
+    )
+    sdk_buffer_bytes: int = Field(
+        default=1048576,
+        gt=0,
+        description="The longest line of Claude Code's output the Agent SDK reads.",
+    )
+    log_tail_lines: int = Field(
+        default=20,
+        gt=0,
+        description="How many of the last lines of a process's log an error carries.",
     )
 
-    @model_validator(mode="after")
-    def _validate_auth_and_image(self) -> ClaudeCodeSettings:
-        if (self.api_key is None) == (self.oauth_token is None):
+    @field_validator("connections", "settings", mode="before")
+    @classmethod
+    def _read_json(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        try:
+            return json.loads(value)
+        except ValueError as exc:
+            raise ValueError(f"not JSON: {exc}") from None
+
+    @field_validator("base_image")
+    @classmethod
+    def _refuse_unpinned_image(cls, value: str) -> str:
+        if _DIGEST_RE.fullmatch(value) is None:
             raise ValueError(
-                "claude_code requires EXACTLY ONE model credential: set TAI_AGENTS_CLAUDE_API_KEY "
-                "(ANTHROPIC_API_KEY) XOR TAI_AGENTS_CLAUDE_OAUTH_TOKEN (CLAUDE_CODE_OAUTH_TOKEN), "
-                "never neither and never both."
+                f"claude_code base image must be a digest reference '<name>@sha256:<64 hex>', not a bare tag: {value}"
             )
-        if not _DIGEST_RE.fullmatch(self.session_image):
-            raise ValueError(
-                "claude_code session_image must be a digest reference '<name>@sha256:<64 hex>', "
-                f"not a bare tag: {self.session_image!r}"
-            )
-        return self
+        return value
 
-    def model_credential(self) -> tuple[str, SecretStr]:
-        """The one model credential ``(env_name, secret)`` to inject.
+    @field_validator("connections")
+    @classmethod
+    def _refuse_taken_variables(cls, value: list[SharedConnection]) -> list[SharedConnection]:
+        refusals: list[str] = []
+        for name, count in Counter(connection.env for connection in value).items():
+            if count > 1:
+                refusals.append(f"env {name} is named twice")
+            if variable_refusal(name) is not None:
+                refusals.append(f"env {name} is a variable of the engine's sign-in way; a turn runs under one way")
+        if refusals:
+            raise ValueError("\n".join(refusals))
+        return value
 
-        The exactly-one auth the after-validator already guaranteed is set.
-        """
-        if self.api_key is not None:
-            return ANTHROPIC_API_KEY_ENV, self.api_key
-        if self.oauth_token is None:
-            raise AssertionError
-        return CLAUDE_CODE_OAUTH_TOKEN_ENV, self.oauth_token
+    @field_validator("settings")
+    @classmethod
+    def _refuse_unusable_settings(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        refusals = engine_settings_refusals(value or {})
+        if refusals:
+            raise ValueError("\n".join(refusals))
+        _model_service_host(value or {})
+        return value
 
-
-class _CrashResumeMeta(TaiBaseSettings):
-    """A lightweight read of ONLY ``TAI_AGENTS_CLAUDE_CRASH_RESUME`` for the registration-time meta.
-
-    Requires NONE of the full model's creds/image.
-
-    Importing ``claude_code.agent`` must NOT trigger the full ``ClaudeCodeSettings`` validation:
-    the exactly-one-auth + digest-image config errors are declared to fire at RUN START, before
-    any sandbox session is acquired — never at plugin import (so a marketplace/plugin-spec or
-    import-graph read that merely imports the module never needs creds). The ``crash_resume``
-    registration meta is recycle-class and read ONCE at registration, so it is sourced HERE from a
-    model that shares the ``TAI_AGENTS_CLAUDE_`` prefix (``TAI_AGENTS_CLAUDE_CRASH_RESUME`` still
-    controls it) but declares only this one defaulted field. ``registry_exclude`` keeps this
-    internal reader out of the settings registry — the canonical ``ClaudeCodeSettings`` remains
-    the declared group that owns ``crash_resume`` and its recycle disposition.
-    """
-
-    registry_exclude: ClassVar[bool] = True
-
-    model_config = SettingsConfigDict(env_prefix="TAI_AGENTS_CLAUDE_")
-
-    crash_resume: bool = Field(default=False, json_schema_extra={"reload": "recycle"})
-
-
-def claude_code_crash_resume() -> bool:
-    """Read the ``crash_resume`` recycle-class setting for the registration meta, skipping full validation.
-
-    Runs WITHOUT the full ``ClaudeCodeSettings`` validation — importing the agent module
-    must not require creds/image.
-    """
-    return _CrashResumeMeta().crash_resume
+    @property
+    def model_service_host(self) -> str | None:
+        """The host ``settings`` send the model calls to; ``None`` where they name none."""
+        return _model_service_host(self.settings or {})
 
 
 @settings_cache
 def claude_code_settings() -> ClaudeCodeSettings:
-    """The cached full :class:`ClaudeCodeSettings`, read from the environment."""
-    return ClaudeCodeSettings()  # type: ignore[call-arg]  # required fields come from env
+    """The deployment's :class:`ClaudeCodeSettings`, as the settings now read."""
+    return ClaudeCodeSettings()  # type: ignore[call-arg]  # base_image comes from the env
+
+
+def _reasons(error: ErrorDetails) -> list[str]:
+    """Why a setting is refused, each reason behind the setting's name.
+
+    Of what the deployment wrote, a reason quotes the image, a variable's name and an unknown entry member's name.
+    """
+    field, *path = error["loc"]
+    setting = ".".join([f"{ENV_PREFIX}{str(field).upper()}", *map(str, path)])
+    if error["type"] == "value_error":
+        return [f"{setting}: {reason}" for reason in str(error.get("ctx", {})["error"]).splitlines()]
+    return [f"{setting}: {error['msg']}"]
+
+
+def deployment_settings() -> ClaudeCodeSettings:
+    """:func:`claude_code_settings` for every reader of the kind.
+
+    Settings that do not hold are the deployment's fault, never a refusal of the template or the session being
+    read: they raise ``UnavailableError``, whose text names each setting at fault and why. Nothing is chained to it,
+    since pydantic's own error prints the values, the deployment's credential among them.
+    """
+    try:
+        return claude_code_settings()
+    except ValidationError as exc:
+        reasons = [reason for error in exc.errors() for reason in _reasons(error)]
+        raise UnavailableError(
+            f"agent kind {KIND_NAME}: these deployment settings do not hold: {'; '.join(reasons)}"
+        ) from None
+
+
+__all__ = [
+    "CONNECTIONS_SETTING",
+    "ENV_PREFIX",
+    "SIGNIN_FALLBACK_SETTING",
+    "ClaudeCodeSettings",
+    "SharedConnection",
+    "claude_code_settings",
+    "deployment_settings",
+]

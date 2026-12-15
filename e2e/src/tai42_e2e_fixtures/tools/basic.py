@@ -478,7 +478,9 @@ async def e2e_sandbox_attribution_probe(
 
     attribution = RunAttribution(tags=list(tags), metadata=dict(metadata))
     with run_attribution(attribution):
-        result = await tai42_app.tools.run_tool(inner_tool, inner_arguments or {"payload": "attributed"})
+        result = await tai42_app.tools.run_tool(
+            inner_tool, {"payload": "attributed"} if inner_arguments is None else inner_arguments
+        )
     return {
         "tags": list(tags),
         "metadata": dict(metadata),

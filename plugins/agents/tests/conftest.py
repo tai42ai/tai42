@@ -50,7 +50,6 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.agent import Agent
 from tai42_contract.app import tai42_app
-from tai42_contract.connectors import ResolvedConnectionAuth
 from tai42_contract.monitoring import TraceContext
 from tai42_contract.sandbox import Sandbox, SandboxPolicy, SandboxUnavailableError
 from tai42_contract.template import ImageReference, TemplatedText, TemplateNotFoundError
@@ -373,26 +372,6 @@ class RecordingInteractions:
         return result
 
 
-class RecordingConnectors:
-    """An ``AppConnectors`` facade whose ``resolve_connection_auth`` returns a
-    per-``connection_id`` :class:`~tai42_contract.connectors.ResolvedConnectionAuth` from a
-    mutable map (default: unconfigured → ``None``, injecting nothing). A test that exercises the
-    identity-less fail-close sets ``raise_unbound`` so the accessor raises like the real seam."""
-
-    def __init__(self) -> None:
-        self.resolved: dict[str, ResolvedConnectionAuth | None] = {}
-        self.raise_unbound = False
-        self.calls: list[tuple[str, str, str]] = []
-
-    async def resolve_connection_auth(
-        self, connection_id: str, provider_id: str, sub_service: str
-    ) -> ResolvedConnectionAuth | None:
-        self.calls.append((connection_id, provider_id, sub_service))
-        if self.raise_unbound:
-            raise RuntimeError("resolve_connection_auth: no execution identity is bound (fail-close)")
-        return self.resolved.get(connection_id)
-
-
 class RecordingApp:
     agents = RecordingAgents()
     monitoring = RecordingMonitoringFacet()
@@ -400,7 +379,6 @@ class RecordingApp:
     storage = RecordingStorage()
     sandboxes = RecordingSandboxes()
     interactions = RecordingInteractions()
-    connectors = RecordingConnectors()
 
 
 # The durable ``langchain_deep_agent`` reads a REQUIRED digest-pinned ``session_image`` from
@@ -409,14 +387,8 @@ class RecordingApp:
 # a real env override in place.
 os.environ.setdefault("TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE", "registry.example/lean@sha256:" + "a" * 64)
 
-# ``claude_code`` and ``langchain_deep_agent`` DECLARE their ``crash_resume`` setting to the
-# skeleton at registration (``meta={"tai42/crash_resume": <setting>}``), so their operator
-# settings are read as the decorator runs at module import — mirroring the host, which imports an
-# agent module only after the operator env is present. Seed the REQUIRED ``claude_code`` model
-# credential + digest ``session_image`` so that registration-time read validates in-process; a
-# real env override wins via ``setdefault``.
-os.environ.setdefault("TAI_AGENTS_CLAUDE_API_KEY", "test-anthropic-key")
-os.environ.setdefault("TAI_AGENTS_CLAUDE_SESSION_IMAGE", "registry.example/claude@sha256:" + "c" * 64)
+#: The base image the ``claude_deployment`` fixture sets.
+CLAUDE_BASE_IMAGE = "registry.example/claude@sha256:" + "a" * 64
 
 APP = RecordingApp()
 tai42_app.bind(APP)
@@ -490,13 +462,10 @@ def _system_prompt_cache_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _reset_sandbox_facets() -> Iterator[None]:
-    """Restore the bound sandbox/connector facets to their defaults around each test, so a test
-    that clears the provider or scripts a connection auth never leaks into the next."""
+    """Restore the bound sandbox/interactions facets to their defaults around each test, so a test
+    that clears the provider or scripts an answer never leaks into the next."""
     APP.sandboxes.provider = make_fake_sandbox()
     APP.sandboxes.policy = permissive_sandbox_policy()
-    APP.connectors.resolved.clear()
-    APP.connectors.raise_unbound = False
-    APP.connectors.calls.clear()
     APP.interactions.calls.clear()
     APP.interactions.answer = None
     APP.interactions.resume_authorized = True
@@ -535,6 +504,19 @@ def _fresh_graph_cache() -> Iterator[None]:
     reset_tools_agent_graphs()
     yield
     reset_tools_agent_graphs()
+
+
+@pytest.fixture
+def claude_deployment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A deployment that sets the ``claude_code`` kind's base image and no other setting of it."""
+    from tai42_agents.claude_code.settings import ENV_PREFIX, claude_code_settings
+
+    for name in [name for name in os.environ if name.upper().startswith(ENV_PREFIX)]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv(f"{ENV_PREFIX}BASE_IMAGE", CLAUDE_BASE_IMAGE)
+    claude_code_settings.cache_clear()
+    yield
+    claude_code_settings.cache_clear()
 
 
 @pytest.fixture

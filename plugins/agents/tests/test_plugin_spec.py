@@ -58,3 +58,9 @@ def test_docs_are_declared_in_package_data():
     assert "docs/*" in owner, (
         f"docs/* must be declared in package-data so the wheel ships docs/index.mdx; got {owner!r}"
     )
+
+
+def test_engine_directory_is_no_package_the_servers_module_walk_enters():
+    engine = _REPO_ROOT / "src" / "tai42_agents" / "claude_code" / "engine"
+    assert (engine / "codec.py").is_file()
+    assert not (engine / "__init__.py").exists()

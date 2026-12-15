@@ -107,11 +107,10 @@ dependencies = [
     # (console script ``tai42-mcp-dynamic-postgres``). A released PyPI package, never a
     # workspace sibling — it carries no [tool.uv.sources] override.
     "tai42-mcp-dynamic-postgres>=0.5,<0.6",
-    # The Claude Agent SDK the agents_claude harness drives the claude_code agent
-    # runner through. An external PyPI package (never a workspace sibling), pinned
-    # to the exact version the agents plugin's CLAUDE_AGENT_SDK_VERSION and the
-    # session image declare, so the harness and the SUT agree byte-for-byte.
-    "claude-agent-sdk==0.2.165",
+    # The Claude Agent SDK the claude_code agent runs on inside the process-based fake
+    # sandbox, whose session processes use this environment. Pinned exactly: the agent
+    # refuses a session whose SDK release is not its own pin.
+    "claude-agent-sdk==0.2.187",
 ]
 
 [project.urls]

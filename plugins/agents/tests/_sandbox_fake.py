@@ -39,11 +39,15 @@ from tai42_kit.sandbox import (
     ExecDeadline,
     HostExecHandle,
     HostProcess,
+    LabelledObject,
     ManagedSandbox,
     ManagedSandboxSession,
     SandboxDispatchSettings,
     run_host_process,
+    workspace_key_of,
 )
+from tai42_kit.sandbox.host_files import stat_host_path
+from tai42_kit.sandbox.session import PathEntry
 
 # A fixed PATH base so a spawned subprocess never inherits the host environment.
 _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -125,6 +129,9 @@ class FakeSandboxSession(ManagedSandboxSession):
         self._handles.append(handle)
         return handle
 
+    async def stat_path(self, path: str) -> PathEntry | None:
+        return stat_host_path(path)
+
     async def put_file(self, path: str, data: bytes) -> None:
         target = Path(self._contained(path))
         try:
@@ -161,6 +168,8 @@ class FakeSandbox(ManagedSandbox):
         self._root = tempfile.mkdtemp(prefix="tai-agents-fake-sbx-")
         # The dispatch knobs a test overrides (e.g. the default short-exec timeout).
         self.dispatch = SandboxDispatchSettings()
+        # The compute of each session that still stands, by its runtime session's id.
+        self._standing: dict[str, LabelledObject] = {}
 
     def dispatch_settings(self) -> SandboxDispatchSettings:
         """The settable dispatch knobs."""
@@ -173,9 +182,13 @@ class FakeSandbox(ManagedSandbox):
         else:
             os.makedirs(os.path.join(self._root, "ephemeral"), exist_ok=True)
             workspace = tempfile.mkdtemp(dir=os.path.join(self._root, "ephemeral"))
+        session_id = uuid.uuid4().hex
+        self._standing[session_id] = LabelledObject(
+            workspace_key=workspace_key_of(spec), durability=spec.durability, descriptor=session_id
+        )
         return FakeSandboxSession(
             sandbox=self,
-            session_id=uuid.uuid4().hex,
+            session_id=session_id,
             workspace_path=os.path.realpath(workspace),
             spec_env=dict(spec.env),
         )
@@ -183,11 +196,13 @@ class FakeSandbox(ManagedSandbox):
     async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
         assert isinstance(session, FakeSandboxSession)
         await session.terminate_handles()
-        record = self._ledger.get(session.id)
-        durability = record.durability if record is not None else "ephemeral"
-        if durability == "ephemeral" or remove_workspace:
+        standing = self._standing.pop(session.id)
+        if standing.durability == "ephemeral" or remove_workspace:
             with contextlib.suppress(FileNotFoundError):
                 shutil.rmtree(session.workspace_path)
+
+    async def _list_labelled_objects(self) -> list[LabelledObject]:
+        return list(self._standing.values())
 
     async def _list_orphan_resources(self) -> list[str]:
         return []

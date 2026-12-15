@@ -31,6 +31,7 @@ from tai42_e2e_fixtures.tools import (
     reply_to,
     sandbox,
     sibling_asks,
+    span_probe,
     tool_target,
 )
 
@@ -56,5 +57,6 @@ __all__ = [
     "reply_to",
     "sandbox",
     "sibling_asks",
+    "span_probe",
     "tool_target",
 ]
