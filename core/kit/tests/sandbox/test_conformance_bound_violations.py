@@ -372,3 +372,10 @@ async def test_a_put_whose_provider_primitive_runs_on_past_the_transfer_timeout_
     monkeypatch.setattr(conformance_bounds, "_TRANSFER_LATE_SECONDS", 0.3)
     with pytest.raises(AssertionError, match=r"^a put that timed out changed its file$"):
         await check_transfer_timeout(permissive_sandbox_handing(_UnheldPrimitiveSession), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_the_transfer_timeout_case_gives_each_runtime_session_its_own_primitives_back() -> None:
+    sandbox = permissive_sandbox_of(FakeSandboxSession)
+    await check_transfer_timeout(sandbox, FAKE_CONFORMANCE_CONFIG)
+    [runtime] = sandbox.sessions.values()
+    assert not {"_get_file", "_put_file", "_get_directory", "_put_directory", "_list_dir"} & set(vars(runtime))
