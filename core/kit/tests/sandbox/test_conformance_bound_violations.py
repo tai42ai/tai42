@@ -7,15 +7,16 @@ answers a file a refused transfer never put, alters a stored file, lists nothing
 with no file, takes a tar entry landing at the marker, writes the marker while refusing the entry,
 loses an entry landing beside it, loses a file on a directory get put back, lands a symbolic-link
 entry replacing the link to the marker elsewhere than it names, answers a link leaving the workspace
-with a target inside it, or runs a file verb past the transfer timeout, fails it with another error or
-writes after it.
+with a target inside it, or runs a file verb past the transfer timeout, fails it with another error,
+writes after it or runs the provider's put on past it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Sequence
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
 import pytest
 from tai42_contract.sandbox import (
@@ -35,8 +36,8 @@ from tai42_kit.sandbox.conformance_bounds import (
     check_the_marker_is_the_platform_s,
     check_transfer_timeout,
 )
-from tai42_kit.sandbox.conformance_harness import overridden_settings, with_permissive_policy
-from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.conformance_harness import Primitive, overridden_settings, with_permissive_policy
+from tai42_kit.sandbox.session import ManagedSandboxSession, PathEntry
 from tai42_kit.sandbox.tar_stream import tar_members
 
 from .fakes import (
@@ -330,3 +331,44 @@ class _LateWriteSession(KitSandboxSession):
 async def test_a_put_that_timed_out_and_still_wrote_is_caught() -> None:
     with pytest.raises(AssertionError, match=r"^a put that timed out changed its file$"):
         await check_transfer_timeout(permissive_sandbox_handing(_LateWriteSession), FAKE_CONFORMANCE_CONFIG)
+
+
+def _run_to_its_end(primitive: Primitive) -> Primitive:
+    """``primitive`` called so that a cancel of its caller waits for it to end, then goes on."""
+
+    async def _unheld(*args: Any, **kwargs: Any) -> Any:
+        call = asyncio.ensure_future(primitive(*args, **kwargs))
+        try:
+            return await asyncio.shield(call)
+        except asyncio.CancelledError:
+            await call
+            raise
+
+    return _unheld
+
+
+class _UnheldRuntime:
+    """``runtime`` with its put primitives not held to the timeout of the verb that calls them."""
+
+    def __init__(self, runtime: ManagedSandboxSession) -> None:
+        self._runtime = runtime
+        self._put_file = _run_to_its_end(runtime._put_file)
+        self._put_directory = _run_to_its_end(runtime._put_directory)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._runtime, name)
+
+
+class _UnheldPrimitiveSession(KitSandboxSession):
+    """A handle whose puts run the provider's primitive to its end past the transfer timeout."""
+
+    async def _read_runtime(self) -> ManagedSandboxSession:
+        return cast(ManagedSandboxSession, _UnheldRuntime(await super()._read_runtime()))
+
+
+async def test_a_put_whose_provider_primitive_runs_on_past_the_transfer_timeout_is_caught(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(conformance_bounds, "_TRANSFER_LATE_SECONDS", 0.3)
+    with pytest.raises(AssertionError, match=r"^a put that timed out changed its file$"):
+        await check_transfer_timeout(permissive_sandbox_handing(_UnheldPrimitiveSession), FAKE_CONFORMANCE_CONFIG)

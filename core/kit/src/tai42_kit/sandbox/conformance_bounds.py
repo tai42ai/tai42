@@ -9,11 +9,13 @@ in the workspace and the platform's marker is neither served nor written by any 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import posixpath
 import tarfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Any
 
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
@@ -30,6 +32,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
+    Primitive,
     SandboxConformanceConfig,
     conformance_spec,
     delayed,
@@ -40,6 +43,7 @@ from tai42_kit.sandbox.conformance_harness import (
     tar_of,
     wrapped_primitive,
 )
+from tai42_kit.sandbox.session import ManagedSandboxSession
 
 _BOUND = 16
 _OUTPUT = b"x" * 64
@@ -49,9 +53,10 @@ _OUTPUT = b"x" * 64
 _LINGER_SECONDS = 2.0
 _LATE_MARKERS = {"one-shot": "bound-late-one-shot", "interactive": "bound-late-interactive"}
 
-# The transfer-timeout case: how long a file verb may take, and how late the provider answers each one.
+# The transfer-timeout case: how long a file verb may take, and how late the provider's transfer primitive runs.
 _TRANSFER_TIMEOUT_SECONDS = 0.1
 _TRANSFER_LATE_SECONDS = 3.0
+_TRANSFER_PRIMITIVES = ("_get_file", "_put_file", "_get_directory", "_put_directory", "_list_dir")
 
 
 def past_bound_argv(door: str) -> list[str]:
@@ -145,10 +150,10 @@ async def check_put_file_bound(sandbox: ManagedSandbox, config: SandboxConforman
 
 
 async def check_transfer_timeout(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A get, a put and a listing the provider answers too late each fail at the transfer timeout, naming the path.
+    """The transfer timeout holds over the provider's transfer primitives, and a put that timed out never reaches one.
 
-    So do the directory forms of a transfer. The session serves the next transfer, and the file each put that timed
-    out named is as it was.
+    Each primitive of a get, a put and a listing, and of their directory forms, starts too late: the verb fails at the
+    transfer timeout naming the path, the session serves the next transfer, and the file each put named is as it was.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-transfer-timeout"))
     try:
@@ -165,13 +170,45 @@ async def check_transfer_timeout(sandbox: ManagedSandbox, config: SandboxConform
             verbs.append(("list_dir", "listing of .", lambda: session.list_dir(".")))
         with (
             overridden_settings(sandbox, file_transfer_timeout_seconds=_TRANSFER_TIMEOUT_SECONDS),
-            wrapped_primitive(sandbox, "_session", delayed(_TRANSFER_LATE_SECONDS)),
+            _late_transfers(sandbox, _TRANSFER_LATE_SECONDS),
         ):
             for verb, act, call in verbs:
                 await _expect_timed_out(call(), verb, f"the {act} exceeded its {_TRANSFER_TIMEOUT_SECONDS}s timeout")
         await expect_file_as_put(session, "held.txt", b"held", "a put that timed out changed its file")
     finally:
         await session.destroy()
+
+
+@contextlib.contextmanager
+def _late_transfers(sandbox: ManagedSandbox, seconds: float) -> Iterator[None]:
+    """Run the block with each transfer primitive of the runtime sessions ``sandbox`` builds ``seconds`` late.
+
+    A runtime session built twice is made late once, and each is given back its own primitives.
+    """
+    made_late: dict[int, tuple[ManagedSandboxSession, dict[str, Any]]] = {}
+
+    def _made_late(build: Primitive) -> Primitive:
+        async def _session(*args: Any, **kwargs: Any) -> ManagedSandboxSession:
+            runtime: ManagedSandboxSession = await build(*args, **kwargs)
+            if id(runtime) not in made_late:
+                own = {name: vars(runtime)[name] for name in _TRANSFER_PRIMITIVES if name in vars(runtime)}
+                made_late[id(runtime)] = (runtime, own)
+                for name in _TRANSFER_PRIMITIVES:
+                    setattr(runtime, name, delayed(seconds)(getattr(runtime, name)))
+            return runtime
+
+        return _session
+
+    try:
+        with wrapped_primitive(sandbox, "_session", _made_late):
+            yield
+    finally:
+        for runtime, own in made_late.values():
+            for name in _TRANSFER_PRIMITIVES:
+                if name in own:
+                    setattr(runtime, name, own[name])
+                else:
+                    delattr(runtime, name)
 
 
 async def _expect_timed_out(call: Awaitable[object], verb: str, text: str) -> None:
