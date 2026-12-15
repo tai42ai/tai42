@@ -76,8 +76,10 @@ async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, 
     completed and every entry built; after a completed act a tick applies a build only where it
     changed an entry. Returns the text of each session ended because its compute did not take the
     reach, each logged; the errors of the ends that failed are raised together after the last. An
-    act that raises leaves the new reach in force and no inputs recorded, so the next act, a tick's
-    included, builds and applies what its inputs give.
+    act that raises or is cancelled in its reads or its build leaves the earlier reach in force and
+    the earlier inputs recorded; one that does so in the apply or the ends leaves the new reach in
+    force and no inputs recorded, so the next act, a tick's included, builds and applies what its
+    inputs give.
     """
     holder = _holder
     async with holder.lock:
