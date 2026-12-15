@@ -192,7 +192,7 @@ def session_spec(
 
 # -- the topology's coordinates and the network probe -----------------------------
 
-# ``e2e/compose.yml``'s ``sandbox`` profile: the private listener on ``sandbox-ctrl``, the
+# The ``sandbox`` compose profile: the private listener on ``sandbox-ctrl``, the
 # deployment's private network, and the public peers on ``sandbox-public``, the documentation
 # range, each LISTENING on :9000; ``192.0.2.9`` also answers DNS.
 PRIVATE_LISTENER = Endpoint("10.111.0.9", 9000)
@@ -294,7 +294,7 @@ done
 
 
 async def _compose(*arguments: str) -> str:
-    """Run ``docker compose`` on the ``sandbox`` profile of ``e2e/compose.yml`` and return its output."""
+    """Run ``docker compose`` on the ``sandbox`` profile and return its output."""
     argv = ["docker", "compose", "--profile", "sandbox", *arguments]
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=_E2E_ROOT, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
