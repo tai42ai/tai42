@@ -34,7 +34,7 @@ from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, WorkerStopp
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.queue import Command
 
-from .conftest import fenced_writes_fail, held_session
+from .conftest import ended_hold, fenced_writes_fail, held_session
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -171,7 +171,7 @@ def _executed(row_id: int, code: str, message: str, *ending: str) -> list[str]:
 
 async def test_a_failure_on_a_hold_that_ended_is_refused_before_any_write(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _Session(monkeypatch)
-    held = held_session(Hold("t-1", ended=True))
+    held = held_session(ended_hold())
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
         await fail_session(held, "start_failed", "x")
     assert session.acts == []
@@ -314,7 +314,7 @@ async def test_a_kind_s_failure_on_a_hold_that_ended_is_refused_and_writes_nothi
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session(monkeypatch)
-    held = held_session(Hold("t-1", ended=True))
+    held = held_session(ended_hold())
     holder = Holder(held)
     with pytest.raises(HoldEndedError):
         await holder.fail_from_kind("start_failed", "x")
@@ -572,7 +572,7 @@ async def test_a_kind_call_on_a_hold_that_ended_is_refused_before_the_call_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session(monkeypatch)
-    held = held_session(Hold("t-1", ended=True))
+    held = held_session(ended_hold())
     ran: list[str] = []
 
     async def start() -> None:

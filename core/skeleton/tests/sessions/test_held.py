@@ -13,7 +13,7 @@ from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, RunningTurn
 from tai42_skeleton.sessions.writes import LeaseLostError
 
-from .conftest import held_session, running_turn
+from .conftest import ended_hold, held_session, running_turn
 
 
 def _engine_turn() -> RunningTurn:
@@ -84,7 +84,7 @@ async def test_a_held_session_whose_hold_ended_refuses_a_write_before_any_write(
 ) -> None:
     _, opened = _opened_writes(monkeypatch)
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
-        async with held_session(Hold("t-1", ended=True)).fenced():
+        async with held_session(ended_hold()).fenced():
             pass
     assert opened == []
 
@@ -136,7 +136,7 @@ async def test_a_fenced_write_an_ended_hold_refuses_keeps_no_failure_and_wakes_n
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _opened_writes(monkeypatch)
-    hold = Hold("t-1", ended=True)
+    hold = ended_hold()
     with pytest.raises(HoldEndedError):
         async with held_session(hold).fenced():
             pass
@@ -150,7 +150,7 @@ async def test_a_fork_opened_session_s_view_refuses_a_write_once_its_source_s_ho
     _, opened = _opened_writes(monkeypatch)
     source = held_session(Hold("t-1"), session_id="src")
     forked = held_session(source.hold, session_id="frk", held_under="src")
-    source.hold.ended = True
+    source.hold.end()
     with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
         async with forked.fenced():
             pass
@@ -165,7 +165,7 @@ async def test_a_fork_opened_session_s_own_hold_after_the_fork_is_not_ended_by_i
     forked = held_session(source.hold, session_id="frk", held_under="src")
     forked.held_under = None
     await forked.take_a_hold_of_its_own()
-    source.hold.ended = True
+    source.hold.end()
     async with forked.fenced() as opened_write:
         assert opened_write is write
     assert opened == [("t-1", ("frk",))]
@@ -240,7 +240,7 @@ async def test_a_fork_opened_view_s_write_waiting_across_the_fork_s_end_runs_und
 
 
 async def test_an_act_an_ended_hold_refuses_is_never_in_flight_through_it() -> None:
-    hold = Hold("t-1", ended=True)
+    hold = ended_hold()
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
         async with held_session(hold).acting():
             pass
@@ -249,7 +249,7 @@ async def test_an_act_an_ended_hold_refuses_is_never_in_flight_through_it() -> N
 
 def test_a_held_session_whose_hold_ended_refuses_an_act() -> None:
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
-        held_session(Hold("t-1", ended=True)).require_hold()
+        held_session(ended_hold()).require_hold()
 
 
 def test_a_held_session_whose_hold_goes_on_allows_an_act() -> None:
@@ -259,6 +259,6 @@ def test_a_held_session_whose_hold_goes_on_allows_an_act() -> None:
 def test_a_fork_opened_session_s_view_refuses_an_act_once_its_source_s_hold_ended() -> None:
     source = held_session(Hold("t-1"), session_id="src")
     forked = held_session(source.hold, session_id="frk", held_under="src")
-    source.hold.ended = True
+    source.hold.end()
     with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
         forked.require_hold()

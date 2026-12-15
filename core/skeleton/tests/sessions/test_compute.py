@@ -24,7 +24,7 @@ from tai42_skeleton.sessions.actor.engine import shutdown_engine
 from tai42_skeleton.sessions.actor.held import HeldSession, Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 
-from .conftest import held_session, holding_until
+from .conftest import ended_hold, held_session, holding_until
 
 
 class _RecordingKind:
@@ -79,7 +79,7 @@ async def _handle_read(held: HeldSession) -> None:
 async def test_a_compute_act_on_a_hold_that_ended_is_refused_before_any_provider_call(
     act: Callable[[HeldSession], Awaitable[None]], provider_calls: list[str]
 ) -> None:
-    held = _held_on_its_compute(Hold("t-1", ended=True))
+    held = _held_on_its_compute(ended_hold())
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
         await act(held)
     assert provider_calls == []
@@ -87,7 +87,7 @@ async def test_a_compute_act_on_a_hold_that_ended_is_refused_before_any_provider
 
 async def test_an_engine_shutdown_on_a_hold_that_ended_is_refused_before_the_kind_is_called() -> None:
     kind = _RecordingKind()
-    held = _held_on_its_compute(Hold("t-1", ended=True), kind)
+    held = _held_on_its_compute(ended_hold(), kind)
     held.engine_up = True
     with pytest.raises(HoldEndedError):
         await shutdown_engine(held, cast(Any, None))

@@ -353,6 +353,13 @@ def held_session(
     )
 
 
+def ended_hold() -> Hold:
+    """A hold of token ``t-1`` that has ended."""
+    hold = Hold("t-1")
+    hold.end()
+    return hold
+
+
 def holding_until(monkeypatch: pytest.MonkeyPatch, holder: Holder, ends: asyncio.Event) -> Holder:
     """``holder`` whose hold runs no store work: it renews and listens on nothing and drains until ``ends`` is set."""
 
@@ -1008,6 +1015,7 @@ __all__ = [
     "commands_taken_and_done",
     "commands_taken_by",
     "deltas_published",
+    "ended_hold",
     "engine_turn_left_by_a_lost_holder",
     "fenced_writes_fail",
     "held_session",

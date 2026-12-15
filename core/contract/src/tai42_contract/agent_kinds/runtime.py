@@ -213,6 +213,15 @@ class SessionRuntime(Asker, Protocol):
         """
         ...
 
+    @property
+    def hold_ended(self) -> bool:
+        """Whether the hold this runtime's acts go through has ended; from then every act through it is refused."""
+        ...
+
+    async def wait_hold_end(self) -> None:
+        """Return once the hold this runtime's acts go through has ended, at once where it has."""
+        ...
+
 
 __all__ = [
     "AskExpiryAction",

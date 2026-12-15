@@ -135,13 +135,26 @@ class Hold:
     """
 
     token: str
-    ended: bool = False
     stop_told: bool = False
     failure: BaseException | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False, compare=False)
+    _ended: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False, compare=False)
     _writes: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
     _acts_in_flight: int = field(default=0, init=False, repr=False, compare=False)
     _acts_done: asyncio.Future[None] | None = field(default=None, init=False, repr=False, compare=False)
+
+    @property
+    def ended(self) -> bool:
+        """Whether the hold has ended."""
+        return self._ended.is_set()
+
+    def end(self) -> None:
+        """End the hold; it never holds again."""
+        self._ended.set()
+
+    async def until_ended(self) -> None:
+        """Return once the hold has ended."""
+        await self._ended.wait()
 
     def begin_act(self) -> None:
         """Record one more act in flight through the hold."""
@@ -215,6 +228,7 @@ class HeldSession:
     engine_found_gone: bool = False
     engine_gone_at_attach: str | None = None
     turn_step: TurnStep | None = None
+    _hold_moved: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False, compare=False)
 
     @property
     def token(self) -> str:
@@ -251,6 +265,20 @@ class HeldSession:
         """
         if self.hold.ended:
             raise HoldEndedError(self.session_id)
+
+    async def until_hold_ended(self) -> None:
+        """Return once the hold this session is held under has ended.
+
+        A fork-opened view's wait follows the view to the hold of its own it takes.
+        """
+        while not self.hold.ended:
+            ended = asyncio.ensure_future(self.hold.until_ended())
+            moved = asyncio.ensure_future(self._hold_moved.wait())
+            try:
+                await asyncio.wait({ended, moved}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                ended.cancel()
+                moved.cancel()
 
     def read_stop(self) -> None:
         """Raise ``WorkerStoppedError`` where the worker holding this session was told to stop."""
@@ -300,7 +328,7 @@ class HeldSession:
                 self.end_hold_on(failure)
                 raise
             if locked.ends_the_hold:
-                hold.ended = True
+                hold.end()
         finally:
             hold._writes.release()
 
@@ -322,7 +350,7 @@ class HeldSession:
             logger.warning(
                 "session %s: the hold already ended on %r; a later failure: %r", self.session_id, hold.failure, failure
             )
-        hold.ended = True
+        hold.end()
         hold.wake.set()
 
     async def take_a_hold_of_its_own(self) -> None:
@@ -333,6 +361,9 @@ class HeldSession:
         hold = await self._writes_of_the_hold()
         try:
             self.hold = Hold(self.token)
+            # The waits begun on the hold left wake; a wait begun from here waits on a fresh signal.
+            moved, self._hold_moved = self._hold_moved, asyncio.Event()
+            moved.set()
         finally:
             hold._writes.release()
 

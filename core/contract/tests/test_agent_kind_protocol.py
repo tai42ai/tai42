@@ -84,9 +84,17 @@ def test_the_unbound_runtime_offers_open_turn_fail_and_engine_gone_and_no_emit()
         "open_turn",
         "fail",
         "engine_gone",
+        "hold_ended",
+        "wait_hold_end",
     }
     assert "emit" not in members
     assert list(inspect.signature(SessionRuntime.engine_gone).parameters) == ["self", "message"]
+
+
+def test_the_unbound_runtime_reads_its_hold_s_end_and_waits_for_it() -> None:
+    assert isinstance(inspect.getattr_static(SessionRuntime, "hold_ended"), property)
+    assert inspect.iscoroutinefunction(SessionRuntime.wait_hold_end)
+    assert list(inspect.signature(SessionRuntime.wait_hold_end).parameters) == ["self"]
 
 
 def test_the_bound_runtimes_emit_and_the_turn_one_ends() -> None:

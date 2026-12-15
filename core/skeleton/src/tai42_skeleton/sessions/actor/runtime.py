@@ -249,6 +249,15 @@ class HolderRuntime:
             turn = await self._acts.open_engine_turn(origin, frame_id)
             return _TurnRuntime(turn, self._acts)
 
+    @property
+    def hold_ended(self) -> bool:
+        """Whether the hold this session is held under has ended."""
+        return self._held.hold.ended
+
+    async def wait_hold_end(self) -> None:
+        """Return once the hold this session is held under has ended."""
+        await self._held.until_hold_ended()
+
     async def fail(self, code: str, message: str) -> None:
         """The kind's failure outside a turn: a ``fail`` command on the session's queue, executed by the holder."""
         with _refused_as_the_contract():

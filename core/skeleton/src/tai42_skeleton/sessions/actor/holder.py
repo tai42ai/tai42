@@ -180,7 +180,7 @@ class Holder:
         through ``child_ended``; the turn's run records its own (``fail_turn``), and a failure its task ends on other
         than its cancel is the hold's.
         """
-        self.held.hold.ended = True
+        self.held.hold.end()
         turn = self.held.turn
         turn_task = turn.task if turn is not None else None
         tasks: list[asyncio.Future[Any]] = [renewal, listener] if turn_task is None else [renewal, listener, turn_task]
