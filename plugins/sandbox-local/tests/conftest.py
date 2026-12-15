@@ -65,12 +65,16 @@ def open_reach() -> Iterator[None]:
 
 
 @pytest.fixture
-def fake_host(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> FakeHost:
-    """The stand-in tools, the only ones the provider finds, and the only ones on this process's ``PATH``."""
+def fake_host(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeHost]:
+    """The stand-in tools, the only ones the provider finds, and the only ones on this process's ``PATH``.
+
+    Every holder they started that still runs is ended with the test.
+    """
     host = install_fake_tools(tmp_path_factory.mktemp("bin"))
     monkeypatch.setenv("PATH", str(host.bin))
     monkeypatch.setattr(host_tools, "_SYSTEM_DIRECTORIES", ())
-    return host
+    yield host
+    host.end_holders()
 
 
 @pytest.fixture

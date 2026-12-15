@@ -6,6 +6,9 @@ it, and fails as ``setpriv`` fails a command it cannot run; ``pwd`` and ``mktemp
 session's ``PATH``, print the session's paths, ``mktemp`` making its file under the session's ``/tmp``,
 as a command in the session reads them. As a pid namespace ends with its first process, ``unshare``
 kills the process group of every command entered into its holder's session once the holder ends.
+A ``SIGTERM`` to ``unshare`` kills its holder; ``unshare`` is sent one when the thread that started
+it ends, and ends at once where the process that wrote the tools did not start it: a kept holder
+outlives no test run, though it outlives the worker in the product.
 ``python -m venv`` makes a ``pip`` that installs a package as a command of its name, and ``npm`` does
 the same under its prefix; the package ``broken`` fails its install, and ``hanging`` never ends it.
 ``pasta`` and both restores record what they were given; each fails where its ``*-fails`` file
@@ -16,22 +19,40 @@ where they can be made.
 from __future__ import annotations
 
 import json
+import os
+import signal
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tai42_kit.time_testing import poll_until_blocking
+
 _HOLDER = Path(__file__).with_name("fake_holder.py")
 
 _UNSHARE = """
 import ctypes, json, os, signal, subprocess, sys
+child = None
+ending = []
+def end(_signal, _frame):
+    ending.append(True)
+    if child is not None:
+        child.kill()
+signal.signal(signal.SIGTERM, end)
+libc = ctypes.CDLL(None)
+libc.prctl(1, signal.SIGTERM)
+if os.getppid() != STARTER:
+    sys.exit(1)
+with open(BIN / "unshares.log", "a") as log:
+    log.write(f"{os.getpid()}\\n")
 with open(BIN / "unshare.log", "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 holder = sys.argv[sys.argv.index("--") + 1 :]
-libc = ctypes.CDLL(None)
 child = subprocess.Popen(
     [sys.executable, HOLDER, str(BIN), holder[-1]], preexec_fn=lambda: libc.prctl(1, signal.SIGKILL)
 )
+if ending:
+    child.kill()
 returncode = child.wait()
 entered = BIN / "entered" / str(child.pid)
 for group in entered.read_text().split() if entered.exists() else []:
@@ -211,6 +232,28 @@ class FakeHost:
             return []
         return [int(line) for line in (self.bin / "holders.log").read_text().split()]
 
+    def end_holders(self) -> None:
+        """End every holder that still runs, and return once each ``unshare`` that started one has ended."""
+        if not (self.bin / "unshares.log").exists():
+            return
+        unshares = [int(line) for line in (self.bin / "unshares.log").read_text().split()]
+        for pid in unshares:
+            if not self._runs_a_tool(pid):
+                continue
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+        poll_until_blocking(lambda: not any(self._runs_a_tool(pid) for pid in unshares))
+
+    def _runs_a_tool(self, pid: int) -> bool:
+        """Whether process ``pid`` runs one of these tools: a process that ended reads no command line."""
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        return any(argument.startswith(bytes(self.bin) + b"/") for argument in argv)
+
     def holder_hangs(self) -> None:
         """Have every holder wait for ever before it reports."""
         (self.bin / "holder-hangs").touch()
@@ -244,7 +287,7 @@ def install_fake_tools(directory: Path) -> FakeHost:
     for name, body in tools.items():
         tool = directory / name
         head = f"#!{sys.executable} -S\nfrom pathlib import Path\n"
-        head += f"BIN = Path({str(directory)!r})\nHOLDER = {str(_HOLDER)!r}\n"
+        head += f"BIN = Path({str(directory)!r})\nHOLDER = {str(_HOLDER)!r}\nSTARTER = {os.getpid()}\n"
         if name == "python":
             head += f"HEAD = {head!r}\nINSTALL = {_INSTALL!r}\n"
         tool.write_text(head + body)
