@@ -106,6 +106,30 @@ async def test_a_directory_put_at_a_missing_path_makes_it_under_the_deepest_stan
     assert container.files["/workspace/dir/x/y/c.txt"] == b"c"
 
 
+async def test_a_directory_put_at_a_missing_path_makes_it_as_the_stream_s_own_entry_has_it() -> None:
+    container = bare_container()
+    container.files["/workspace/dir"] = None
+    archives: list[bytes] = []
+    extract = container.put_archive
+
+    async def recording(path: str, data: bytes) -> None:
+        archives.append(data)
+        await extract(path, data)
+
+    container.put_archive = recording  # type: ignore[method-assign]
+    own = tarfile.TarInfo(".")
+    own.type = tarfile.DIRTYPE
+    own.mode = 0o700
+    own.uid = own.gid = 1000
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as tar:
+        tar.addfile(own)
+    await container_session(container)._put_directory("/workspace/dir/x/y", stream.getvalue())
+    with tarfile.open(fileobj=io.BytesIO(archives[0])) as tar:
+        made = {member.name: (member.mode, member.uid, member.gid) for member in tar.getmembers()}
+    assert made == {"x": (0o755, 0, 0), "x/y": (0o700, 1000, 1000)}
+
+
 async def test_a_directory_put_whose_route_became_a_file_is_refused_and_extracts_nothing() -> None:
     container = bare_container()
     container.files["/workspace/dir"] = b"now a file"

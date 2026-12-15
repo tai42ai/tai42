@@ -343,11 +343,15 @@ class DockerSandboxSession(ManagedSandboxSession):
         """Unpack ``tar_stream`` as it is into the resolved directory ``path``, made first where it is missing.
 
         A missing directory is made, as a file put makes it, by an archive of the directories still missing extracted
-        at the deepest one that stands.
+        at the deepest one that stands; ``path`` itself is made as the stream's own ``.`` entry describes it, since the
+        engine applies no ``.`` entry to a directory that stands.
         """
         existing_directory = await self._deepest_directory(path)
         if existing_directory != path:
-            await self._put_archive(existing_directory, _tar_directories(posixpath.relpath(path, existing_directory)))
+            await self._put_archive(
+                existing_directory,
+                _tar_directories(posixpath.relpath(path, existing_directory), _own_directory_entry(tar_stream)),
+            )
         await self._put_archive(path, tar_stream)
 
     async def _get_directory(self, path: str) -> bytes:
@@ -598,12 +602,25 @@ def _tar_single_member(name: str, data: bytes) -> bytes:
     return buffer.getvalue()
 
 
-def _tar_directories(name: str) -> bytes:
-    """A tar of the directory ``name`` after an entry for each directory on its way."""
+def _tar_directories(name: str, own_entry: tarfile.TarInfo | None) -> bytes:
+    """A tar of the directory ``name`` after an entry for each directory on its way, ``name`` made as ``own_entry``."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        _add_directories(tar, name)
+        if own_entry is None:
+            _add_directories(tar, name)
+        else:
+            _add_directories(tar, posixpath.dirname(name))
+            tar.addfile(own_entry.replace(name=f"{name}/"))
     return buffer.getvalue()
+
+
+def _own_directory_entry(tar_stream: bytes) -> tarfile.TarInfo | None:
+    """The entry ``tar_stream`` gives the directory it is unpacked into, its ``.``; ``None`` where it has none."""
+    with tarfile.open(fileobj=io.BytesIO(tar_stream)) as tar:
+        for member in tar:
+            if posixpath.normpath(member.name) == "." and member.isdir():
+                return member
+    return None
 
 
 def _add_directories(tar: tarfile.TarFile, name: str) -> None:
