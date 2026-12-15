@@ -37,8 +37,8 @@ type _Inputs = tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, KindHost
 class _Holder:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     reach: ReachPolicy | None = None
-    # What the reach in force was built from.
-    inputs: _Inputs | None = None
+    # What the reach in force was built from, once an act applied it and ended its untaken sessions.
+    applied: _Inputs | None = None
 
 
 _holder = _Holder()
@@ -70,28 +70,33 @@ def put_reach_in_force(reach: ReachPolicy | None) -> None:
 async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, *, tick: bool) -> list[str]:
     """Build the reach from the allow-list and the kinds' engine hosts, hold it in force and apply it to ``sandbox``.
 
-    Nothing is done where the inputs and the reach in force's are equal and every entry of it built,
-    nor, on a ``tick``, where every entry of the reach in force built; a tick applies a build only
-    where it changed an entry. Returns the text of each session ended because its compute did not
-    take the reach, each logged; the errors of the ends that failed are raised together after the
-    last. An apply that raises leaves the new reach in force.
+    Nothing is done where the inputs equal those the last completed act applied and every entry of
+    the reach in force built, nor, on a ``tick``, where the last act completed and every entry built;
+    after a completed act a tick applies a build only where it changed an entry. Returns the text of
+    each session ended because its compute did not take the reach, each logged; the errors of the
+    ends that failed are raised together after the last. An act that raises leaves the new reach in
+    force, and the next act, a tick's included, applies it again.
     """
     holder = _holder
     async with holder.lock:
-        if tick and (holder.reach is None or not holder.reach.unbuilt):
+        completed = holder.applied is not None
+        if tick and (holder.reach is None or (completed and not holder.reach.unbuilt)):
             return []
         settings = sandbox.sandbox_settings()
         allow = tuple(settings.egress_allow)
         kinds = read_engine_hosts(engine_hosts())
         inputs: _Inputs = (allow, tuple(settings.internal_cidrs), tuple(kinds.items()))
-        if inputs == holder.inputs and holder.reach is not None and not holder.reach.unbuilt:
+        if inputs == holder.applied and holder.reach is not None and not holder.reach.unbuilt:
             return []
         reach = await build_reach_policy(allow, kinds)
-        previous, holder.reach, holder.inputs = holder.reach, reach, inputs
+        previous, holder.reach = holder.reach, reach
         _log_entries(previous, reach)
-        if tick and reach == previous:
+        if tick and completed and reach == previous:
             return []
-        return await _end_untaken(sandbox, await sandbox._apply_reach_policy(reach))
+        holder.applied = None
+        ended = await _end_untaken(sandbox, await sandbox._apply_reach_policy(reach))
+        holder.applied = inputs
+        return ended
 
 
 async def _end_untaken(sandbox: ManagedSandbox, row_ids: list[str]) -> list[str]:

@@ -439,6 +439,47 @@ async def test_an_apply_that_raises_leaves_the_new_reach_in_force() -> None:
     assert reach_in_force().public_reach.is_list
 
 
+@pytest.mark.parametrize("tick", [False, True], ids=["reload", "tick"])
+async def test_the_next_act_on_equal_inputs_applies_again_after_an_apply_that_raised(tick: bool) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
+    apply = sandbox._apply_reach_policy
+
+    async def _unreadable(reach: ReachPolicy) -> list[str]:
+        raise SandboxError("a record could not be read")
+
+    sandbox._apply_reach_policy = _unreadable  # type: ignore[method-assign]
+    with pytest.raises(SandboxError, match="a record could not be read"):
+        await apply_reach(sandbox, _NO_KINDS, tick=False)
+    sandbox._apply_reach_policy = apply  # type: ignore[method-assign]
+
+    await apply_reach(sandbox, _NO_KINDS, tick=tick)
+
+    assert sandbox.applied_reaches == [reach_in_force()]
+
+
+async def test_the_next_tick_applies_again_after_an_end_of_an_untaken_session_failed() -> None:
+    sandbox = _sandbox()
+    untaken = await sandbox.create_session(session_spec())
+    destroy = sandbox._destroy_compute
+    failures = [OSError("the runtime does not answer")]
+
+    async def _failing_once(provider_ref: Any) -> bool:
+        if failures:
+            raise failures.pop()
+        return await destroy(provider_ref)
+
+    sandbox._destroy_compute = _failing_once  # type: ignore[method-assign]
+    sandbox.untaken_rows = [untaken.id]
+    with pytest.raises(SandboxActsFailedError, match="the reach's apply: 1 act"):
+        await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    assert len(await apply_reach(sandbox, _NO_KINDS, tick=True)) == 1
+
+    assert len(sandbox.applied_reaches) == 2
+    assert await sandbox.session_ledger.read_row(untaken.id) is None
+
+
 # --- the sessions whose compute did not take the reach -----------------------
 
 
