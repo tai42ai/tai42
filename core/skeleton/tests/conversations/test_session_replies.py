@@ -20,11 +20,14 @@ _ADDRESS = "+15550002222"
 
 
 def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
+    """A reply of the session ``s1``: its text names it, a line names no session."""
+    text = fields.pop("text", "the answer")
     return SessionReply(
         reply_id=reply_id,
         route_name="line",
         address=_ADDRESS,
-        text=fields.pop("text", "the answer"),  # type: ignore[arg-type]
+        text=text,  # type: ignore[arg-type]
+        session_id=fields.pop("session_id", None if text is None else "s1"),  # type: ignore[arg-type]
         **fields,  # type: ignore[arg-type]
     )
 
@@ -115,7 +118,7 @@ def test_a_reply_carries_its_text_or_a_line_exactly() -> None:
 async def test_a_text_of_a_turn_on_a_route_s_message_names_that_message_and_the_session(monkeypatch):
     _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
 
-    await send_session_reply(_reply(session_id="s1", turn_message_id="m-1"))
+    await send_session_reply(_reply(turn_message_id="m-1"))
 
     record = await _store().get_record("session-s1-7")
     assert record is not None
@@ -127,13 +130,21 @@ async def test_a_text_of_a_turn_on_a_route_s_message_names_that_message_and_the_
     )
 
 
-async def test_a_line_and_an_engine_turn_s_reply_name_no_turn(monkeypatch):
+async def test_an_engine_turn_s_reply_names_the_session_and_no_turn(monkeypatch):
+    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+
+    await send_session_reply(_reply("session-s1-9", engine_originated=True))
+
+    record = await _store().get_record("session-s1-9")
+    assert record is not None
+    assert (record.turn_message_id, record.target_kind, record.target_name) == (None, "session", "s1")
+
+
+async def test_a_line_names_no_session_and_no_turn(monkeypatch):
     _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
 
     await send_session_reply(_reply("session-s1-input-i1", text=None, line="error"))
-    await send_session_reply(_reply("session-s1-9", engine_originated=True))
 
-    for reply_id in ("session-s1-input-i1", "session-s1-9"):
-        record = await _store().get_record(reply_id)
-        assert record is not None
-        assert (record.turn_message_id, record.target_kind, record.target_name) == (None, None, None)
+    record = await _store().get_record("session-s1-input-i1")
+    assert record is not None
+    assert (record.turn_message_id, record.target_kind, record.target_name) == (None, None, None)

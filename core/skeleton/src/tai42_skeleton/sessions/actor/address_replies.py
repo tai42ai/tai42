@@ -61,8 +61,7 @@ async def _send(
     line: Literal["unavailable", "error"] | None = None,
     session_id: str | None = None,
 ) -> None:
-    """Send one reply to ``address``; a text of ``session_id``'s turn names the message the turn answers."""
-    turn_message_id = address.message_id if session_id is not None else None
+    """Send one reply to ``address``: ``session_id``'s text, naming the message its turn answers, or a line."""
     await send_address_reply(
         SessionReply(
             reply_id=reply_id,
@@ -71,8 +70,8 @@ async def _send(
             text=text,
             line=line,
             engine_originated=address.engine,
-            session_id=session_id if turn_message_id is not None else None,
-            turn_message_id=turn_message_id,
+            session_id=session_id,
+            turn_message_id=address.message_id if text is not None else None,
         )
     )
 

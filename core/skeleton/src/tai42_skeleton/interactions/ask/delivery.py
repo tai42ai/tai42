@@ -254,6 +254,7 @@ async def deliver_with_retry(
     group: str,
     question: str,
     sensitive: bool,
+    session_id: str | None = None,
 ) -> None:
     """Deliver the question within the ask's budget, retrying typed-retryable failures with exponential backoff.
 
@@ -271,7 +272,8 @@ async def deliver_with_retry(
     The whole ask is one ``ask`` send record of the conversation its participant is in,
     written before the first attempt and ended once, by the attempt that succeeded or by the
     attempt history (see :func:`~tai42_skeleton.conversations.sends.recorded_send`); an ask
-    outside any conversation goes out unrecorded. The pre-send address is the channel's
+    outside any conversation goes out unrecorded. The ask of the session ``session_id`` is
+    recorded as that session's own words. The pre-send address is the channel's
     ``resolve_address`` over the frame's recipient and sending identity, the pair its ``deliver``
     resolves; a target it refuses is a terminal failure before any attempt.
 
@@ -301,6 +303,7 @@ async def deliver_with_retry(
             group=group,
             question=question,
             sensitive=sensitive,
+            session_id=session_id,
         )
     finally:
         await report_delivery_over(store, interaction_id, window)
@@ -318,6 +321,7 @@ async def _deliver(
     group: str,
     question: str,
     sensitive: bool,
+    session_id: str | None,
 ) -> None:
     """The body of :func:`deliver_with_retry`: the address, the send record and the frames' retry loops."""
     loop = asyncio.get_running_loop()
@@ -392,6 +396,7 @@ async def _deliver(
         bound=max(window.deadline - loop.time(), 0.0),
         ask=ask,
         attempts=attempts,
+        session_id=session_id,
     )
 
 

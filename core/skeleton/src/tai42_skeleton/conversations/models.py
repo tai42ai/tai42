@@ -313,8 +313,9 @@ class ConversationRecord(BaseModel):
     # ``target_action``, the parked turn's target on a late completion record, which makes that
     # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
     # every record no turn ran for (a message no turn has run yet, a re-driven stranded intake, an
-    # operator send, a send record, a lead the cancel watcher superseded). A message a session took names
-    # ``("session", <id>)``, and so does each reply of that session's turn on it. Admin read door only.
+    # operator send, a send no session made, a lead the cancel watcher superseded). A message a session took names
+    # ``("session", <id>)``, and so does every record of that session's own words, its own line at its
+    # next turn: each reply, an engine-originated turn's among them, and each ask. Admin read door only.
     target_kind: ConversationTargetKind | None = None
     target_name: str | None = None
     # The ids of the participant records this turn's ``turn.unseen`` read listed still pending; the

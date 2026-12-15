@@ -2,10 +2,10 @@
 
 A reply is a text of the session's — a turn's ``message.final`` — or a line of the route's catalogue the session owes
 the address — ``unavailable`` for an input it dropped, ``error`` for an input whose turn ended with no reply. It is
-minted as an ``operator`` record of the address's conversation, keyed by what it answers — a text of a turn on a
-route's message names that message's record and the session as its turn and target, so the thread reads it as the
-session's own and the message's held state writes settle on it — and driven through the delivery machine before the
-call returns: a send made again for the same key finds the record and drives the delivery
+minted as an ``operator`` record of the address's conversation, keyed by what it answers — a text names the session
+as its target, so the thread reads it as the session's own, and a text of a turn on a route's message names that
+message's record as its turn, so the message's held state writes settle on it — and driven through the delivery
+machine before the call returns: a send made again for the same key finds the record and drives the delivery
 it began, so the address reads a reply twice only where the medium accepted it twice. A route that no longer exists
 carries no reply: the reply is logged at ERROR and nothing is sent.
 """

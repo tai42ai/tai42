@@ -78,23 +78,23 @@ def _classify(
     pending, or taken by ``target`` for a turn not yet handed it. ``"stop"`` is ``target``'s completed
     turn: a participant turn that started or resumed ``target`` and ended answered or silent (a parked
     turn included), so it read the unseen and handed it to ``target``. ``"own"`` is ``target``'s output
-    that is not a turn: a late completion that answered, delivered when a parked run resumed. Neither is
-    owed. A completed turn or a late completion of another target is unseen.
+    that is not a turn: an answered record that names ``target`` and no participant sent — a late
+    completion delivered when a parked run resumed, a session's reply, a session's ask. Neither is
+    owed. A completed turn or the output of another target is unseen.
     """
     if record.message_id in skip:
         return "skip"
     status = _status(record)
     own_target = _target_of(record) == target
-    if record.origin == "operator":
-        # A hand send is the operator's line; a late completion that answered is its target's own.
+    if record.origin != "client":
+        # A hand send is the operator's line.
         if not record.operator_send and status == "answered" and own_target:
             return "own"
         return "unseen"
-    if record.origin == "client":
-        if _key(record) > after and (status is None or _awaits_own_turn(record, own_target=own_target)):
-            return "queued"
-        if own_target and record.target_action in ("started", "resumed") and status in ("answered", "silent"):
-            return "stop"
+    if _key(record) > after and (status is None or _awaits_own_turn(record, own_target=own_target)):
+        return "queued"
+    if own_target and record.target_action in ("started", "resumed") and status in ("answered", "silent"):
+        return "stop"
     return "unseen"
 
 

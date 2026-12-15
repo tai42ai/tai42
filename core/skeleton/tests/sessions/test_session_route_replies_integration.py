@@ -76,7 +76,7 @@ def _final(session_id: str, seq: int | None, text: str, *, engine: bool = False)
         address="alice",
         text=text,
         engine_originated=engine,
-        session_id=None if engine else session_id,
+        session_id=session_id,
         turn_message_id=None if engine else _MESSAGE,
     )
 

@@ -184,13 +184,16 @@ async def draft_session_ask(
 
 
 async def deliver_session_ask(prepared: PreparedAsk, session_id: str) -> None:
-    """Send a session's ask to its channel, where it has one: rendered, or as a link to the session's question card."""
+    """Send a session's ask to its channel, where it has one: rendered, or as a link to the session's question card.
+
+    The send is recorded as the session's own words.
+    """
     if prepared.channel is None:
         return
     if prepared.channel_obj is None:
         raise AssertionError("a session's ask with a channel carries the channel")
     frames = session_ask_frames(prepared.channel, prepared.channel_obj, prepared.delivery_frame(), session_id)
-    await prepared.deliver_frames(frames)
+    await prepared.deliver_frames(frames, session_id=session_id)
 
 
 async def session_ask_held(interaction_id: str) -> bool:

@@ -10,6 +10,7 @@ conversation context.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -21,17 +22,19 @@ from tai42_contract.states import StateAttach, StateBinding, StateInjection, Sta
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
+from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_turn import RouteTurns
+from tai42_skeleton.conversations.session_replies import send_session_reply
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn import unseen as unseen_module
+from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.route_turn import RouteBindingError, RouteTurnOpening, RouteTurnResuming
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.door_run import outermost_run
 
 from ..tools._fake_states_facet import FakeStates, fake_app
-from .conftest import FakeManager, _channel_route, _store, _wire, create_record, serve_stores
+from .conftest import FakeChannel, FakeManager, _channel_route, _store, _wire, create_record, serve_stores
 
 THREAD = "bridge:line:+15550002222"
 T = 1_700_000_000.0
@@ -64,9 +67,11 @@ def route(conversations_env, monkeypatch):
     return _wired(monkeypatch, None)
 
 
-def _wired(monkeypatch, binding: StateBinding | None, states: FakeStates | None = None) -> FakeStates:
+def _wired(
+    monkeypatch, binding: StateBinding | None, states: FakeStates | None = None, channel: FakeChannel | None = None
+) -> FakeStates:
     states = states if states is not None else _TurnStates(record={"note": "n1"})
-    _wire(monkeypatch, serve_stores(FakeManager(_session_route()), target_configs=_Configs(binding)))
+    _wire(monkeypatch, serve_stores(FakeManager(_session_route()), target_configs=_Configs(binding)), channel)
     monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
     return states
 
@@ -219,6 +224,59 @@ async def test_a_session_s_own_replies_are_never_handed_to_it(route):
     )
 
     assert await _handed("m3") == []
+
+
+async def test_an_engine_originated_turn_s_reply_is_never_handed_to_its_session(conversations_env, monkeypatch):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, None, channel=FakeChannel())
+    await _seed(_client("m1", T, target_action="started"), _reply("r1", T + 1, turn="m1"))
+    await send_session_reply(
+        SessionReply(
+            reply_id=f"session-{SESSION}-9",
+            route_name="line",
+            address="+15550002222",
+            text="woke up",
+            engine_originated=True,
+            session_id=SESSION,
+        )
+    )
+    await _seed(_client("m2", time.time() + 1, status="pending", target=None))
+
+    assert await _handed("m2") == []
+
+
+def _ask_send(message_id: str, at: float, *, session: str) -> ConversationRecord:
+    """A session's ask to the address, as its send records it: the session's own output, in no turn."""
+    return ConversationRecord(
+        message_id=message_id,
+        route_name="line",
+        door=channel_door("twilio"),
+        thread_id=THREAD,
+        client_address="+15550002222",
+        our_identity="+15550001111",
+        origin="send",
+        sent_by="ask",
+        ask=AskSend(interaction_id=f"i-{message_id}", answer_format="text", sensitive=False),
+        target_kind="session",
+        target_name=session,
+        inbound_text="",
+        answer_status="answered",
+        answer=f"question {message_id}",
+        delivery_status=DeliveryStatus.DELIVERED,
+        created_at=at,
+        updated_at=at,
+    )
+
+
+async def test_a_session_s_own_ask_is_never_handed_to_it_and_another_session_s_is(route):
+    await _seed(
+        _client("m1", T, target_action="started"),
+        _ask_send("a1", T + 1, session=SESSION),
+        _ask_send("a2", T + 2, session="s-2"),
+        _client("m2", T + 3, status="pending", target=None),
+    )
+
+    assert _said(await _handed("m2")) == _lines(("a2", "assistant"))
 
 
 async def test_a_line_handed_to_a_turn_still_pending_is_not_handed_again(route):
