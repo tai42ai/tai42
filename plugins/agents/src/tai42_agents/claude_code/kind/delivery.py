@@ -558,22 +558,6 @@ def _log_hold_end(error: Exception) -> None:
     logger.info("the engine's relay ended with the session's hold: %s", error)
 
 
-class Deliveries:
-    """Each hold's ``Delivery``, kept as long as the platform keeps the hold's runtime."""
-
-    def __init__(self, acts: DeliveryActs) -> None:
-        """Take the acts every hold's delivery calls."""
-        self._acts = acts
-        self._by_runtime: weakref.WeakKeyDictionary[SessionRuntime, Delivery] = weakref.WeakKeyDictionary()
-
-    def of(self, runtime: SessionRuntime) -> Delivery:
-        """The delivery of the hold ``runtime`` serves."""
-        delivery = self._by_runtime.get(runtime)
-        if delivery is None:
-            delivery = self._by_runtime[runtime] = Delivery(runtime, self._acts)
-        return delivery
-
-
 def _relays_end(error: Exception) -> Exception:
     """The end of the relays an error of the reading or of an act is: a fault of the protocol is the kind's own."""
     if isinstance(error, ProtocolFault):

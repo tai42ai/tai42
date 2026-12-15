@@ -126,11 +126,12 @@ class _InputTurn:
 
 
 class HoldTurns:
-    """The turns of one hold, and what it binds for them while its relays last."""
+    """The turns of one hold, its delivery, and what it binds for them while its relays last."""
 
     def __init__(self, delivery: Delivery) -> None:
         """Hold no turn and bind nothing."""
-        self._delivery = delivery
+        #: The relays the hold's frames go and come through.
+        self.delivery = delivery
         self._figures = TurnFigures()
         self._requests = EngineRequests(
             delivery, runtime_of_turn=self._runtime_of_turn, runtime_of_work=self._runtime_of_work
@@ -167,7 +168,7 @@ class HoldTurns:
 
     async def run(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         """Run the input's turn, or go on with the one taken up: its events to its ``usage``."""
-        if not self._delivery.is_open:
+        if not self.delivery.is_open:
             raise RuntimeError("the engine's relay is not open")
         turn = self._input_turn(turn_input.turn)
         frame = None if turn is not None else await _turn_frame(rt, turn_input)
@@ -176,8 +177,8 @@ class HoldTurns:
             turn = self._input = _InputTurn(turn_input.turn)
         try:
             if frame is not None:
-                await self._delivery.post(frame)
-            async for event in turn.events(self._delivery):
+                await self.delivery.post(frame)
+            async for event in turn.events(self.delivery):
                 yield event
         finally:
             self._ended(turn)
@@ -185,14 +186,14 @@ class HoldTurns:
     async def interrupt(self) -> None:
         """Stop the running turn once each of its calls is answered; nothing where no turn runs."""
         number = self._input.number if self._input is not None else self._engine.open_number()
-        if number is None or not self._delivery.is_open:
+        if number is None or not self.delivery.is_open:
             return
         await self._requests.wait_turn_calls_answered(number)
         await self._request(InterruptFrame(id=uuid4().hex, turn=number))
 
     async def answer(self, ask_id: str, outcome: AskOutcome) -> None:
         """Hand the engine an ask's end once it knows every ask raised; nothing where its engine ended."""
-        if not self._delivery.is_open:
+        if not self.delivery.is_open:
             return
         await self._requests.wait_asks_answered()
         await self._request(_answer_frame(ask_id, outcome))
@@ -200,7 +201,7 @@ class HoldTurns:
     async def _request(self, frame: KeptFrame) -> None:
         """Send ``frame`` and wait until the engine took it; an end of the engine's life ends the wait."""
         try:
-            await self._delivery.request(frame)
+            await self.delivery.request(frame)
         except DeliveryEndedError as ended:
             if isinstance(ended.cause, HoldDroppedError):
                 raise
@@ -276,11 +277,11 @@ class HoldTurns:
 
     def _unbind_at_relays_end(self) -> None:
         # A bound runtime holds the hold's runtime, which the relays must not outlive.
-        if self._delivery.is_open and (self._unbinding is None or self._unbinding.done()):
+        if self.delivery.is_open and (self._unbinding is None or self._unbinding.done()):
             self._unbinding = asyncio.create_task(self._unbind())
 
     async def _unbind(self) -> None:
-        unreported = await self._delivery.wait_unreported_end()
+        unreported = await self.delivery.wait_unreported_end()
         self._works.clear()
         # A reported end ends the open turn itself.
         if unreported is not None:

@@ -26,7 +26,7 @@ from tai42_agents.claude_code.kind.build import build_session
 from tai42_agents.claude_code.kind.credentials import place_credentials
 from tai42_agents.claude_code.kind.delivery import (
     AskingFrame,
-    Deliveries,
+    Delivery,
     DeliveryActs,
     DeliveryEndedError,
     HoldDroppedError,
@@ -45,23 +45,21 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     def __init__(self) -> None:
         """Start with no hold."""
-        self._deliveries = Deliveries(
-            DeliveryActs(
-                act=self._act,
-                fail=_fail,
-                engine_gone=self._engine_gone,
-                protocol_fault=self._protocol_fault,
-                relay_killed=self._relay_killed,
-                act_failed=self._act_failed,
-            )
+        self._acts = DeliveryActs(
+            act=self._act,
+            fail=_fail,
+            engine_gone=self._engine_gone,
+            protocol_fault=self._protocol_fault,
+            relay_killed=self._relay_killed,
+            act_failed=self._act_failed,
         )
-        self._turns: weakref.WeakKeyDictionary[SessionRuntime, HoldTurns] = weakref.WeakKeyDictionary()
+        self._holds: weakref.WeakKeyDictionary[SessionRuntime, HoldTurns] = weakref.WeakKeyDictionary()
 
-    def _turns_of(self, rt: SessionRuntime) -> HoldTurns:
-        """The turns of the hold ``rt`` serves."""
-        turns = self._turns.get(rt)
+    def _hold_of(self, rt: SessionRuntime) -> HoldTurns:
+        """The turns of the hold ``rt`` serves, and its delivery: kept as long as the platform keeps ``rt``."""
+        turns = self._holds.get(rt)
         if turns is None:
-            turns = self._turns[rt] = HoldTurns(self._deliveries.of(rt))
+            turns = self._holds[rt] = HoldTurns(Delivery(rt, self._acts))
         return turns
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
@@ -70,7 +68,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def start(self, rt: SessionRuntime) -> None:
         """Bring the engine up, or join the one that is."""
-        await start_engine(rt, self._deliveries.of(rt))
+        await start_engine(rt, self._hold_of(rt).delivery)
 
     async def place_credentials(self, rt: SessionRuntime) -> None:
         """Write the turn's credential files and have the engine read them.
@@ -78,7 +76,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         Returns too where the failure is handed to the platform's ``fail``; what is raised is the platform's to read.
         """
         try:
-            await place_credentials(rt, self._deliveries.of(rt))
+            await place_credentials(rt, self._hold_of(rt).delivery)
         except (SessionCommandError, SandboxError) as error:
             await rt.fail(ErrorCode.HOME_WRITE_FAILED, str(error))
         except DeliveryEndedError as ended:
@@ -88,23 +86,23 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         """Join the engine a lost holder left, and take up the turn the log holds open where the engine runs it."""
-        turns = self._turns_of(rt)
+        turns = self._hold_of(rt)
         await turns.take_up(rt, acknowledged.turn)
-        state = await attach_engine(rt, self._deliveries.of(rt), acknowledged)
+        state = await attach_engine(rt, self._hold_of(rt).delivery, acknowledged)
         turns.attached(state, acknowledged.turn)
         return state
 
     def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         """Run one turn of an input, or go on with the one ``attach`` found running."""
-        return self._turns_of(rt).run(rt, turn_input)
+        return self._hold_of(rt).run(rt, turn_input)
 
     async def answer(self, rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:
         """Hand the engine an ask's end."""
-        await self._turns_of(rt).answer(ask_id, outcome)
+        await self._hold_of(rt).answer(ask_id, outcome)
 
     async def interrupt(self, rt: SessionRuntime) -> None:
         """End the running turn early."""
-        await self._turns_of(rt).interrupt()
+        await self._hold_of(rt).interrupt()
 
     async def fork(self, rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
         """Carry the source session's conversation before ``turn`` into this session."""
@@ -116,27 +114,27 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
         """Bring the engine down, or settle what the last one left."""
-        return await shut_down_engine(rt, self._deliveries.of(rt))
+        return await shut_down_engine(rt, self._hold_of(rt).delivery)
 
     # --- What the engine sends, and the relays' end: inside a turn the turn's, outside one the session's ---
 
     async def _act(self, rt: SessionRuntime, frame: LoggedFrame | AskingFrame | FiguresFrame, frame_id: str) -> None:
-        await self._turns_of(rt).act(rt, frame, frame_id)
+        await self._hold_of(rt).act(rt, frame, frame_id)
 
     async def _engine_gone(self, rt: SessionRuntime, message: str) -> None:
         try:
             await rt.engine_gone(message)
         finally:
             # The platform writes the end's error; the turn ends after the report, with its usage.
-            await self._turns_of(rt).end_open_turn()
+            await self._hold_of(rt).end_open_turn()
 
     async def _protocol_fault(self, rt: SessionRuntime, message: str) -> None:
-        if not await self._turns_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
+        if not await self._hold_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
             await rt.fail(ErrorCode.ENGINE_PROTOCOL, message)
 
     async def _relay_killed(self, rt: SessionRuntime, message: str) -> bool:
         # Inside a turn the next relay carries what this one lost.
-        if await self._turns_of(rt).tell_open_turn(ErrorCode.RELAY_KILLED, message):
+        if await self._hold_of(rt).tell_open_turn(ErrorCode.RELAY_KILLED, message):
             return True
         await rt.fail(ErrorCode.RELAY_KILLED, message)
         return False
@@ -145,7 +143,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         # The engine may live, and nothing more of it is read.
         logger.error("session %s: an act on the engine's frames failed", rt.session.id, exc_info=error)
         message = f"the engine's frames are read no further: {str(error) or type(error).__name__}"
-        if not await self._turns_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
+        if not await self._hold_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
             await rt.fail(ErrorCode.ENGINE_PROTOCOL, message)
 
 

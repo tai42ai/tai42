@@ -45,7 +45,6 @@ from tai42_agents.claude_code.engine.protocol import (
 from tai42_agents.claude_code.kind.delivery import (
     ENGINE_ENDED,
     RELAY_KILLED,
-    Deliveries,
     Delivery,
     DeliveryActs,
     DeliveryEndedError,
@@ -1216,13 +1215,10 @@ def test_an_open_that_is_cancelled_leaves_no_relay() -> None:
     run(scenario)
 
 
-def test_each_runtime_has_its_own_delivery_until_the_platform_drops_it() -> None:
+def test_a_delivery_whose_runtime_the_platform_drops_ends_its_relays() -> None:
     async def scenario() -> None:
-        deliveries = Deliveries(Kind().acts())
-        runtime, other = FakeSessionRuntime(), FakeSessionRuntime()
-        delivery = deliveries.of(runtime)
-        assert deliveries.of(runtime) is delivery
-        assert deliveries.of(other) is not delivery
+        runtime = FakeSessionRuntime()
+        delivery = Delivery(runtime, Kind().acts())
         sandbox = runtime.sandbox
         opening = asyncio.create_task(delivery.open(ATTACH, SETTINGS))
         handle = await sandbox.started.get()
