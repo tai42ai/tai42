@@ -33,7 +33,9 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
+from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.address_reply import SessionReply
+from tai42_skeleton.sessions.store import read_record
 
 from .conftest import (
     ENGINE_ORIGIN,
@@ -41,6 +43,7 @@ from .conftest import (
     SentReplies,
     SessionWorld,
     commands_taken_and_done,
+    hold_ended,
     holder_failures,
     holder_lost,
     taken_by_the_next_holder,
@@ -213,9 +216,88 @@ async def test_a_final_whose_send_failed_is_sent_by_the_holder_that_takes_its_tu
     assert await world.events_named(session_id, "error") == []
 
 
-async def test_an_engine_turn_s_final_whose_send_failed_is_sent_by_the_holder_that_takes_its_turn_up(
-    world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture
+async def _attached_idle(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+    return "idle"
+
+
+async def _attached_gone(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+    return "gone"
+
+
+async def _input_turn_left_by_a_lost_holder(
+    world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture, *, final_written: bool
+) -> tuple[str, str]:
+    """A session whose route-delivered input's turn runs under a holder then lost: with ``final_written``, the turn
+    wrote the final ``first`` and its send failed; else the turn wrote none. The session's id and the input's."""
+    if final_written:
+
+        async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+            yield MessageFinalEvent(frame_id="ff1", data=FinalMessage(text="first"))
+
+        world.kind.turn = turn  # type: ignore[method-assign]
+    session_id = await world.opened()
+    replies.session_id = session_id
+    if final_written:
+        replies.fail_next = ConnectionError("worker lost")
+        sent = await _delivered(session_id, "hi")
+        await world.until_holder_failed(caplog, session_id)
+        await holder_lost(session_id)
+    else:
+        world.kind.hold_turn.clear()
+        sent = await _delivered(session_id, "hi")
+        await world.until_event(session_id, "turn.started")
+        _, task = _HOLDERS[session_id]
+        await holder_lost(session_id)
+        world.kind.hold_turn.set()
+        await hold_ended(task)
+    return session_id, str(sent["input_id"])
+
+
+async def _ended_worker_lost_at_the_take_over(world: SessionWorld, session_id: str, end: str) -> None:
+    """The next holder takes the session over and ends its open turn ``worker lost`` by ``end``."""
+    if end == "attach answers idle":
+        world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    elif end == "attach answers gone":
+        world.kind.attach = _attached_gone  # type: ignore[method-assign]
+    else:
+        record = await read_record(session_id)
+        assert record is not None
+        assert record.sandbox_session_id is not None
+        await world.sandbox.sleep_session(record.sandbox_session_id)
+    await taken_by_the_next_holder(session_id)
+
+
+async def _ended_turn_cause(world: SessionWorld, session_id: str) -> str:
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert ended.data["stopped"] is True
+    return str(ended.data["cause"])
+
+
+@pytest.mark.parametrize("final_written", [True, False], ids=["final written", "no final"])
+@pytest.mark.parametrize("end", ["attach answers idle", "attach answers gone", "compute asleep"])
+async def test_an_input_turn_a_take_over_ends_worker_lost_reaches_its_address_with_each_final_or_the_error_line(
+    world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture, end: str, final_written: bool
 ) -> None:
+    session_id, input_id = await _input_turn_left_by_a_lost_holder(world, replies, caplog, final_written=final_written)
+    await _ended_worker_lost_at_the_take_over(world, session_id, end)
+    await until_commands_done(world, session_id, "input")
+
+    assert await _ended_turn_cause(world, session_id) == "worker lost"
+    assert await commands_taken_and_done(session_id, "input") == [(True, True)]
+    finals = await world.events_named(session_id, "message.final")
+    if final_written:
+        (final,) = finals
+        assert set(replies.sent) == {_final(session_id, final.seq, "first")}
+    else:
+        assert finals == []
+        assert set(replies.sent) == {_line(session_id, input_id, "error")}
+
+
+async def _engine_turn_whose_final_send_failed(
+    world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture
+) -> str:
+    """A route-opened session held running whose engine turn wrote the final ``first``, its send failed and its
+    holder lost; its id."""
     session_id = await world.opened(keep_running=True)
     replies.session_id = session_id
     await _origin_set(session_id)
@@ -226,6 +308,13 @@ async def test_an_engine_turn_s_final_whose_send_failed_is_sent_by_the_holder_th
         await turn.emit(MessageFinalEvent(frame_id="fe2", data=FinalMessage(text="first")))
     await world.until_holder_failed(caplog, session_id)
     await holder_lost(session_id)
+    return session_id
+
+
+async def test_an_engine_turn_s_final_whose_send_failed_is_sent_by_the_holder_that_takes_its_turn_up(
+    world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await _engine_turn_whose_final_send_failed(world, replies, caplog)
     taken_up: asyncio.Future[TurnRuntime] = asyncio.get_running_loop().create_future()
 
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
@@ -244,6 +333,20 @@ async def test_an_engine_turn_s_final_whose_send_failed_is_sent_by_the_holder_th
         _final(session_id, first.seq, "first", engine=True),
         _final(session_id, second.seq, "second", engine=True),
     ]
+
+
+async def test_an_engine_turn_a_take_over_ends_worker_lost_reaches_its_origin_with_its_final_and_nothing_else(
+    world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture
+) -> None:
+    session_id = await _engine_turn_whose_final_send_failed(world, replies, caplog)
+    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    await until_commands_done(world, session_id, "engine_turn")
+
+    assert await _ended_turn_cause(world, session_id) == "worker lost"
+    assert await commands_taken_and_done(session_id, "engine_turn") == [(True, True)]
+    (final,) = await world.events_named(session_id, "message.final")
+    assert set(replies.sent) == {_final(session_id, final.seq, "first", engine=True)}
 
 
 async def test_an_engine_turn_of_a_route_opened_session_sends_its_finals_to_the_origin(
