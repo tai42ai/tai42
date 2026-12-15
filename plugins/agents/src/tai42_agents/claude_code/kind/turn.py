@@ -177,10 +177,13 @@ class HoldTurns:
         if not self._delivery.is_open:
             raise RuntimeError("the engine's relay is not open")
         turn = self._input_turn(turn_input.turn)
+        frame = None if turn is not None else await _turn_frame(rt, turn_input)
         if turn is None:
+            # Open before the frame goes out: the engine's frames of the turn may be read before ``post`` returns.
             turn = self._input = _InputTurn(turn_input.turn)
-            await self._delivery.post(await _turn_frame(rt, turn_input))
         try:
+            if frame is not None:
+                await self._delivery.post(frame)
             async for event in turn.events(self._delivery):
                 yield event
         finally:

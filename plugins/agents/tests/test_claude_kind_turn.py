@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -18,6 +18,7 @@ from tai42_contract.agent_kinds import (
     AskWithdrawn,
     BackgroundStartedEvent,
     BridgeCallResult,
+    BridgeTool,
     BridgeToolDefinition,
     ErrorEvent,
     FailureText,
@@ -37,6 +38,7 @@ from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.protocol import (
     CallFrame,
     EngineEvent,
+    EngineTurnFrame,
     EventFrame,
     FiguresFrame,
     TakenFrame,
@@ -188,6 +190,34 @@ def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_rea
         assert (await read(relay))["turn"] == 4
         send(relay, final(3, "Done", turn=4))
         assert await waiting == final_event("Done", "life/3")
+
+    run(scenario)
+
+
+class ListingFails(FakeToolBridge):
+    async def list(self) -> Sequence[BridgeTool]:
+        raise RuntimeError("listing failed")
+
+
+def test_a_turn_whose_frame_is_never_sent_is_no_open_turn() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        bridge, rt._bridge = rt._bridge, ListingFails()
+        with pytest.raises(RuntimeError, match=r"^listing failed$"):
+            await anext(aiter(kind.turn(rt, ResolvedInput(turn=3, text="Go"))))
+        rt._bridge = bridge
+        rt.next_turn = 4
+        send(relay, EngineTurnFrame(seq=1, kind="timer"))
+        assert await read(relay) == {"type": "turn_opened", "seq": 1, "turn": 4}
+        stopping = asyncio.create_task(kind.interrupt(rt))
+        frame = await read(relay)
+        assert (frame["type"], frame["turn"]) == ("interrupt", 4)
+        stopping.cancel()
+        relay.exit(1)
+        (await next_relay(rt)).exit(REFUSED)
+        [engine_turn] = rt.turns
+        await until(lambda: engine_turn.ended)
+        assert engine_turn.events == [usage(None)]
 
     run(scenario)
 
