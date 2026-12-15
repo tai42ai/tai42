@@ -249,7 +249,64 @@ def test_a_value_holding_a_quote_is_found_as_written_in_a_file_that_is_no_json(t
 
     redact_file(path, {'"tok"'})
 
-    assert path.read_text() == "export A='\"[REDACTED]\"'\n"
+    assert path.read_text() == "export A='[REDACTED]'\n"
+
+
+@pytest.mark.parametrize(
+    ("value", "text", "quotings"),
+    [
+        ("tok_SECRET", "C:\\tok_SECRET end", 1),
+        ("npm_A1b2C3", "dir\\npm_A1b2C3", 1),
+        ("npm_A1b2C3", "dir\\npm_A1b2C3", 2),
+        ("e9abc", "\\u00e9abc", 1),
+    ],
+)
+def test_a_value_after_an_escaped_backslash_is_found_whatever_its_first_character_and_the_line_still_reads(
+    tmp_path: Path, value: str, text: str, quotings: int
+) -> None:
+    path = tmp_path / "copy.jsonl"
+    path.write_text(f"{json.dumps({'content': quoted(text, quotings - 1, ensure_ascii=True)})}\n")
+
+    redact_file(path, {value})
+
+    assert unquoted(json.loads(path.read_text())["content"], quotings - 1) == text.replace(value, "[REDACTED]")
+
+
+def test_a_value_after_a_backslash_is_found_in_a_file_that_is_no_json(tmp_path: Path) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_text("x\\rABC123\n")
+
+    redact_file(path, {"rABC123"})
+
+    assert path.read_text() == "x\\[REDACTED]\n"
+
+
+def test_a_value_of_several_lines_is_found_whole_in_a_file_that_is_no_json(tmp_path: Path) -> None:
+    path = tmp_path / "snapshot.sh"
+    path.write_text("export A='line one\nline two'\n")
+
+    redact_file(path, {"line one\nline two"})
+
+    assert path.read_text() == "export A='[REDACTED]'\n"
+
+
+def test_a_line_nested_past_the_parsers_depth_is_redacted(tmp_path: Path) -> None:
+    depth = 100_000
+    path = tmp_path / "copy.jsonl"
+    path.write_text(f"{'[' * depth}{json.dumps(SECRET)}{']' * depth}\n")
+
+    redact_file(path, {SECRET})
+
+    assert path.read_text() == f'{"[" * depth}"[REDACTED]"{"]" * depth}\n'
+
+
+def test_a_line_that_reads_as_json_only_in_another_encoding_is_searched_as_it_is(tmp_path: Path) -> None:
+    path = tmp_path / "copy.jsonl"
+    path.write_bytes(b'"\x00x""\x00')
+
+    redact_file(path, {'x"'})
+
+    assert path.read_bytes() == b'"\x00[REDACTED]"\x00'
 
 
 KEY_LINES = ("M/IEvAbc+/0123456789", "/k9EWQ9876543210abcd", "dGFpbA")
