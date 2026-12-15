@@ -20,6 +20,7 @@ from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.store import LiveConnection
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
@@ -246,17 +247,16 @@ class _RecordingSandbox(PreparingSandbox):
         return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
-def _example_addresses(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-    """Every ``example.test`` name resolves to one public address; no other name resolves."""
-    if not host.endswith(".example.test"):
-        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-    return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 0))]
+# The names a held session's create resolves, each to one public address; no other name resolves.
+_EXAMPLE_ADDRESSES = {
+    name: ["93.184.216.34"] for name in ("engine.example.test", "api.eu.example.test", "eu-auth.example.test")
+}
 
 
 def _held(monkeypatch: pytest.MonkeyPatch, kind: ScriptedKind) -> tuple[HeldSession, _RecordingSandbox]:
     engine_host = ReachEntry("engine.example.test", (ip_network("93.184.216.34/32"),))
     put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(engine_host,), unread_kinds=()))
-    monkeypatch.setattr(socket, "getaddrinfo", _example_addresses)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering(_EXAMPLE_ADDRESSES))
     sandbox = _RecordingSandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
     monkeypatch.setattr(

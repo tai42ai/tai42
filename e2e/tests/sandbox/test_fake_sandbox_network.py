@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import SandboxNetwork, SandboxSessionSpec
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.sandbox import (
     ComputeMarkers,
     NetfilterRule,
@@ -188,11 +189,7 @@ async def test_a_probe_that_cannot_answer_says_so(
 async def test_a_resolve_answers_through_the_host_s_resolver_where_the_session_reaches_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def resolved(name: str, *_args: object, **_kwargs: object) -> list[tuple[object, ...]]:
-        assert name == "service.example.test"
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.9.8.7", 0))]
-
-    monkeypatch.setattr(socket, "getaddrinfo", resolved)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({"service.example.test": ["10.9.8.7"]}))
     root = tmp_path / "root"
     monkeypatch.chdir(await _a_session(root, "resolving", _rules("internal")))
     assert main(["resolve", str(root), "service.example.test"]) == REACHED

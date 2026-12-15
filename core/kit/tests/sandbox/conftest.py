@@ -7,11 +7,11 @@ import os
 import socket
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import fakeredis
 import pytest
 
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.sandbox.conformance_harness import ledger_on
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
@@ -78,13 +78,7 @@ def platform_resolver(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
-    """The resolver's answers by name; a name that is not here does not resolve."""
+    """The resolver's answers by name; an address resolves as itself, and a name that is not here does not resolve."""
     answers: dict[str, list[str]] = {}
-
-    def getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        if host not in answers:
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-        return [(socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (text, 0)) for text in answers[host]]
-
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering(answers))
     return answers

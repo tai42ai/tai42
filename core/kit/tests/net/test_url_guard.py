@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from tai42_kit.net import url_guard
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
 from tai42_kit.time_testing import park_until_blocking, poll_until
 
@@ -86,28 +87,19 @@ async def test_resolve_and_validate_raises_when_no_addresses(monkeypatch: pytest
 async def test_resolve_addresses_returns_every_answer_in_order_whatever_its_range(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fake_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        return [
-            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", 0)),
-            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("2001:4860::8", 0, 0, 0)),
-            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.0.0.1", 0)),
-        ]
-
-    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    assert await url_guard.resolve_addresses("many.test") == ["8.8.8.8", "2001:4860::8", "10.0.0.1"]
+    many = ["8.8.8.8", "2001:4860::8", "10.0.0.1"]
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({"many.test": many}))
+    assert await url_guard.resolve_addresses("many.test") == many
 
 
 async def test_resolve_addresses_returns_no_address_for_an_empty_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [])
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({"empty.test": []}))
     assert await url_guard.resolve_addresses("empty.test") == []
 
 
 async def test_resolve_addresses_raises_the_failed_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    def failing_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        raise socket.gaierror("name or service not known")
-
-    monkeypatch.setattr(socket, "getaddrinfo", failing_getaddrinfo)
-    with pytest.raises(socket.gaierror, match="name or service not known"):
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({}))
+    with pytest.raises(socket.gaierror, match="Name or service not known"):
         await url_guard.resolve_addresses("nope.invalid")
 
 

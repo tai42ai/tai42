@@ -2,7 +2,7 @@
 
 The platform resolves a name through the running event loop's ``getaddrinfo``, on asyncio's loop or on
 uvloop's, whose lookup never reaches ``socket.getaddrinfo``; the answer is installed on both loop classes. A
-name answered here gets one IPv4 TCP answer, its address, and any other name goes to the lookup that stood
+name answered here gets one TCP answer, its address, and any other name goes to the lookup that stood
 before.
 """
 
@@ -11,12 +11,12 @@ from __future__ import annotations
 import asyncio.base_events
 import contextlib
 import functools
-import socket
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any
 from unittest import mock
 
 import uvloop
+from tai42_kit.net.name_lookup_testing import lookup_answer
 
 type _Lookup = Callable[..., Awaitable[Any]]
 
@@ -30,7 +30,7 @@ def _answering(answers: Mapping[str, str], before: _Lookup) -> _Lookup:
         address = answers.get(host) if isinstance(host, str) else None
         if address is None:
             return await before(self, host, *args, **kwargs)
-        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 0))]
+        return lookup_answer([address])
 
     return getaddrinfo
 

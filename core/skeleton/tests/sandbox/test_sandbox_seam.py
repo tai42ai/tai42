@@ -21,6 +21,7 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
     SandboxUnavailableError,
 )
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.sandbox import (
     ClaimRenewal,
     ManagedSandbox,
@@ -236,10 +237,7 @@ async def test_sandbox_info_reports_the_tiers_in_order_and_counts_the_ready_envi
 async def test_sandbox_info_reports_the_allow_list_fact_in_force_not_the_setting(
     bound_app, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_name_resolves(host: str, *args: object, **kwargs: object) -> list[object]:
-        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-
-    monkeypatch.setattr(socket, "getaddrinfo", no_name_resolves)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({}))
     sandbox = _Declaring()
     monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", sandbox)
     await apply_reach(sandbox, dict, tick=False)

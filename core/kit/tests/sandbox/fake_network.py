@@ -14,10 +14,10 @@ import socket
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address, ip_network
-from typing import Any
 
 from tai42_contract.sandbox import ExecResult, SandboxNetwork
 
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.net.url_guard import resolve_addresses
 from tai42_kit.sandbox import Endpoint, NetworkProbe
 from tai42_kit.sandbox.network import NetfilterRule, ReachPolicy, tier_rules
@@ -47,31 +47,20 @@ NETWORK_PROBE = NetworkProbe(
     resolving=lambda name, address: resolving(name, address),
 )
 
-_answers: dict[str, str] = {SERVICE_NAME: NETWORK_PROBE.service_address}
+_answers: dict[str, list[str]] = {SERVICE_NAME: [NETWORK_PROBE.service_address]}
 
 
 @contextlib.contextmanager
 def resolving(name: str, address: str) -> Iterator[None]:
     """Run the block with the platform's resolver answering ``name`` with ``address``."""
-    _answers[name] = address
+    _answers[name] = [address]
     try:
         yield
     finally:
         del _answers[name]
 
 
-def getaddrinfo(host: str, *_args: Any, **_kwargs: Any) -> list[Any]:
-    """The platform's resolver in place of :func:`socket.getaddrinfo`.
-
-    It answers an address, :data:`SERVICE_NAME` always, or a name :func:`resolving` holds.
-    """
-    try:
-        answer = str(ip_address(host))
-    except ValueError:
-        if host not in _answers:
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known") from None
-        answer = _answers[host]
-    return [(socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (answer, 0))]
+getaddrinfo = lookup_answering(_answers)
 
 
 @dataclass
