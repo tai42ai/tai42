@@ -52,6 +52,7 @@ from .._fakes.advisory_locks import FakeAdvisoryLocks
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
+    OWN_KEY_DISABLED,
     OWN_KEY_UNBOUND,
     SessionWorld,
     attached_frames,
@@ -852,7 +853,7 @@ async def test_a_wake_whose_due_build_cannot_bind_the_session_s_identity_fails_b
     world.kind.build_raises = None
 
     async def unbound(record: SessionRecord) -> Any:
-        raise IdentityBindError(door="engine", cause="its key is disabled")
+        raise IdentityBindError(door="engine", cause=OWN_KEY_DISABLED)
 
     monkeypatch.setattr(build_sources, "bound_session_identity", unbound)
     await world.send(session_id, "hi")

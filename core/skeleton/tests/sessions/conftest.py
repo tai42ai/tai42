@@ -445,17 +445,21 @@ def resolved_connection(*, shared: bool, expires_at: datetime | None = None) -> 
     )
 
 
+#: The bind's cause for a session whose own key is disabled.
+OWN_KEY_DISABLED = "its key is disabled"
+
+
 def own_key_unbound(monkeypatch: pytest.MonkeyPatch) -> None:
     """The session's own identity refused at its bind, as a disabled key is: its door's bind text."""
 
     async def refused(key: str, *, door: str) -> Any:
-        raise IdentityBindError(door=door, cause="its key is disabled")
+        raise IdentityBindError(door=door, cause=OWN_KEY_DISABLED)
 
     monkeypatch.setattr(turn_binds, "rebuild_door_identity", refused)
 
 
 #: The ``engine`` door's bind text of a session whose own key is disabled.
-OWN_KEY_UNBOUND = "the engine door's identity cannot be bound: its key is disabled"
+OWN_KEY_UNBOUND = f"the engine door's identity cannot be bound: {OWN_KEY_DISABLED}"
 
 #: The kind's failure its listener writes outside a turn.
 LISTENER_LOST = {"code": "engine_lost", "message": "listener lost"}
