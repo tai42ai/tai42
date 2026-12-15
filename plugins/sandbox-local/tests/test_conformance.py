@@ -1,10 +1,7 @@
-"""The kit sandbox conformance suite, run against a REAL ``LocalSandbox``.
+"""The kit sandbox conformance suite, run against a ``LocalSandbox`` on the stand-in tools of :mod:`fake_host`.
 
-Unlike a container provider (whose conformance needs a live engine and is an
-e2e-only leg), the direct/host provider needs no external dependency — a host
-subprocess is always available — so this runs as a normal local gate. Every spec
-the suite builds pins ``network="egress"`` (the only tier this provider accepts),
-and the provider-appropriate reject case is an unenforceable cap.
+The network items probe a session's reach by real dials from inside its namespaces, so they run where
+the host makes those namespaces; here the suite's other items run.
 """
 
 from __future__ import annotations
@@ -19,18 +16,21 @@ from tai42_kit.sandbox.ledger import SessionRow
 
 from tai42_sandbox_local.provider import LocalSandbox
 
-# The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer"})
-
-# What this provider's capabilities offer: the one tier and isolation of a bare host process, and a session's env.
-_SUPPORTS = ProviderCapabilities(tiers=frozenset({"egress"}), isolation=frozenset({"none"}), create_env=True)
+# What this provider's capabilities offer: the three tiers and their reach, isolation none and a session's env.
+_SUPPORTS = ProviderCapabilities(
+    tiers=frozenset({"none", "internal", "egress"}),
+    egress_allow_list=True,
+    internal_cidrs=True,
+    isolation=frozenset({"none"}),
+    create_env=True,
+)
 
 # The ledger is the in-process Redis every sandbox of a test is given; nothing dials this address.
 _LEDGER_URL = "redis://ledger.test:6379/0"
 
 
 def _session_objects_reader(root: Path) -> Callable[[SessionRow], Awaitable[str]]:
-    """The host's account of a session's objects: its key's compute directories and records, its disk and sidecar.
+    """The host's account of a session's objects: its key's compute directories with their records, and its disks.
 
     A session's processes are host processes, whose records the suite's process-list reader
     already covers.
@@ -38,21 +38,19 @@ def _session_objects_reader(root: Path) -> Callable[[SessionRow], Awaitable[str]
 
     async def describe(row: SessionRow) -> str:
         key = row.workspace_key
-        control = root / ".tai-sandbox"
-        computes = sorted(path for path in control.glob(f"{key}.*") if path.is_dir())
-        places = [*computes, *([root / key] if (root / key).is_dir() else [])]
-        if not places:
-            raise AssertionError(f"the host shows no object for workspace {key}")
-        listing = [str(path) for place in places for path in [place, *sorted(place.rglob("*"))]]
-        files = [*(compute / "compute.json" for compute in computes), control / f"{key}.json"]
-        return "\n".join([*listing, *(path.read_text(encoding="utf-8") for path in files if path.is_file())])
+        computes = sorted(path for path in (root / ".tai-sandbox").glob(f"{key}.*") if path.is_dir())
+        disks = sorted(path for path in root.glob(f"tai-sbx.{key}.*") if path.is_dir())
+        if not computes:
+            raise AssertionError(f"the host shows no compute for workspace {key}")
+        listing = [str(path) for place in [*computes, *disks] for path in [place, *sorted(place.rglob("*"))]]
+        records = [compute / "compute.json" for compute in computes]
+        return "\n".join([*listing, *(path.read_text(encoding="utf-8") for path in records if path.is_file())])
 
     return describe
 
 
 def _cap_reject_spec() -> SandboxSessionSpec:
-    """A spec this provider must reject: a resource cap it cannot enforce. Pinned to
-    ``network="egress"`` so only the cap — never the network tier — is the cause."""
+    """A spec this provider must reject: a resource cap it cannot enforce, on a tier it offers."""
     return SandboxSessionSpec(
         image="host",
         workspace_key="conf-cap",
@@ -74,9 +72,6 @@ async def test_local_sandbox_passes_kit_conformance(sandbox: LocalSandbox, local
         redis_url=_LEDGER_URL,
         supports=_SUPPORTS,
         reject_specs=(_cap_reject_spec(),),
-        refused_verbs=_REFUSED_VERBS,
-        # This provider supports persistent workspaces via its writable root, so the
-        # persistent-survives-reap case runs (it is NOT listed as a reject).
         check_persistent_survives=True,
     )
     await run_sandbox_conformance(sandbox, config)

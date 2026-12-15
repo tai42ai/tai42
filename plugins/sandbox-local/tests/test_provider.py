@@ -1,9 +1,8 @@
-"""Unit tests for the direct/host provider — real host subprocesses, no engine.
+"""The local provider through the kit's verbs, on the stand-in tools of :mod:`fake_host`.
 
-Each test drives a genuine ``LocalSandbox`` over a temp workspace root and asserts
-the spec→host-subprocess mapping, the clean-env / realpath-containment security
-invariants, durability→host-dir mapping, loud rejection of what the direct mode
-cannot enforce, and orphan recovery.
+Each test drives a ``LocalSandbox`` over a temp root and asserts the clean env, the containment of
+the files door, durability to the host's directories, the loud refusal of what the provider cannot
+enforce, and the recovery.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ from tai42_kit.sandbox import (
     compute_directory_of,
     write_compute_record,
 )
-from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, moved_clock, runtime_of
+from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
 from tai42_sandbox_local.provider import LocalSandbox
 
@@ -47,7 +46,7 @@ def _compute_dirs(root: Path, key: str) -> list[Path]:
 
 async def _dead_holder_compute(root: Path, key: str) -> Path:
     """A compute directory whose record names a holder that ran and ended: a crashed worker's leftover."""
-    holder = subprocess.Popen(["true"])
+    holder = subprocess.Popen(["/bin/true"])
     identity = ComputeHolder(pid=holder.pid, start_time=stat_start_time(holder.pid))
     holder.wait()
     directory = root / ".tai-sandbox" / f"{key}.0123"
@@ -101,45 +100,11 @@ async def test_exec_feeds_and_half_closes_stdin(sandbox: LocalSandbox) -> None:
         await session.destroy()
 
 
-async def test_unset_cwd_defaults_to_workspace(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(session_spec())
-    try:
-        result = await session.exec(["pwd"], timeout_seconds=30)
-        assert result.stdout.strip() == session.workspace_path
-    finally:
-        await session.destroy()
-
-
-async def test_relative_cwd_resolves_within_workspace(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(session_spec())
-    try:
-        await session.put_file("sub/marker.txt", b"x")
-        result = await session.exec(["pwd"], cwd="sub", timeout_seconds=30)
-        assert result.stdout.strip().startswith(session.workspace_path)
-        assert result.stdout.strip() == os.path.join(session.workspace_path, "sub")
-    finally:
-        await session.destroy()
-
-
 async def test_relative_cwd_escaping_workspace_raises(sandbox: LocalSandbox) -> None:
     session = await sandbox.create_session(session_spec())
     try:
         with pytest.raises(SandboxError):
             await session.exec(["pwd"], cwd="../..", timeout_seconds=30)
-    finally:
-        await session.destroy()
-
-
-async def test_absolute_cwd_runs_as_given(sandbox: LocalSandbox, tmp_path: Path) -> None:
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    session = await sandbox.create_session(session_spec())
-    try:
-        # isolation="none" -> the subprocess already has full host reach, so an
-        # absolute cwd is allowed as given (no containment gain claimed).
-        result = await session.exec(["pwd"], cwd=str(outside), timeout_seconds=30)
-        assert result.exit_code == 0
-        assert result.stdout.strip() == os.path.realpath(str(outside))
     finally:
         await session.destroy()
 
@@ -150,7 +115,7 @@ async def test_absolute_cwd_runs_as_given(sandbox: LocalSandbox, tmp_path: Path)
 async def test_persistent_dir_survives_reap_and_adopt(sandbox: LocalSandbox, local_root: Path) -> None:
     first = await sandbox.create_session(session_spec(workspace_key="dur-keep", durability="persistent"))
     await first.put_file("kept.txt", b"survives")
-    persistent_dir = local_root / "dur-keep"
+    persistent_dir = local_root / "tai-sbx.dur-keep.workspace"
     assert persistent_dir.is_dir()
 
     reaped = await _reap_expired(sandbox, first)
@@ -168,61 +133,39 @@ async def test_persistent_dir_survives_reap_and_adopt(sandbox: LocalSandbox, loc
 
 async def test_ephemeral_dir_gone_after_reap(sandbox: LocalSandbox, local_root: Path) -> None:
     session = await sandbox.create_session(session_spec(workspace_key="dur-scratch", durability="ephemeral"))
-    scratch = session.workspace_path
-    assert os.path.isdir(scratch)
+    [compute] = _compute_dirs(local_root, "dur-scratch")
+    assert (compute / "scratch" / "workspace").is_dir()
 
     await _reap_expired(sandbox, session)
-    assert not os.path.exists(scratch), "an ephemeral workspace outlived its session"
     assert _compute_dirs(local_root, "dur-scratch") == [], "the session's compute directory outlived it"
+    assert not compute.exists(), "an ephemeral workspace outlived its session"
 
 
 async def test_an_ephemeral_create_lands_on_a_fresh_scratch_inside_its_compute_directory(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
     first = await sandbox.create_session(session_spec(workspace_key="eph-key"))
-    first_path = first.workspace_path
+    await first.put_file("left.txt", b"first")
     [first_compute] = _compute_dirs(local_root, "eph-key")
     await first.destroy()
     second = await sandbox.create_session(session_spec(workspace_key="eph-key"))
     try:
         [second_compute] = _compute_dirs(local_root, "eph-key")
-        assert os.path.dirname(first_path) == os.path.realpath(first_compute)
-        assert os.path.dirname(second.workspace_path) == os.path.realpath(second_compute)
         assert second_compute != first_compute
-        assert second.workspace_path != first_path
+        assert not first_compute.exists()
+        assert list((second_compute / "scratch" / "workspace").iterdir()) == []
+        with pytest.raises(SandboxError):
+            await second.get_file("left.txt")
     finally:
         await second.destroy()
 
 
-@pytest.mark.parametrize("durability", ["persistent", "ephemeral"])
-async def test_a_spec_naming_home_path_is_refused_naming_the_facet_with_nothing_made(
-    sandbox: LocalSandbox, local_root: Path, durability: str
-) -> None:
-    with pytest.raises(SandboxSpecRejectedError, match=r"^provider cannot honor home_path '/home/user': "):
-        await sandbox.create_session(session_spec(workspace_key="with-home", durability=durability))
-    assert list(local_root.iterdir()) == []
-    assert await sandbox.list_sessions() == []
-
-
-@pytest.mark.parametrize(
-    "verb",
-    ["list_dir", "put_file(directory=True)", "prepare_environment"],
-)
-async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_session_as_before(
-    sandbox: LocalSandbox, verb: str
-) -> None:
+async def test_a_prepare_is_refused_naming_it_with_the_session_as_before(sandbox: LocalSandbox) -> None:
     session = await sandbox.create_session(session_spec(workspace_key="refusing", durability="persistent"))
     try:
-        calls = {
-            "list_dir": lambda: session.list_dir("."),
-            "put_file(directory=True)": lambda: session.put_file(".", EMPTY_TAR, directory=True),
-            "prepare_environment": lambda: sandbox.prepare_environment(
-                PreparedEnvironment(image="host", home_path="/home/user")
-            ),
-        }
         with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by LocalSandbox$") as refused:
-            await calls[verb]()
-        assert refused.value.verb == verb
+            await sandbox.prepare_environment(PreparedEnvironment(image="host", home_path="/home/user"))
+        assert refused.value.verb == "prepare_environment"
         info = await session.info()
         assert info.state == "running"
         await session.exec(["true"], timeout_seconds=30)
@@ -239,8 +182,7 @@ async def test_a_destroy_from_another_worker_ends_the_compute_and_removes_the_wo
 
     assert await sandbox.session_ledger.read_row(session.id) is None
     assert _compute_dirs(local_root, "peer-destroy") == []
-    assert not (local_root / "peer-destroy").exists()
-    assert not (local_root / ".tai-sandbox" / "peer-destroy.json").exists()
+    assert sorted(path.name for path in local_root.iterdir()) == [".tai-sandbox"]
 
 
 async def test_a_sleep_ends_the_compute_and_a_wake_comes_up_over_the_kept_workspace(
@@ -269,28 +211,14 @@ async def test_idempotent_adopt_keeps_existing_file(sandbox: LocalSandbox, local
 
     second = await sandbox.create_session(session_spec(workspace_key="adopt", durability="persistent"))
     try:
-        assert first.workspace_path == second.workspace_path, "adopt produced a second directory"
         assert await second.get_file("pre.txt") == b"pre-existing"
-        # Exactly one directory for the key.
-        assert (local_root / "adopt").is_dir()
+        assert sorted(path.name for path in local_root.iterdir()) == [
+            ".tai-sandbox",
+            "tai-sbx.adopt.home",
+            "tai-sbx.adopt.workspace",
+        ]
     finally:
         await second.destroy()
-
-
-async def test_image_recorded_in_sidecar(sandbox: LocalSandbox, local_root: Path) -> None:
-    import json
-
-    session = await sandbox.create_session(
-        session_spec(workspace_key="img", durability="persistent", image="registry.example/app@sha256:abc")
-    )
-    try:
-        sidecar = local_root / ".tai-sandbox" / "img.json"
-        assert sidecar.is_file()
-        payload = json.loads(sidecar.read_text(encoding="utf-8"))
-        assert payload["image"] == "registry.example/app@sha256:abc"
-        assert payload["durability"] == "persistent"
-    finally:
-        await session.destroy()
 
 
 async def test_unwritable_root_raises_naming_root(sandbox: LocalSandbox, local_root: Path) -> None:
@@ -323,10 +251,19 @@ async def test_isolation_none_accepted(sandbox: LocalSandbox) -> None:
         await session.destroy()
 
 
-@pytest.mark.parametrize("network", ["none", "internal"])
-async def test_network_below_egress_rejected(sandbox: LocalSandbox, network: str) -> None:
-    with pytest.raises(SandboxSpecRejectedError):
-        await sandbox.create_session(session_spec(network=network))
+@pytest.mark.parametrize("network", ["none", "internal", "egress"])
+async def test_each_tier_is_offered(sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch, network: str) -> None:
+    from tai42_kit.settings import reset_all_settings
+
+    monkeypatch.setenv("TAI_SANDBOX_INTERNAL_CIDRS", "10.0.0.0/8")
+    reset_all_settings()
+    session = await sandbox.create_session(session_spec(network=network))
+    try:
+        row = await sandbox.session_ledger.read_row(session.id)
+        assert row is not None
+        assert row.network == network
+    finally:
+        await session.destroy()
 
 
 async def test_caps_rejected(sandbox: LocalSandbox) -> None:
@@ -422,16 +359,18 @@ async def test_file_transfer_round_trip_and_containment(sandbox: LocalSandbox) -
 
 
 async def test_a_link_into_an_alias_of_the_workspace_root_is_refused_as_outside(
-    sandbox: LocalSandbox, tmp_path: Path
+    sandbox: LocalSandbox, local_root: Path, tmp_path: Path
 ) -> None:
     """A link names its target by its own text: one that reaches the workspace through another host spelling of
     the root is outside the workspace, and nothing is read or written through it."""
     session = await sandbox.create_session(session_spec())
     try:
         await session.put_file("note.txt", b"inside")
+        [compute] = _compute_dirs(local_root, "ws")
+        workspace = compute / "scratch" / "workspace"
         alias = tmp_path / "alias"
-        os.symlink(session.workspace_path, alias)
-        os.symlink(os.path.join(alias, "note.txt"), os.path.join(session.workspace_path, "via"))
+        os.symlink(workspace, alias)
+        os.symlink(os.path.join(alias, "note.txt"), workspace / "via")
         with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path via leaves the workspace$"):
             await session.get_file("via")
         with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path via leaves the workspace$"):
@@ -446,14 +385,11 @@ async def test_a_link_into_an_alias_of_the_workspace_root_is_refused_as_outside(
 
 async def test_destroy_removes_persistent_and_is_idempotent(sandbox: LocalSandbox, local_root: Path) -> None:
     session = await sandbox.create_session(session_spec(workspace_key="teardown", durability="persistent"))
-    persistent_dir = local_root / "teardown"
-    sidecar = local_root / ".tai-sandbox" / "teardown.json"
-    assert persistent_dir.is_dir()
-    assert sidecar.is_file()
+    disks = [local_root / "tai-sbx.teardown.workspace", local_root / "tai-sbx.teardown.home"]
+    assert all(disk.is_dir() for disk in disks)
 
     await sandbox.destroy_session(session.id)
-    assert not persistent_dir.exists(), "destroy did not remove the persistent workspace"
-    assert not sidecar.exists(), "destroy did not remove the sidecar"
+    assert [disk for disk in disks if disk.exists()] == [], "destroy did not remove the persistent disks"
 
     # Idempotent on an already-gone session/directory.
     await sandbox.destroy_session(session.id)
@@ -482,7 +418,7 @@ async def test_the_listing_names_a_live_session_s_compute_persistent_and_ephemer
             str(ephemeral_compute),
             str(persistent_compute),
         ]
-        assert (local_root / ".tai-sandbox" / "no-record.0").is_dir(), "a directory with no record was removed"
+        assert not (local_root / ".tai-sandbox" / "no-record.0").exists(), "a directory with no record was kept"
     finally:
         await live.destroy()
         await persistent.destroy()
@@ -511,12 +447,11 @@ async def test_the_listing_is_empty_with_no_control_directory_or_no_root(sandbox
             reset_all_settings()
 
 
-async def test_the_destroy_of_a_listed_object_ends_its_execs_and_removes_it_whole_with_its_scratch(
+async def test_the_destroy_of_a_listed_object_removes_it_whole_with_its_scratch(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
     session = await sandbox.create_session(session_spec(workspace_key="eph-destroyed"))
     await session.put_file("residue.txt", b"x")
-    handle = await session.exec_start(["sleep", "60"], timeout_seconds=60)
     [obj] = await sandbox._list_objects()
     assert isinstance(obj, ListedCompute)
 
@@ -524,17 +459,14 @@ async def test_the_destroy_of_a_listed_object_ends_its_execs_and_removes_it_whol
     assert await sandbox._destroy_compute(obj.provider_ref) is False
 
     assert not compute_directory_of(obj.provider_ref).exists()
-    assert not os.path.exists(session.workspace_path)
-    ended = [item async for item in handle.output if isinstance(item, SandboxStreamExit)]
-    assert ended, "the destroy of the listed object left its exec running"
-    assert ended[-1].exit_code != 0
+    assert _compute_dirs(local_root, "eph-destroyed") == []
     await sandbox.destroy_session(session.id)
 
 
 async def test_the_recovery_removes_a_dead_holder_s_compute_and_keeps_a_persistent_workspace(
     sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    orphan_ws = local_root / "orphaned"
+    orphan_ws = local_root / "tai-sbx.orphaned.workspace"
     orphan_ws.mkdir()
     (orphan_ws / "data.txt").write_bytes(b"durable")
     leftover = await _dead_holder_compute(local_root, "crashed-key")
@@ -589,55 +521,6 @@ async def test_an_unwritable_control_directory_names_root(sandbox: LocalSandbox,
         assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
     finally:
         os.chmod(control, 0o700)
-
-
-async def test_ephemeral_mkdtemp_failure_names_root_and_removes_the_compute_directory(
-    sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import tempfile
-
-    def refused(*args: object, **kwargs: object) -> str:
-        raise PermissionError("scratch refused")
-
-    monkeypatch.setattr(tempfile, "mkdtemp", refused)
-    with pytest.raises(SandboxError) as excinfo:
-        await sandbox.create_session(session_spec(workspace_key="eph-denied", durability="ephemeral"))
-    assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
-    assert _compute_dirs(local_root, "eph-denied") == []
-
-
-async def test_sidecar_write_failure_names_root(sandbox: LocalSandbox, local_root: Path) -> None:
-    """An unwritable sidecar dir makes the sidecar open fail, surfacing a typed error
-    NAMING the configured root."""
-    if os.geteuid() == 0:
-        pytest.skip("root bypasses directory permission bits")
-    sidecar_dir = local_root / ".tai-sandbox"
-    sidecar_dir.mkdir()
-    os.chmod(sidecar_dir, 0o500)
-    try:
-        with pytest.raises(SandboxError) as excinfo:
-            await sandbox.create_session(session_spec(workspace_key="sc-denied", durability="persistent"))
-        assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
-    finally:
-        os.chmod(sidecar_dir, 0o700)
-
-
-def test_remove_tree_non_miss_oserror_surfaces_typed(sandbox: LocalSandbox, tmp_path: Path) -> None:
-    """A genuine (non-``FileNotFound``) rmtree failure raises a typed error NAMING the
-    path; ``rmtree`` on a plain file raises ``NotADirectoryError``."""
-    victim = tmp_path / "a-file"
-    victim.write_bytes(b"x")
-    with pytest.raises(SandboxError, match="failed to remove"):
-        sandbox._remove_tree(str(victim))
-
-
-def test_remove_file_non_miss_oserror_surfaces_typed(sandbox: LocalSandbox, tmp_path: Path) -> None:
-    """A genuine (non-``FileNotFound``) remove failure raises a typed error NAMING the
-    path; ``os.remove`` on a directory raises ``IsADirectoryError``."""
-    victim = tmp_path / "a-dir"
-    victim.mkdir()
-    with pytest.raises(SandboxError, match="failed to remove"):
-        sandbox._remove_file(str(victim))
 
 
 # -- absolute-path containment pins (direct-host tightening) ---------------------

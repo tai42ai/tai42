@@ -126,7 +126,7 @@ class _RecordedSetUp:
         monkeypatch.setattr(holder, "SystemMounts", lambda: self)
         monkeypatch.setattr(holder, "build_session_root", lambda plan, mounts: self.acts.append(("root", plan)))
         monkeypatch.setattr(holder, "_run_tool", lambda argv: self.acts.append(argv))
-        monkeypatch.setattr(holder.os, "chdir", lambda path: self.acts.append(("chdir", path)))
+        monkeypatch.setattr(os, "chdir", lambda path: self.acts.append(("chdir", path)))
 
     def detach(self, target: str) -> None:
         self.acts.append(("detach", target))
@@ -275,14 +275,14 @@ def test_what_a_command_leaves_behind_is_reaped(plan: HolderPlan, compute: Path)
 
 def test_every_child_that_ended_is_reaped(monkeypatch: pytest.MonkeyPatch) -> None:
     ended = [(5, 0), (6, 0), (0, 0)]
-    monkeypatch.setattr(holder.os, "waitpid", lambda pid, options: ended.pop(0))
+    monkeypatch.setattr(os, "waitpid", lambda pid, options: ended.pop(0))
     holder._reap()
     assert ended == []
 
     def none_left(pid: int, options: int) -> tuple[int, int]:
         raise ChildProcessError
 
-    monkeypatch.setattr(holder.os, "waitpid", none_left)
+    monkeypatch.setattr(os, "waitpid", none_left)
     holder._reap()
 
 

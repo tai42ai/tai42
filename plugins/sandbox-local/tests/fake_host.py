@@ -1,0 +1,154 @@
+"""The host's tools as the provider runs them, on a host that makes no namespace a session could run in.
+
+``unshare`` starts :mod:`fake_holder` in its place and ``nsenter`` runs the command on the host, each
+of the session's paths among its directory and its arguments mapped to where the holder registered
+it. As a pid namespace ends with its first process, ``unshare`` kills the process group of every
+command entered into its holder's session once the holder ends. ``pasta`` and both restores record
+what they were given; each fails where its ``*-fails`` file stands in the tools' directory. That the
+real tools make, enter and confine the namespaces is shown where they can be made.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+_HOLDER = Path(__file__).with_name("fake_holder.py")
+
+_UNSHARE = """
+import ctypes, json, os, signal, subprocess, sys
+with open(BIN / "unshare.log", "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+holder = sys.argv[sys.argv.index("--") + 1 :]
+libc = ctypes.CDLL(None)
+child = subprocess.Popen(
+    [sys.executable, HOLDER, str(BIN), holder[-1]], preexec_fn=lambda: libc.prctl(1, signal.SIGKILL)
+)
+returncode = child.wait()
+entered = BIN / "entered" / str(child.pid)
+for group in entered.read_text().split() if entered.exists() else []:
+    try:
+        os.killpg(int(group), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+sys.exit(returncode % 256)
+"""
+
+_NSENTER = """
+import json, os, sys
+options = sys.argv[1 : sys.argv.index("--")]
+rest = sys.argv[sys.argv.index("--") + 1 :]
+command = rest[rest.index("--") + 1 :]
+option = dict(argument[2:].partition("=")[::2] for argument in options)
+try:
+    session = json.loads((BIN / "sessions" / os.readlink(option["user"])).read_text())
+except FileNotFoundError:
+    print("nsenter: reassociate to namespaces failed: Invalid argument", file=sys.stderr)
+    sys.exit(1)
+(BIN / "entered").mkdir(exist_ok=True)
+paths = session["paths"]
+with open(BIN / "entered" / str(session["holder"]), "a") as entered:
+    entered.write(f"{os.getpgrp()}\\n")
+def mapped(path):
+    for view in sorted(paths, key=len, reverse=True):
+        if path == view or path.startswith(view.rstrip("/") + "/"):
+            return paths[view] + path[len(view):]
+    return path
+try:
+    os.chdir(mapped(option["wdns"]))
+except OSError as error:
+    print(f"nsenter: cannot open current working directory: {error}", file=sys.stderr)
+    sys.exit(1)
+# Python's own start coerces a C locale into LC_CTYPE (PEP 538); the command gets the env this tool was given.
+if "LANG" not in os.environ and "LC_ALL" not in os.environ:
+    os.environ.pop("LC_CTYPE", None)
+os.execvp(command[0], [mapped(argument) for argument in command])
+"""
+
+_RESTORE = """
+import sys
+data = sys.stdin.read()
+if (BIN / "iptables-fails").exists():
+    print("RESTORE: line 2 failed", file=sys.stderr)
+    sys.exit(1)
+with open("RULES", "w") as rules:
+    rules.write(data)
+"""
+
+_PASTA = """
+import json, sys
+with open(BIN / "pasta.log", "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if (BIN / "pasta-fails").exists():
+    print("pasta: no network for the namespace", file=sys.stderr)
+    sys.exit(1)
+"""
+
+_DOING_NOTHING = ""
+
+
+@dataclass(frozen=True)
+class FakeHost:
+    """The directory of the stand-in tools, and what they recorded."""
+
+    bin: Path
+
+    def unshare_calls(self) -> list[list[str]]:
+        """Each argv ``unshare`` was started with."""
+        return _lines(self.bin / "unshare.log")
+
+    def pasta_calls(self) -> list[list[str]]:
+        """Each argv ``pasta`` was started with."""
+        return _lines(self.bin / "pasta.log")
+
+    def fail(self, tool: str) -> None:
+        """Have ``tool`` (``pasta`` or ``iptables``) fail from now on."""
+        (self.bin / f"{tool}-fails").touch()
+
+    def holder_pids(self) -> list[int]:
+        """Each holder's pid, as it started."""
+        if not (self.bin / "holders.log").exists():
+            return []
+        return [int(line) for line in (self.bin / "holders.log").read_text().split()]
+
+    def holder_hangs(self) -> None:
+        """Have every holder wait for ever before it reports."""
+        (self.bin / "holder-hangs").touch()
+
+    def holder_crashes(self) -> None:
+        """Have every holder end with a line on its stderr before it reports."""
+        (self.bin / "holder-crashes").touch()
+
+    def holder_reports(self, line: str) -> None:
+        """Have every holder report ``line`` in place of ready."""
+        (self.bin / "holder-report").write_text(line)
+
+
+def install_fake_tools(directory: Path) -> FakeHost:
+    """Write every tool the provider runs into ``directory``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    tools = {
+        "unshare": _UNSHARE,
+        "nsenter": _NSENTER,
+        "setpriv": _DOING_NOTHING,
+        "pivot_root": _DOING_NOTHING,
+        "ip": _DOING_NOTHING,
+        "iptables-restore": _RESTORE.replace("RESTORE", "iptables-restore").replace("RULES", "rules.v4"),
+        "ip6tables-restore": _RESTORE.replace("RESTORE", "ip6tables-restore").replace("RULES", "rules.v6"),
+        "pasta": _PASTA,
+    }
+    for name, body in tools.items():
+        tool = directory / name
+        head = f"#!{sys.executable} -S\nfrom pathlib import Path\n"
+        head += f"BIN = Path({str(directory)!r})\nHOLDER = {str(_HOLDER)!r}\n"
+        tool.write_text(head + body)
+        tool.chmod(0o755)
+    return FakeHost(bin=directory)
+
+
+def _lines(path: Path) -> list[list[str]]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]

@@ -1,60 +1,52 @@
-"""The direct/host sandbox provider — ``LocalSandbox``.
+"""The local sandbox provider — ``LocalSandbox``: a namespace per session on the host.
 
-Declarations only at import: the concrete :class:`~tai42_kit.sandbox.ManagedSandbox`
-subclass and its registration on the global ``tai42_app`` handle. Everything
-host-shaped around the runtime — the durable session ledger, TTL bookkeeping, every verb,
-the recovery's decisions, and the session-create POLICY CHOKEPOINT — comes from the shared
-kit base; this provider implements only the primitives of the kit's provider seam.
+Declarations only at import: the concrete :class:`~tai42_kit.sandbox.ManagedSandbox` subclass and its
+registration on the global ``tai42_app`` handle. Everything around the runtime — the session ledger,
+every verb, the recovery's decisions and the session-create chokepoint — is the kit's; this provider
+implements the primitives of the kit's provider seam.
 
-Every session's compute, persistent or ephemeral, is a compute directory
-``.tai-sandbox/<key>.<suffix>`` under the root, the suffix minted per compute, holding the kit's
-host-process compute record with the creating worker's process as the holder, and the session's
-facts (:mod:`~tai42_kit.sandbox.host_session_facts`), from which any worker builds the runtime
-session. It is the compute's private directory too. An ephemeral session's workspace is a fresh
-directory inside it and dies with it; a persistent session's workspace is ``<root>/<key>`` with its
-sidecar ``.tai-sandbox/<key>.json``, kept disks, never listed. The listing is the kit's reading of
-the compute directories' records, so a crashed worker's computes read dead and go with the listing.
-An exec is a child of the worker that started it: a compute's end on another worker leaves it
-running until this worker's next listing, or its own timeout.
+A session's compute is a namespace holder (:mod:`~tai42_sandbox_local.holder`): a process of this
+plugin in a user, network, mount and pid namespace of its own, the one process of the session that
+holds capabilities. Its compute directory ``<root>/.tai-sandbox/<key>.<8 hex>``
+(:mod:`~tai42_sandbox_local.computes`) holds the kit's record naming it, so any worker of the host
+reaches it. Every exec enters its namespaces with no capability
+(:mod:`~tai42_sandbox_local.namespace_entry`); the holder writes the session's root and its rules, the
+rules through its door (:mod:`~tai42_sandbox_local.network`); its death ends every process of the
+session.
 
-WHAT IT OFFERS: this direct-host provider gives NO isolation and confines NO network, so its
-capabilities declare EXACTLY what it can honestly enforce and the kit refuses the rest at create,
-never silently degrading —
+A key's two durable disks are the host directories ``<root>/tai-sbx.<key>.workspace`` and
+``<root>/tai-sbx.<key>.home``; an ephemeral session's are inside its compute directory and go with it.
+The session's root mounts them at ``/workspace`` and at the spec's home path.
 
-- isolation ``"none"`` alone: no namespace/container/VM machinery;
-- network ``"egress"`` alone: a bare host process cannot be confined to no-network or
-  internal-only, nor held to an egress allow-list;
-- no resource cap: the direct mode has no cgroup/rlimit cap machinery;
-- no prepared environment.
-
-A spec's ``home_path`` is refused here, before anything is made: a bare host process sees the
-host's own filesystem, so no path of it can be a session's own home.
-
-``spec.image`` is INERT — the host itself is the execution environment (the operator installs the
-runtime on the host); the requested reference is recorded in the sidecar metadata for
-traceability, never used to govern the runtime.
+What it offers: the three tiers, an egress allow-list and internal CIDRs, each enforced by the
+namespace's own rules; isolation ``none`` alone — a session shares the host's filesystem outside its
+own disks, as the provider's user reads it; no resource cap. ``spec.image`` is inert: the host is the
+runtime.
 """
 
 from __future__ import annotations
 
-import json
+import logging
 import os
 import shutil
-from collections.abc import Sequence
-from datetime import UTC, datetime
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Final, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     ProviderCapabilities,
+    SandboxDurability,
     SandboxError,
+    SandboxResourceReading,
     SandboxSessionSpec,
-    SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
     ClaimRenewal,
+    ComputeHolder,
     ComputeMarkers,
-    ListedCompute,
+    ComputeState,
     ManagedSandbox,
     ManagedSandboxSession,
     ProviderObject,
@@ -62,51 +54,61 @@ from tai42_kit.sandbox import (
     ReadyEnvironment,
     SandboxDiskGoneError,
     SandboxSettings,
-    SessionFacts,
-    StandingCompute,
     compute_directory_of,
-    destroy_recorded_compute,
-    list_compute_objects,
-    make_compute_directory,
-    read_session_facts,
-    remove_compute_directory,
-    remove_computes_left_on_key,
-    write_session_facts,
+    reach_in_force,
 )
+from tai42_kit.sandbox.create_checks import check_reach
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
+from tai42_kit.sandbox.network import ReachPolicy
 
-from tai42_sandbox_local.computes import RecordedHolder
+from tai42_sandbox_local.computes import HostComputes, RecordedHolder, end_compute, record_holder
 from tai42_sandbox_local.execs import ComputeExecs
-from tai42_sandbox_local.host_tools import find_entry_tools
+from tai42_sandbox_local.holder import HolderPlan
+from tai42_sandbox_local.holder_start import StartedHolder, start_holder
+from tai42_sandbox_local.host_tools import HostTools, find_entry_tools, find_host_tools
 from tai42_sandbox_local.namespace_entry import NamespaceEntry
+from tai42_sandbox_local.network import RESOLVER, attach_pasta, make_rule_door, rule_lists, write_rule_lists
+from tai42_sandbox_local.session_root import WORKSPACE_MOUNT, DiskMount, RootPlan
 from tai42_sandbox_local.sessions import LocalSandboxSession
 from tai42_sandbox_local.settings import SandboxLocalSettings, sandbox_local_settings
 
-# The control directory under the root: the compute directories and the disks' sidecars. The
-# workspace-key charset forbids a leading dot, so it can never be a real workspace name, and a
-# dot, so a compute directory's name never meets a sidecar's.
-_CONTROL_SUBDIR = ".tai-sandbox"
+logger = logging.getLogger(__name__)
+
+type _Disk = Literal["workspace", "home"]
+
+_DISKS: Final[tuple[_Disk, ...]] = ("workspace", "home")
+
+# In a compute directory: the empty directory the session's root is built on, and an ephemeral session's disks.
+_ROOT_MOUNT_POINT = "root"
+_SCRATCH = "scratch"
+
+_UNCAPPED = "the local provider caps nothing"
 
 
-def _compute_parent(root: str) -> Path:
-    return Path(root, _CONTROL_SUBDIR)
+def _durable_disk(root: Path, workspace_key: str, disk: _Disk) -> Path:
+    """A key's durable disk: ``.`` joins the key, which no key holds, to the disk's name."""
+    return root / f"tai-sbx.{workspace_key}.{disk}"
 
 
-def _workspace_disk(root: str, workspace_key: str) -> Path:
-    return Path(root, workspace_key)
+def _session_disks(directory: Path, workspace_key: str, durability: SandboxDurability) -> tuple[Path, Path]:
+    """The workspace and the home of the session whose compute directory is ``directory``."""
+    if durability == "ephemeral":
+        return directory / _SCRATCH / "workspace", directory / _SCRATCH / "home"
+    root = directory.parent.parent
+    return _durable_disk(root, workspace_key, "workspace"), _durable_disk(root, workspace_key, "home")
 
 
-def _sidecar(root: str, workspace_key: str) -> Path:
-    return _compute_parent(root) / f"{workspace_key}.json"
+@contextmanager
+def _step(what: str) -> Iterator[None]:
+    """Fail as the step ``what`` of the create that could not be done."""
+    try:
+        yield
+    except Exception as error:
+        raise SandboxError(f"the local provider could not {what}: {error}") from error
 
 
 class LocalSandbox(ManagedSandbox):
-    """Direct/host sandbox provider: runs a session's code as a plain host subprocess.
-
-    No container, no isolation. The operator picks this execution mode by installing
-    this provider instead of a container provider; there is no dual code path in the
-    consumers.
-    """
+    """The local sandbox provider: each session's processes in namespaces of their own on the host."""
 
     def __init__(
         self, *, ledger_client: LedgerClientFactory | None = None, settings: SandboxSettings | None = None
@@ -117,112 +119,64 @@ class LocalSandbox(ManagedSandbox):
         self._execs: dict[Path, ComputeExecs] = {}
 
     def _settings(self) -> SandboxLocalSettings:
-        """Read the provider settings LIVE.
-
-        ``root`` is recycle-class, so a settings epoch flip is honored on the next create
-        rather than frozen at import.
-        """
+        """Read the provider settings live: ``root`` is recycle-class, read at each act."""
         return sandbox_local_settings()
 
     def dispatch_settings(self) -> SandboxLocalSettings:
         """The ``SANDBOX_LOCAL_`` group: its exec default and reap interval are this provider's."""
         return self._settings()
 
-    async def capabilities(self) -> ProviderCapabilities:
-        """The one tier and the one isolation level of a bare host process, and a session's env."""
-        return ProviderCapabilities(tiers=frozenset({"egress"}), isolation=frozenset({"none"}), create_env=True)
+    def _root(self) -> Path:
+        return Path(self._settings().root).resolve()
 
-    def _refuse_home(self, spec: SandboxSessionSpec) -> None:
-        raise SandboxSpecRejectedError(
-            f"provider cannot honor home_path {spec.home_path!r}: the direct/host provider runs every process on the "
-            "host's own filesystem and cannot give a session a home of its own (use a container provider)"
+    async def capabilities(self) -> ProviderCapabilities:
+        """The three tiers and their reach, isolation ``none`` and a session's env; no cap."""
+        return ProviderCapabilities(
+            tiers=frozenset({"none", "internal", "egress"}),
+            egress_allow_list=True,
+            internal_cidrs=True,
+            isolation=frozenset({"none"}),
+            create_env=True,
         )
 
     # -- the durable disks --------------------------------------------------------
 
     async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        self._refuse_home(spec)
-        self._make_workspace_disk(workspace_key, spec)
-
-    def _make_workspace_disk(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        """Make the named workspace directory and its sidecar where none stand; one it half-made it removes."""
-        root = self._settings().root
-        disk = _workspace_disk(root, workspace_key)
-        stood = disk.is_dir()
-        self._make_directory(disk, root)
+        find_host_tools(spec.network)
+        root = self._root()
+        made: list[Path] = []
         try:
-            self._write_sidecar(root, workspace_key, spec)
-        except SandboxError as failed:
-            if not stood:
+            for disk in _DISKS:
+                path = _durable_disk(root, workspace_key, disk)
                 try:
-                    self._remove_tree(str(disk))
+                    os.makedirs(root, exist_ok=True)
+                    os.mkdir(path, 0o700)
+                except FileExistsError:
+                    continue
+                except OSError as exc:
+                    raise SandboxError(f"the {disk} disk {path} cannot be made: {exc}") from exc
+                made.append(path)
+        except BaseException as failed:
+            for path in made:
+                try:
+                    _remove_tree(path)
                 except SandboxError as left:
                     failed.add_note(str(left))
             raise
 
-    def _make_directory(self, path: Path, root: str) -> None:
-        """Create ``path`` idempotently, or raise a typed error naming the root.
-
-        NEVER a silent downgrade to a scratch dir.
-        """
-        try:
-            os.makedirs(path, exist_ok=True)
-        except OSError as exc:
-            raise SandboxError(f"sandbox workspace root {root!r} is not writable: {exc}") from exc
-
-    def _write_sidecar(self, root: str, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        """Persist a persistent workspace's origin OUTSIDE the workspace tree, which stays pristine for the agent.
-
-        A pre-existing sidecar is left as-is.
-        """
-        path = _sidecar(root, workspace_key)
-        self._make_directory(path.parent, root)
-        payload = {
-            "workspace_key": workspace_key,
-            "durability": spec.durability,
-            "created_at": datetime.now(UTC).isoformat(),
-            # The requested image is INERT under this provider but recorded verbatim so
-            # the durable workspace's traceability shows what the consumer asked for.
-            "image": spec.image,
-            "labels": dict(spec.labels),
-        }
-        if path.exists():
-            return
-        try:
-            path.write_text(json.dumps(payload), encoding="utf-8")
-        except OSError as exc:
-            failed = SandboxError(f"sandbox workspace root {root!r} is not writable: {exc}")
-            try:
-                self._remove_file(str(path))
-            except SandboxError as left:
-                failed.add_note(str(left))
-            raise failed from exc
-
     async def _remove_disks(self, workspace_key: str) -> None:
-        root = self._settings().root
-        self._remove_tree(str(_workspace_disk(root, workspace_key)))
-        self._remove_file(str(_sidecar(root, workspace_key)))
-
-    def _remove_tree(self, path: str) -> None:
-        """Remove a directory tree.
-
-        A missing directory is the contract's idempotent no-op; a genuine OSError (e.g. a
-        permission failure) still raises typed.
-        """
-        try:
-            shutil.rmtree(path)
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            raise SandboxError(f"sandbox teardown failed to remove {path!r}: {exc}") from exc
-
-    def _remove_file(self, path: str) -> None:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            raise SandboxError(f"sandbox teardown failed to remove {path!r}: {exc}") from exc
+        root = self._root()
+        failures: list[SandboxError] = []
+        for disk in _DISKS:
+            try:
+                _remove_tree(_durable_disk(root, workspace_key, disk))
+            except SandboxError as failed:
+                failures.append(failed)
+        if failures:
+            first, *others = failures
+            for other in others:
+                first.add_note(str(other))
+            raise first
 
     # -- the compute --------------------------------------------------------------
 
@@ -234,46 +188,84 @@ class LocalSandbox(ManagedSandbox):
         environment: ReadyEnvironment | None,
         renew: ClaimRenewal,
     ) -> ProviderRef:
-        self._refuse_home(spec)
-        return await self._make_compute(row, spec, way_host_addresses, renew)
-
-    async def _make_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
-    ) -> ProviderRef:
-        """Make the compute directory of ``row``'s session, held by this process, with the session's facts in it."""
-        root = self._settings().root
-        parent = _compute_parent(root)
-        disk = _workspace_disk(root, row.workspace_key)
-        if spec.durability == "persistent" and not disk.is_dir():
-            raise SandboxDiskGoneError("workspace")
-        await remove_computes_left_on_key(parent, row.workspace_key, renew=renew, end_holder=self._end_held_compute)
+        tools = find_host_tools(spec.network)
+        root = self._root()
+        computes = HostComputes(root)
         markers = ComputeMarkers.of_session(
             workspace_key=row.workspace_key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)
         )
-        made = await make_compute_directory(parent, markers, end_holder=self._end_held_compute)
-        facts = SessionFacts(workspace_path=os.path.realpath(disk if made.scratch is None else made.scratch))
+        await computes.end_leftovers(markers, renew)
+        if spec.durability == "persistent":
+            for disk in _DISKS:
+                if not _durable_disk(root, row.workspace_key, disk).is_dir():
+                    raise SandboxDiskGoneError(disk)
+        with _step("make the compute directory"):
+            directory = await computes.make(markers)
+        ref: ProviderRef = {"dir": str(directory)}
+        started: StartedHolder | None = None
         try:
-            write_session_facts(made.directory, facts)
-        except SandboxError as failed:
+            workspace, home = _session_disks(directory, row.workspace_key, spec.durability)
+            if spec.durability == "ephemeral":
+                with _step("make the session's scratch"):
+                    for disk in (workspace, home):
+                        os.makedirs(disk, 0o700)
+            with _step("make the holder's rule door"):
+                make_rule_door(directory)
+                os.mkdir(directory / _ROOT_MOUNT_POINT)
+            plan = _holder_plan(directory, root, tools, workspace=workspace, home=home, home_path=spec.home_path)
+            with _step("start the namespace holder"):
+                started = await start_holder(tools.unshare, plan)
+            with _step("record the namespace holder"):
+                ref = await record_holder(directory, markers, ComputeHolder.of_process(started.pid))
+            with _step("keep the namespace holder"):
+                started.keep()
+            with _step("attach pasta"):
+                await attach_pasta(tools.pasta, started.pid)
+            await self._write_first_rules(computes, directory, spec, markers)
+        except BaseException as failed:
             try:
-                await remove_compute_directory(made.directory, end_holder=self._end_held_compute)
+                if started is not None and RecordedHolder.of_ref(ref) is None:
+                    await started.kill()
+                await end_compute(ref)
             except SandboxError as left:
                 failed.add_note(str(left))
             raise
-        return made.provider_ref
+        return ref
+
+    async def _write_first_rules(
+        self, computes: HostComputes, directory: Path, spec: SandboxSessionSpec, markers: ComputeMarkers
+    ) -> None:
+        """Write the session's rules under the reach in force, read holding the host's lock a reload writes under."""
+        async with computes.lock():
+            reach = reach_in_force()
+            check_reach(spec, reach)
+            lists = rule_lists(
+                spec.network,
+                way_hosts=markers.way_hosts,
+                internal_cidrs=self.sandbox_settings().internal_cidrs,
+                reach=reach,
+            )
+            with _step("write the session's rules"):
+                await write_rule_lists(directory, lists)
+
+    async def _describe_compute(
+        self, provider_ref: ProviderRef
+    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        uncapped = SandboxResourceReading(reason=_UNCAPPED)
+        return uncapped, uncapped
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         directory = compute_directory_of(provider_ref)
         holder = RecordedHolder.of_ref(provider_ref)
         if holder is None:
             raise SandboxError(f"the compute {directory} has no namespace holder")
-        facts = read_session_facts(directory)
+        workspace, _home = _session_disks(directory, row.workspace_key, row.durability)
         nsenter, setpriv = find_entry_tools()
         return LocalSandboxSession(
             sandbox=self,
             session_id=str(directory),
             entry=NamespaceEntry(session=str(directory), holder=holder, nsenter=nsenter, setpriv=setpriv),
-            workspace_disk=facts.workspace_path,
+            workspace_disk=os.path.realpath(workspace),
             home_path=row.home_path,
             base_path=self._settings().base_path,
             execs=self._execs.setdefault(directory, ComputeExecs(str(directory))),
@@ -282,11 +274,7 @@ class LocalSandbox(ManagedSandbox):
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         # A compute another worker already removed still has this worker's execs to end.
         await self._end_execs(compute_directory_of(provider_ref))
-        return await destroy_recorded_compute(provider_ref, end_holder=self._end_held_compute)
-
-    async def _end_held_compute(self, compute: StandingCompute) -> None:
-        """The end of a held compute this worker can make: its own execs in it."""
-        await self._end_execs(compute.directory)
+        return await end_compute(provider_ref)
 
     async def _end_execs(self, directory: Path) -> None:
         """End this worker's execs in the compute ``directory``; a kill that fails leaves them held here."""
@@ -296,18 +284,69 @@ class LocalSandbox(ManagedSandbox):
         await execs.end()
         self._execs.pop(directory, None)
 
-    # -- the listing ---------------------------------------------------------------
+    # -- the listing and the reach -------------------------------------------------
 
     async def _list_objects(self) -> list[ProviderObject]:
-        """The standing computes, as the kit's records read; this worker's execs in one that is gone are ended."""
+        """The standing computes; this worker's execs in one that is gone are ended."""
         # Read first: a compute that comes up during the listing is not one that is gone.
         held = list(self._execs)
-        objects = await list_compute_objects(_compute_parent(self._settings().root), end_holder=self._end_held_compute)
-        standing = {compute_directory_of(obj.provider_ref) for obj in objects if isinstance(obj, ListedCompute)}
+        computes = await HostComputes(self._root()).sessions()
+        standing = {compute.directory for compute in computes}
         for directory in held:
             if directory not in standing:
                 await self._end_execs(directory)
-        return objects
+        return [compute.listed_object for compute in computes]
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        computes = HostComputes(self._root())
+        held = [
+            (compute.directory, markers)
+            for compute in await computes.sessions()
+            if compute.state is ComputeState.HELD and isinstance(markers := compute.record.markers, ComputeMarkers)
+        ]
+        internal_cidrs = self.sandbox_settings().internal_cidrs
+        untaken: list[str] = []
+        async with computes.lock():
+            for directory, markers in held:
+                lists = rule_lists(
+                    markers.network, way_hosts=markers.way_hosts, internal_cidrs=internal_cidrs, reach=reach
+                )
+                try:
+                    await write_rule_lists(directory, lists)
+                except SandboxError as failed:
+                    logger.warning("the compute %s did not take the reach in force: %s", directory, failed)
+                    if markers.row_id is not None:
+                        untaken.append(markers.row_id)
+        return untaken
+
+
+def _holder_plan(
+    directory: Path, root: Path, tools: HostTools, *, workspace: Path, home: Path, home_path: str
+) -> HolderPlan:
+    """What the holder of the compute ``directory`` sets up: the session's root over the provider's ``root``."""
+    return HolderPlan(
+        compute_directory=str(directory),
+        root=RootPlan(
+            mount_point=str(directory / _ROOT_MOUNT_POINT),
+            hidden=str(root),
+            disks=(DiskMount(str(workspace), WORKSPACE_MOUNT), DiskMount(str(home), home_path)),
+            resolver=RESOLVER,
+        ),
+        ip=tools.ip,
+        pivot_root=tools.pivot_root,
+        iptables_restore=tools.iptables_restore,
+        ip6tables_restore=tools.ip6tables_restore,
+    )
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove ``path`` whole; one already gone is the removal done."""
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise SandboxError(f"{path} cannot be removed: {exc}") from exc
 
 
 # Plain call (not a decorator) so ``LocalSandbox`` keeps its concrete class type.

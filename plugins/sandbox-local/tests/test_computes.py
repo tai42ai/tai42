@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import (
+    ClaimLostError,
     ComputeHolder,
     ComputeMarkers,
     ComputeState,
@@ -29,6 +30,7 @@ from tai42_kit.sandbox import (
     ProviderRef,
     write_compute_record,
 )
+from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
@@ -690,7 +692,7 @@ async def test_every_leftover_of_a_key_is_ended_and_no_other_key_s(
     other_unrecorded = _unrecorded(tmp_path, "ws-2.0a1b2c3d")
 
     with caplog.at_level(logging.WARNING):
-        await computes.end_leftovers(_session())
+        await computes.end_leftovers(_session(), no_claim_to_lose)
 
     assert _ended(held)
     leftovers = [held_directory, dead_directory, unheld_directory, unrecorded_directory]
@@ -704,6 +706,49 @@ async def test_every_leftover_of_a_key_is_ended_and_no_other_key_s(
         assert re.search(r"\b(workspace|key) ws\b", message)
 
 
+async def test_the_claim_is_renewed_once_before_a_leftover_is_ended_and_never_where_none_stands(
+    computes: HostComputes, spawn_holder: SpawnHolder
+) -> None:
+    renewals: list[bool] = []
+
+    async def renew() -> None:
+        renewals.append(directory.is_dir())
+
+    directory = await computes.make(_session("ws-2"))
+    await computes.end_leftovers(_session(), renew)
+    assert renewals == []
+
+    directory, _ = await _held(computes, spawn_holder())
+    await computes.end_leftovers(_session(), renew)
+    assert renewals == [True]
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        ClaimLostError("the claim was lost at its renewal"),
+        SandboxError("the ledger did not answer"),
+        asyncio.CancelledError(),
+    ],
+    ids=["claim-taken", "renewal-failed", "cancelled"],
+)
+async def test_a_renewal_that_raises_ends_nothing(
+    computes: HostComputes, spawn_holder: SpawnHolder, stop: BaseException
+) -> None:
+    process = spawn_holder()
+    directory, _ = await _held(computes, process)
+
+    async def renew() -> None:
+        raise stop
+
+    with pytest.raises(type(stop)) as raised:
+        await computes.end_leftovers(_session(), renew)
+    assert raised.value is stop
+    assert directory.is_dir()
+    assert process.poll() is None
+
+
 async def test_a_preparation_s_leftovers_are_ended_by_its_cache_key(
     computes: HostComputes, spawn_holder: SpawnHolder, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -712,7 +757,7 @@ async def test_a_preparation_s_leftovers_are_ended_by_its_cache_key(
     directory, _ = await _held(computes, process, markers)
     session = await computes.make(_session())
 
-    await computes.end_leftovers(markers)
+    await computes.end_leftovers(markers, no_claim_to_lose)
 
     assert _ended(process)
     assert not directory.exists()
@@ -735,7 +780,7 @@ async def test_a_leftover_another_worker_ended_meanwhile_is_not_named(
 
     monkeypatch.setattr(computes_module, "end_compute", end_after_another)
 
-    await computes.end_leftovers(_session())
+    await computes.end_leftovers(_session(), no_claim_to_lose)
 
     assert _ended(process)
     assert not directory.exists()

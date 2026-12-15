@@ -30,6 +30,7 @@ from typing import Final
 from pydantic import ValidationError
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import (
+    ClaimRenewal,
     ComputeHolder,
     ComputeMarkers,
     ComputeState,
@@ -156,13 +157,19 @@ class HostComputes:
         """Every preparation's compute that stands, not yet held or held."""
         return await self._read(list_compute_directories(self._preparations))
 
-    async def end_leftovers(self, markers: ComputeMarkers | EnvironmentMarkers) -> None:
-        """End every compute standing on the key of ``markers``, whose claim the caller holds."""
+    async def end_leftovers(self, markers: ComputeMarkers | EnvironmentMarkers, renew: ClaimRenewal) -> None:
+        """End every compute standing on the key of ``markers``, whose claim the caller holds.
+
+        ``renew`` renews that claim first, where any compute stands on the key, and ends nothing where it raises.
+        """
         named = [
             directory
             for directory in list_compute_directories(self._parent_of(markers))
             if _key_of(directory) == markers.key
         ]
+        if not named:
+            return
+        await renew()
         for compute in await self._read(named):
             if await end_compute(compute.provider_ref):
                 logger.warning("ended the compute %s left on %s", compute.directory, markers.owner)

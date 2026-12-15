@@ -30,12 +30,13 @@ from tai42_contract.sandbox import (
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
     SandboxRefusedError,
+    SandboxSession,
     SandboxStreamChunk,
     SandboxStreamExit,
 )
 from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import HostProcess
-from tai42_kit.sandbox.conformance_harness import output_bound_out_of_reach
+from tai42_kit.sandbox.conformance_harness import output_bound_out_of_reach, runtime_of
 from tai42_kit.settings import reset_all_settings
 
 from tai42_sandbox_local.provider import LocalSandbox
@@ -46,6 +47,13 @@ from .conftest import session_spec
 # A command that leaves a descendant in its own process group, with its output sent to
 # /dev/null, prints the descendant's pid, and exits.
 _DETACHED_SURVIVOR = ["sh", "-c", 'sleep 120 >/dev/null 2>&1 & echo "$!"']
+
+
+async def _host_workspace(session: SandboxSession) -> str:
+    """The host directory mounted at ``session``'s workspace."""
+    runtime = await runtime_of(session)
+    assert isinstance(runtime, LocalSandboxSession)
+    return runtime._host_path(runtime.workspace_path)
 
 
 # -- env overlay -----------------------------------------------------------------
@@ -165,10 +173,12 @@ async def test_session_destroy_ends_a_live_interactive_exec(sandbox: LocalSandbo
     """Destroying a session with a still-running interactive exec kills it: the exec's
     output then ends promptly with exactly one exit item."""
     session = await sandbox.create_session(session_spec())
-    handle = await session.exec_start(["sleep", "30"], timeout_seconds=30)
+    handle = await session.exec_start(["sh", "-c", "echo up; exec sleep 30"], timeout_seconds=30)
+    output = aiter(handle.output)
+    assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"up\n")
     await session.destroy()
     async with asyncio.timeout(5):
-        items = [item async for item in handle.output]
+        items = [item async for item in output]
     assert items == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
 
 
@@ -308,7 +318,7 @@ async def test_get_file_of_a_socket_is_refused_as_no_regular_file(
     """A get of a socket is refused before any read, by the refusal's base class and not a miss or a directory."""
     session = await sandbox.create_session(session_spec())
     try:
-        monkeypatch.chdir(session.workspace_path)
+        monkeypatch.chdir(await _host_workspace(session))
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind("sock")
             with pytest.raises(SandboxRefusedError, match=r"^path 'sock' is not a regular file$") as excinfo:
@@ -330,7 +340,7 @@ def one_second_transfers(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.usefixtures("one_second_transfers")
 async def test_a_fifo_with_a_peer_is_refused_on_get_and_put_and_nothing_moves(sandbox: LocalSandbox) -> None:
     session = await sandbox.create_session(session_spec())
-    fifo = os.path.join(session.workspace_path, "pipe")
+    fifo = os.path.join(await _host_workspace(session), "pipe")
     os.mkfifo(fifo)
     # Read and write at once: the FIFO has a reader and a writer for the transfers to find.
     peer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
@@ -360,7 +370,7 @@ async def test_more_fifo_reads_than_the_worker_s_threads_leave_a_regular_file_s_
     sandbox: LocalSandbox,
 ) -> None:
     session = await sandbox.create_session(session_spec())
-    fifo = os.path.join(session.workspace_path, "pipe")
+    fifo = os.path.join(await _host_workspace(session), "pipe")
     os.mkfifo(fifo)
     await session.put_file("note.txt", b"note")
     try:
@@ -380,7 +390,7 @@ async def test_get_file_of_a_link_to_a_file_reads_the_target(sandbox: LocalSandb
     session = await sandbox.create_session(session_spec())
     try:
         await session.put_file("real.txt", b"real bytes")
-        os.symlink("real.txt", os.path.join(session.workspace_path, "link.txt"))
+        os.symlink("real.txt", os.path.join(await _host_workspace(session), "link.txt"))
         assert await session.get_file("link.txt") == b"real bytes"
     finally:
         await session.destroy()
@@ -390,7 +400,7 @@ async def test_get_file_of_a_link_to_a_directory_is_a_directory(sandbox: LocalSa
     session = await sandbox.create_session(session_spec())
     try:
         await session.put_file("dir/in.txt", b"x")
-        os.symlink("dir", os.path.join(session.workspace_path, "linkdir"))
+        os.symlink("dir", os.path.join(await _host_workspace(session), "linkdir"))
         with pytest.raises(SandboxIsADirectoryError, match=r"^path 'linkdir' is a directory$"):
             await session.get_file("linkdir")
     finally:
@@ -400,12 +410,12 @@ async def test_get_file_of_a_link_to_a_directory_is_a_directory(sandbox: LocalSa
 async def test_a_file_transfer_through_a_link_to_the_marker_is_refused(sandbox: LocalSandbox) -> None:
     session = await sandbox.create_session(session_spec())
     try:
-        os.symlink(SESSION_MARKER_NAME, os.path.join(session.workspace_path, "mark"))
+        os.symlink(SESSION_MARKER_NAME, os.path.join(await _host_workspace(session), "mark"))
         with pytest.raises(SandboxPlatformPathError, match=r"^path mark is the platform's$"):
             await session.get_file("mark")
         with pytest.raises(SandboxPlatformPathError, match=r"^path mark is the platform's$"):
             await session.put_file("mark", b"forged")
-        assert not os.path.lexists(os.path.join(session.workspace_path, SESSION_MARKER_NAME))
+        assert not os.path.lexists(os.path.join(await _host_workspace(session), SESSION_MARKER_NAME))
     finally:
         await session.destroy()
 
@@ -417,7 +427,7 @@ async def test_a_file_transfer_through_a_link_leaving_the_workspace_is_refused(
     outside.write_bytes(b"host")
     session = await sandbox.create_session(session_spec())
     try:
-        os.symlink(outside, os.path.join(session.workspace_path, "out"))
+        os.symlink(outside, os.path.join(await _host_workspace(session), "out"))
         with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path out leaves the workspace$"):
             await session.get_file("out")
         with pytest.raises(SandboxPathOutsideWorkspaceError, match=r"^path out leaves the workspace$"):

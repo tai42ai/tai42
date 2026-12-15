@@ -1,482 +1,539 @@
-"""The provider's own primitives, driven without the kit's verbs: the disks, the compute, the runtime session
-any worker builds of it, and the end of every exec in it."""
+"""The provider's own primitives, driven without the kit's verbs: the disks, the compute and its holder, the runtime
+session any worker builds of it, its end and the listing, on the stand-in tools of :mod:`fake_host`."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import shutil
-import signal
+import time
+from ipaddress import ip_network
 from pathlib import Path
+from typing import Any
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
-    ExecResult,
-    SandboxActsFailedError,
     SandboxError,
-    SandboxSpecRejectedError,
-    SandboxStreamExit,
+    SandboxNetwork,
+    SandboxRefusedError,
+    SandboxResourceReading,
 )
 from tai42_kit.sandbox import (
     ClaimLostError,
-    ClaimRenewal,
-    HostExecHandle,
+    ComputeMarkers,
     ListedCompute,
     ProviderRef,
     SandboxDiskGoneError,
     compute_directory_of,
+    put_reach_in_force,
 )
-from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
-from tai42_kit.sandbox.exec_channels import (
-    base_env_file,
-    base_env_path,
-    base_env_write_command,
-    block_stdin,
-    env_block,
-    wrap_exec,
-)
-from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 
-from tai42_sandbox_local import provider as provider_module
-from tai42_sandbox_local.execs import ComputeExecs
+from tai42_sandbox_local import holder_start
+from tai42_sandbox_local.computes import HostComputes
+from tai42_sandbox_local.holder import HolderPlan
+from tai42_sandbox_local.network import RESOLVER, pasta_argv, rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
+from tai42_sandbox_local.session_root import DiskMount, RootPlan
 from tai42_sandbox_local.sessions import LocalSandboxSession
 
-from .conftest import local_sandbox, session_spec
+from .conftest import create_compute, local_sandbox, session_row, session_spec
+from .fake_host import FakeHost
+
+_NO_REACH = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
 
 
-def _row(key: str = "ws", *, durability: str = "ephemeral") -> SessionRow:
-    return SessionRow(
-        id=f"sbx-{key}",
-        workspace_key=key,
-        state="creating",
-        durability=durability,  # pyright: ignore[reportArgumentType]
-        state_cause=None,
-        state_detail=None,
-        image="host",
-        cache_key=None,
-        spec_digest="sha256:0",
-        network="egress",
-        isolation="none",
-        cpu=None,
-        memory_mb=None,
-        home_path="/home/user",
-        ttl_seconds=300,
-        expires_at=None,
-        created_at="2020-01-01T00:00:00+00:00",
-        workspace_path=None,
-        provider_ref=None,
-    )
+def _standing(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
 
 
-async def _compute(
-    sandbox: LocalSandbox, row: SessionRow | None = None, renew: ClaimRenewal = no_claim_to_lose
-) -> ProviderRef:
-    row = row or _row()
-    spec = session_spec(workspace_key=row.workspace_key, durability=row.durability)
-    return await sandbox._make_compute(row, spec, ("192.0.2.7",), renew)
+async def _all_ended(pids: list[int]) -> None:
+    """Return once none of ``pids`` stands: a holder killed with the process it was started by ends after it."""
+    async with asyncio.timeout(10):
+        while any(_standing(pid) for pid in pids):
+            await asyncio.sleep(0.05)
 
 
-async def _runtime(sandbox: LocalSandbox, ref: ProviderRef) -> LocalSandboxSession:
-    runtime = await sandbox._session(ref, _row())
-    assert isinstance(runtime, LocalSandboxSession)
-    return runtime
+def _computes_left(root: Path) -> list[str]:
+    control = root / ".tai-sandbox"
+    return sorted(path.name for path in control.iterdir() if path.is_dir()) if control.exists() else []
 
 
-async def _start_sleep(runtime: LocalSandboxSession) -> HostExecHandle:
-    handle = await runtime._exec_start(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60)
-    assert isinstance(handle, HostExecHandle)
-    return handle
-
-
-async def _assert_killed(handle: HostExecHandle) -> None:
-    async with asyncio.timeout(5):
-        items = [item async for item in handle.output]
-    assert items == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
+def _plan(fake_host: FakeHost) -> HolderPlan:
+    return HolderPlan.from_argument(fake_host.unshare_calls()[-1][-1])
 
 
 # -- the facets ------------------------------------------------------------------
 
 
-async def test_the_capabilities_are_what_a_bare_host_process_honours(sandbox: LocalSandbox) -> None:
+async def test_the_capabilities_are_the_three_tiers_and_their_reach_with_no_cap(sandbox: LocalSandbox) -> None:
     offered = await sandbox.capabilities()
-    assert (offered.tiers, offered.isolation) == ({"egress"}, {"none"})
-    assert (offered.egress_allow_list, offered.caps, offered.environment) == (False, False, None)
-    assert offered.create_env is True
+    assert offered.tiers == {"none", "internal", "egress"}
+    assert (offered.egress_allow_list, offered.internal_cidrs, offered.isolation) == (True, True, {"none"})
+    assert (offered.caps, offered.create_env, offered.environment) == (False, True, None)
 
 
-async def test_both_creating_primitives_refuse_a_home_before_anything_is_made(
-    sandbox: LocalSandbox, local_root: Path
-) -> None:
+async def test_a_compute_reads_as_capped_by_nothing(sandbox: LocalSandbox) -> None:
+    reading = SandboxResourceReading(reason="the local provider caps nothing")
+    assert await sandbox._describe_compute({"dir": "/nowhere"}) == (reading, reading)
+
+
+# -- the durable disks -------------------------------------------------------------
+
+
+async def test_the_two_disks_are_made_once_and_removed_together(sandbox: LocalSandbox, local_root: Path) -> None:
     spec = session_spec(durability="persistent")
-    with pytest.raises(SandboxSpecRejectedError, match="home_path"):
-        await sandbox._ensure_disks("ws", spec)
-    with pytest.raises(SandboxSpecRejectedError, match="home_path"):
-        await sandbox._create_compute(_row(), spec, (), None, no_claim_to_lose)
-    assert list(local_root.iterdir()) == []
-
-
-# -- the workspace disk ----------------------------------------------------------
-
-
-async def test_the_workspace_disk_is_made_once_and_removed_with_its_sidecar(
-    sandbox: LocalSandbox, local_root: Path
-) -> None:
-    sidecar = local_root / ".tai-sandbox" / "ws.json"
-    sandbox._make_workspace_disk("ws", session_spec(durability="persistent", labels={"team": "acme"}))
-    (local_root / "ws" / "kept.txt").write_bytes(b"kept")
-    written = json.loads(sidecar.read_text())
-    assert (written["workspace_key"], written["image"], written["labels"]) == ("ws", "host", {"team": "acme"})
-
-    sandbox._make_workspace_disk("ws", session_spec(durability="persistent", image="other"))
-    assert (local_root / "ws" / "kept.txt").read_bytes() == b"kept"
-    assert json.loads(sidecar.read_text()) == written
+    await sandbox._ensure_disks("ws", spec)
+    workspace, home = local_root / "tai-sbx.ws.workspace", local_root / "tai-sbx.ws.home"
+    (workspace / "kept.txt").write_bytes(b"kept")
+    await sandbox._ensure_disks("ws", spec)
+    assert (workspace / "kept.txt").read_bytes() == b"kept"
+    assert sorted(path.name for path in local_root.iterdir()) == ["tai-sbx.ws.home", "tai-sbx.ws.workspace"]
+    assert home.is_dir()
 
     await sandbox._remove_disks("ws")
-    assert not (local_root / "ws").exists()
-    assert not sidecar.exists()
+    assert list(local_root.iterdir()) == []
     await sandbox._remove_disks("ws")
 
 
 @pytest.mark.parametrize("stood", [False, True])
-def test_a_sidecar_that_cannot_be_written_removes_the_disk_this_call_made_alone(
+async def test_a_home_disk_that_cannot_be_made_removes_the_workspace_this_call_made_alone(
     sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch, stood: bool
 ) -> None:
+    workspace = local_root / "tai-sbx.ws.workspace"
     if stood:
-        (local_root / "ws").mkdir()
+        workspace.mkdir()
+    made = os.mkdir
 
-    def _half_written(self: Path, data: str, encoding: str | None = None) -> int:
-        self.write_bytes(b"{")
-        raise OSError("no space")
+    def mkdir(path: Any, mode: int = 0o777) -> None:
+        if str(path).endswith(".home"):
+            raise OSError("no space")
+        made(path, mode)
 
-    monkeypatch.setattr(Path, "write_text", _half_written)
-    with pytest.raises(SandboxError, match="not writable: no space") as raised:
-        sandbox._make_workspace_disk("ws", session_spec(durability="persistent"))
-    assert str(local_root) in str(raised.value)
-    assert (local_root / "ws").exists() is stood
-    assert not (local_root / ".tai-sandbox" / "ws.json").exists()
-
-
-def test_a_root_no_directory_can_be_made_in_is_named(
-    sandbox: LocalSandbox, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tai42_kit.settings import reset_all_settings
-
-    occupied = tmp_path / "a-file"
-    occupied.write_bytes(b"")
-    monkeypatch.setenv("SANDBOX_LOCAL_ROOT", str(occupied))
-    reset_all_settings()
-    with pytest.raises(SandboxError, match="not writable") as raised:
-        sandbox._make_workspace_disk("ws", session_spec(durability="persistent"))
-    assert str(occupied) in str(raised.value)
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    with pytest.raises(SandboxError, match=r"^the home disk .*tai-sbx\.ws\.home cannot be made: no space$"):
+        await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
+    assert workspace.exists() is stood
 
 
-# -- the compute -----------------------------------------------------------------
-
-
-async def test_a_compute_is_listed_by_its_ref_with_the_row_it_serves(sandbox: LocalSandbox) -> None:
-    ref = await _compute(sandbox)
-    assert await sandbox._list_objects() == [
-        ListedCompute(workspace_key="ws", durability="ephemeral", row_id="sbx-ws", provider_ref=ref)
-    ]
-    record = json.loads((compute_directory_of(ref) / "compute.json").read_text())
-    assert record["markers"]["way_hosts"] == ["192.0.2.7"]
-    assert await sandbox._destroy_compute(ref) is True
-
-
-async def test_a_persistent_compute_comes_up_over_the_workspace_disk_or_not_at_all(
-    sandbox: LocalSandbox, local_root: Path
-) -> None:
-    row = _row(durability="persistent")
-    with pytest.raises(SandboxDiskGoneError) as gone:
-        await _compute(sandbox, row)
-    assert gone.value.disk == "workspace"
-    assert list(local_root.iterdir()) == []
-
-    sandbox._make_workspace_disk("ws", session_spec(durability="persistent"))
-    ref = await _compute(sandbox, row)
-    runtime = await _runtime(sandbox, ref)
-    await runtime._put_file("/workspace/a.txt", b"a", existing_directory="/workspace")
-    assert (local_root / "ws" / "a.txt").read_bytes() == b"a"
-    await sandbox._destroy_compute(ref)
-    assert (local_root / "ws").is_dir()
-
-
-async def test_a_compute_whose_facts_cannot_be_written_is_removed(
+async def test_a_disk_that_cannot_be_removed_is_named_and_the_other_removed(
     sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _fail(directory: Path, facts: object) -> None:
-        raise SandboxError("no space")
+    await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
+    removed = shutil.rmtree
 
-    monkeypatch.setattr(provider_module, "write_session_facts", _fail)
-    with pytest.raises(SandboxError, match=r"^no space$"):
-        await _compute(sandbox)
-    assert list((local_root / ".tai-sandbox").iterdir()) == []
+    def rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith(".workspace"):
+            raise PermissionError("held")
+        removed(path, *args, **kwargs)
 
-
-async def test_a_compute_left_on_the_key_is_removed_and_another_key_s_kept(sandbox: LocalSandbox) -> None:
-    left = await _compute(sandbox)
-    other = await _compute(sandbox, _row("ws-2"))
-    ref = await _compute(sandbox)
-    assert not compute_directory_of(left).exists()
-    assert compute_directory_of(other).is_dir()
-    assert compute_directory_of(ref).is_dir()
+    monkeypatch.setattr("shutil.rmtree", rmtree)
+    with pytest.raises(SandboxError, match=r"tai-sbx\.ws\.workspace cannot be removed: held"):
+        await sandbox._remove_disks("ws")
+    assert [path.name for path in local_root.iterdir()] == ["tai-sbx.ws.workspace"]
 
 
-async def test_a_create_over_a_compute_left_on_the_key_renews_its_claim_before_removing_it(
-    sandbox: LocalSandbox,
+# -- the host's tools --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tier", ["none", "internal", "egress"])
+async def test_a_tool_the_host_lacks_is_refused_at_the_head_of_both_creates_with_nothing_made(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, tier: SandboxNetwork
 ) -> None:
-    left = await _compute(sandbox)
+    (fake_host.bin / "pasta").unlink()
+    refusal = f"^the local provider needs pasta on the host for the {tier} tier$"
+    with pytest.raises(SandboxRefusedError, match=refusal):
+        await sandbox._ensure_disks("ws", session_spec(durability="persistent", network=tier))
+    with pytest.raises(SandboxRefusedError, match=refusal):
+        await create_compute(sandbox, session_row(network=tier))
+    assert list(local_root.iterdir()) == []
+    assert fake_host.unshare_calls() == []
+
+
+# -- the compute -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tier", ["none", "internal", "egress"])
+async def test_a_compute_is_a_kept_holder_with_pasta_attached_and_its_tier_s_rules(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, tier: SandboxNetwork
+) -> None:
+    ref = await create_compute(sandbox, session_row(network=tier))
+
+    directory = compute_directory_of(ref)
+    [pid] = fake_host.holder_pids()
+    assert ref["holder_pid"] == pid
+    assert ref["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    assert directory.parent == local_root.resolve() / ".tai-sandbox"
+    assert directory.name.startswith("ws.")
+    record = json.loads((directory / "compute.json").read_text())
+    assert record["markers"] == {
+        "kind": "compute",
+        "workspace_key": "ws",
+        "row_id": "sbx-ws",
+        "durability": "ephemeral",
+        "network": tier,
+        "way_hosts": ["192.0.2.7"],
+    }
+    assert record["holder"] == {"pid": pid, "start_time": ref["holder_start"]}
+    assert record["fields"] == {}
+    [unshare] = fake_host.unshare_calls()
+    assert unshare[: unshare.index("--")] == [
+        "--user",
+        "--map-current-user",
+        "--keep-caps",
+        "--net",
+        "--mount",
+        "--pid",
+        "--fork",
+        "--kill-child",
+        "--mount-proc",
+    ]
+    assert fake_host.pasta_calls() == [pasta_argv(str(fake_host.bin / "pasta"), pid)[1:]]
+    lists = rule_lists(tier, way_hosts=("192.0.2.7",), internal_cidrs=(), reach=_NO_REACH)
+    assert (directory / "rules.v4").read_text() == lists.v4
+    assert (directory / "rules.v6").read_text() == lists.v6
+    assert _standing(pid)
+    await sandbox._destroy_compute(ref)
+
+
+async def test_an_ephemeral_session_s_disks_are_in_its_compute_directory_and_the_provider_s_root_is_hidden(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
+) -> None:
+    ref = await create_compute(sandbox, home_path="/home/someone")
+    directory = compute_directory_of(ref)
+    tools = fake_host.bin
+    assert _plan(fake_host) == HolderPlan(
+        compute_directory=str(directory),
+        root=RootPlan(
+            mount_point=str(directory / "root"),
+            hidden=str(local_root.resolve()),
+            disks=(
+                DiskMount(str(directory / "scratch" / "workspace"), "/workspace"),
+                DiskMount(str(directory / "scratch" / "home"), "/home/someone"),
+            ),
+            resolver=RESOLVER,
+        ),
+        ip=str(tools / "ip"),
+        pivot_root=str(tools / "pivot_root"),
+        iptables_restore=str(tools / "iptables-restore"),
+        ip6tables_restore=str(tools / "ip6tables-restore"),
+    )
+    assert (directory / "scratch" / "workspace").is_dir()
+    assert (directory / "scratch" / "home").is_dir()
+    await sandbox._destroy_compute(ref)
+
+
+async def test_a_persistent_session_comes_up_over_the_key_s_two_disks(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
+) -> None:
+    await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
+    ref = await create_compute(sandbox, session_row(durability="persistent"))
+    root = local_root.resolve()
+    assert _plan(fake_host).root.disks == (
+        DiskMount(str(root / "tai-sbx.ws.workspace"), "/workspace"),
+        DiskMount(str(root / "tai-sbx.ws.home"), "/home/user"),
+    )
+    assert not (compute_directory_of(ref) / "scratch").exists()
+    assert await sandbox._destroy_compute(ref) is True
+    assert sorted(path.name for path in root.iterdir()) == [".tai-sandbox", "tai-sbx.ws.home", "tai-sbx.ws.workspace"]
+
+
+@pytest.mark.parametrize("gone", ["workspace", "home"])
+async def test_a_persistent_session_over_a_disk_that_does_not_stand_raises_its_class_with_nothing_made(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, gone: str
+) -> None:
+    await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
+    (local_root / f"tai-sbx.ws.{gone}").rmdir()
+    with pytest.raises(SandboxDiskGoneError) as raised:
+        await create_compute(sandbox, session_row(durability="persistent"))
+    assert raised.value.disk == gone
+    assert _computes_left(local_root) == []
+    assert fake_host.unshare_calls() == []
+
+
+@pytest.mark.parametrize(
+    ("break_it", "text"),
+    [
+        (
+            lambda host: host.holder_reports("build the session's root: [Errno 1] Operation not permitted"),
+            r"start the namespace holder: build the session's root: \[Errno 1\] Operation not permitted",
+        ),
+        (
+            FakeHost.holder_crashes,
+            "start the namespace holder: it ended with 1 before it reported: Traceback: the holder crashed",
+        ),
+        (
+            lambda host: host.fail("pasta"),
+            "attach pasta: pasta ended with 1: pasta: no network for the namespace",
+        ),
+        (
+            lambda host: host.fail("iptables"),
+            "write the session's rules: the namespace holder of .* could not apply the rules: "
+            "iptables-restore ended with 1: iptables-restore: line 2 failed",
+        ),
+    ],
+    ids=["holder-step", "holder-crash", "pasta", "rules"],
+)
+async def test_a_step_that_fails_is_named_and_leaves_no_holder_and_no_compute(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, break_it: Any, text: str
+) -> None:
+    break_it(fake_host)
+    with pytest.raises(SandboxError, match=f"^the local provider could not {text}$"):
+        await create_compute(sandbox)
+    assert _computes_left(local_root) == []
+    await _all_ended(fake_host.holder_pids())
+
+
+async def test_a_holder_that_does_not_report_in_time_is_killed_and_named(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(holder_start, "HOLDER_READY_SECONDS", 0.5)
+    fake_host.holder_hangs()
+    with pytest.raises(SandboxError, match=r"^the local provider could not start the namespace holder: it did not"):
+        await create_compute(sandbox)
+    assert _computes_left(local_root) == []
+    await _all_ended(fake_host.holder_pids())
+
+
+async def test_a_create_cancelled_as_its_holder_starts_leaves_no_holder_and_no_compute(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
+) -> None:
+    fake_host.holder_hangs()
+    create = asyncio.create_task(create_compute(sandbox))
+    async with asyncio.timeout(15):
+        while not fake_host.holder_pids():
+            await asyncio.sleep(0.05)
+    create.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await create
+    assert _computes_left(local_root) == []
+    await _all_ended(fake_host.holder_pids())
+
+
+async def test_a_holder_gone_before_it_is_kept_fails_the_create_and_nothing_is_left(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keep = holder_start.StartedHolder.keep
+
+    def keep_a_dead_one(self: holder_start.StartedHolder) -> None:
+        os.kill(self.pid, 9)
+        deadline = time.monotonic() + 10
+        while _standing(self.process.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        keep(self)
+
+    monkeypatch.setattr(holder_start.StartedHolder, "keep", keep_a_dead_one)
+    with pytest.raises(SandboxError, match=r"^the local provider could not keep the namespace holder: .*Broken pipe"):
+        await create_compute(sandbox)
+    assert _computes_left(local_root) == []
+
+
+async def test_a_create_whose_reach_lacks_an_entry_it_needs_is_refused_as_itself_with_nothing_left(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
+) -> None:
+    unbuilt = ReachEntry("pypi.org", error="pypi.org did not resolve")
+    put_reach_in_force(ReachPolicy(allow_list=(unbuilt,), engine_hosts=(), unread_kinds=()))
+    with pytest.raises(SandboxRefusedError, match=r"pypi\.org did not resolve"):
+        await create_compute(sandbox)
+    assert _computes_left(local_root) == []
+    await _all_ended(fake_host.holder_pids())
+
+
+async def test_the_create_writes_the_reach_in_force_as_it_holds_the_host_s_lock(
+    sandbox: LocalSandbox, fake_host: FakeHost
+) -> None:
+    engine = ReachPolicy((), (ReachEntry("engine", (ip_network("10.1.2.3/32"),)),), ())
+    put_reach_in_force(engine)
+    ref = await create_compute(sandbox, session_row(network="none"))
+    lists = rule_lists("none", way_hosts=("192.0.2.7",), internal_cidrs=(), reach=engine)
+    assert (compute_directory_of(ref) / "rules.v4").read_text() == lists.v4
+    assert "-d 10.1.2.3/32" in lists.v4
+    await sandbox._destroy_compute(ref)
+
+
+# -- what stands on the key ---------------------------------------------------------
+
+
+async def test_a_compute_left_on_the_key_is_ended_after_a_renewal_and_another_key_s_kept(
+    sandbox: LocalSandbox, fake_host: FakeHost, caplog: pytest.LogCaptureFixture
+) -> None:
+    left = await create_compute(sandbox)
+    other = await create_compute(sandbox, session_row("ws-2"))
+    left_pid = left["holder_pid"]
     standing_at_the_renewal: list[bool] = []
 
-    async def _renew() -> None:
+    async def renew() -> None:
         standing_at_the_renewal.append(compute_directory_of(left).is_dir())
 
-    ref = await _compute(sandbox, _row(), renew=_renew)
+    with caplog.at_level(logging.WARNING):
+        ref = await create_compute(sandbox, renew=renew)
+
     assert standing_at_the_renewal == [True]
     assert not compute_directory_of(left).exists()
-    assert compute_directory_of(ref).is_dir()
+    assert isinstance(left_pid, int)
+    assert not _standing(left_pid)
+    assert compute_directory_of(other).is_dir()
+    assert caplog.messages == [f"ended the compute {compute_directory_of(left)} left on workspace ws"]
+    for standing in (ref, other):
+        await sandbox._destroy_compute(standing)
 
 
 async def test_a_create_on_a_key_where_nothing_stands_makes_no_renewal(sandbox: LocalSandbox) -> None:
-    async def _lost() -> None:
+    async def lost() -> None:
         raise ClaimLostError("the claim of the create was lost at its renewal")
 
-    ref = await _compute(sandbox, renew=_lost)
-    assert compute_directory_of(ref).is_dir()
+    ref = await create_compute(sandbox, renew=lost)
+    await sandbox._destroy_compute(ref)
 
 
 @pytest.mark.parametrize(
     "stop",
-    [
-        ClaimLostError("the claim of the create was lost at its renewal"),
-        SandboxError("the ledger did not answer"),
-        asyncio.CancelledError(),
-    ],
-    ids=["claim-taken", "renewal-failed", "cancelled"],
+    [ClaimLostError("the claim of the create was lost at its renewal"), asyncio.CancelledError()],
+    ids=["claim-taken", "cancelled"],
 )
-async def test_a_creator_stopped_at_its_renewal_removes_nothing_of_the_compute_standing_on_its_key(
+async def test_a_creator_stopped_at_its_renewal_ends_nothing_of_the_compute_standing_on_its_key(
     sandbox: LocalSandbox, local_root: Path, stop: BaseException
 ) -> None:
-    taker_s = await _compute(sandbox, _row())
+    taker_s = await create_compute(sandbox)
 
-    async def _renew() -> None:
+    async def renew() -> None:
         raise stop
 
     with pytest.raises(type(stop)) as stopped:
-        await _compute(sandbox, _row(), renew=_renew)
+        await create_compute(sandbox, renew=renew)
     assert stopped.value is stop
-    assert compute_directory_of(taker_s).is_dir()
-    assert [path.name for path in (local_root / ".tai-sandbox").iterdir()] == [compute_directory_of(taker_s).name]
+    assert _computes_left(local_root) == [compute_directory_of(taker_s).name]
+    await sandbox._destroy_compute(taker_s)
 
 
-async def test_a_cleanup_that_fails_too_is_noted_on_the_failure_that_asked_for_it(
-    sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def _fail(*args: object, **kwargs: object) -> None:
-        raise SandboxError("no space")
-
-    def _stuck(*args: object) -> None:
-        raise SandboxError("the host kept it")
-
-    async def _stuck_compute(*args: object, **kwargs: object) -> bool:
-        raise SandboxError("the host kept it")
-
-    monkeypatch.setattr(provider_module, "write_session_facts", _fail)
-    monkeypatch.setattr(provider_module, "remove_compute_directory", _stuck_compute)
-    with pytest.raises(SandboxError, match="no space") as no_compute:
-        await _compute(sandbox)
-    monkeypatch.setattr(sandbox, "_write_sidecar", _fail)
-    monkeypatch.setattr(sandbox, "_remove_tree", _stuck)
-    with pytest.raises(SandboxError, match="no space") as no_disk:
-        sandbox._make_workspace_disk("ws", session_spec(durability="persistent"))
-    assert no_compute.value.__notes__ == no_disk.value.__notes__ == ["the host kept it"]
+# -- the runtime session -----------------------------------------------------------
 
 
-# -- the runtime session ---------------------------------------------------------
-
-
-async def test_another_worker_s_session_of_a_compute_has_its_workspace_home_and_private_directory(
-    sandbox: LocalSandbox,
-) -> None:
-    ref = await _compute(sandbox)
-    mine, theirs = await _runtime(sandbox, ref), await _runtime(local_sandbox(), ref)
+async def test_another_worker_s_session_of_a_compute_enters_its_holder_on_its_workspace(sandbox: LocalSandbox) -> None:
+    ref = await create_compute(sandbox)
+    mine, theirs = await sandbox._session(ref, session_row()), await local_sandbox()._session(ref, session_row())
+    assert isinstance(mine, LocalSandboxSession)
+    assert isinstance(theirs, LocalSandboxSession)
     await mine._put_file("/workspace/a.txt", b"a", existing_directory="/workspace")
     assert await theirs._get_file("/workspace/a.txt") == b"a"
+    assert (compute_directory_of(ref) / "scratch" / "workspace" / "a.txt").read_bytes() == b"a"
+    result = await theirs._exec(["cat", "/workspace/a.txt"], cwd="/workspace", timeout_seconds=30, max_output_bytes=10)
+    assert result.stdout == "a"
     assert (theirs.workspace_path, theirs.home_path, theirs.private_dir_path) == ("/workspace", "/home/user", "/tmp")
-    [written] = compute_directory_of(ref).glob("*/a.txt")
-    assert written.read_bytes() == b"a"
     await sandbox._destroy_compute(ref)
 
 
-async def test_a_command_is_spawned_with_the_provider_s_path_and_nothing_of_the_worker_s(
-    sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
+async def test_the_session_of_a_compute_with_no_holder_is_a_failure_naming_it(sandbox: LocalSandbox) -> None:
+    with pytest.raises(SandboxError, match=r"^the compute /root/\.tai-sandbox/ws\.0 has no namespace holder$"):
+        await sandbox._session({"dir": "/root/.tai-sandbox/ws.0"}, session_row())
+
+
+# -- the end and the listing ---------------------------------------------------------
+
+
+async def test_a_destroy_kills_the_holder_and_removes_the_compute_directory_once(
+    sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    monkeypatch.setenv("CREDENTIAL", "top-secret")
-    ref = await _compute(sandbox)
-    runtime = await _runtime(sandbox, ref)
-    result = await runtime._exec(["env"], cwd=runtime.workspace_path, timeout_seconds=30, max_output_bytes=1000)
-    assert result.stdout == "PATH=/usr/local/bin:/usr/bin:/bin\n"
-    await sandbox._destroy_compute(ref)
-
-
-async def test_a_command_under_the_kit_s_channels_gets_the_session_s_env_and_its_overlay(
-    sandbox: LocalSandbox,
-) -> None:
-    ref = await _compute(sandbox)
-    runtime = await _runtime(sandbox, ref)
-    env_file = base_env_path(runtime.private_dir_path)
-    base = base_env_file({"BASE": SecretStr("base")}, home_path="/home/user")
-
-    async def run(argv: list[str], stdin: bytes) -> ExecResult:
-        return await runtime._exec(
-            argv, cwd=runtime.workspace_path, stdin=stdin, timeout_seconds=30, max_output_bytes=1000
-        )
-
-    assert (await run(base_env_write_command(env_file), base)).exit_code == 0
-    assert Path(env_file).stat().st_mode & 0o777 == 0o600
-    block = env_block({"OVER": SecretStr("over")})
-    command = wrap_exec(["sh", "-c", 'echo "$HOME $BASE $OVER"; cat'], env_file=env_file, block_length=len(block))
-    assert (await run(command, block_stdin(block) + b"mine")).stdout == "/home/user base over\nmine"
-    await sandbox._destroy_compute(ref)
-    assert not Path(env_file).exists()
-
-
-async def test_a_command_that_cannot_start_is_a_failure_and_the_session_serves_the_next(
-    sandbox: LocalSandbox,
-) -> None:
-    ref = await _compute(sandbox)
-    runtime = await _runtime(sandbox, ref)
-    cwd = runtime.workspace_path
-    for start in (
-        runtime._exec(["/nonexistent/binary"], cwd=cwd, timeout_seconds=30, max_output_bytes=1000),
-        runtime._exec_start(["/nonexistent/binary"], cwd=cwd, timeout_seconds=30),
-    ):
-        with pytest.raises(SandboxError, match="could not spawn '/nonexistent/binary'"):
-            await start
-    result = await runtime._exec(["pwd"], cwd=cwd, timeout_seconds=30, max_output_bytes=1000)
-    assert result.stdout == f"{cwd}\n"
-    assert await runtime._stat(f"{cwd}/absent") is None
-    await sandbox._destroy_compute(ref)
-
-
-async def test_the_session_of_a_compute_that_is_gone_is_a_failure_naming_it(sandbox: LocalSandbox) -> None:
-    ref = await _compute(sandbox)
-    await sandbox._destroy_compute(ref)
-    with pytest.raises(SandboxError, match=f"^the compute {compute_directory_of(ref)} is gone$"):
-        await sandbox._session(ref, _row())
-
-
-# -- the end of a compute's execs --------------------------------------------------
-
-
-async def test_a_destroy_ends_every_exec_this_worker_started_through_any_session_of_the_compute(
-    sandbox: LocalSandbox,
-) -> None:
-    ref = await _compute(sandbox)
-    first, second = await _runtime(sandbox, ref), await _runtime(sandbox, ref)
-    handle = await _start_sleep(first)
-    one_shot = asyncio.create_task(
-        second._exec(["sleep", "60"], cwd=second.workspace_path, timeout_seconds=60, max_output_bytes=1000)
-    )
-    await asyncio.sleep(0.2)
-
+    ref = await create_compute(sandbox)
+    pid = ref["holder_pid"]
     assert await sandbox._destroy_compute(ref) is True
-
-    await _assert_killed(handle)
-    with pytest.raises(SandboxError, match=r"has ended$"):
-        await one_shot
-    with pytest.raises(SandboxError, match=r"has ended$"):
-        await _start_sleep(first)
+    assert isinstance(pid, int)
+    assert not _standing(pid)
+    assert _computes_left(local_root) == []
     assert await sandbox._destroy_compute(ref) is False
 
 
-@pytest.mark.parametrize("door", ["listing", "destroy"])
-async def test_a_compute_another_worker_removed_has_this_worker_s_execs_ended_at_its_next_act(
-    sandbox: LocalSandbox, door: str
+async def test_the_destroy_of_a_compute_whose_holder_was_killed_outside_removes_its_directory(
+    sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    ref = await _compute(sandbox)
-    kept = await _compute(sandbox, _row("ws-2"))
-    handle = await _start_sleep(await _runtime(sandbox, ref))
-    running = await _start_sleep(await _runtime(sandbox, kept))
-    shutil.rmtree(compute_directory_of(ref))
-
-    if door == "listing":
-        assert [obj.provider_ref for obj in await sandbox._list_objects() if isinstance(obj, ListedCompute)] == [kept]
-    else:
-        assert await sandbox._destroy_compute(ref) is False
-
-    await _assert_killed(handle)
-    assert running._process.running
-    await sandbox._destroy_compute(kept)
+    ref = await create_compute(sandbox)
+    pid = ref["holder_pid"]
+    assert isinstance(pid, int)
+    os.kill(pid, 9)
+    async with asyncio.timeout(10):
+        while _standing(pid):
+            await asyncio.sleep(0.05)
+    assert await sandbox._destroy_compute(ref) is True
+    assert _computes_left(local_root) == []
 
 
-async def test_a_cancelled_caller_of_a_one_shot_exec_gets_its_own_cancellation(sandbox: LocalSandbox) -> None:
-    ref = await _compute(sandbox)
-    runtime = await _runtime(sandbox, ref)
-    one_shot = asyncio.create_task(
-        runtime._exec(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60, max_output_bytes=1000)
+async def test_the_listing_names_each_held_compute_and_removes_a_dead_one(
+    sandbox: LocalSandbox, local_root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    ref = await create_compute(sandbox)
+    dead = await create_compute(sandbox, session_row("ws-2"))
+    pid = dead["holder_pid"]
+    assert isinstance(pid, int)
+    os.kill(pid, 9)
+    async with asyncio.timeout(10):
+        while _standing(pid):
+            await asyncio.sleep(0.05)
+
+    with caplog.at_level(logging.WARNING):
+        listed = await sandbox._list_objects()
+
+    assert listed == [ListedCompute(workspace_key="ws", durability="ephemeral", row_id="sbx-ws", provider_ref=ref)]
+    assert _computes_left(local_root) == [compute_directory_of(ref).name]
+    assert any("ws-2" in message for message in caplog.messages)
+    await sandbox._destroy_compute(ref)
+
+
+async def test_the_listing_is_empty_with_no_root(sandbox: LocalSandbox, local_root: Path) -> None:
+    local_root.rmdir()
+    assert await sandbox._list_objects() == []
+
+
+# -- the reach ------------------------------------------------------------------------
+
+
+async def test_a_reach_is_written_to_every_held_compute_by_its_own_tier_and_way_hosts(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    none = await create_compute(sandbox, session_row("ws", network="none"))
+    egress = await create_compute(sandbox, session_row("ws-2", network="egress"))
+    not_held = await HostComputes(local_root).make(
+        ComputeMarkers(workspace_key="ws-3", row_id="sbx-ws-3", durability="ephemeral", network="none")
     )
-    await asyncio.sleep(0.2)
-    one_shot.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await one_shot
+    engine = ReachPolicy((), (ReachEntry("engine", (ip_network("10.1.2.3/32"),)),), ())
+
+    assert await sandbox._apply_reach_policy(engine) == []
+
+    tiers: tuple[tuple[ProviderRef, SandboxNetwork], ...] = ((none, "none"), (egress, "egress"))
+    for ref, tier in tiers:
+        directory = compute_directory_of(ref)
+        expected = rule_lists(tier, way_hosts=("192.0.2.7",), internal_cidrs=(), reach=engine)
+        assert (directory / "rules.v4").read_text() == expected.v4
+        assert (directory / "rules.v6").read_text() == expected.v6
+    assert not (not_held / "rules.v4").exists()
+    for ref in (none, egress):
+        await sandbox._destroy_compute(ref)
+
+
+async def test_a_compute_that_does_not_take_the_reach_is_returned_by_its_row(
+    sandbox: LocalSandbox, fake_host: FakeHost
+) -> None:
+    first = await create_compute(sandbox, session_row("ws"))
+    second = await create_compute(sandbox, session_row("ws-2"))
+    fake_host.fail("iptables")
+    assert sorted(await sandbox._apply_reach_policy(_NO_REACH)) == ["sbx-ws", "sbx-ws-2"]
+    for ref in (first, second):
+        await sandbox._destroy_compute(ref)
+
+
+async def test_an_unreadable_record_fails_the_apply_before_any_write(sandbox: LocalSandbox, local_root: Path) -> None:
+    ref = await create_compute(sandbox)
+    rules = compute_directory_of(ref) / "rules.v4"
+    written = rules.read_text()
+    broken = await create_compute(sandbox, session_row("ws-2"))
+    (compute_directory_of(broken) / "compute.json").write_text("{")
+    engine = ReachPolicy((), (ReachEntry("engine", (ip_network("10.1.2.3/32"),)),), ())
+    with pytest.raises(SandboxError):
+        await sandbox._apply_reach_policy(engine)
+    assert rules.read_text() == written
     await sandbox._destroy_compute(ref)
-
-
-async def test_an_interactive_exec_the_end_overtook_as_it_started_is_killed_and_refused(
-    sandbox: LocalSandbox,
-) -> None:
-    ref = await _compute(sandbox)
-    started = await _start_sleep(await _runtime(sandbox, ref))
-    execs = ComputeExecs("/computes/ws.0")
-
-    async def _launch_as_it_ends() -> HostExecHandle:
-        await execs.end()
-        return started
-
-    with pytest.raises(SandboxError, match=r"^the compute /computes/ws\.0 has ended$"):
-        await execs.start(_launch_as_it_ends)
-    await _assert_killed(started)
-    await sandbox._destroy_compute(ref)
-
-
-async def test_a_kill_that_fails_fails_the_destroy_with_the_others_made_and_is_tried_again(
-    sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ref = await _compute(sandbox)
-    runtime = await _runtime(sandbox, ref)
-    stuck, other = await _start_sleep(runtime), await _start_sleep(runtime)
-
-    async def _fail() -> None:
-        raise SandboxError("the host refused the kill")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(stuck, "kill", _fail)
-        with pytest.raises(SandboxActsFailedError) as failed:
-            await sandbox._destroy_compute(ref)
-    assert [str(error) for error in failed.value.exceptions] == ["the host refused the kill"]
-    await _assert_killed(other)
-    assert compute_directory_of(ref).is_dir()
-
-    assert await sandbox._destroy_compute(ref) is True
-    await _assert_killed(stuck)
-
-
-async def test_a_kill_that_fails_names_its_error_in_the_destroy_s_text(
-    sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ref = await _compute(sandbox)
-    stuck = await _start_sleep(await _runtime(sandbox, ref))
-
-    async def _fail() -> None:
-        raise SandboxError("the host refused the kill")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(stuck, "kill", _fail)
-        with pytest.raises(SandboxActsFailedError) as failed:
-            await sandbox._destroy_compute(ref)
-    assert "failed: [SandboxError('the host refused the kill')]" in str(failed.value)
-
-    assert await sandbox._destroy_compute(ref) is True
