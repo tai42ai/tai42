@@ -378,7 +378,7 @@ class FakeSessionRuntime(_FakeAsker):
     platform's does. ``works`` holds the runtime of each open work. ``open_turn`` numbers each turn it opens
     from ``next_turn`` and keeps its runtime in ``turns``, or raises ``open_turn_refusal`` where that is set.
     ``failures`` holds the code and the message of every ``fail``, ``gone`` the message of every ``engine_gone``.
-    The kind's connections setting lists no connection.
+    ``connection_entries`` are those handed with ``credentials``.
     """
 
     def __init__(
@@ -388,12 +388,14 @@ class FakeSessionRuntime(_FakeAsker):
         session: SessionRecord | None = None,
         template: AgentTemplate | None = None,
         credentials: Mapping[str, SecretStr | ResolvedConnection] | None = None,
+        connection_entries: Sequence[ConnectionEntry] = (),
         tools: Sequence[BridgeToolDefinition] = (),
         event_result_max_bytes: int = 65536,
     ) -> None:
         super().__init__("session", FakeToolBridge(tools))
         self.compute: FakeSessionSandbox | None = compute or FakeSessionSandbox()
         self.held_credentials = dict(credentials or {})
+        self.held_connection_entries = tuple(connection_entries)
         self.works: dict[str, FakeWorkRuntime] = {}
         self.next_turn = 1
         self.turns: list[FakeTurnRuntime] = []
@@ -428,7 +430,7 @@ class FakeSessionRuntime(_FakeAsker):
 
     @property
     def connection_entries(self) -> Sequence[ConnectionEntry]:
-        return ()
+        return self.held_connection_entries
 
     def work(self, work_id: str) -> FakeWorkRuntime:
         if work_id not in self.works:

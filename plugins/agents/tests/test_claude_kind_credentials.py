@@ -6,11 +6,12 @@ import asyncio
 import io
 import json
 import tarfile
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from tai42_contract.agent_kinds import ConnectionEntry
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.sandbox import ExecResult
 
@@ -27,7 +28,7 @@ from tai42_agents.claude_code.kind.delivery import (
 )
 from tai42_agents.claude_code.kind.home import SessionCommandError
 from tai42_agents.claude_code.kind.relay import RelaySettings
-from tai42_agents.claude_code.settings import claude_code_settings
+from tai42_agents.claude_code.settings import ClaudeConnectionEntry, claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 from ._kind_engine import REFUSED, read, send
@@ -231,8 +232,10 @@ async def _unused(*_: Any) -> Any:
 class Hold:
     """One hold, and the engine the test plays on its relay."""
 
-    def __init__(self, credentials: Mapping[str, SecretStr | ResolvedConnection]) -> None:
-        self.runtime = FakeSessionRuntime(credentials=credentials)
+    def __init__(
+        self, credentials: Mapping[str, SecretStr | ResolvedConnection], entries: Sequence[ConnectionEntry]
+    ) -> None:
+        self.runtime = FakeSessionRuntime(credentials=credentials, connection_entries=entries)
         self.reported: list[str] = []
         self.delivery = Delivery(
             self.runtime,
@@ -276,10 +279,12 @@ class Hold:
 
 
 def run(
-    credentials: Mapping[str, SecretStr | ResolvedConnection], scenario: Callable[[Hold], Coroutine[Any, Any, None]]
+    credentials: Mapping[str, SecretStr | ResolvedConnection],
+    scenario: Callable[[Hold], Coroutine[Any, Any, None]],
+    entries: Sequence[ConnectionEntry] = (),
 ) -> None:
     async def main() -> None:
-        hold = Hold(credentials)
+        hold = Hold(credentials, entries)
         try:
             await scenario(hold)
         finally:
@@ -288,13 +293,14 @@ def run(
     asyncio.run(main())
 
 
-def share(monkeypatch: pytest.MonkeyPatch, **env_by_connection: str) -> None:
-    entries = [{"connection_id": connection_id, "env": env} for connection_id, env in env_by_connection.items()]
-    monkeypatch.setenv("TAI_AGENTS_CLAUDE_CONNECTIONS", json.dumps(entries))
-    claude_code_settings.cache_clear()
+def shared(**env_by_connection: str) -> list[ConnectionEntry]:
+    """The entries the platform hands: each connection id with the variable the engine reads it as."""
+    return [
+        ClaudeConnectionEntry(connection_id=connection_id, env=env) for connection_id, env in env_by_connection.items()
+    ]
 
 
-def refusal(credentials: Mapping[str, SecretStr | ResolvedConnection]) -> str:
+def refusal(credentials: Mapping[str, SecretStr | ResolvedConnection], entries: Sequence[ConnectionEntry] = ()) -> str:
     """The text of a placing that is refused with nothing written and nothing sent."""
     refusals: list[str] = []
 
@@ -305,7 +311,7 @@ def refusal(credentials: Mapping[str, SecretStr | ResolvedConnection]) -> str:
         assert (await hold.opened()).written.empty()
         refusals.append(str(raised.value))
 
-    run(credentials, scenario)
+    run(credentials, scenario, entries)
     return refusals[0]
 
 
@@ -356,8 +362,7 @@ def test_the_deployments_credential_is_placed_as_a_connections(way: str) -> None
     run({DEPLOYMENT: SecretStr(json.dumps({"way": way, "fields": fields}))}, scenario)
 
 
-def test_a_shared_connection_is_one_secret_file_of_its_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    share(monkeypatch, granted="ACME_TOKEN", typed="RELAY_KEY")
+def test_a_shared_connection_is_one_secret_file_of_its_variable() -> None:
     credentials = {
         "claude_code": connection("login"),
         "granted": connection(access_token="one"),
@@ -369,7 +374,21 @@ def test_a_shared_connection_is_one_secret_file_of_its_variable(monkeypatch: pyt
         assert placed == {"ACME_TOKEN": "one", "RELAY_KEY": "two"}
         assert frame["secret"] == ["ACME_TOKEN", "RELAY_KEY"]
 
-    run(credentials, scenario)
+    run(credentials, scenario, shared(granted="ACME_TOKEN", typed="RELAY_KEY"))
+
+
+def test_the_shared_connections_are_the_entries_handed_and_not_the_setting_as_it_now_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_CONNECTIONS", json.dumps([{"connection_id": "granted", "env": "OTHER"}]))
+    claude_code_settings.cache_clear()
+
+    async def scenario(hold: Hold) -> None:
+        placed, _ = await hold.placed()
+        assert placed == {"ACME_TOKEN": "one"}
+
+    credentials = {"claude_code": connection("login"), "granted": connection(access_token="one")}
+    run(credentials, scenario, shared(granted="ACME_TOKEN"))
 
 
 def test_the_files_are_one_exec_that_removes_the_others_before_the_engine_is_told() -> None:
@@ -483,17 +502,17 @@ def test_no_model_credential_is_refused() -> None:
     assert refusal({}) == f"no model credential was handed: neither connector claude_code nor {DEPLOYMENT}"
 
 
-def test_a_shared_connection_the_platform_did_not_hand_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    share(monkeypatch, missing="ACME_TOKEN")
-    assert refusal(SIGNED_IN) == "connection missing of env ACME_TOKEN was not handed"
+def test_a_shared_connection_the_platform_did_not_hand_is_refused() -> None:
+    assert refusal(SIGNED_IN, shared(missing="ACME_TOKEN")) == "connection missing of env ACME_TOKEN was not handed"
+
+
+def test_an_entry_of_no_variable_is_refused() -> None:
+    assert refusal(SIGNED_IN, [ConnectionEntry(connection_id="acme")]) == "connection acme was handed with no env"
 
 
 @pytest.mark.parametrize(("fields", "count"), [({}, 0), ({"key": "one", "address": "two"}, 2)])
-def test_a_shared_connection_that_holds_not_one_value_is_refused(
-    monkeypatch: pytest.MonkeyPatch, fields: dict[str, str], count: int
-) -> None:
-    share(monkeypatch, acme="ACME_TOKEN")
-    shared = connection(fields=fields, connection_id="acme")
-    assert refusal({**SIGNED_IN, "acme": shared}) == (
+def test_a_shared_connection_that_holds_not_one_value_is_refused(fields: dict[str, str], count: int) -> None:
+    held = connection(fields=fields, connection_id="acme")
+    assert refusal({**SIGNED_IN, "acme": held}, shared(acme="ACME_TOKEN")) == (
         f"connection acme holds {count} values; env ACME_TOKEN is given one"
     )

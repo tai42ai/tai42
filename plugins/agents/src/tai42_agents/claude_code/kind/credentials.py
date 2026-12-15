@@ -23,7 +23,7 @@ from tai42_agents.claude_code.engine.credentials import CREDENTIALS_DIRECTORY, K
 from tai42_agents.claude_code.engine.protocol import ConnectionSignin, CredentialsFrame, SettingSignin
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
 from tai42_agents.claude_code.kind.home import replace_home_tree
-from tai42_agents.claude_code.settings import SIGNIN_FALLBACK_SETTING, SharedConnection, deployment_settings
+from tai42_agents.claude_code.settings import SIGNIN_FALLBACK_SETTING, ClaudeConnectionEntry, deployment_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 #: The folder of the engine's home that holds the credential files.
@@ -130,19 +130,16 @@ def _placed_way(source: str, way: ConnectorWay, fields: Mapping[str, SecretStr])
 
 
 def _placed_connections(rt: SessionRuntime) -> _Placed:
-    """The file of each shared connection, every one of them secret."""
+    """The file of each shared connection the platform handed with the turn's entries, every one of them secret."""
     files: dict[str, bytes] = {}
-    for entry in _connection_entries():
+    for entry in rt.connection_entries:
+        if not isinstance(entry, ClaudeConnectionEntry):
+            raise CredentialPlacementError(f"connection {entry.connection_id} was handed with no env")
         connection = rt.credentials.get(entry.connection_id)
         if not isinstance(connection, ResolvedConnection):
             raise CredentialPlacementError(f"connection {entry.connection_id} of env {entry.env} was not handed")
         files[entry.env] = _single_value(connection, entry.env).encode()
     return _Placed(files, list(files))
-
-
-def _connection_entries() -> Sequence[SharedConnection]:
-    """The shared connections of the turn, each with the variable the engine reads it as."""
-    return deployment_settings().connections
 
 
 def _single_value(connection: ResolvedConnection, env: str) -> str:
