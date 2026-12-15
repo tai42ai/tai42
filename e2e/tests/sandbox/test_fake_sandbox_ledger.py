@@ -206,7 +206,7 @@ async def test_a_worker_refuses_a_session_whose_facts_name_no_home(fake_sandbox:
     Path(compute, FACTS_NAME).unlink()
     write_session_facts(Path(compute), SessionFacts(workspace_path=fake_sandbox.workspace_disk("homeless"), env={}))
     try:
-        with pytest.raises(SandboxError, match="name no home or image"):
+        with pytest.raises(SandboxError, match="name no home, or an image that is no string"):
             await _peer(fake_sandbox).get_session(created.id)
     finally:
         await fake_sandbox.destroy_session(created.id)
@@ -223,7 +223,7 @@ async def test_a_worker_refuses_a_session_whose_facts_name_an_image_that_is_no_s
     )
     write_session_facts(Path(compute), facts)
     try:
-        with pytest.raises(SandboxError, match="name no home or image"):
+        with pytest.raises(SandboxError, match="name no home, or an image that is no string"):
             await _peer(fake_sandbox).get_session(created.id)
     finally:
         await fake_sandbox.destroy_session(created.id)

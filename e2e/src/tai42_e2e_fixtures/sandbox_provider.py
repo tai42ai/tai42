@@ -197,7 +197,9 @@ class FakeSandboxSession(ManagedSandboxSession):
         self._provider = sandbox
         home_path, image = facts.fields.get("home_path"), facts.fields.get("image")
         if not isinstance(home_path, str) or not (image is None or isinstance(image, str)):
-            raise SandboxError(f"the session facts of the compute {session_id} name no home or image")
+            raise SandboxError(
+                f"the session facts of the compute {session_id} name no home, or an image that is no string"
+            )
         self._facts = facts
         self._home_path = home_path
         self._image = image
