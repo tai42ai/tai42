@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Hashable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Final, cast
 from uuid import uuid4
@@ -18,10 +18,10 @@ from claude_agent_sdk.types import HookEvent, PreToolUseHookInput, SyncHookJSONO
 from mcp import types
 from mcp.server import Server
 
-from .asks import WaitOnPlatform
 from .background_work import Binding
 from .bridge_names import BRIDGE_SERVER_NAME, BRIDGE_TOOL_PREFIX
 from .error_codes import ErrorCode
+from .platform_waits import PlatformWaits
 from .protocol import (
     ABSENT,
     CallFrame,
@@ -52,9 +52,9 @@ class BridgeServer:
     """The server, over one engine life.
 
     ``send`` gives the frame its ``seq``, keeps it and writes it. ``turn_in_flight`` waits until a turn has
-    its number, and ``work_of`` until the agent of the id it is given is known; it answers ``None`` for an
-    agent of no turn and no open work, whose call is refused. ``wait_on_platform`` stops the clock of a turn
-    while a call of its own goes unanswered, until ``platform_answered``.
+    its number, and ``work_of`` until what became of the newest start of the agent of the id it is given is known;
+    it answers ``None`` for an agent whose newest run a refused turn started, whose call is refused.
+    ``platform_waits`` stands the clock of a turn while a call of its own goes unanswered.
     """
 
     def __init__(
@@ -63,15 +63,13 @@ class BridgeServer:
         send: Callable[[Callable[[int], BridgeFrame]], object],
         turn_in_flight: Callable[[], Awaitable[int]],
         work_of: Callable[[str], Awaitable[Binding | None]],
-        wait_on_platform: WaitOnPlatform,
-        platform_answered: Callable[[Hashable], None],
+        platform_waits: PlatformWaits,
     ) -> None:
         """Serve an empty reach until the first ``start_in_turn``."""
         self._send = send
         self._turn_in_flight = turn_in_flight
         self._work_of = work_of
-        self._wait_on_platform = wait_on_platform
-        self._platform_answered = platform_answered
+        self._platform_waits = platform_waits
         self._reach: list[ReachTool] = []
         # ``None`` is a tool the platform refused to describe.
         self._definitions: dict[str, types.Tool | None] = {}
@@ -211,12 +209,7 @@ class BridgeServer:
                     seq=seq, turn=turn, work_id=work_id, call_id=call_id, name=name, arguments=arguments
                 )
             )
-            if work_id is ABSENT:
-                self._wait_on_platform(call_id, turn=turn)
-            try:
-                result = await answer
-            finally:
-                self._platform_answered(call_id)
+            result = await self._platform_waits.await_answer(answer, wait=call_id, turn=turn, work_id=work_id)
         finally:
             del self._calls[call_id]
         if result.error is not ABSENT:

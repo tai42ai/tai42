@@ -6,10 +6,10 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ToolPermissionContext
+from claude_agent_sdk import Message, PermissionResultAllow, PermissionResultDeny, ToolPermissionContext
 from claude_agent_sdk._internal.message_parser import parse_message
 
 from tai42_agents.claude_code.engine.background_work import Binding, EngineTasks
@@ -349,7 +349,7 @@ def test_an_agent_whose_work_cannot_be_told_raises_and_asks_nobody() -> None:
 @pytest.mark.parametrize(
     ("tool_name", "tool_input"), [("AskUserQuestion", {"questions": [COLOR]}), ("ExitPlanMode", {}), ("Bash", {})]
 )
-def test_the_ask_of_an_agent_with_no_turn_and_no_work_is_denied_and_not_sent(
+def test_the_ask_of_an_agent_of_a_refused_turn_is_denied_and_not_sent(
     tool_name: str, tool_input: dict[str, Any]
 ) -> None:
     async def work_of(agent_id: str) -> None:
@@ -370,16 +370,27 @@ def test_the_ask_of_an_agent_with_no_turn_and_no_work_is_denied_and_not_sent(
 
 async def _tasks(*starts: dict[str, Any]) -> EngineTasks:
     """The tasks of agents started in turn 1."""
+    lineage = TaskLineage()
     tasks = EngineTasks(
-        lineage=TaskLineage(),
+        lineage=lineage,
         turn_in_flight=_turn_in_flight,
         read_received=_read_received,
         event_result_max_bytes=64,
         outbox_dir=Path(".outbox"),
     )
     for start in starts:
+        by = start.pop("by", None)
+        call = {"role": "assistant", "model": "m", "stop_reason": None}
+        call["content"] = [{"type": "tool_use", "id": f"{start['task_id']}-call", "name": "Agent", "input": {}}]
+        by_call = None if by is None else f"{by}-call"
+        lineage.read_calls(
+            cast("Message", parse_message({"type": "assistant", "message": call, "parent_tool_use_id": by_call}))
+        )
         raw = {"type": "system", "subtype": "task_started", "description": "d", "uuid": "u", "session_id": "s"}
-        message: Any = parse_message({**raw, "run_id": f"{start['task_id']}-run", **start})
+        raw |= {"tool_use_id": f"{start['task_id']}-call", "run_id": f"{start['task_id']}-run"}
+        message: Any = parse_message(raw | start)
+        lineage.read_start(message)
+        lineage.admit(message.task_id)
         await tasks.read(message, 1)
     return tasks
 
@@ -392,7 +403,7 @@ async def _tasks(*starts: dict[str, Any]) -> EngineTasks:
         (
             [
                 {"task_id": "outer", "is_backgrounded": True},
-                {"task_id": "agent", "is_backgrounded": False, "parent_task_id": "outer"},
+                {"task_id": "agent", "is_backgrounded": False, "by": "outer"},
             ],
             1,
             "outer-run",

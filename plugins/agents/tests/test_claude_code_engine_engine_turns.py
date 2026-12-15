@@ -199,6 +199,7 @@ async def test_a_task_started_between_turns_is_its_turns_once_numbered(tmp_path:
             frames.task_started("k", run_id="r", tool_use_id="t"),
             frames.result(text=""),
             frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
+            frames.agent_call("u", by="t"),
             frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
             frames.task_notification("k", run_id="r", tool_use_id="t"),
         )
@@ -209,6 +210,7 @@ async def test_a_task_started_between_turns_is_its_turns_once_numbered(tmp_path:
             "5 figures 5 2 0.00012",
             "5 done None",
             "5/r tool.call c",
+            "5/r tool.call u",
             "5/r background.started s",
             "5/r background.finished r",
         ]
@@ -317,11 +319,13 @@ async def test_a_refused_turns_tasks_are_dropped_with_it_until_resumed(tmp_path:
             frames.result(),
             frames.echo("b", "go", origin=PEER),
             frames.task_updated("k", run_id="r", patch={}),
+            frames.agent_call("u", by="t"),
             frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
         )
         await engine.refuse_engine_turn()
         await engine.read(
             frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
+            frames.agent_call("w", by="t"),
             frames.task_started("m", run_id="v", tool_use_id="w", parent_task_id="k"),
             frames.task_notification("m", run_id="v", tool_use_id="w"),
             frames.task_notification("k", run_id="r", tool_use_id="t"),
@@ -419,6 +423,7 @@ async def test_a_task_of_a_refused_turn_held_beside_the_next_is_refused_as_that_
             frames.task_started("k", run_id="r", tool_use_id="t"),
             frames.result(),
             frames.echo("b", "go", origin=PEER),
+            frames.agent_call("u", by="t"),
             frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
         )
         await engine.refuse_engine_turn()
@@ -454,6 +459,7 @@ async def test_what_the_refusal_of_a_start_taken_out_of_a_held_turn_raises_is_ra
             frames.task_started("k", run_id="r", tool_use_id="t"),
             frames.result(),
             frames.echo("b", "go", origin=PEER),
+            frames.agent_call("u", by="t"),
             frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
         )
         await engine.refuse_engine_turn()
@@ -476,7 +482,10 @@ async def test_what_the_refusal_of_a_start_just_read_raises_ends_the_reading(tmp
                 await engine.read(frames.result())
             await engine.refuse_engine_turn()
             engine.work.refusal_failure = OSError("just read")
-            await engine.read(frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id=parent))
+            await engine.read(
+                frames.agent_call("u", by="t" if has_ended else None),
+                frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id=parent),
+            )
 
     with pytest.raises(OSError, match=r"^just read$"):
         await run()

@@ -11,6 +11,7 @@ import pytest
 
 from tai42_agents.claude_code.engine.asks import Asks
 from tai42_agents.claude_code.engine.delivery import Delivery
+from tai42_agents.claude_code.engine.platform_waits import PlatformWaits
 from tai42_agents.claude_code.engine.protocol import ABSENT, Absent, AnswerFrame, AskFrame, AskRaisedFrame
 
 from ._asynchronous import asynchronous
@@ -55,8 +56,9 @@ def clock() -> Clock:
 def asks(clock: Clock) -> Asks:
     return Asks(
         delivery=Delivery(engine_id="life-1", max_body_bytes=262144, workspace=Path()),
-        wait_on_platform=clock.wait_on_platform,
-        platform_answered=clock.platform_answered,
+        platform_waits=PlatformWaits(
+            wait_on_platform=clock.wait_on_platform, platform_answered=clock.platform_answered
+        ),
     )
 
 

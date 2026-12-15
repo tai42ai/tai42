@@ -37,7 +37,7 @@ class PermissionCallback:
     ) -> None:
         """Ask through ``send_ask``, for the agent ``work_of`` answers for, or for the turn in flight.
 
-        ``work_of`` answers ``None`` for an agent of no turn and no open work, whose ask is denied.
+        ``work_of`` answers ``None`` for an agent whose newest run a refused turn started, whose ask is denied.
         """
         self._work_of = work_of
         self._turn_in_flight = turn_in_flight

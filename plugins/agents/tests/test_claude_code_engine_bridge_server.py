@@ -14,6 +14,7 @@ from claude_agent_sdk._internal.sdk_mcp_bridge import SdkMcpBridge
 
 from tai42_agents.claude_code.engine.background_work import Binding
 from tai42_agents.claude_code.engine.bridge_server import BridgeFrame, BridgeServer
+from tai42_agents.claude_code.engine.platform_waits import PlatformWaits
 from tai42_agents.claude_code.engine.protocol import (
     ABSENT,
     CallFrame,
@@ -48,8 +49,9 @@ class Daemon:
             send=self._send,
             turn_in_flight=self._turn_in_flight,
             work_of=self._work_of,
-            wait_on_platform=self._wait_on_platform,
-            platform_answered=self._platform_answered,
+            platform_waits=PlatformWaits(
+                wait_on_platform=self._wait_on_platform, platform_answered=self._platform_answered
+            ),
         )
 
     def _send(self, number: Callable[[int], BridgeFrame]) -> None:
@@ -377,12 +379,12 @@ def test_an_agents_call_is_whose_its_work_is_once_the_agent_is_known(bound: Bind
             assert daemon.answered == []
             daemon.server.take_call_result(CallResultFrame(call_id=frame.call_id, ok=True, result="done"))
             assert await call == text_result('"done"', is_error=False)
-            assert daemon.answered == [frame.call_id]
+            assert daemon.answered == ([frame.call_id] if bound.work_id is ABSENT else [])
 
     asyncio.run(run())
 
 
-def test_the_call_of_an_agent_with_no_turn_and_no_work_is_refused_and_not_sent() -> None:
+def test_the_call_of_an_agent_of_a_refused_turn_is_refused_and_not_sent() -> None:
     async def run() -> None:
         daemon = Daemon()
         async with listing_done(daemon) as engine:

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from claude_agent_sdk import TaskNotificationMessage, TaskStartedMessage, TaskUpdatedMessage
+from claude_agent_sdk import Message, TaskNotificationMessage, TaskStartedMessage, TaskUpdatedMessage
 from claude_agent_sdk._internal.message_parser import parse_message
 
 from tai42_agents.claude_code.engine.background_work import (
@@ -38,6 +38,19 @@ def started(task_id: str, run_id: str | None = None, *, background: bool = True,
     return _message(
         "task_started", task_id, run_id, description=f"does {task_id}", is_backgrounded=background, **members
     )
+
+
+def launched(lineage: TaskLineage, task_id: str, *, by: str | None, background: bool = True) -> TaskMessage:
+    """The start of an agent whose call ``by``'s agent made, read as the drive reads it: the call, then the start."""
+    call = {"type": "assistant", "message": {"role": "assistant", "model": "m", "content": [], "stop_reason": None}}
+    call["message"]["content"] = [{"type": "tool_use", "id": f"{task_id}-call", "name": "Agent", "input": {}}]
+    lineage.read_calls(
+        cast("Message", parse_message(call | {"parent_tool_use_id": None if by is None else f"{by}-call"}))
+    )
+    start = started(task_id, background=background, tool_use_id=f"{task_id}-call")
+    lineage.read_start(cast("TaskStartedMessage", start))
+    lineage.admit(task_id)
+    return start
 
 
 def start_message(task_id: str, run_id: str | None = None) -> TaskStartedMessage:
@@ -211,10 +224,10 @@ def test_a_resumed_run_is_another_work(tasks: EngineTasks) -> None:
     asyncio.run(go())
 
 
-def test_a_work_started_by_a_work_after_the_turn_is_the_parents(tasks: EngineTasks) -> None:
+def test_a_work_started_by_a_work_after_the_turn_is_the_parents(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
-        await tasks.read(started("outer"), 1)
-        assert await tasks.read(started("inner", parent_task_id="outer"), None) == [
+        await tasks.read(launched(lineage, "outer", by=None), 1)
+        assert await tasks.read(launched(lineage, "inner", by="outer"), None) == [
             start_event("inner-run", "does inner", Binding(turn=1, work_id="outer-run"))
         ]
         assert await tasks.read(notified("inner"), None) == [finish_event("inner-run", 1, ok=True, result="the report")]
@@ -282,46 +295,50 @@ def test_the_act_of_a_background_agent_is_its_works(tasks: EngineTasks) -> None:
     asyncio.run(go())
 
 
-def test_the_act_of_a_foreground_agent_under_a_background_one_is_the_outers(tasks: EngineTasks) -> None:
+def test_the_act_of_a_foreground_agent_under_a_background_one_is_the_outers(
+    tasks: EngineTasks, lineage: TaskLineage
+) -> None:
     async def go() -> None:
-        await tasks.read(started("outer"), 1)
-        await tasks.read(started("inner", background=False, parent_task_id="outer"), None)
+        await tasks.read(launched(lineage, "outer", by=None), 1)
+        await tasks.read(launched(lineage, "inner", by="outer", background=False), None)
         assert await tasks.work_of("inner") == Binding(turn=1, work_id="outer-run")
 
     asyncio.run(go())
 
 
-def test_the_act_of_a_foreground_agent_under_a_foreground_one_is_the_turn_in_flights(tasks: EngineTasks) -> None:
+def test_the_act_of_a_foreground_agent_under_a_foreground_one_is_the_turn_in_flights(
+    tasks: EngineTasks, lineage: TaskLineage
+) -> None:
     async def go() -> None:
-        await tasks.read(started("outer", background=False), 1)
-        await tasks.read(started("inner", background=False, parent_task_id="outer"), 1)
+        await tasks.read(launched(lineage, "outer", by=None, background=False), 1)
+        await tasks.read(launched(lineage, "inner", by="outer", background=False), 1)
         assert await tasks.work_of("inner") == Binding(turn=IN_FLIGHT)
 
     asyncio.run(go())
 
 
-def test_an_unknown_parent_is_no_parent(tasks: EngineTasks) -> None:
+def test_an_unknown_parent_is_no_parent(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
-        await tasks.read(started("t", background=False, parent_task_id="never-seen"), 1)
+        await tasks.read(launched(lineage, "t", by="never-seen", background=False), 1)
         assert await tasks.work_of("t") == Binding(turn=IN_FLIGHT)
 
     asyncio.run(go())
 
 
-def test_a_finished_work_owns_no_act(tasks: EngineTasks) -> None:
+def test_a_finished_work_owns_no_act(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
-        await tasks.read(started("outer"), 1)
+        await tasks.read(launched(lineage, "outer", by=None), 1)
         await tasks.read(notified("outer"), 1)
-        await tasks.read(started("inner", background=False, parent_task_id="outer"), 2)
+        await tasks.read(launched(lineage, "inner", by="outer", background=False), 2)
         assert await tasks.work_of("inner") == Binding(turn=IN_FLIGHT)
 
     asyncio.run(go())
 
 
-def test_the_open_work_of_a_task_is_the_nearest_from_it_up(tasks: EngineTasks) -> None:
+def test_the_open_work_of_a_task_is_the_nearest_from_it_up(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
-        await tasks.read(started("outer"), 3)
-        await tasks.read(started("inner", background=False, parent_task_id="outer"), None)
+        await tasks.read(launched(lineage, "outer", by=None), 3)
+        await tasks.read(launched(lineage, "inner", by="outer", background=False), None)
         assert tasks.open_work_of("outer") == tasks.open_work_of("inner") == Binding(turn=3, work_id="outer-run")
         await tasks.read(notified("outer"), None)
         assert tasks.open_work_of("outer") is None

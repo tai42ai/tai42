@@ -70,7 +70,8 @@ class WorkEvent:
 class ScriptedWork:
     """The open works, by the task messages read: each backgrounded task is one until its notification."""
 
-    def __init__(self) -> None:
+    def __init__(self, lineage: TaskLineage) -> None:
+        self._lineage = lineage
         self.read_in: list[tuple[str, str, int | None]] = []
         self.refused: list[str] = []
         self.refusal_failure: Exception | None = None
@@ -90,8 +91,9 @@ class ScriptedWork:
         if isinstance(message, TaskNotificationMessage):
             work = self._open.pop(message.task_id, None)
             return [] if work is None else [self._event(work, "background.finished", work.work_id)]
-        above = self.open_work_of(message.data.get("parent_task_id"))
-        self._parents[message.task_id] = message.data.get("parent_task_id")
+        caller = self._lineage.task_of(message)
+        above = self.open_work_of(caller)
+        self._parents[message.task_id] = caller
         turn = turn_in_flight if above is None else above.turn
         assert turn is not None, f"the task {message.task_id} started in no turn"
         if not message.data["is_backgrounded"]:
@@ -123,7 +125,6 @@ class TurnEngine:
     turn_timeout_seconds: float = 3600
     transcript: Sequence[Mapping[str, Any]] = ()
     claude: ScriptedClaude = field(default_factory=ScriptedClaude)
-    work: ScriptedWork = field(default_factory=ScriptedWork)
     messages: list[Message] = field(default_factory=list[Message])
     on_message: Callable[[Message], None] | None = None
     with_log_tail: Callable[[str], str] = lambda text: text
@@ -136,6 +137,7 @@ class TurnEngine:
         self.delivery = RecordedDelivery(self.workspace)
         self.ledger = TurnsLedger(self.workspace)
         self.lineage = TaskLineage()
+        self.work = ScriptedWork(self.lineage)
         self.tasks: list[asyncio.Task[None]] = []
         #: What a turn's connect does in the test's place of the subprocess's own.
         self.connect: Callable[[], Coroutine[Any, Any, bool]] = self._is_connected

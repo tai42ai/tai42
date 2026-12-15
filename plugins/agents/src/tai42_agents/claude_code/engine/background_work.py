@@ -44,7 +44,8 @@ class Task:
     task_id: str
     run_id: str
     description: str
-    parent_task_id: str | None
+    #: The task whose call started the run, ``None`` the main thread's.
+    caller_task_id: str | None
     backgrounded: bool
     awaited: bool
     turn: int
@@ -108,7 +109,7 @@ class EngineTasks:
             task = self._runs[self._current_runs[task_id]]
             if task.is_work and not task.finished:
                 return Binding(turn=task.turn, work_id=task.work_id)
-            task_id = task.parent_task_id
+            task_id = task.caller_task_id
         return None
 
     async def work_of(self, agent_id: str) -> Binding | None:
@@ -133,16 +134,16 @@ class EngineTasks:
         run_id = data.get("run_id")
         if run_id is None:
             raise ValueError(f"the engine started the task {message.task_id} with no run_id")
-        parent_task_id = data.get("parent_task_id")
-        parent_work = self.open_work_of(parent_task_id)
-        turn = turn_in_flight if parent_work is None else parent_work.turn
+        caller_task_id = self._lineage.task_of(message)
+        caller_work = self.open_work_of(caller_task_id)
+        turn = turn_in_flight if caller_work is None else caller_work.turn
         if turn is None:
             raise ValueError(f"the engine started the task {message.task_id} in no turn and under no open work")
         task = Task(
             task_id=message.task_id,
             run_id=run_id,
             description=message.description,
-            parent_task_id=parent_task_id,
+            caller_task_id=caller_task_id,
             backgrounded=data.get("is_backgrounded") is True,
             awaited=data.get("awaited") is True,
             turn=turn,
@@ -204,7 +205,7 @@ class EngineTasks:
 
     def _started(self, task: Task) -> BoundEvent:
         return BoundEvent(
-            binding=self.open_work_of(task.parent_task_id) or Binding(turn=task.turn),
+            binding=self.open_work_of(task.caller_task_id) or Binding(turn=task.turn),
             event=EngineEvent(name="background.started", data={"work_id": task.work_id, "label": task.description}),
         )
 

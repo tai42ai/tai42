@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 from claude_agent_sdk import TaskStartedMessage
 
 from tai42_agents.claude_code.engine.task_lineage import TaskLineage
@@ -19,12 +18,47 @@ async def _read_start(lineage: TaskLineage, frame: frames.Frame) -> TaskStartedM
     return message
 
 
-@pytest.mark.parametrize("parent", [None, "a"])
+async def _read_calls(lineage: TaskLineage, *played: frames.Frame) -> None:
+    for message in await messages_of(*played):
+        lineage.read_calls(message)
+
+
 @asynchronous
-async def test_a_start_is_of_the_task_whose_agent_made_it(parent: str | None) -> None:
+async def test_a_start_is_of_the_task_whose_message_made_its_call_whatever_its_launcher() -> None:
     lineage = TaskLineage()
-    start = await _read_start(lineage, frames.task_started("k", run_id="r", tool_use_id="t", parent_task_id=parent))
-    assert lineage.task_of(start) == parent
+    await _read_calls(lineage, frames.agent_call("ta"))
+    await _read_start(lineage, frames.task_started("a", run_id="r", tool_use_id="ta"))
+    await _read_calls(lineage, frames.agent_call("tk", by="ta"), frames.agent_call("send", name="SendMessage"))
+    by_a = await _read_start(lineage, frames.task_started("k", run_id="r1", tool_use_id="tk", parent_task_id="a"))
+    by_main = await _read_start(lineage, frames.task_started("k", run_id="r2", tool_use_id="send", parent_task_id="a"))
+    assert (lineage.task_of(by_a), lineage.task_of(by_main)) == ("a", None)
+
+
+@asynchronous
+async def test_a_start_keeps_its_task_once_its_call_is_answered() -> None:
+    lineage = TaskLineage()
+    await _read_calls(lineage, frames.agent_call("ta"))
+    await _read_start(lineage, frames.task_started("a", run_id="r", tool_use_id="ta"))
+    await _read_calls(lineage, frames.agent_call("tk", by="ta"))
+    start = await _read_start(lineage, frames.task_started("k", run_id="r1", tool_use_id="tk"))
+    await _read_calls(lineage, frames.tool_result("tk", "launched", parent_tool_use_id="ta"))
+    assert lineage.task_of(start) == "a"
+
+
+@asynchronous
+async def test_a_start_of_no_call_read_or_of_an_answered_one_is_of_no_task() -> None:
+    lineage = TaskLineage()
+    await _read_calls(lineage, frames.agent_call("ta"))
+    await _read_start(lineage, frames.task_started("a", run_id="r", tool_use_id="ta"))
+    await _read_calls(
+        lineage, frames.agent_call("tk", by="ta"), frames.tool_result("tk", "ok", parent_tool_use_id="ta")
+    )
+    answered = await _read_start(lineage, frames.task_started("k", run_id="r1", tool_use_id="tk", parent_task_id="a"))
+    unread = await _read_start(lineage, frames.task_started("n", run_id="r2", tool_use_id="never", parent_task_id="a"))
+    callless = await _read_start(
+        lineage, frames.task_started("m", run_id="r3", tool_use_id="t") | {"tool_use_id": None}
+    )
+    assert [lineage.task_of(start) for start in (answered, unread, callless)] == [None, None, None]
 
 
 @asynchronous

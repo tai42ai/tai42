@@ -504,6 +504,7 @@ class TurnDrive:
 
     async def _read(self, message: Message) -> None:
         self._on_message(message)
+        self._lineage.read_calls(message)
         owner = owner_of(message)
         if owner is Owner.ENGINE:
             self._read_of_engine(message)

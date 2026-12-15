@@ -26,6 +26,11 @@ def tool_use(tool_use_id: str, name: str, tool_input: Mapping[str, Any]) -> Fram
     return {"type": "tool_use", "id": tool_use_id, "name": name, "input": dict(tool_input)}
 
 
+def agent_call(tool_use_id: str, *, name: str = "Agent", by: str | None = None) -> Frame:
+    """The model's call that starts an agent, or resumes one by ``SendMessage``; ``by`` the caller's own launch."""
+    return assistant(tool_use(tool_use_id, name, {}), parent_tool_use_id=by)
+
+
 # --- A turn's messages ----------------------------------------------------------------------
 
 

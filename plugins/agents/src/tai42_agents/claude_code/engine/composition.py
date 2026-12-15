@@ -26,6 +26,7 @@ from .error_codes import ErrorCode
 from .life import live
 from .options import build_options
 from .permission_callback import PermissionCallback
+from .platform_waits import PlatformWaits
 from .protocol import (
     AnswerFrame,
     AskRaisedFrame,
@@ -94,17 +95,15 @@ class Engine:
             turn_timeout_seconds=start_frame.turn_timeout_seconds,
             workspace=workspace,
         )
-        self._asks = Asks(
-            delivery=self.delivery,
-            wait_on_platform=self._drive.wait_on_platform,
-            platform_answered=self._drive.platform_answered,
+        platform_waits = PlatformWaits(
+            wait_on_platform=self._drive.wait_on_platform, platform_answered=self._drive.platform_answered
         )
+        self._asks = Asks(delivery=self.delivery, platform_waits=platform_waits)
         self._bridge = BridgeServer(
             send=self.delivery.send,
             turn_in_flight=self._drive.turn_in_flight,
             work_of=self._tasks.work_of,
-            wait_on_platform=self._drive.wait_on_platform,
-            platform_answered=self._drive.platform_answered,
+            platform_waits=platform_waits,
         )
         self._permissions = PermissionCallback(
             work_of=self._tasks.work_of, turn_in_flight=self._drive.turn_in_flight, send_ask=self._asks.ask

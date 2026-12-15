@@ -3,35 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Hashable
-from typing import Protocol
+from collections.abc import Callable
 
 from .delivery import Delivery
+from .platform_waits import PlatformWaits
 from .protocol import ABSENT, AnswerFrame, AskFrame, AskRaisedFrame
-
-
-class WaitOnPlatform(Protocol):
-    """Stops the clock of a turn while ``wait`` goes on."""
-
-    def __call__(self, wait: Hashable, *, turn: int) -> None:
-        """Count nothing of ``turn``'s time until the platform answered ``wait``."""
-        ...
 
 
 class Asks:
     """The asks of one engine life."""
 
-    def __init__(
-        self,
-        *,
-        delivery: Delivery,
-        wait_on_platform: WaitOnPlatform,
-        platform_answered: Callable[[Hashable], None],
-    ) -> None:
+    def __init__(self, *, delivery: Delivery, platform_waits: PlatformWaits) -> None:
         """Have asked nothing yet."""
         self._delivery = delivery
-        self._wait_on_platform = wait_on_platform
-        self._platform_answered = platform_answered
+        self._platform_waits = platform_waits
         # Each ask's end, by the ``seq`` of its frame until the platform raised it.
         self._unraised: dict[int, asyncio.Future[AskRaisedFrame | AnswerFrame]] = {}
         # Then by the platform's id, for the engine's life: an answer may be handed again after its ask's end.
@@ -44,12 +29,7 @@ class Asks:
         """
         frame = self._delivery.send(build)
         end = self._unraised[frame.seq] = asyncio.get_running_loop().create_future()
-        if frame.work_id is ABSENT:
-            self._wait_on_platform(frame.seq, turn=frame.turn)
-        try:
-            return await end
-        finally:
-            self._platform_answered(frame.seq)
+        return await self._platform_waits.await_answer(end, wait=frame.seq, turn=frame.turn, work_id=frame.work_id)
 
     def take_raised(self, frame: AskRaisedFrame) -> None:
         """Take the platform's id of an ask, or its refusal, which ends it."""

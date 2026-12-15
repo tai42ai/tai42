@@ -404,6 +404,7 @@ async def test_an_agents_messages_are_its_open_works_after_the_turn_too(tmp_path
             frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
             frames.result(uuid, text=""),
             frames.tool_result("c", "ok", parent_tool_use_id="t"),
+            frames.agent_call("u", by="t"),
             frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
             frames.task_notification("k", run_id="r", tool_use_id="t"),
         )
@@ -413,6 +414,7 @@ async def test_an_agents_messages_are_its_open_works_after_the_turn_too(tmp_path
             "1 figures 5 2 0.00012",
             "1 done",
             "1/r tool.result c",
+            "1/r tool.call u",
             "1/r background.started s",
             "1/r background.finished r",
         ]
@@ -424,11 +426,12 @@ async def test_an_agent_the_turn_waits_for_writes_on_the_turn(tmp_path: Path) ->
         await engine.sent_turn(1)
         await engine.read(
             frames.task_started("k", run_id="r", tool_use_id="t", is_backgrounded=False),
+            frames.agent_call("u", by="t"),
             frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k", is_backgrounded=False),
             frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="t"),
             frames.task_updated("k", run_id="r", patch={"status": "completed"}),
         )
-        assert engine.log() == ["1 tool.call c"]
+        assert engine.log() == ["1 tool.call u", "1 tool.call c"]
         assert engine.work.read_in == [("task_started", "k", 1), ("task_started", "n", 1), ("task_updated", "k", 1)]
 
 
