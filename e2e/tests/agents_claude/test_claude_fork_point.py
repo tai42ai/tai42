@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from tai42_e2e.connections import disconnect_all, start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import close, event
 from tai42_e2e.stack import TaiStack
@@ -19,6 +20,7 @@ from ._claude_conversation import (
     COMPACTED,
     NO_POINT,
     SESSION_START_HOOK,
+    coded_error,
     connects,
     conversation,
     conversing,
@@ -29,8 +31,9 @@ from ._claude_conversation import (
     ledger,
     ran_to_end,
     said,
+    tell_to_open_a_turn,
 )
-from ._claude_support import ENGINE_SCRIPTS, engine_home, forked, play, rewound
+from ._claude_support import CLAUDE_CODE, ENGINE_SCRIPTS, engine_home, forked, play, rewound
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
@@ -147,6 +150,27 @@ async def test_an_echoed_turn_held_behind_an_unechoed_one_keeps_its_line_and_the
     assert await fork_refused(api, source, 2) == NO_POINT.format(2)
     fork = await forked(api, source)
     assert copied(claude_agent_stack, fork) == ["one", "reply to one", *OWN_TURN]
+    await close(api, fork)
+    await close(api, source)
+
+
+async def test_a_fork_after_an_engine_turn_s_open_was_refused_and_a_notification_s_turn_ran_copies_whole(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, source = await conversing(stack, uniq, "opens_a_notification_turn_when_told.py", keep_running=True)
+    await said(api, source, "one")
+    home = engine_home(stack, source)
+    await disconnect_all(api, CLAUDE_CODE)
+    tell_to_open_a_turn(home)
+    refused = await coded_error(api, source, "credential_unresolved")
+    assert refused["turn"] == 0
+    await start_connect(api, CLAUDE_CODE, way="api_key", fields={"anthropic_api_key": uniq("key")})
+    tell_to_open_a_turn(home)
+    notified = await event(api, source, "turn.ended", count=2)
+    assert notified["turn"] == 2
+    fork = await forked(api, source)
+    assert copied(stack, fork) == conversation(home) == ["one", "reply to one", *OWN_TURN]
     await close(api, fork)
     await close(api, source)
 

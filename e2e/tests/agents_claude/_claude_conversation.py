@@ -12,6 +12,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import SESSION_DEADLINE, event, event_names, events_named, input_reply, state
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_fixtures.scripted_engine.conversing import CREDENTIALS_READ_FILE, OPEN_A_TURN_FILE
 from tai42_e2e_fixtures.scripted_engine.wire import conversation_files, rewind_record, turns_ledger
 
 from ._claude_support import CLAUDE_CODE, ENGINE_SCRIPTS, claude_acts, claude_session, engine_home, play, signed_in
@@ -180,3 +181,14 @@ def ledger(home: Path) -> list[str]:
 def recorded_rewind(home: Path) -> rewind_record.RecordedRewind | None:
     """The engine's record of the last rewind on ``home``; ``None`` where it has none."""
     return rewind_record.RewindRecord(home).read()
+
+
+def credentials_read(home: Path) -> list[str]:
+    """The id of each ``credentials`` frame the engines of ``home`` read, in order."""
+    read = home / CREDENTIALS_READ_FILE
+    return read.read_text(encoding="utf-8").splitlines() if read.exists() else []
+
+
+def tell_to_open_a_turn(home: Path) -> None:
+    """Tell the engine of ``home`` to ask for the turn it holds back."""
+    (home / OPEN_A_TURN_FILE).touch()
