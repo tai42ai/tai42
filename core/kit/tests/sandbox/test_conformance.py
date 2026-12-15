@@ -9,8 +9,13 @@ unchecked. Each run names the items it left out.
 
 from __future__ import annotations
 
+import importlib
+import inspect
+import pkgutil
+
 from tai42_contract.sandbox import ProviderCapabilities
 
+import tai42_kit.sandbox
 from tai42_kit.sandbox import run_sandbox_conformance
 from tai42_kit.sandbox.conformance import _ITEMS
 from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS
@@ -68,3 +73,15 @@ async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_a
     home_path = ["check_the_home_is_at_the_spec_s_home_path left out: the config turns the home path check off"]
     left_out = await run_sandbox_conformance(sandbox, config)
     assert sorted(left_out) == sorted([*persistent, *environment, *home_path, *_TIERS_OFF])
+
+
+def test_every_check_the_suite_s_modules_define_is_one_of_its_items_once() -> None:
+    defined = sorted(
+        f"{module.__name__}.{name}"
+        for info in pkgutil.iter_modules(tai42_kit.sandbox.__path__)
+        if info.name.startswith("conformance_")
+        for module in [importlib.import_module(f"tai42_kit.sandbox.{info.name}")]
+        for name, member in vars(module).items()
+        if name.startswith("check_") and inspect.isfunction(member) and member.__module__ == module.__name__
+    )
+    assert sorted(f"{item.check.__module__}.{item.check.__name__}" for item in _ITEMS) == defined

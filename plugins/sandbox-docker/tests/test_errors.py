@@ -38,6 +38,16 @@ async def test_engine_returns_injected_client_cached() -> None:
     assert await sandbox._engine.client() is client  # cached
 
 
+async def test_the_client_the_engine_builds_is_the_one_every_later_call_gets() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    client = await sandbox._engine.client()
+    try:
+        assert await sandbox._engine.client() is client
+    finally:
+        await client.close()
+        await client.connector.close()
+
+
 @pytest.mark.parametrize("host", ["unix:///var/run/docker.sock", "/var/run/docker.sock"])
 async def test_a_socket_host_is_dialed_through_a_unix_connector(host: str) -> None:
     sandbox = DockerSandbox(settings=docker_settings(host=host))
