@@ -7,13 +7,18 @@ frame is taken once by its ``id``, and one sent again is answered with the same 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
+import os
 import shutil
-from collections.abc import Callable
+import stat
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Final, Literal, NoReturn, overload
 
 from .codec import SPILL_FRAMES, SPILL_ROOT, ProtocolFault, spill_path, split_frame_id, write_down_frame, write_up_frame
+from .failure_text import failure_at
 from .protocol import (
     AckFrame,
     AskFrame,
@@ -63,6 +68,17 @@ class SpillRemovalError(Exception):
     """A file an engine life that ended spilled cannot be removed; the text names the cause and the path."""
 
 
+class SpillBlockedError(Exception):
+    """An entry of the workspace's own stands where the engine spills; the text names it and the way out."""
+
+    def __init__(self, entry: Path) -> None:
+        """The failure at ``entry``, the workspace's own."""
+        super().__init__(
+            f"{entry} is the workspace's own, a link or another file, and the engine spills nothing through it; "
+            "removing it from the workspace lets the engine spill there again"
+        )
+
+
 def remove_left_spills(workspace: Path) -> None:
     """Remove every file an engine life that ended left for the frames it kept, which no holder reads any more.
 
@@ -70,27 +86,146 @@ def remove_left_spills(workspace: Path) -> None:
     and stays as it is.
     """
     try:
-        for frames in _left_spill_directories(workspace / SPILL_ROOT):
-            shutil.rmtree(frames, onexc=_refuse_removal)
+        outbox = _open_spill_directory(workspace, [SPILL_ROOT], make=False)
+        if outbox is None:
+            return
+        try:
+            with _naming(workspace / SPILL_ROOT):
+                turns = os.listdir(outbox)
+        finally:
+            os.close(outbox)
+        for turn in turns:
+            _remove_frames(workspace, turn)
     except OSError as error:
-        _refuse_removal(None, error.filename, error)
+        raise SpillRemovalError(failure_at(error, error.filename)) from error
 
 
-def _left_spill_directories(outbox: Path) -> list[Path]:
-    if not _is_directory(outbox):
-        return []
-    return [
-        turn / SPILL_FRAMES for turn in outbox.iterdir() if _is_directory(turn) and _is_directory(turn / SPILL_FRAMES)
-    ]
+def _remove_frames(workspace: Path, turn: str) -> None:
+    directory = _open_spill_directory(workspace, [SPILL_ROOT, turn], make=False)
+    if directory is None:
+        return
+    at = workspace / SPILL_ROOT / turn
+
+    def refuse(_: object, path: str, error: BaseException) -> NoReturn:
+        raise SpillRemovalError(failure_at(error, at / path)) from error
+
+    try:
+        if _holds_own(directory, SPILL_FRAMES, stat.S_ISDIR, at / SPILL_FRAMES):
+            shutil.rmtree(SPILL_FRAMES, dir_fd=directory, onexc=refuse)
+    finally:
+        os.close(directory)
 
 
-def _is_directory(path: Path) -> bool:
-    """Whether ``path`` is a directory itself, not a link to one."""
-    return not path.is_symlink() and path.is_dir()
+# --- The spill namespace ------------------------------------------------------------------
+# The workspace is written by the session and the person too: each level is reached from the one above
+# it, and a link is never followed.
+
+_LEVEL: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_SPILL: Final = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def _refuse_removal(_: object, path: object, error: BaseException) -> NoReturn:
-    raise SpillRemovalError(f"{type(error).__name__}: {error} at {path}") from error
+def _create_spill(workspace: Path, path: str) -> int:
+    """The descriptor of the spill at ``path``, made empty for writing, its directories made where missing."""
+    *levels, name = path.split("/")
+    directory = _open_spill_directory(workspace, levels, make=True)
+    try:
+        with _naming(workspace / path):
+            try:
+                return os.open(name, _SPILL, 0o666, dir_fd=directory)
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise SpillBlockedError(workspace / path) from error
+                raise
+    finally:
+        os.close(directory)
+
+
+def _spill_is_there(workspace: Path, path: str) -> bool:
+    *levels, name = path.split("/")
+    directory = _open_spill_directory(workspace, levels, make=False)
+    if directory is None:
+        return False
+    try:
+        return _holds_own(directory, name, stat.S_ISREG, workspace / path)
+    finally:
+        os.close(directory)
+
+
+def _remove_spill_file(workspace: Path, path: str) -> None:
+    """Remove the spill at ``path`` where it is there; a link in its place goes, never what it leads to."""
+    *levels, name = path.split("/")
+    directory = _open_spill_directory(workspace, levels, make=False)
+    if directory is None:
+        return
+    try:
+        with _naming(workspace / path):
+            os.unlink(name, dir_fd=directory)
+    except FileNotFoundError:
+        return
+    finally:
+        os.close(directory)
+
+
+@overload
+def _open_spill_directory(workspace: Path, levels: list[str], *, make: Literal[True]) -> int: ...
+@overload
+def _open_spill_directory(workspace: Path, levels: list[str], *, make: Literal[False]) -> int | None: ...
+def _open_spill_directory(workspace: Path, levels: list[str], *, make: bool) -> int | None:
+    """The descriptor of the directory ``levels`` lead to from the workspace, each level one of the engine's own.
+
+    A level that is missing, or the workspace's own (a link or another file), gives ``None``, and so does a
+    missing workspace; with ``make``, a missing level is made, one of the workspace's raises ``SpillBlockedError``,
+    and a missing workspace raises.
+    """
+    missing: tuple[type[OSError], ...] = () if make else (FileNotFoundError,)
+    directory: int | None = None
+    with _naming(workspace):
+        try:
+            directory = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        except missing:
+            return None
+    try:
+        for depth, name in enumerate(levels, 1):
+            at = workspace.joinpath(*levels[:depth])
+            with _naming(at):
+                if make:
+                    with contextlib.suppress(FileExistsError):
+                        os.mkdir(name, dir_fd=directory)
+                try:
+                    level = os.open(name, _LEVEL, dir_fd=directory)
+                except NotADirectoryError as error:
+                    if make:
+                        raise SpillBlockedError(at) from error
+                    return None
+                except missing:
+                    return None
+            os.close(directory)
+            directory = level
+        found, directory = directory, None
+        return found
+    finally:
+        if directory is not None:
+            os.close(directory)
+
+
+def _holds_own(directory: int, name: str, kind: Callable[[int], bool], entry: Path) -> bool:
+    """Whether ``name`` in ``directory``, the workspace's ``entry``, is there and of ``kind``, never through a link."""
+    try:
+        with _naming(entry):
+            mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return False
+    return kind(mode)
+
+
+@contextlib.contextmanager
+def _naming(path: Path) -> Iterator[None]:
+    """Have an ``OSError`` of the block name ``path``: a step relative to a directory names only its last part."""
+    try:
+        yield
+    except OSError as error:
+        error.filename = str(path)
+        raise
 
 
 class Delivery:
@@ -154,7 +289,7 @@ class Delivery:
         write(self.bytes_of(hello))
         for seq, frame in self._kept.items():
             path = _spill_path(frame)
-            if path is not None and path in self._spilled and not (self._workspace / path).exists():
+            if path is not None and path in self._spilled and not _spill_is_there(self._workspace, path):
                 # The session's own tools reach the workspace, and the holder reads the file once more.
                 self.bytes_of(frame)
             write(self._bytes[seq])
@@ -268,7 +403,7 @@ class Delivery:
         if path is not None and path in self._spilled:
             self._spilled.remove(path)
             # The session's own tools reach the workspace: the file may be gone already.
-            (self._workspace / path).unlink(missing_ok=True)
+            _remove_spill_file(self._workspace, path)
 
     # --- Writing ----------------------------------------------------------------------------
 
@@ -281,10 +416,14 @@ class Delivery:
             self._write(self.bytes_of(reply))
 
     def _store_spill(self, path: str, payload: bytes) -> None:
-        file = self._workspace / path
-        file.parent.mkdir(parents=True, exist_ok=True)
+        file = _create_spill(self._workspace, path)
         self._spilled.add(path)
-        file.write_bytes(payload)
+        try:
+            written = memoryview(payload)
+            while written:
+                written = written[os.write(file, written) :]
+        finally:
+            os.close(file)
 
 
 def _spill_path(frame: NumberedFrame) -> str | None:

@@ -1,8 +1,9 @@
 """The end of an engine's life: the engine ended at a ``shutdown`` frame, and what a life owes its home.
 
 A life owes the redaction of the kept store, where its values were recorded for it, and the removal of the
-credential files. Claude Code must have ended before either: ``settle`` waits for the home's lock for that. One
-that fails stays owed, and the next shutdown pays it: a daemon's, or ``settle``'s where no engine is up.
+credential files. Claude Code must have ended before either: ``settle`` waits for the home's lock for that, which
+is held until the daemon's process group has ended, unless the daemon's guard is ended by SIGKILL or a fault of its
+own. One that fails stays owed, and the next shutdown pays it: a daemon's, or ``settle``'s where no engine is up.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pathlib import Path
 from .credentials import CREDENTIALS_DIRECTORY
 from .delivery import Delivery
 from .error_codes import ErrorCode
+from .failure_text import failure_at
 from .life import no_engine_on
 from .protocol import FrameError, ShutdownFrame, ShutdownResultFrame
 
@@ -86,7 +88,8 @@ class Shutdown:
 def settle(engine_home: Path, redact_owed: RedactOwed) -> int:
     """Pay what the last engine life left owed on a home no engine is up on, and return the process's exit status.
 
-    It pays once no process of that life runs, and no daemon starts on the home meanwhile.
+    It pays once the home's lock is free, so once no process of that life runs, unless its guard was ended by
+    SIGKILL or a fault of its own; no daemon starts on the home meanwhile.
     The status is ``0`` where nothing stays owed, and ``1`` with a line on stderr, ``<code> <message>``, for
     each step that failed.
     """
@@ -112,9 +115,7 @@ def _remove_credentials(engine_home: Path) -> FrameError | None:
 
     def fail(_: object, path: str, error: BaseException) -> None:
         if not isinstance(error, FileNotFoundError):
-            message = f"{type(error).__name__}: {error} at {path}"
-            failures.append(FrameError(code=ErrorCode.CREDENTIAL_REMOVAL_FAILED, message=message))
+            failures.append(FrameError(code=ErrorCode.CREDENTIAL_REMOVAL_FAILED, message=failure_at(error, path)))
 
-    # A path object would be named by its ``repr`` in the failure's text.
     shutil.rmtree(str(engine_home / CREDENTIALS_DIRECTORY), onexc=fail)
     return failures[0] if failures else None

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import errno
-import os
 import socket
 import struct
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -848,24 +846,25 @@ def test_a_daemon_begins_on_a_workspace_with_none_of_an_ended_ones_spills(
 def test_a_spill_an_ended_engine_left_that_cannot_be_removed_refuses_the_start_with_the_way_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    left = tmp_path / ".outbox/1/frames/7"
-    left.parent.mkdir(parents=True)
-    left.write_text("{}")
-
-    def refuse(path: object, **_: object) -> None:
-        raise PermissionError(errno.EACCES, "Permission denied")
+    frames = tmp_path / ".outbox/1/frames"
+    frames.mkdir(parents=True)
+    (frames / "7").write_text("{}")
+    frames.chmod(0)
 
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
         raise AssertionError("the engine ran")
 
     monkeypatch.setattr(tai_engine, "_WORKSPACE", tmp_path)
     monkeypatch.setattr(composition, "run_engine", run_engine)
-    monkeypatch.setattr(os, "unlink", refuse)
-    with pytest.raises(StartRefused) as raised:
-        tai_engine._run_daemon(start_frame(), lambda: None)
+    try:
+        with pytest.raises(StartRefused) as raised:
+            tai_engine._run_daemon(start_frame(), lambda: None)
+    finally:
+        frames.chmod(0o700)
     assert str(raised.value) == (
         "the engine cannot start until what an ended engine spilled is removed: "
-        f"PermissionError: [Errno 13] Permission denied at {left}; removing that path from the workspace lets it start"
+        f"PermissionError: [Errno 13] Permission denied: 'frames' at {frames}; "
+        "removing that path from the workspace lets it start"
     )
 
 

@@ -6,6 +6,7 @@ import asyncio
 import errno
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -20,6 +21,7 @@ from tai42_agents.claude_code.engine.delivery import (
     Delivery,
     NumberedFrame,
     Reply,
+    SpillBlockedError,
     SpillRemovalError,
     remove_left_spills,
 )
@@ -509,7 +511,7 @@ def test_what_stops_the_ended_engines_spills_being_read_raises_with_its_path(tmp
         raise PermissionError(errno.EACCES, "Permission denied", str(path))
 
     with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(os, "scandir", refuse)
+        monkeypatch.setattr(os, "listdir", refuse)
         with pytest.raises(SpillRemovalError) as raised:
             remove_left_spills(tmp_path)
     assert str(raised.value) == f"PermissionError: [Errno 13] Permission denied: '{outbox}' at {outbox}"
@@ -585,15 +587,16 @@ def test_a_spilled_file_the_session_removed_is_written_again_with_its_frame(
 
 
 @pytest.mark.parametrize("connected", [True, False])
-def test_a_frame_whose_spill_the_disk_refuses_raises_to_its_sender_and_is_never_presented(
+def test_a_frame_whose_spill_is_refused_raises_to_its_sender_and_is_never_presented(
     delivery: Delivery, tmp_path: Path, connected: bool
 ) -> None:
     if connected:
         delivery.present(HELLO, Connection(tmp_path).write)
     (tmp_path / ".outbox").write_text("in the way")
 
-    with pytest.raises(NotADirectoryError):
+    with pytest.raises(SpillBlockedError, match=r"^" + re.escape(blocked(tmp_path / ".outbox")) + "$"):
         delivery.send(call("c-1", "y" * BOUND))
+    assert (tmp_path / ".outbox").read_text() == "in the way"
 
     (tmp_path / ".outbox").unlink()
     assert presented(delivery, tmp_path) == []
@@ -602,12 +605,13 @@ def test_a_frame_whose_spill_the_disk_refuses_raises_to_its_sender_and_is_never_
 def test_a_spill_the_disk_refuses_midway_leaves_no_file(
     delivery: Delivery, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fill_the_disk(file: Path, data: bytes) -> int:
-        with file.open("wb") as opened:
-            opened.write(data[:10])
+    write = os.write
+
+    def fill_the_disk(file: int, data: bytes) -> int:
+        write(file, data[:10])
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
-    monkeypatch.setattr(Path, "write_bytes", fill_the_disk)
+    monkeypatch.setattr(os, "write", fill_the_disk)
 
     with pytest.raises(OSError, match="No space left on device"):
         delivery.send(call("c-1", "y" * BOUND))
@@ -624,7 +628,7 @@ def test_presenting_a_spilled_frame_writes_its_file_only_where_it_is_gone(delive
     # Gone with its directory, and no place to write it again: whoever presents it meets the failure.
     shutil.rmtree(tmp_path / ".outbox")
     (tmp_path / ".outbox").write_text("in the way")
-    with pytest.raises(NotADirectoryError):
+    with pytest.raises(SpillBlockedError):
         delivery.present(HELLO, Connection(tmp_path).write)
 
     (tmp_path / ".outbox").unlink()
@@ -632,15 +636,112 @@ def test_presenting_a_spilled_frame_writes_its_file_only_where_it_is_gone(delive
 
 
 def test_a_spilled_file_that_cannot_be_removed_raises(
+    delivery: Delivery, connection: Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delivery.send(event("x" * BOUND))
+
+    def refuse(path: object, **_: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(os, "unlink", refuse)
+    with pytest.raises(PermissionError):
+        delivery.acknowledge(AckFrame(seq=1))
+
+
+def test_a_file_in_place_of_a_spills_directory_is_the_workspaces_and_stays_at_the_acknowledgement(
     delivery: Delivery, connection: Connection, tmp_path: Path
 ) -> None:
     delivery.send(event("x" * BOUND))
-    (tmp_path / ".outbox/1/frames/1").unlink()
-    (tmp_path / ".outbox/1/frames").rmdir()
-    (tmp_path / ".outbox/1/frames").write_text("in the way")
+    shutil.rmtree(tmp_path / ".outbox/1/frames")
+    (tmp_path / ".outbox/1/frames").write_text("mine")
 
-    with pytest.raises(NotADirectoryError):
-        delivery.acknowledge(AckFrame(seq=1))
+    delivery.acknowledge(AckFrame(seq=1))
+
+    assert (tmp_path / ".outbox/1/frames").read_text() == "mine"
+
+
+def test_a_directory_in_place_of_a_spill_raises_naming_it(delivery: Delivery, tmp_path: Path) -> None:
+    (tmp_path / ".outbox/1/frames/1").mkdir(parents=True)
+
+    with pytest.raises(IsADirectoryError) as raised:
+        delivery.send(event("x" * BOUND))
+
+    assert raised.value.filename == str(tmp_path / ".outbox/1/frames/1")
+
+
+def test_a_workspace_that_is_not_there_takes_no_spill_and_has_none_to_sweep(tmp_path: Path) -> None:
+    workspace = tmp_path / "gone"
+    delivery = Delivery(engine_id=LIFE, max_body_bytes=BOUND, workspace=workspace)
+
+    with pytest.raises(FileNotFoundError) as raised:
+        delivery.send(event("x" * BOUND))
+
+    assert raised.value.filename == str(workspace)
+    remove_left_spills(workspace)
+
+
+SPILLED_FILE = ".outbox/1/frames/1"
+ON_THE_WAY = [".outbox", ".outbox/1", ".outbox/1/frames", SPILLED_FILE]
+
+
+def link_in_the_way(workspace: Path, link: str) -> Path:
+    """Put at ``link`` a link to a place of the person's, and return the file of the person's the spill would reach."""
+    persons = workspace / "the persons"
+    rest = Path(SPILLED_FILE).relative_to(link)
+    target = persons / rest if rest != Path() else persons / "notes.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("mine")
+    place = workspace / link
+    if place.is_dir():
+        shutil.rmtree(place)
+    else:
+        place.unlink(missing_ok=True)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.symlink_to(persons if rest != Path() else target)
+    return target
+
+
+def blocked(entry: Path) -> str:
+    return (
+        f"{entry} is the workspace's own, a link or another file, and the engine spills nothing through it; "
+        "removing it from the workspace lets the engine spill there again"
+    )
+
+
+@pytest.mark.parametrize("link", ON_THE_WAY)
+def test_a_spill_writes_nothing_through_a_link_on_its_way(delivery: Delivery, tmp_path: Path, link: str) -> None:
+    target = link_in_the_way(tmp_path, link)
+
+    with pytest.raises(SpillBlockedError) as raised:
+        delivery.send(event("x" * BOUND))
+
+    assert str(raised.value) == blocked(tmp_path / link)
+    assert target.read_text() == "mine"
+    assert (tmp_path / link).is_symlink()
+
+
+@pytest.mark.parametrize("link", ON_THE_WAY)
+def test_an_acknowledgement_removes_nothing_a_link_leads_to(
+    delivery: Delivery, connection: Connection, tmp_path: Path, link: str
+) -> None:
+    delivery.send(event("x" * BOUND))
+    target = link_in_the_way(tmp_path, link)
+
+    delivery.acknowledge(AckFrame(seq=1))
+
+    assert target.read_text() == "mine"
+
+
+def test_a_spilled_file_whose_place_a_link_took_is_never_written_through_when_presented(
+    delivery: Delivery, tmp_path: Path
+) -> None:
+    delivery.send(event("x" * BOUND))
+    target = link_in_the_way(tmp_path, ".outbox/1")
+
+    with pytest.raises(SpillBlockedError):
+        delivery.present(HELLO, Connection(tmp_path).write)
+
+    assert target.read_text() == "mine"
 
 
 # --- Down frames ----------------------------------------------------------------------------

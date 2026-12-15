@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import os
+import signal
 import socket
 import subprocess
 from collections.abc import Callable, Coroutine, Iterator
@@ -201,6 +202,21 @@ def test_a_killed_daemons_processes_end_before_its_home_is_free(home: EngineHome
     assert not _runs(left)
     assert (home.path / "told").exists()
     assert home.log() == ""
+
+
+def test_a_stop_sent_to_the_guard_and_the_daemon_together_frees_the_home_once_their_processes_have_ended(
+    home: EngineHome,
+) -> None:
+    home.start(child="stays")
+    daemon, left = home.pids()
+    guard = int(Path(f"/proc/{daemon}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+    os.kill(guard, signal.SIGTERM)
+    os.kill(daemon, signal.SIGTERM)
+
+    wait_until(home.lock_is_free)
+    assert not _runs(left)
+    assert (home.path / "told").exists()
 
 
 def test_settle_after_a_daemon_was_killed_pays_once_its_processes_have_ended(home: EngineHome) -> None:

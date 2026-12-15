@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, read_up_frame, write_down_frame
-from tai42_agents.claude_code.engine.delivery import Acknowledged, Delivery
+from tai42_agents.claude_code.engine.delivery import Acknowledged, Delivery, SpillBlockedError
 from tai42_agents.claude_code.engine.engine_socket import EngineSocket
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
@@ -242,7 +242,7 @@ def test_a_kept_frame_that_cannot_be_presented_is_a_fault() -> None:
         Path(".outbox").write_text("in the way")
         relay = await Relay.join(ATTACH)
 
-        with pytest.raises(NotADirectoryError):
+        with pytest.raises(SpillBlockedError):
             await engine.socket.fault
         await engine.socket.close(FatalFrame(message="the end"))
         assert [await relay.read() for _ in range(3)] == [HELLO, FatalFrame(message="the end"), None]
