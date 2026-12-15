@@ -1,8 +1,8 @@
 """A kind's act the platform refuses beneath its runtime: the kind reads the contract's refusal with the one text.
 
 A turn whose identity can no longer be bound is refused with the bind's text, ``the <door> door's identity cannot be
-bound: <cause>``; a tool outside the reach with its own; an ask the interactions machinery refuses for its arguments
-with the machinery's.
+bound: <cause>``; a tool outside the reach with its own; an ask the interactions machinery refuses, for its arguments
+or at its open-asks cap, with the machinery's. An error of the ask's raise that is no refusal reaches the kind as it is.
 """
 
 from __future__ import annotations
@@ -12,11 +12,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel, ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import BridgeCallResult, SessionRuntimeRefusedError
 from tai42_contract.interactions.models.formats import AnswerFormat
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.interactions.ask.errors import InteractionLimitError
+from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import asks, turn_binds, turns
 from tai42_skeleton.sessions.actor import bridge as bridge_module
@@ -144,8 +147,12 @@ async def test_an_ask_the_machinery_refuses_for_its_arguments_is_refused_with_th
     assert str(refused.value) == text
     act_refusal = refused.value.__cause__
     assert type(act_refusal) is ActRefusedError
-    assert type(act_refusal.__cause__) is ValueError
-    assert str(act_refusal.__cause__) == text
+    assert str(act_refusal) == text
+    ask_refusal = act_refusal.__cause__
+    assert type(ask_refusal) is asks.AskRefusedError
+    assert str(ask_refusal) == text
+    assert type(ask_refusal.__cause__) is ValueError
+    assert str(ask_refusal.__cause__) == text
 
 
 async def test_a_raise_of_the_session_s_ask_that_is_no_refusal_reaches_the_kind_as_it_is(
@@ -160,3 +167,99 @@ async def test_a_raise_of_the_session_s_ask_that_is_no_refusal_reaches_the_kind_
     with pytest.raises(RuntimeError) as raised:
         await bound_holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
     assert raised.value is broke
+
+
+class _Row(BaseModel):
+    state: int
+
+
+def _invalid_row() -> ValidationError:
+    try:
+        _Row.model_validate({"state": "not-a-number"})
+    except ValidationError as invalid:
+        return invalid
+    raise AssertionError("the row validated")
+
+
+async def test_a_stored_row_the_raise_cannot_read_reaches_the_kind_as_it_is(
+    bound_holder: Holder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unreadable = _invalid_row()
+
+    async def unreadable_route(*args: Any, **kwargs: Any) -> Any:
+        raise unreadable
+
+    monkeypatch.setattr(asks, "_ask_address", unreadable_route)
+    with pytest.raises(ValidationError) as raised:
+        await bound_holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
+    assert raised.value is unreadable
+
+
+async def test_an_ask_refused_at_the_open_asks_cap_is_refused_with_the_machinery_s_text(
+    bound_holder: Holder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "ask refused: already at the max_concurrent limit (1000)"
+    at_cap = InteractionLimitError(text)
+
+    async def refused_at_cap(*args: Any, **kwargs: Any) -> Any:
+        raise at_cap
+
+    monkeypatch.setattr(holder_module, "raise_session_ask", refused_at_cap)
+    with pytest.raises(SessionRuntimeRefusedError) as refused:
+        await bound_holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
+    assert str(refused.value) == text
+    act_refusal = refused.value.__cause__
+    assert type(act_refusal) is ActRefusedError
+    assert act_refusal.__cause__ is at_cap
+
+
+def _draft(persist: Any) -> Any:
+    return SimpleNamespace(persist=persist)
+
+
+_LOGGED: Any = SimpleNamespace()
+
+
+async def test_a_persist_the_machinery_refuses_is_raised_as_the_ask_s_refusal() -> None:
+    invalid = _invalid_row()
+
+    async def refused() -> Any:
+        raise invalid
+
+    with pytest.raises(asks.AskRefusedError) as raised:
+        await asks._persist_and_deliver(_draft(refused), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+    assert str(raised.value) == str(invalid)
+    assert raised.value.__cause__ is invalid
+
+
+async def test_a_delivery_s_value_error_escapes_the_raise_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    broke = ValueError("the channel broke")
+
+    async def persisted() -> Any:
+        return SimpleNamespace()
+
+    async def not_ended(logged: Any) -> None:
+        return None
+
+    async def delivery_broke(prepared: Any, session_id: str) -> None:
+        raise broke
+
+    monkeypatch.setattr(asks, "ask_ended", not_ended)
+    monkeypatch.setattr(asks, "deliver_session_ask", delivery_broke)
+    with pytest.raises(ValueError, match=r"^the channel broke$") as raised:
+        await asks._persist_and_deliver(_draft(persisted), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+    assert raised.value is broke
+
+
+async def test_a_bridge_call_s_ask_the_machinery_refuses_raises_the_machinery_s_value_error(
+    bound_holder: Holder,
+) -> None:
+    asker = asks.CallAsker(holder=bound_holder, turn=1, work_id=None, call_id="c-1")
+    with pytest.raises(ValueError, match=r"^options are not valid with answer_format 'free'$"):
+        await asker.ask(
+            AskShape(question="which?", options=["a", "b"]),
+            answer_format="free",
+            schema=None,
+            verifier=None,
+            expiry_at=None,
+        )

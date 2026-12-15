@@ -12,6 +12,8 @@ the ``answer`` command or by its withdrawal.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -45,6 +47,22 @@ if TYPE_CHECKING:
 
 #: The refusal of the kind's ask of open work that would end it at its expiry.
 OPEN_WORK_KILL_REFUSAL = "an ask of open work takes on_expiry resume: the platform ends no work"
+
+
+class AskRefusedError(ValueError):
+    """The interactions machinery's refusal of the ask, raised at the raise's draft and its persist.
+
+    Its text is the machinery's.
+    """
+
+
+@contextmanager
+def _refused_by_the_machinery() -> Iterator[None]:
+    """Raise the machinery's refusal of the ask, its ``ValueError``, as ``AskRefusedError``."""
+    try:
+        yield
+    except ValueError as refusal:
+        raise AskRefusedError(str(refusal)) from refusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +154,7 @@ async def _persist_and_deliver(draft: AskDraft, identity: Any, logged: LoggedEve
     A persist the machinery refuses as withdrawn wrote nothing: the log holds the ask's end, nothing is delivered.
     """
     try:
-        with execution_identity_scope(identity):
+        with execution_identity_scope(identity), _refused_by_the_machinery():
             prepared = await draft.persist()
     except AskWithdrawnError:
         return
@@ -158,7 +176,8 @@ async def raise_session_ask(
 ) -> RaisedAsk:
     """Raise the ask as the session's: logged, persisted and delivered.
 
-    A bridge call's ask has its waiter registered under its id before the log holds it.
+    A bridge call's ask has its waiter registered under its id before the log holds it. The machinery's refusal of the
+    ask, at its draft or its persist, is raised as ``AskRefusedError``.
     """
     held = holder.held
     if site.work_id is not None and site.on_expiry == "kill":
@@ -179,7 +198,7 @@ async def raise_session_ask(
         channel=channel,
         recipient=recipient,
     )
-    with execution_identity_scope(bind.identity):
+    with execution_identity_scope(bind.identity), _refused_by_the_machinery():
         draft = await draft_session_ask(
             place, shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expires
         )
@@ -258,4 +277,12 @@ class CallAsker:
         return call_answer(raised.ask_id, outcome, raised.budget, sensitive=shape.sensitive)
 
 
-__all__ = ["OPEN_WORK_KILL_REFUSAL", "AskSite", "CallAsker", "RaisedAsk", "call_answer", "raise_session_ask"]
+__all__ = [
+    "OPEN_WORK_KILL_REFUSAL",
+    "AskRefusedError",
+    "AskSite",
+    "CallAsker",
+    "RaisedAsk",
+    "call_answer",
+    "raise_session_ask",
+]
