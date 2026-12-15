@@ -24,12 +24,15 @@ stack share as they share the ledger:
   whose home seeds a new home.
 
 A host process mounts nothing, so the home is a directory of the host, which the kit gives every
-exec as its ``HOME``. A host process is uncapped and unconfined, so the capabilities offer no cap, no isolation
-and no ``internal`` tier; a ``none`` spec is taken, its process left on the host network (a tier the
-e2e sets open sessions on, never confined). An image's name may order a prepare, a create or a
-session's sleep to be refused or to fail, a create to be held until the test releases it, or a
-session's read of one file to be held open, for a time or until the test releases it, a read whose
-compute ended meanwhile failing (``sandbox_switches``).
+exec as its ``HOME``. A host process is uncapped and unconfined, so the capabilities offer no cap
+and no isolation. Each tier is offered as a rule list, never enforced: the record of every session's
+compute holds the list the kit's reach in force gives its tier (:mod:`~tai42_e2e_fixtures.sandbox_network`),
+rewritten at every apply of a new reach, and a probe run in the session walks it
+(:mod:`~tai42_e2e_fixtures.sandbox_probe`); its process stays on the host network.
+
+An image's name may order a prepare, a create or a session's sleep to be refused or to fail, a
+create to be held until the test releases it, or a session's read of one file to be held open, for a
+time or until the test releases it, a read whose compute ended meanwhile failing (``sandbox_switches``).
 
 REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton binds the
 operator-resolved policy onto the instance), so a manifest activates it by naming this module in
@@ -86,13 +89,17 @@ from tai42_kit.sandbox import (
     StandingCompute,
     compute_directory_of,
     destroy_recorded_compute,
+    list_compute_directories,
     list_compute_directories_of_key,
     list_compute_objects,
     make_compute_directory,
+    reach_in_force,
     read_session_facts,
+    read_standing_computes,
     remove_compute_directory,
     remove_computes_left_on_key,
     run_host_process,
+    write_compute_record,
     write_session_facts,
 )
 from tai42_kit.sandbox.dir_listing import dir_entry_kind
@@ -100,6 +107,7 @@ from tai42_kit.sandbox.exec_channels import unwrap_exec, wrap_exec
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
+from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.session import PathEntry
 
 from tai42_e2e_fixtures.sandbox_computes import compute_parent
@@ -112,6 +120,7 @@ from tai42_e2e_fixtures.sandbox_environments import (
     prepared_image,
     remove_prepared,
 )
+from tai42_e2e_fixtures.sandbox_network import RULES_FIELD, rules_field, session_rules
 from tai42_e2e_fixtures.sandbox_processes import ComputeProcesses
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
 from tai42_e2e_fixtures.sandbox_switches import (
@@ -142,7 +151,9 @@ _PRIVATE_DIR = "private"
 _UNCAPPED_REASON = "a host process is uncapped"
 
 _CAPABILITIES = ProviderCapabilities(
-    tiers=frozenset({"none", "egress"}),
+    tiers=frozenset({"none", "internal", "egress"}),
+    egress_allow_list=True,
+    internal_cidrs=True,
     isolation=frozenset({"none"}),
     create_env=True,
     environment=SandboxEnvironmentCapability(form="directory"),
@@ -369,7 +380,7 @@ class FakeSandbox(ManagedSandbox):
         return SandboxDispatchSettings()
 
     async def capabilities(self) -> ProviderCapabilities:
-        """The two tiers a host process runs under unconfined, a session's env, and an environment as a directory."""
+        """The three tiers as rule lists, the allow-list, a session's env, and an environment as a directory."""
         return _CAPABILITIES
 
     # -- the layout -------------------------------------------------------------------------
@@ -445,7 +456,15 @@ class FakeSandbox(ManagedSandbox):
             compute_parent(self._root),
             ComputeMarkers.of_session(workspace_key=key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)),
             end_holder=self._end_held_compute,
-            fields={"engine_hosts": list(spec.engine_hosts), "way_hosts": list(spec.way_hosts)},
+            fields={
+                "engine_hosts": list(spec.engine_hosts),
+                "way_hosts": list(spec.way_hosts),
+                RULES_FIELD: rules_field(
+                    session_rules(
+                        spec.network, way_host_addresses, reach_in_force(), self.sandbox_settings().internal_cidrs
+                    )
+                ),
+            },
         )
         try:
             if made.scratch is None:
@@ -468,6 +487,36 @@ class FakeSandbox(ManagedSandbox):
                 failed.add_note(str(left))
             raise
         return made.provider_ref
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        """Rewrite every standing session compute's rule list under ``reach``, its own way hosts' addresses kept.
+
+        Every record is read before any is written; a compute gone before its write takes nothing and is not
+        returned, its session no longer running.
+        """
+        standing = await read_standing_computes(
+            list_compute_directories(compute_parent(self._root)), end_holder=self._end_held_compute
+        )
+        computes = [
+            (compute, compute.record.markers)
+            for compute in standing
+            if isinstance(compute.record.markers, ComputeMarkers)
+        ]
+        internal_cidrs = self.sandbox_settings().internal_cidrs
+        for compute, markers in computes:
+            rules = session_rules(markers.network, markers.way_hosts, reach, internal_cidrs)
+            try:
+                await write_compute_record(
+                    compute.directory,
+                    markers=markers,
+                    holder=compute.record.holder,
+                    fields={**compute.record.fields, RULES_FIELD: rules_field(rules)},
+                )
+            except SandboxError:
+                # The compute was removed after the read: its session runs no more.
+                if compute.directory.exists():
+                    raise
+        return []
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> FakeSandboxSession:
         directory = compute_directory_of(provider_ref)

@@ -53,15 +53,16 @@ async def test_engine_hosts_that_raise_at_the_holder_s_read_fail_the_open_create
     agent = await template(api, uniq, kind=LATE_HOSTS_KIND)
     session_id = (await api.post("/api/sessions", json={"agent": agent}))["id"]
     message = f"agent kind {LATE_HOSTS_KIND} declares no valid engine hosts: the engine's hosts went away"
-    assert await refusal_of(api, "PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x") == (
-        409,
-        f"session {session_id} failed to open: {message}",
-    )
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "create_refused", "message": message}
     detail = await state(api, session_id, "failed")
     assert (detail["sandbox_session_id"], detail["compute"]) == (None, "none")
     assert "session.opened" not in await event_names(api, session_id)
+    # The files door wakes the failed session, whose holder reads the engine hosts again.
+    assert await refusal_of(api, "PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x") == (
+        409,
+        f"session {session_id} failed to wake: {message}",
+    )
     await close(api, session_id)
 
 

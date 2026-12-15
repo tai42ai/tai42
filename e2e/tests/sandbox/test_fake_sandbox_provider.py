@@ -10,9 +10,12 @@ processes a destroy ends, and the readings and refusals of a host process.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import os
+import socket
 import subprocess
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -30,10 +33,13 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import (
     ComputeHolder,
     ComputeMarkers,
+    Endpoint,
     ListedCompute,
     ListedEnvironment,
+    NetworkProbe,
     SandboxConformanceConfig,
     SessionFacts,
+    apply_reach,
     permissive_policy,
     run_sandbox_conformance,
     write_compute_record,
@@ -44,7 +50,9 @@ from tai42_kit.sandbox.tar_members import check_tar_members
 from tai42_kit.sandbox.tar_stream import tar_members
 
 from tai42_e2e import wait_for_async
+from tai42_e2e_fixtures.sandbox_computes import compute_records
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
+from tai42_e2e_fixtures.sandbox_network import RULES_FIELD, host_resolvers, rules_of_field, verdict
 from tai42_e2e_fixtures.sandbox_processes import ComputeProcesses
 from tai42_e2e_fixtures.sandbox_switches import (
     HELD_TRANSFER_FILE,
@@ -63,9 +71,12 @@ pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 _IMAGE = "host"
 _HOME = "/home/agent"
 
-# What the fake's capabilities offer: the two tiers it takes, a session's env, and an environment as a directory.
+# What the fake's capabilities offer: the three tiers as rule lists, the allow-list, the internal tier as the
+# setting's, a session's env, and an environment as a directory.
 _SUPPORTS = ProviderCapabilities(
-    tiers=frozenset({"none", "egress"}),
+    tiers=frozenset({"none", "internal", "egress"}),
+    egress_allow_list=True,
+    internal_cidrs=True,
     isolation=frozenset({"none"}),
     create_env=True,
     environment=SandboxEnvironmentCapability(form="directory"),
@@ -85,16 +96,69 @@ def _start_time(pid: int) -> int:
     return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
 
 
+# The deployment's private network the conformance case states; the probe's private listener lies inside it.
+_INTERNAL_CIDRS = ["10.111.0.0/24"]
+
+_PROBE_MODULE = "tai42_e2e_fixtures.sandbox_probe"
+
+
+@contextlib.contextmanager
+def _platform_resolving(name: str, address: str) -> Iterator[None]:
+    """Run the block with the platform's lookups answering ``name`` with ``address``, every other name as before."""
+    real = socket.getaddrinfo
+
+    def answering(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host == name:
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 0))]
+        return real(host, *args, **kwargs)
+
+    socket.getaddrinfo = answering
+    try:
+        yield
+    finally:
+        socket.getaddrinfo = real
+
+
+def _network_probe(root: str) -> NetworkProbe:
+    """The probes a fake session runs over its own rule list, and coordinates the list decides.
+
+    The public coordinates are documentation addresses; ``service_name`` is the one name every host
+    resolves, through the host's resolver the session's list reaches.
+    """
+    resolvers = host_resolvers()
+    if not resolvers:
+        raise RuntimeError("the host names no resolver: the fake's sessions reach none")
+    probe = ["python", "-m", _PROBE_MODULE]
+    return NetworkProbe(
+        connect=lambda endpoint: [*probe, "connect", root, str(endpoint)],
+        query=lambda resolver, protocol: [*probe, "query", root, resolver, protocol],
+        resolve=lambda name: [*probe, "resolve", root, name],
+        timeout_seconds=5.0,
+        loopback=Endpoint("127.0.0.1", 9),
+        resolver=resolvers[0],
+        private_listener=Endpoint("10.111.0.9", 9000),
+        public_host=Endpoint("192.0.2.80", 80),
+        public_resolver="192.0.2.53",
+        service_name="localhost",
+        service_address="127.0.0.1",
+        allow_host=Endpoint("198.51.100.10", 443),
+        deny_host=Endpoint("198.51.100.20", 443),
+        engine_host=Endpoint("203.0.113.10", 443),
+        way_host=Endpoint("203.0.113.20", 443),
+        resolving=_platform_resolving,
+    )
+
+
 def _config(sandbox: Any) -> SandboxConformanceConfig:
-    """The fake's conformance config: the cap it cannot enforce is its reject spec, the tier items are off,
-    its ``none`` and ``egress`` sessions running on the host's own network, and so is the home path's, a
-    home being a directory of the host."""
+    """The fake's conformance config: the cap it cannot enforce is its reject spec, its probes walk each
+    session's recorded rule list, and a home path is a directory of the host."""
     base = SandboxConformanceConfig(
         image=_IMAGE,
         make_peer=sandbox.peer,
         describe=sandbox.describe,
         redis_url=sandbox.sandbox_settings().redis_url,
         supports=_SUPPORTS,
+        network_probe=_network_probe(sandbox.root),
         check_home_path=False,
     )
     cap = conformance_spec(base, workspace_key="conf-cap").model_copy(update={"cpu": 1.0})
@@ -103,7 +167,8 @@ def _config(sandbox: Any) -> SandboxConformanceConfig:
 
 @pytest.mark.timeout(300)
 async def test_the_conformance_suite_is_green_on_the_fake(fake_sandbox: Any) -> None:
-    await run_sandbox_conformance(fake_sandbox, _config(fake_sandbox))
+    with overridden_settings(fake_sandbox, internal_cidrs=_INTERNAL_CIDRS):
+        await run_sandbox_conformance(fake_sandbox, _config(fake_sandbox))
 
 
 # ---- the disks and the computes, as the host names them -------------------
@@ -436,7 +501,10 @@ async def test_cpu_and_memory_report_null_with_the_reason(fake_sandbox: Any) -> 
 @pytest.mark.parametrize(
     ("facet", "refusal"),
     [
-        ({"network": "internal"}, "this provider does not enforce the network tier internal"),
+        (
+            {"network": "internal"},
+            "the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated",
+        ),
         ({"isolation": "container"}, "this provider does not reach the isolation container"),
         ({"cpu": 1.0}, "this provider does not enforce the resource caps cpu"),
         ({"memory_mb": 64}, "this provider does not enforce the resource caps memory_mb"),
@@ -461,12 +529,32 @@ async def test_a_none_spec_is_taken(fake_sandbox: Any) -> None:
         await session.destroy()
 
 
-async def test_an_egress_spec_is_refused_while_the_allow_list_is_set(fake_sandbox: Any) -> None:
-    with (
-        overridden_settings(fake_sandbox, egress_allow=["allowed.example.com"]),
-        pytest.raises(SandboxSpecRejectedError, match=r"^this provider cannot enforce an egress allow-list$"),
-    ):
-        await fake_sandbox.create_session(fake_spec("allow-list"))
+async def test_an_egress_session_under_an_allow_list_records_the_list_s_reach_alone(fake_sandbox: Any) -> None:
+    with overridden_settings(fake_sandbox, egress_allow=["203.0.113.0/24"]):
+        await apply_reach(fake_sandbox, dict, tick=False)
+        session = await fake_sandbox.create_session(fake_spec("allow-list"))
+    try:
+        (record,) = compute_records(fake_sandbox.root, "allow-list")
+        rules = rules_of_field(record.fields[RULES_FIELD])
+        assert verdict(rules, "203.0.113.9", 443, "tcp") == "ACCEPT"
+        assert verdict(rules, "8.8.8.8", 443, "tcp") == "DROP"
+    finally:
+        await session.destroy()
+
+
+async def test_an_apply_rewrites_every_running_session_s_list_and_keeps_its_way_hosts(fake_sandbox: Any) -> None:
+    session = await fake_sandbox.create_session(fake_spec("applied"))
+    try:
+        (before,) = compute_records(fake_sandbox.root, "applied")
+        assert verdict(rules_of_field(before.fields[RULES_FIELD]), "8.8.8.8", 443, "tcp") == "ACCEPT"
+        with overridden_settings(fake_sandbox, egress_allow=["203.0.113.0/24"]):
+            assert await apply_reach(fake_sandbox, dict, tick=False) == []
+        (after,) = compute_records(fake_sandbox.root, "applied")
+        assert verdict(rules_of_field(after.fields[RULES_FIELD]), "8.8.8.8", 443, "tcp") == "DROP"
+        assert (after.markers, after.holder) == (before.markers, before.holder)
+        assert (await session.info()).state == "running"
+    finally:
+        await session.destroy()
 
 
 async def test_a_session_with_no_ttl_is_never_reaped(fake_sandbox: Any) -> None:

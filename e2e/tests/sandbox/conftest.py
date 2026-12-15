@@ -18,7 +18,7 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import PreparedEnvironmentRef, SandboxDurability, SandboxNetwork, SandboxSessionSpec
-from tai42_kit.sandbox import SandboxSettings, permissive_policy
+from tai42_kit.sandbox import SandboxSettings, apply_reach, permissive_policy, put_reach_in_force
 
 from tai42_e2e.topology import Infra
 
@@ -85,7 +85,9 @@ async def fake_sandbox(infra: Infra, tmp_path: Path) -> AsyncIterator[Any]:
             settings=SandboxSettings(redis_url=url),
         )
         sandbox.bind_policy(permissive_policy())
+        await apply_reach(sandbox, dict, tick=False)
         yield sandbox
     finally:
+        put_reach_in_force(None)
         await client.aclose()
         infra.redis.release_db(idx)

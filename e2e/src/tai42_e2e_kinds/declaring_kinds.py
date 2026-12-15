@@ -4,11 +4,13 @@ the removal of a session, each answered on the kind's own terms over the scripte
 
 from __future__ import annotations
 
+import asyncio
+import weakref
 from collections.abc import Awaitable, Callable
-from itertools import count
 
 from tai42_contract.app import tai42_app
-from tai42_contract.sessions import SessionRecord
+from tai42_contract.sandbox.models import PreparedEnvironment
+from tai42_contract.sessions import AgentTemplate, SessionRecord
 
 from tai42_e2e_kinds.engine import ScriptedKind
 from tai42_e2e_kinds.names import (
@@ -32,17 +34,25 @@ class HostlessKind(ScriptedKind):
 
 
 class LateHostsKind(ScriptedKind):
-    """A kind whose engine hosts' declaration answers the open's route and raises at the holder's read after it.
+    """A kind whose engine hosts' declaration answers every read but the holder's, which raises.
 
-    One worker reads it twice per open, the route first, so every second read raises.
+    The holder reads the kind's environment, then its engine hosts, in one task; the open's route and
+    the reach's builds read the engine hosts alone.
     """
 
     def __init__(self, name: str) -> None:
         super().__init__(name, credential_settings=[])
-        self._reads = count(1)
+        self._holding: weakref.WeakSet[asyncio.Task[object]] = weakref.WeakSet()
+
+    def environment(self, template: AgentTemplate) -> PreparedEnvironment:
+        task = asyncio.current_task()
+        if task is None:
+            raise RuntimeError("the kind's environment is read outside a task")
+        self._holding.add(task)
+        return super().environment(template)
 
     def engine_hosts(self) -> list[str]:
-        if next(self._reads) % 2 == 0:
+        if asyncio.current_task() in self._holding:
             raise RuntimeError("the engine's hosts went away")
         return []
 
