@@ -295,9 +295,9 @@ async def no_claim_to_lose() -> None:
 
 @contextlib.contextmanager
 def wrapped_primitive(owner: object, name: str, wrap: Callable[[Primitive], Primitive]) -> Iterator[None]:
-    """Run the block with the primitive ``name`` of a sandbox or a runtime session ``owner`` replaced by ``wrap`` of it.
+    """Run the block with the method ``name`` of the object ``owner`` replaced by ``wrap`` of it.
 
-    A block inside another's wrap of the same primitive wraps that one, and gives it back.
+    A block inside another's wrap of the same method wraps that one, and gives it back.
     """
     original = getattr(owner, name)
     wrapped_already = name in vars(owner)
