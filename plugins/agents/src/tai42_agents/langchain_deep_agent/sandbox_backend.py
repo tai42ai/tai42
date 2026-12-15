@@ -10,7 +10,8 @@ built-in ``execute`` tool a LIVE durable shell (dormant under ``StateBackend``) 
 scratch tree durable across a threaded run's turns.
 
 ROOTING: the agent's non-skills tree is rooted at ``f"{session.workspace_path}/project"``
-— wherever the provider mounts its workspace. Every exec runs with
+— provider-agnostic (``/workspace/project`` under a container provider,
+``<root>/<workspace_key>/project`` under the direct-host provider). Every exec runs with
 that project dir as its cwd and every file-transfer path resolves under it, so a
 credential directory the adapter writes OUTSIDE ``project`` (``f"{ws}/.creds"``, the deep
 agent's bearer-cred path) is never reachable through the agent's file tools.
