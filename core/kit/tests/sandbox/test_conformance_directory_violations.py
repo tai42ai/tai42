@@ -6,9 +6,9 @@ non-conformant fakes: one that lists nothing, lists a link to a directory as a d
 file's bytes, answers a listing of nothing or of a file otherwise than refused by its class; one whose
 directory get carries nothing, loses the modes or a hard link or names its members otherwise than from
 inside, whose put back loses a fifo, whose put over the standing directory fails at its fifo, or that
-cannot make a fifo; one that takes a tar member landing outside the workspace, a device or a hard link,
-refuses it by another class or text, or leaves the member before it; and one that offers a verb its config
-names refused.
+cannot make a fifo; one that takes a tar member landing outside the workspace, a device, a hard link or a
+symbolic link named where a directory stands, refuses it by another class or text, or leaves the member
+before it; and one that offers a verb its config names refused.
 """
 
 from __future__ import annotations

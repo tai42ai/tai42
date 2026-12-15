@@ -206,7 +206,8 @@ _UNCARRIED_MEMBERS: dict[str, tuple[tuple[str, str, bytes | str | None], str]] =
 async def check_directory_put_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A directory put of a member landing outside, a device, a hard link or a link named at a directory writes nothing.
 
-    The refused member is the tar's last, so a put that judges each member as it lands has written the first.
+    Each tar opens with a file ahead of its refused member, so a put that judges each member as it lands has
+    written that file.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-dir-contain"))
     try:
