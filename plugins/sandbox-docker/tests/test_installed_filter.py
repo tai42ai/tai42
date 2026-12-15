@@ -6,6 +6,7 @@ import asyncio
 import logging
 from ipaddress import ip_network
 
+import aiohttp  # pyright: ignore[reportMissingImports]
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError
@@ -465,6 +466,24 @@ async def test_an_apply_whose_helper_image_cannot_be_had_clears_the_flag_of_a_fi
     fake_docker.store_images.pop(NETFILTER_IMAGE)
     _running_session(fake_docker, "row-1")
     assert await sandbox._apply_reach_policy(_LISTED_REACH) == ["row-1"]
+    assert not held.installed
+
+
+@pytest.mark.parametrize("failure", [TimeoutError(), aiohttp.ClientPayloadError("cut")])
+async def test_an_apply_whose_helper_image_inspect_fails_on_the_wire_clears_the_flag_and_raises_typed(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    sandbox = _provider(fake_docker)
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+
+    async def inspect(name: str) -> None:
+        raise failure
+
+    monkeypatch.setattr(fake_docker.images, "inspect", inspect)
+    with pytest.raises(SandboxError, match="cannot reach the Docker engine") as raised:
+        await sandbox._apply_reach_policy(_LISTED_REACH)
+    assert raised.value.__cause__ is failure
     assert not held.installed
 
 

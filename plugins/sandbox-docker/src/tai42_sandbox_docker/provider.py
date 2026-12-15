@@ -176,9 +176,9 @@ class DockerSandbox(ManagedSandbox):
         docker = await self._engine.client()
         async with self._engine.typed_errors():
             await self._ensure_tier_network(docker, tier)
-            if image is not None:
-                await self._ensure_image(docker, image, settings.pull_policy)
-            await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
+        if image is not None:
+            await self._ensure_image(docker, image, settings.pull_policy)
+        await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
 
     async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
         """Make the workspace's and the home's volume of ``workspace_key`` where none stand.
@@ -374,21 +374,20 @@ class DockerSandbox(ManagedSandbox):
             ) from exc
 
     async def _ensure_image(self, docker: Any, image: str, pull_policy: str) -> None:
-        try:
-            await docker.images.inspect(image)
-        except DockerError as exc:
-            if exc.status != 404:
-                raise self._engine.engine_error(exc) from exc
-        else:
-            return
-        if pull_policy == "never":
-            raise SandboxError(
-                f"image {image!r} is absent on the engine and pull_policy is 'never' (airgapped): refusing to pull"
-            )
-        try:
+        """Pull ``image`` where the engine lacks it; every engine failure raises as a :class:`SandboxError`."""
+        async with self._engine.typed_errors():
+            try:
+                await docker.images.inspect(image)
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+            else:
+                return
+            if pull_policy == "never":
+                raise SandboxError(
+                    f"image {image!r} is absent on the engine and pull_policy is 'never' (airgapped): refusing to pull"
+                )
             await docker.images.pull(from_image=image)
-        except DockerError as exc:
-            raise self._engine.engine_error(exc) from exc
 
     async def _ensure_tier_network(self, docker: Any, tier: SandboxNetwork) -> None:
         """Make ``tier``'s network where none stands; one that stands is the tier's only where it fixes its bridge.
@@ -427,8 +426,7 @@ class DockerSandbox(ManagedSandbox):
         settings = self._settings()
         docker = await self._engine.client()
         if definition.image is not None:
-            async with self._engine.typed_errors():
-                await self._ensure_image(docker, definition.image, settings.pull_policy)
+            await self._ensure_image(docker, definition.image, settings.pull_policy)
             return ReadyEnvironment(mount=None, provider_ref={"image": definition.image})
         tag = environment_tag(cache_key)
         image_id = await self._image_id(docker, tag)
