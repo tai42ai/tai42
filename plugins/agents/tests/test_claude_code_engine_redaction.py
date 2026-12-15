@@ -203,6 +203,55 @@ def test_a_value_is_not_found_in_an_escape(tmp_path: Path, content: str) -> None
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("value", "line", "redacted"),
+    [
+        ('tok"', '{"content": "say tok"}\n', '{"content": "say [REDACTED]"}\n'),
+        ('x"', '{"content": "a\\\\x"}\n', '{"content": "a\\\\[REDACTED]"}\n'),
+    ],
+)
+def test_a_value_ending_in_a_quote_leaves_the_strings_own_quote_and_the_line_still_reads(
+    tmp_path: Path, value: str, line: str, redacted: str
+) -> None:
+    path = tmp_path / "copy.jsonl"
+    path.write_text(line)
+
+    redact_file(path, {value})
+
+    assert path.read_text() == redacted
+    json.loads(path.read_text())
+
+
+def test_a_quote_after_an_even_run_of_backslashes_is_the_strings_own(tmp_path: Path) -> None:
+    path = tmp_path / "copy.jsonl"
+    path.write_text('{"content": "a\\\\"}\n')
+    before = path.read_bytes()
+
+    redact_file(path, {'a"'})
+
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("quotings", [1, 2])
+def test_a_quote_under_its_odd_run_of_backslashes_is_found(tmp_path: Path, quotings: int) -> None:
+    path = tmp_path / "copy.jsonl"
+    content = quoted('say tok" end', quotings - 1, ensure_ascii=True)
+    path.write_text(f"{json.dumps({'content': content})}\n")
+
+    redact_file(path, {'tok"'})
+
+    assert unquoted(json.loads(path.read_text())["content"], quotings - 1) == "say [REDACTED] end"
+
+
+def test_a_value_holding_a_quote_is_found_as_written_in_a_file_that_is_no_json(tmp_path: Path) -> None:
+    path = tmp_path / "snapshot.sh"
+    path.write_text("export A='\"tok\"'\n")
+
+    redact_file(path, {'"tok"'})
+
+    assert path.read_text() == "export A='\"[REDACTED]\"'\n"
+
+
 KEY_LINES = ("M/IEvAbc+/0123456789", "/k9EWQ9876543210abcd", "dGFpbA")
 PEM = "-----BEGIN PRIVATE KEY-----\n{}\n{}\n{}==\n-----END PRIVATE KEY-----\n".format(*KEY_LINES)
 KEY_DOCUMENT = json.dumps({"type": "service_account", "private_key": PEM, "client_email": "a@example.com"}, indent=2)
