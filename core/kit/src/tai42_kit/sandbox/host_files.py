@@ -204,7 +204,8 @@ def _pack(path: str) -> bytes:
 async def unpack_into_host_directory(path: str, tar_stream: bytes) -> None:
     """Land every member of ``tar_stream`` under the host directory ``path``, made where missing, as it is.
 
-    Each keeps its mode and its kind, a link its target as given: the kit judged every member's landing.
+    Each keeps its mode and its kind, a link its target as given: the kit judged every member's landing. A member
+    that is no directory takes the place of the file, link or fifo standing at its name; a directory there stays.
     """
     await asyncio.to_thread(_unpack, path, tar_stream)
 
@@ -213,6 +214,24 @@ def _unpack(path: str, tar_stream: bytes) -> None:
     try:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             os.makedirs(path, exist_ok=True)
-            archive.extractall(path, filter="fully_trusted")  # noqa: S202 - every member's landing was judged
+            archive.extractall(path, filter=_replacing_what_stands)  # noqa: S202 - every member's landing was judged
     except (tarfile.TarError, OSError) as exc:
         raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
+
+
+def _replacing_what_stands(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
+    """``member`` as it is, the entry at its name under ``path`` removed first where both are no directory.
+
+    Extraction itself would open a standing fifo or write through a standing link for a file, and refuse a fifo over
+    anything that stands.
+    """
+    if member.isdir():
+        return member
+    target = os.path.join(path, member.name)
+    try:
+        standing = os.lstat(target).st_mode
+    except FileNotFoundError:
+        return member
+    if not stat.S_ISDIR(standing):
+        os.unlink(target)
+    return member

@@ -318,6 +318,70 @@ async def test_every_entry_a_packed_directory_held_lands_back_as_it_was(tmp_path
     assert os.readlink(landing / "out") == "../elsewhere"
 
 
+async def test_a_packed_directory_put_back_over_itself_stands_as_it_was(tmp_path: Path) -> None:
+    _every_kind(tmp_path)
+    await unpack_into_host_directory(str(tmp_path), await pack_host_directory(str(tmp_path)))
+    assert (tmp_path / "sub" / "file").read_bytes() == b"bytes"
+    assert stat.S_IMODE((tmp_path / "sub" / "file").stat().st_mode) == 0o640
+    assert stat.S_ISFIFO((tmp_path / "pipe").lstat().st_mode)
+    assert os.path.samefile(tmp_path / "hard", tmp_path / "sub" / "file")
+    assert os.readlink(tmp_path / "out") == "../elsewhere"
+
+
+def _lay(kind: str, at: Path, link_target: str) -> None:
+    """A file, a link to ``link_target`` or a fifo at ``at``."""
+    if kind == "file":
+        at.write_bytes(b"laid")
+    elif kind == "link":
+        at.symlink_to(link_target)
+    else:
+        os.mkfifo(at, 0o640)
+
+
+def _release_a_writer_blocked_on(path: Path) -> None:
+    """Open and close a reader on ``path`` where it is a fifo, so a writer waiting for one goes on."""
+    if stat.S_ISFIFO(path.lstat().st_mode):
+        os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+
+
+@pytest.mark.parametrize("standing", ["file", "link", "fifo"])
+@pytest.mark.parametrize("member", ["file", "link", "fifo"])
+async def test_a_member_that_is_no_directory_takes_the_place_of_what_stands_at_its_name(
+    tmp_path: Path, member: str, standing: str
+) -> None:
+    source, landing, outside = tmp_path / "source", tmp_path / "landing", tmp_path / "outside"
+    source.mkdir()
+    landing.mkdir()
+    outside.write_bytes(b"outside")
+    _lay(member, source / "entry", "laid-target")
+    _lay(standing, landing / "entry", str(outside))
+    stream = await pack_host_directory(str(source))
+    try:
+        await asyncio.wait_for(unpack_into_host_directory(str(landing), stream), WAIT_TIMEOUT_S)
+    finally:
+        _release_a_writer_blocked_on(landing / "entry")
+    laid = (landing / "entry").lstat().st_mode
+    if member == "file":
+        assert stat.S_ISREG(laid)
+        assert (landing / "entry").read_bytes() == b"laid"
+    elif member == "link":
+        assert os.readlink(landing / "entry") == "laid-target"
+    else:
+        assert stat.S_ISFIFO(laid)
+    assert outside.read_bytes() == b"outside"
+
+
+async def test_a_directory_standing_at_a_file_member_s_name_stays_and_the_put_fails(tmp_path: Path) -> None:
+    source, landing = tmp_path / "source", tmp_path / "landing"
+    source.mkdir()
+    (source / "entry").write_bytes(b"laid")
+    (landing / "entry").mkdir(parents=True)
+    (landing / "entry" / "kept").write_bytes(b"kept")
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for .*landing"):
+        await unpack_into_host_directory(str(landing), await pack_host_directory(str(source)))
+    assert (landing / "entry" / "kept").read_bytes() == b"kept"
+
+
 async def test_a_stream_that_is_no_tar_is_the_base_error_naming_the_directory(tmp_path: Path) -> None:
     with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for .*landing"):
         await unpack_into_host_directory(str(tmp_path / "landing"), b"no tar at all" * 100)
