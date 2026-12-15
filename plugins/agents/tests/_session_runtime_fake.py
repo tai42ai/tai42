@@ -22,6 +22,7 @@ from tai42_contract.agent_kinds import (
     BridgeCallResult,
     BridgeTool,
     BridgeToolDefinition,
+    ConnectionEntry,
     EngineOrigin,
     KindEvent,
 )
@@ -366,7 +367,7 @@ class FakeTurnRuntime(_FakeAsker):
     async def emit(self, event: KindEvent) -> None:
         self.events.append(event)
 
-    async def end(self) -> None:
+    async def end(self, origin_kind: str | None = None) -> None:
         self.ended = True
 
 
@@ -376,7 +377,8 @@ class FakeSessionRuntime(_FakeAsker):
     ``compute`` is the sandbox handle, ``None`` once the hold dropped it: ``sandbox`` then raises, as the
     platform's does. ``works`` holds the runtime of each open work. ``open_turn`` numbers each turn it opens
     from ``next_turn`` and keeps its runtime in ``turns``, or raises ``open_turn_refusal`` where that is set.
-    ``failures`` holds the code and the message of every ``fail``.
+    ``failures`` holds the code and the message of every ``fail``, ``gone`` the message of every ``engine_gone``.
+    The kind's connections setting lists no connection.
     """
 
     def __init__(
@@ -397,6 +399,7 @@ class FakeSessionRuntime(_FakeAsker):
         self.turns: list[FakeTurnRuntime] = []
         self.open_turn_refusal: Exception | None = None
         self.failures: list[tuple[str, str]] = []
+        self.gone: list[str] = []
         self._session = session or session_record()
         self._template = template or agent_template()
         self._event_result_max_bytes = event_result_max_bytes
@@ -423,6 +426,10 @@ class FakeSessionRuntime(_FakeAsker):
     def credentials(self) -> Mapping[str, SecretStr | ResolvedConnection]:
         return dict(self.held_credentials)
 
+    @property
+    def connection_entries(self) -> Sequence[ConnectionEntry]:
+        return ()
+
     def work(self, work_id: str) -> FakeWorkRuntime:
         if work_id not in self.works:
             raise RuntimeError(f"work {work_id} is not open")
@@ -438,6 +445,9 @@ class FakeSessionRuntime(_FakeAsker):
 
     async def fail(self, code: str, message: str) -> None:
         self.failures.append((code, message))
+
+    async def engine_gone(self, message: str) -> None:
+        self.gone.append(message)
 
 
 def session_record(**changes: Any) -> SessionRecord:
