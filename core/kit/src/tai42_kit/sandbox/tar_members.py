@@ -111,9 +111,9 @@ class _Landings:
 
     async def _own_path(self, name: str) -> tuple[WalkedPath, str]:
         """``name``'s directory walked, and the path of ``name``'s own last component in it, not followed."""
-        head, last = posixpath.split(_without_trailing_dots(name))
-        if last in ("", ".."):
-            # The name is a directory's, with no component of its own to keep.
+        head, last = posixpath.split(name.rstrip("/"))
+        if last in ("", ".", ".."):
+            # The name is a directory's, reached through every component, with none of its own to keep.
             walked = await self._walk(name)
             return walked, walked.path
         walked = await self._walk(head)
@@ -136,14 +136,6 @@ class _Landings:
             self._made.add(made)
             made = posixpath.dirname(made)
         self._entries[landing] = link
-
-
-def _without_trailing_dots(name: str) -> str:
-    """``name`` less the trailing separators and ``.`` components, which name the same entry."""
-    components = name.split("/")
-    while components and components[-1] in ("", "."):
-        components.pop()
-    return "/".join(components)
 
 
 def filter_tar_members(
