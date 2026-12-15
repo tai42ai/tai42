@@ -16,6 +16,7 @@ import pytest
 
 from tai42_kit.net import url_guard
 from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
+from tai42_kit.time_testing import park_until_blocking, poll_until
 
 from .conftest import enable_url_guard
 
@@ -126,13 +127,13 @@ async def test_resolve_addresses_ends_when_it_is_cancelled(monkeypatch: pytest.M
 
     def waiting_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
         started.set()
-        release.wait(timeout=30)
+        park_until_blocking(release)
         return []
 
     monkeypatch.setattr(socket, "getaddrinfo", waiting_getaddrinfo)
     lookup = asyncio.create_task(url_guard.resolve_addresses("slow.test"))
     try:
-        assert await asyncio.to_thread(started.wait, 30)
+        await poll_until(started.is_set)
         lookup.cancel()
         with pytest.raises(asyncio.CancelledError):
             await lookup

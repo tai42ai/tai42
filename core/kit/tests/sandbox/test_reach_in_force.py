@@ -28,6 +28,7 @@ from tai42_kit.sandbox.reach_in_force import (
     put_reach_in_force,
     reach_in_force,
 )
+from tai42_kit.time_testing import park_until, wait_reached
 
 from .fakes import FakeSandbox, NetworkSandbox, session_spec
 from .session_ways import arrange, kept_disks_recorded, persistent_spec, row_of
@@ -360,12 +361,12 @@ async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_eve
 
     async def _slow_apply(reach: ReachPolicy) -> list[str]:
         applying.set()
-        await release.wait()
+        await park_until(release)
         return await apply(reach)
 
     sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
     first = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1], tick=False))
-    await applying.wait()
+    await wait_reached(applying, "the first build's apply")
     second = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1], tick=False))
     await asyncio.sleep(0)
     assert not second.done()
@@ -398,7 +399,7 @@ async def test_an_earlier_build_is_never_applied_after_a_later_one() -> None:
 
     sandbox._apply_reach_policy = _slow_first  # type: ignore[method-assign]
     earlier = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
-    await applying.wait()
+    await wait_reached(applying, "the earlier build's apply")
     sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
     later = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
     await asyncio.gather(earlier, later)
