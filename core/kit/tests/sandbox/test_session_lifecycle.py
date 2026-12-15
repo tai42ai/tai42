@@ -703,15 +703,6 @@ async def test_a_later_end_that_fails_leaves_an_earlier_end_in_flight_to_finish_
     later, peer = _peer(sandbox), _peer(sandbox)
     first_ended, release, later_in = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    def _refused_or_held(_original: _Primitive) -> _Primitive:
-        async def _run(*_args: Any, **_kwargs: Any) -> Any:
-            if later_end == "raises":
-                raise SandboxError("the engine refused the delete")
-            later_in.set()
-            await asyncio.Event().wait()
-
-        return _run
-
     async def _first_end() -> list[str]:
         if verb == "sleep":
             await sandbox.sleep_session(session.id)
@@ -721,7 +712,11 @@ async def test_a_later_end_that_fails_leaves_an_earlier_end_in_flight_to_finish_
 
     with (
         wrapped_primitive(sandbox, "_destroy_compute", held(first_ended, release, done=True)),
-        wrapped_primitive(later, "_destroy_compute", _refused_or_held),
+        wrapped_primitive(
+            later,
+            "_destroy_compute",
+            raising(SandboxError("the engine refused the delete")) if later_end == "raises" else unanswered(later_in),
+        ),
     ):
         first = asyncio.create_task(_first_end())
         await first_ended.wait()

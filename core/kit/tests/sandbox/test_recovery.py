@@ -36,6 +36,7 @@ from tai42_kit.time_testing import wait_reached
 
 from .fakes import FakeSandbox, session_spec
 from .ledger_cases import a_creating_row, stored_entries
+from .replaced_method import replace_method
 
 # The silence bound of a claim a test leaves to lapse, and a wait past it.
 _SHORT_SECONDS = 0.05
@@ -169,9 +170,9 @@ async def test_a_row_whose_compute_a_verb_ended_and_never_wrote_is_lost_once_its
 ) -> None:
     sandbox = _sandbox()
     session = await sandbox.create_session(_spec("unfinished", durability))
-    ledger, died = sandbox.session_ledger, raising(SandboxError("the worker died"))
+    died = raising(SandboxError("the worker died"))
     for write in ("write_asleep", "remove_ended", "end_entry"):
-        monkeypatch.setattr(ledger, write, died(getattr(ledger, write)))
+        replace_method(monkeypatch, sandbox.session_ledger, write, died)
     with pytest.raises(SandboxError, match="the worker died"):
         await (session.destroy() if durability == "ephemeral" else sandbox.sleep_session(session.id))
     monkeypatch.undo()
