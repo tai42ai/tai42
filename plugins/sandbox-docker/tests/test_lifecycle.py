@@ -543,6 +543,27 @@ async def test_a_leftover_under_the_key_s_name_is_removed_by_its_id_after_the_re
     ]
 
 
+async def test_a_leftover_gone_before_its_read_is_removed_by_no_one_and_the_create_goes_on(
+    fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    spec = session_spec(workspace_key="wsN", durability="persistent")
+    row = await _slept_row(sandbox, spec)
+    leftover = _leftover(fake_docker, "wsN")
+
+    async def _renew_while_another_end_removes_it() -> None:
+        leftover.deleted = True
+
+    with caplog.at_level(logging.WARNING, logger="tai42_sandbox_docker.provider"):
+        ref = await sandbox._create_compute(row, spec, (), None, _renew_while_another_end_removes_it)
+
+    assert leftover.delete_calls == []
+    [made] = [c for c in fake_docker.store_containers if c.id == ref["container"]]
+    assert (made.name, made.running) == ("tai-sbx.wsN", True)
+    assert caplog.messages == []
+
+
 async def test_a_leftover_s_accepts_are_removed_inside_the_create_s_one_hold(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
