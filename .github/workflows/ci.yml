@@ -937,10 +937,6 @@ jobs:
           TAI_E2E_SANDBOX_DOCKER: "1"
           # A tcp:// endpoint — the provider normalizes it to mTLS https:// itself.
           SANDBOX_DOCKER_TEST_HOST: tcp://127.0.0.1:2376
-          # The engine's own image, at the digest the engine runs, programs the engine's packet filter.
-          SANDBOX_DOCKER_NETFILTER_IMAGE: docker:28-dind-rootless@sha256:7c3e797187e43738220462658f4586572cbd3bf009f728b21e34d9c5c06ce431
-          # The deployment's private network the `internal` tier reaches: the `sandbox-ctrl` network's subnet.
-          TAI_SANDBOX_INTERNAL_CIDRS: 10.111.0.0/24
         run: |
           # Ubuntu-24.04 runners ship kernel.apparmor_restrict_unprivileged_userns=1,
           # which blocks rootlesskit from clone()-ing the user namespace the rootless

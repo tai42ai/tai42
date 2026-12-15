@@ -31,6 +31,7 @@ from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any, TypedDict
 
+import yaml
 from tai42_contract.sandbox import (
     SandboxDurability,
     SandboxError,
@@ -94,6 +95,15 @@ os.environ.setdefault("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-docker:{uuid.uuid4
 
 # -- engine coordinates ----------------------------------------------------------
 
+_E2E_DIR = Path(__file__).resolve().parents[2]
+
+# The compose file's ``sandbox`` profile is the one home of the engine's image and of the private
+# network's subnet: the provider's packet filter runs the engine's own image, and the
+# ``internal`` tier reaches that network. A value the environment already names wins.
+_COMPOSE = yaml.safe_load((_E2E_DIR / "compose.yml").read_text(encoding="utf-8"))
+os.environ.setdefault("SANDBOX_DOCKER_NETFILTER_IMAGE", _COMPOSE["services"]["sandbox-engine"]["image"])
+os.environ.setdefault("TAI_SANDBOX_INTERNAL_CIDRS", _COMPOSE["networks"]["sandbox-ctrl"]["ipam"]["config"][0]["subnet"])
+
 TEST_HOST = os.environ.get("SANDBOX_DOCKER_TEST_HOST", "")
 if not TEST_HOST:
     raise RuntimeError(
@@ -123,7 +133,7 @@ def _shared_cert_settings() -> _CertOverrides:
     ``SANDBOX_DOCKER_TEST_HOST`` and no cert env. An explicit ``SANDBOX_DOCKER_TLS_*``
     still wins (we only fill a path the environment did not set)."""
     configured = os.environ.get("TAI_E2E_SANDBOX_CERT_DIR", "")
-    cert_dir = Path(configured).expanduser() if configured else Path(__file__).resolve().parents[2] / ".sandbox-certs"
+    cert_dir = Path(configured).expanduser() if configured else _E2E_DIR / ".sandbox-certs"
     cert_dir = cert_dir.resolve()
     overrides: _CertOverrides = {}
     if "SANDBOX_DOCKER_TLS_CERT_PATH" not in os.environ:
