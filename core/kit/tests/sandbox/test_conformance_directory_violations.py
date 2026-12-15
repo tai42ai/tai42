@@ -5,15 +5,18 @@ These drive the checks of :mod:`tai42_kit.sandbox.conformance_directories` again
 non-conformant fakes: one that lists nothing, lists a link to a directory as a directory or miscounts a
 file's bytes, answers a listing of nothing or of a file otherwise than refused by its class; one whose
 directory get carries nothing, loses the modes or a hard link or names its members otherwise than from
-inside, whose put back loses a fifo, or that cannot make a fifo; one that takes a tar member landing
-outside the workspace, a device or a hard link, refuses it by another class or text, or leaves the member
-before it; and one that offers a verb its config names refused.
+inside, whose put back loses a fifo, whose put over the standing directory fails at its fifo, or that
+cannot make a fifo; one that takes a tar member landing outside the workspace, a device or a hard link,
+refuses it by another class or text, or leaves the member before it; and one that offers a verb its config
+names refused.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import errno
 import io
+import os
 import tarfile
 from collections.abc import Awaitable, Callable
 from typing import ClassVar, cast
@@ -21,6 +24,7 @@ from typing import ClassVar, cast
 import pytest
 from tai42_contract.sandbox import (
     SandboxDirEntry,
+    SandboxError,
     SandboxFileNotFoundError,
     SandboxRefusedError,
     SandboxTarMemberOutsideWorkspaceError,
@@ -207,6 +211,22 @@ async def test_a_directory_that_does_not_move_as_it_was_is_caught(
 ) -> None:
     with pytest.raises(AssertionError, match=failure):
         await check_directory_transfer(permissive_sandbox_of(session_cls), FAKE_CONFORMANCE_CONFIG)
+
+
+class _StandingFifoFailingSession(FakeSandboxSession):
+    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+        with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
+            for member in archive.getmembers():
+                landing = await self._landing(path, member.name)
+                if member.isfifo() and landing in self._members:
+                    # A fifo member laid where a fifo stands, nothing removed first.
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+        await super()._put_directory(path, tar_stream)
+
+
+async def test_a_directory_put_over_itself_that_fails_at_a_standing_fifo_is_caught() -> None:
+    with pytest.raises(SandboxError, match=r"^\[Errno 17\] File exists$"):
+        await check_directory_transfer(permissive_sandbox_of(_StandingFifoFailingSession), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_a_directory_get_that_carries_nothing_is_caught() -> None:

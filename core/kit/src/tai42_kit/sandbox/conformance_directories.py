@@ -110,7 +110,8 @@ async def check_directory_transfer(sandbox: ManagedSandbox, config: SandboxConfo
     The directory holds two names of one file, a symbolic link to a path outside the workspace, a fifo, an empty
     directory and a hidden file. The second name of the file goes before the directory is got again to be put back,
     as a put carries no hard link; the directory goes before it is put back, so what is read after is what the put
-    wrote.
+    wrote. Put once more over itself, each member taking the place of what stands at its name, it lands as it was
+    again.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-dir"))
     try:
@@ -127,12 +128,9 @@ async def check_directory_transfer(sandbox: ManagedSandbox, config: SandboxConfo
         await _run_in_the_workspace(session, ("rm", f"{_TREE}/same-note"))
         got = await session.get_file(_TREE, directory=True)
         await _run_in_the_workspace(session, ("rm", "-r", _TREE))
-        await session.put_file(_TREE, got, directory=True)
-        _expect_the_tree(
-            await session.get_file(_TREE, directory=True),
-            _TREE_PUT_BACK_MEMBERS,
-            "a directory got and put back at its path",
-        )
+        for what in ("a directory got and put back at its path", "a directory got and put once more over itself"):
+            await session.put_file(_TREE, got, directory=True)
+            _expect_the_tree(await session.get_file(_TREE, directory=True), _TREE_PUT_BACK_MEMBERS, what)
     finally:
         await session.destroy()
 
