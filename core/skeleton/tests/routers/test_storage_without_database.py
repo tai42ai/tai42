@@ -19,6 +19,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.storage import Storage
 from tai42_contract.tools import TemplateRef
+from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import sections
@@ -223,6 +224,21 @@ async def test_an_upload_beneath_a_stored_file_is_refused_naming_the_file_withou
         {"error": "cannot store 'd/x': it collides with stored objects: 'd'; delete them first"},
     )
     assert await _listed() == ["d"]
+
+
+async def test_an_upload_under_a_missing_directory_of_a_store_making_none_is_refused_400_in_its_words(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "false")
+    reset_all_settings()
+
+    upload = await _upload("notes/a.txt", "hello")
+
+    assert (upload.status_code, response_json(upload)) == (
+        400,
+        {"error": "No directory for notes/a.txt: a parent is missing and the store does not create directories"},
+    )
+    assert await _listed() == []
 
 
 _NESTED = "a.txt/x"

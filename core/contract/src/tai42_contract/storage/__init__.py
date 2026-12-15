@@ -167,7 +167,8 @@ class Storage(ABC):
     """The abstract object-store contract: load, list, upload and delete objects by path.
 
     Files and directories share one id space; a backend maps missing objects to
-    ``FileNotFoundError`` and colliding paths to :class:`StoragePathConflictError`.
+    ``FileNotFoundError``, colliding paths to :class:`StoragePathConflictError`, and a
+    path or content it refuses to hold to ``ValueError`` naming why.
 
     An upload is seen whole: a reader of ``path`` while an upload runs gets the object as it
     stood (or ``FileNotFoundError`` where none stood) or the new one entire, never part of

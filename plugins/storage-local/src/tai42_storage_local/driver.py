@@ -105,7 +105,7 @@ class AsyncLocalDriver:
 
         A parent that is a file or any other non-directory is the id in the way:
         :class:`StoragePathConflictError` naming it. A missing parent is made where ``create_dirs``
-        is set; otherwise ``FileNotFoundError`` naming ``path``.
+        is set; otherwise ``ValueError`` naming ``path``.
         """
         parent = target.parent
         if parent == root:
@@ -148,10 +148,10 @@ class AsyncLocalDriver:
     def _make_missing_parent(self, ancestor: Path, path: str, missing: FileNotFoundError) -> bool:
         """Make the parent ``ancestor`` read as missing; ``False`` where the tree changed since the read.
 
-        Refused with ``FileNotFoundError`` naming ``path`` where ``create_dirs`` is not set.
+        Refused with ``ValueError`` naming ``path`` where ``create_dirs`` is not set.
         """
         if not self.create_dirs:
-            raise FileNotFoundError(
+            raise ValueError(
                 f"No directory for {path}: a parent is missing and the store does not create directories"
             ) from missing
         try:
