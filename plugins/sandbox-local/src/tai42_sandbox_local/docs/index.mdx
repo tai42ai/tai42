@@ -25,6 +25,9 @@ sandbox_module: tai42_sandbox_local.provider
   `/sbin`. A create or a prepare on a host that lacks one is refused before anything
   is made, naming each missing tool: `the local provider needs pasta on the host for
   the egress tier`.
+- `pasta` from passt release `2024_07_26` or later. An earlier `pasta` answers a
+  session's DNS queries over UDP only, so a lookup over TCP fails; Ubuntu 24.04's
+  `passt` package (2024-02-20) is earlier, so build passt from a later release there.
 - Unprivileged user namespaces allowed for the server's user, and in them a `tmpfs`, a
   bind mount, a `proc` mount and `pivot_root`. On Ubuntu 24.04 that is
   `kernel.apparmor_restrict_unprivileged_userns=0`. In a container the server needs a
