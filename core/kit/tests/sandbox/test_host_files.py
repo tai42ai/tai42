@@ -162,20 +162,28 @@ async def test_a_write_to_a_name_as_long_as_the_host_allows_lands(root: str, bef
 
 
 async def test_a_write_whose_directory_takes_no_new_entry_is_refused_naming_its_path_and_leaves_the_file(
-    root: str,
+    root: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     directory = Path(root, "closed")
     directory.mkdir()
     path = str(directory / "note.txt")
     Path(path).write_bytes(b"before")
-    directory.chmod(0o555)
-    try:
-        with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{path}': Permission denied$") as failed:
-            await write_host_file(path, b"new")
-        assert type(failed.value) is SandboxError
-        assert (Path(path).read_bytes(), os.listdir(directory)) == (b"before", ["note.txt"])
-    finally:
-        directory.chmod(0o755)
+    open_path = os.open
+    refused: list[str] = []
+
+    # The host's refusal of a new entry, given whatever user the test runs as: root writes past a mode of 0o555.
+    def _no_new_entry(file: str, flags: int, *args: int) -> int:
+        if flags & os.O_CREAT and os.path.dirname(file) == str(directory):
+            refused.append(file)
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), file)
+        return open_path(file, flags, *args)
+
+    monkeypatch.setattr(host_files.os, "open", _no_new_entry)
+    with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{path}': Permission denied$") as failed:
+        await write_host_file(path, b"new")
+    assert type(failed.value) is SandboxError
+    assert refused
+    assert (Path(path).read_bytes(), os.listdir(directory)) == (b"before", ["note.txt"])
 
 
 async def test_a_write_through_a_link_to_a_file_writes_its_target(root: str) -> None:
