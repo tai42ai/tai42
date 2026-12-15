@@ -113,6 +113,39 @@ async def test_a_home_disk_that_cannot_be_made_removes_the_workspace_this_call_m
     assert workspace.exists() is stood
 
 
+def _kept_by_the_host(path: Path) -> None:
+    raise OSError(f"the host kept {path.name}")
+
+
+async def test_a_disk_made_for_a_failed_make_that_cannot_be_removed_is_noted_on_the_failure(
+    sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = os.mkdir
+
+    def mkdir(path: Any, mode: int = 0o777) -> None:
+        if str(path).endswith(".home"):
+            raise OSError("no space")
+        made(path, mode)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    monkeypatch.setattr(provider, "remove_host_tree", _kept_by_the_host)
+    with pytest.raises(SandboxError, match=r"tai-sbx\.ws\.home cannot be made: no space") as raised:
+        await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
+    workspace = local_root.resolve() / "tai-sbx.ws.workspace"
+    assert raised.value.__notes__ == [f"{workspace} cannot be removed: the host kept tai-sbx.ws.workspace"]
+
+
+async def test_two_disks_that_cannot_be_removed_raise_the_first_with_the_second_noted(
+    sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
+    monkeypatch.setattr(provider, "remove_host_tree", _kept_by_the_host)
+    with pytest.raises(SandboxError, match=r"tai-sbx\.ws\.workspace cannot be removed: ") as raised:
+        await sandbox._remove_disks("ws")
+    home = local_root.resolve() / "tai-sbx.ws.home"
+    assert raised.value.__notes__ == [f"{home} cannot be removed: the host kept tai-sbx.ws.home"]
+
+
 async def test_a_disk_that_cannot_be_removed_is_named_and_the_other_removed(
     sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,6 +329,22 @@ async def test_a_step_that_fails_is_named_and_leaves_no_holder_and_no_compute(
     await all_ended(fake_host.holder_pids())
 
 
+async def test_a_compute_that_cannot_be_ended_after_a_failed_step_is_noted_on_the_failure(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def kept(_ref: ProviderRef) -> bool:
+        raise SandboxError("the host kept it")
+
+    fake_host.fail("pasta")
+    monkeypatch.setattr(provider, "end_compute", kept)
+    with pytest.raises(SandboxError, match=r"^the local provider could not attach pasta: ") as raised:
+        await create_compute(sandbox)
+    assert raised.value.__notes__ == ["the host kept it"]
+    for compute in await HostComputes(local_root).sessions():
+        await end_compute(compute.provider_ref)
+    await all_ended(fake_host.holder_pids())
+
+
 async def test_a_holder_that_does_not_report_in_time_is_killed_and_named(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -303,6 +352,28 @@ async def test_a_holder_that_does_not_report_in_time_is_killed_and_named(
     fake_host.holder_hangs()
     with pytest.raises(SandboxError, match=r"^the local provider could not start the namespace holder: it did not"):
         await create_compute(sandbox)
+    assert _computes_left(local_root) == []
+    await all_ended(fake_host.holder_pids())
+
+
+async def test_a_holder_whose_kill_fails_after_it_did_not_report_ready_is_noted_on_what_it_said(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kill = holder_start._kill
+
+    async def kill_unproven(process: Any) -> None:
+        await kill(process)
+        raise SandboxError("the kill was not proven")
+
+    monkeypatch.setattr(holder_start, "_kill", kill_unproven)
+    fake_host.holder_reports("build the session's root: refused")
+    with pytest.raises(
+        SandboxError, match=r"could not start the namespace holder: build the session's root: refused$"
+    ) as raised:
+        await create_compute(sandbox)
+    said = raised.value.__cause__
+    assert said is not None
+    assert said.__notes__ == ["the kill was not proven"]
     assert _computes_left(local_root) == []
     await all_ended(fake_host.holder_pids())
 

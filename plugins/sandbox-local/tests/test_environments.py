@@ -34,6 +34,7 @@ from tai42_kit.time_testing import poll_until
 
 from tai42_sandbox_local import provider
 from tai42_sandbox_local.computes import HostComputes
+from tai42_sandbox_local.environments import HostEnvironments
 from tai42_sandbox_local.holder import HolderPlan, RuleLists
 from tai42_sandbox_local.host_tools import find_host_tools
 from tai42_sandbox_local.network import rule_lists, write_rule_lists
@@ -210,6 +211,35 @@ async def test_a_command_that_fails_fails_the_prepare_with_its_stderr_and_nothin
         await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert not environment.exists()
     assert _preparations(local_root) == []
+    await all_ended(fake_host.holder_pids())
+
+
+async def _kept_by_the_host(*args: object) -> list[Path]:
+    raise SandboxError("the host kept it")
+
+
+async def test_a_preparation_that_cannot_be_ended_after_a_failed_command_is_noted_on_the_failure(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(provider, "end_compute", _kept_by_the_host)
+    with pytest.raises(SandboxError, match="install broken exited 1: ") as raised:
+        await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
+    assert raised.value.__notes__ == ["the host kept it"]
+    assert not _environment(local_root).exists()
+    assert _preparations(local_root) == []
+    await all_ended(fake_host.holder_pids())
+
+
+async def test_a_tree_that_cannot_be_removed_after_a_failed_prepare_is_noted_on_the_failure(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(HostEnvironments, "remove", _kept_by_the_host)
+        with pytest.raises(SandboxError, match="install broken exited 1: ") as raised:
+            await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
+    assert raised.value.__notes__ == ["the host kept it"]
+    assert _environment(local_root).is_dir()
+    await sandbox._remove_environment(K1)
     await all_ended(fake_host.holder_pids())
 
 
