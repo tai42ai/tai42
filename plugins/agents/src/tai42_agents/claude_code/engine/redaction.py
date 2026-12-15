@@ -28,7 +28,8 @@ _RECORD_SIBLING_SUFFIX: Final = ".new"
 _PRIVATE_KEY: Final = re.compile("-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVATE KEY-----", re.DOTALL)
 #: Up to its padding.
 _PRIVATE_KEY_LINE: Final = re.compile("^[A-Za-z0-9+/]+", re.MULTILINE)
-_JSON_ESCAPE: Final = re.compile(r'\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4})')
+#: At any depth of quoting: each one adds backslashes.
+_JSON_ESCAPE: Final = re.compile(r'\\+(["\\/bfnrt]|u[0-9A-Fa-f]{4})')
 
 
 class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
@@ -146,17 +147,18 @@ def redaction_forms(value: str) -> frozenset[str]:
 
 
 def private_key_lines(value: str) -> frozenset[str]:
-    """Each line of a private key the value holds, bare or in a JSON document, as the key itself reads.
+    """Each line of a private key the value holds, as the key itself reads, however often JSON has quoted it.
 
     A key's line stands whole where a tool shows the key's file in part, with its lines numbered, or quoted again.
     """
-    read = _JSON_ESCAPE.sub(lambda escape: json.loads(f'"{escape[0]}"'), value)
+    read = _JSON_ESCAPE.sub(lambda escape: json.loads(f'"\\{escape[1]}"'), value)
     return frozenset(line for key in _PRIVATE_KEY.findall(read) for line in _PRIVATE_KEY_LINE.findall(key))
 
 
 def _line_pattern(line: str) -> str:
     # A JSON writer may escape these two characters of a line, and each quoting of its text adds backslashes.
-    return re.sub("[+/]", lambda sign: rf"(?:\\*[{sign[0]}]|\\+(?i:u{ord(sign[0]):04x}))", line)
+    # A run of them is entered at its first alone: entered at each, a long run takes time that grows with its square.
+    return re.sub("[+/]", lambda sign: rf"(?<!\\)(?:\\*[{sign[0]}]|\\+(?i:u{ord(sign[0]):04x}))", line)
 
 
 def _read_value(line: str) -> str:

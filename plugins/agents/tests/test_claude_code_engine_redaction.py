@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import time
 from pathlib import Path
 from typing import NoReturn
 
@@ -136,7 +137,7 @@ def test_the_forms_of_a_value_are_itself_and_its_two_json_bodies() -> None:
     assert redaction_forms('é"\n') == {'é"\n', 'é\\"\\n', '\\u00e9\\"\\n'}
 
 
-KEY_LINES = ("M/IEvAbc+/0123456789", "Qk9EWQ9876543210abcd", "dGFpbA")
+KEY_LINES = ("M/IEvAbc+/0123456789", "/k9EWQ9876543210abcd", "dGFpbA")
 PEM = "-----BEGIN PRIVATE KEY-----\n{}\n{}\n{}==\n-----END PRIVATE KEY-----\n".format(*KEY_LINES)
 KEY_DOCUMENT = json.dumps({"type": "service_account", "private_key": PEM, "client_email": "a@example.com"}, indent=2)
 
@@ -150,6 +151,8 @@ KEY_DOCUMENT = json.dumps({"type": "service_account", "private_key": PEM, "clien
         KEY_DOCUMENT.replace("=", "\\u003d"),
         KEY_DOCUMENT.replace("/", "\\/"),
         KEY_DOCUMENT.replace("+", "\\u002B"),
+        KEY_DOCUMENT.replace("\\n", "\\\\n"),
+        json.dumps(KEY_DOCUMENT.replace("/", "\\/")),
     ],
 )
 def test_a_private_keys_lines_are_read_whole_however_its_document_escapes_them(value: str) -> None:
@@ -201,6 +204,29 @@ def test_a_private_key_is_redacted_however_its_file_was_shown(engine_home: Path,
         expected = expected.replace(line, "[REDACTED]")
     assert "[REDACTED]" in expected
     assert json.loads(path.read_text()) == {"content": expected}
+
+
+def test_a_private_key_whose_line_ends_are_escaped_twice_is_redacted(tmp_path: Path) -> None:
+    document = KEY_DOCUMENT.replace("\\n", "\\\\n")
+    path = tmp_path / "copy.jsonl"
+    path.write_text(json.dumps({"content": f"2\t{document.splitlines()[2]}"}))
+
+    redact_file(path, {document})
+
+    expected = re.sub("|".join(map(re.escape, KEY_LINES)), "[REDACTED]", document.splitlines()[2])
+    assert json.loads(path.read_text()) == {"content": f"2\t{expected}"}
+
+
+def test_a_long_run_of_backslashes_is_searched_in_time_that_grows_with_its_length(tmp_path: Path) -> None:
+    path = tmp_path / "copy.jsonl"
+    content = "\\" * 80_000
+    path.write_text(content)
+    started = time.process_time()
+
+    redact_file(path, {PEM})
+
+    assert time.process_time() - started < 2
+    assert path.read_text() == content
 
 
 @pytest.mark.parametrize("ensure_ascii", [False, True])
