@@ -362,10 +362,11 @@ class Delivery:
 
     async def _write_kept(self, kept: _Kept) -> None:
         # The answer that gave the engine the id or the number the frame names may be lost with an earlier relay, and
-        # the engine's own frame not presented again yet. One the engine did read changes nothing there.
-        for answer in self._engine.answers.values() if self._engine is not None else ():
-            if answer is not None and _names(kept.frame, answer):
-                await self._write(write_down_frame(answer))
+        # the engine's own frame not presented again yet. One the engine did read changes nothing there. The answers
+        # are taken before the first write: an answer given or an ask acted on while it awaits changes them.
+        answers = self._engine.answers.values() if self._engine is not None else ()
+        for answer in [answer for answer in answers if answer is not None and _names(kept.frame, answer)]:
+            await self._write(write_down_frame(answer))
         await self._write(kept.data)
 
     async def _write(self, data: bytes) -> None:
@@ -409,11 +410,12 @@ class Delivery:
                 reply.set_exception(DeliveryEndedError(cause))
 
     async def _end_and_report(self, error: Exception) -> None:
-        self._end(error)
+        end = self._hold_end(error)
+        self._end(end)
         if self._end_is_unreported:
             return
         runtime = self._runtime()
-        if runtime is None or isinstance(error, HoldDroppedError):
+        if runtime is None or isinstance(end, HoldDroppedError):
             logger.info("the engine's relay ended with the session's hold: %s", error)
             return
         try:
@@ -428,6 +430,14 @@ class Delivery:
         except Exception:
             # The platform refuses a report once the hold ended; the next holder finds the engine's state itself.
             logger.exception("session %s: the end of the engine's relay was not reported", runtime.session.id)
+
+    def _hold_end(self, error: Exception) -> Exception:
+        """The hold's end where the hold or its compute is gone, whichever error met it first; ``error`` otherwise."""
+        try:
+            self._sandbox()
+        except HoldDroppedError as dropped:
+            return dropped
+        return error
 
     async def _read(self, relay: Relay) -> bool:
         """Act on the relay's frames until it ends; ``False`` where the engine was shut down."""

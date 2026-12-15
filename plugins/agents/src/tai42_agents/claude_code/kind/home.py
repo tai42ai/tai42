@@ -72,10 +72,23 @@ async def replace_home_tree(
 ) -> None:
     """Write ``tree`` as ``write_home_tree`` does, and remove every other file under ``directory``.
 
-    A file of ``tree`` stands at its path throughout: an engine that runs may read it.
+    A file of ``tree`` stands at its path throughout, the old one or the new one whole: an engine that runs may read
+    it. Each is unpacked in a folder beside ``directory``, never under it, where an engine may list, and renamed over
+    its path, which holds while ``directory`` is no mount point.
     """
+    made = [
+        directory,
+        *(f"{directory}/{parent}" for parent in sorted({posixpath.dirname(path) for path in tree}) if parent),
+    ]
+    moves = "".join(
+        f' && mv -f "$staged"/{shlex.quote(path)} {shlex.quote(f"{directory}/{path}")}' for path in sorted(tree)
+    )
     kept = "".join(f" ! -path {shlex.quote(_literal_pattern(f'{directory}/{path}'))}" for path in sorted(tree))
-    command = f"{_unpack_command(directory)} && find {shlex.quote(directory)} ! -type d{kept} -delete"
+    staging = shlex.quote(f"{posixpath.dirname(directory)}/.replacing.XXXXXX")
+    command = (
+        f"mkdir -p {shlex.join(made)} && staged=$(mktemp -d {staging}) && trap 'rm -rf \"$staged\"' EXIT"
+        f' && tar -x -C "$staged"{moves} && find {shlex.quote(directory)} ! -type d{kept} -delete'
+    )
     await run_session_command(sandbox, ["sh", "-c", command], stdin=_tar_stream(tree), timeout_seconds=timeout_seconds)
 
 

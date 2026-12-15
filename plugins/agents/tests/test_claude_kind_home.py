@@ -6,6 +6,7 @@ import asyncio
 import io
 import subprocess
 import tarfile
+import threading
 import time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
@@ -75,13 +76,14 @@ def test_a_path_with_a_shells_characters_stays_one_path() -> None:
     ]
 
 
-def test_a_replaced_tree_is_unpacked_and_every_other_file_removed_in_one_exec(tmp_path: Path) -> None:
-    def _run(call: ExecCall) -> ExecResult:
-        done = subprocess.run(call.argv, input=call.stdin, capture_output=True, check=False, timeout=30)
-        return ExecResult(exit_code=done.returncode, stdout=done.stdout.decode(), stderr=done.stderr.decode())
+def _run_here(call: ExecCall) -> ExecResult:
+    done = subprocess.run(call.argv, input=call.stdin, capture_output=True, check=False, timeout=30)
+    return ExecResult(exit_code=done.returncode, stdout=done.stdout.decode(), stderr=done.stderr.decode())
 
+
+def test_a_replaced_tree_is_unpacked_and_every_other_file_removed_in_one_exec(tmp_path: Path) -> None:
     sandbox = FakeSessionSandbox()
-    sandbox.on_exec = _run
+    sandbox.on_exec = _run_here
     directory = tmp_path / "a [home]*"
 
     def _replace(tree: dict[str, bytes]) -> dict[str, bytes]:
@@ -98,6 +100,37 @@ def test_a_replaced_tree_is_unpacked_and_every_other_file_removed_in_one_exec(tm
     assert not (directory / "link").is_symlink()
     assert _replace({}) == {}
     assert len(sandbox.execs) == 3
+
+
+def test_a_replaced_file_is_whole_at_its_path_for_a_reader_throughout(tmp_path: Path) -> None:
+    sandbox = FakeSessionSandbox()
+    sandbox.on_exec = _run_here
+    directory = tmp_path / "creds"
+    key = b"k" * 4096
+    tree = {"files/KEY": key, "VARIABLE": b"value"}
+    asyncio.run(replace_home_tree(sandbox, str(directory), tree, timeout_seconds=7))
+    seen: list[bytes | None] = []
+    replaced = threading.Event()
+
+    def _read_while_replaced() -> None:
+        while not replaced.is_set():
+            try:
+                seen.append((directory / "files" / "KEY").read_bytes())
+            except FileNotFoundError:
+                seen.append(None)
+
+    reader = threading.Thread(target=_read_while_replaced)
+    reader.start()
+    try:
+        for _ in range(50):
+            asyncio.run(replace_home_tree(sandbox, str(directory), tree, timeout_seconds=7))
+    finally:
+        replaced.set()
+        reader.join()
+    assert seen
+    assert {read for read in seen if read != key} == set()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["creds"]
+    assert sorted(path.name for path in directory.iterdir()) == ["VARIABLE", "files"]
 
 
 def test_a_trees_files_carry_the_time_of_their_write(monkeypatch: pytest.MonkeyPatch) -> None:

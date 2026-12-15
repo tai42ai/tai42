@@ -400,7 +400,9 @@ def test_the_files_are_one_exec_that_removes_the_others_before_the_engine_is_tol
         assert call.argv == [
             "sh",
             "-c",
-            f"mkdir -p {creds} && tar -x -C {creds} && "
+            f"mkdir -p {creds} && staged=$(mktemp -d /home/sandbox/.tai42/.replacing.XXXXXX) && "
+            """trap 'rm -rf "$staged"' EXIT && tar -x -C "$staged" && """
+            f'mv -f "$staged"/ANTHROPIC_API_KEY {creds}/ANTHROPIC_API_KEY && '
             f"find {creds} ! -type d ! -path {creds}/ANTHROPIC_API_KEY -delete",
         ]
         assert call.timeout_seconds == 60

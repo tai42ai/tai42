@@ -414,6 +414,34 @@ def test_the_engine_is_told_again_of_what_a_kept_frame_names_before_the_frame(
     run(scenario)
 
 
+def test_an_answer_given_while_a_kept_frame_is_written_loses_neither(monkeypatch: pytest.MonkeyPatch) -> None:
+    opens = EngineTurnFrame(seq=1, kind=None)
+    call = CallFrame(seq=2, turn=7, call_id="c", name="relay_send", arguments={})
+
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened(opens, call)
+        while len(hold.kind.acted) < 2:
+            await asyncio.sleep(0)
+        await hold.delivery.answer(opens, TurnOpenedFrame(seq=1, turn=7))
+        assert (await read(handle))["type"] == "turn_opened"
+        written, takes = handle.write_stdin, asyncio.Event()
+
+        async def write_slowly(data: bytes) -> None:
+            await written(data)
+            await takes.wait()
+
+        monkeypatch.setattr(handle, "write_stdin", write_slowly)
+        posting = asyncio.create_task(hold.delivery.post(InterruptFrame(id="1", turn=7)))
+        assert (await read(handle))["type"] == "turn_opened"
+        answering = asyncio.create_task(hold.delivery.answer(call, CallResultFrame(call_id="c", ok=True, result=1)))
+        await asyncio.sleep(0)
+        takes.set()
+        await asyncio.gather(posting, answering)
+        assert [(await read(handle))["type"] for _ in range(2)] == ["interrupt", "call_result"]
+
+    run(scenario)
+
+
 def test_an_engine_is_told_again_of_nothing_a_frame_does_not_name_nor_of_what_another_asked() -> None:
     ask = AskFrame(seq=1, turn=1, question="Go on?", answer_format="text")
 
@@ -662,6 +690,26 @@ def test_a_spilled_payload_that_cannot_be_read_is_the_fault() -> None:
         [(name, text)] = hold.kind.ends
         assert name == "protocol_fault"
         assert text.startswith("the spilled file .outbox/1/frames/1 could not be read: SandboxFileNotFoundError")
+
+    run(scenario)
+
+
+def test_a_spilled_payload_the_dropped_compute_cannot_give_ends_the_relays_with_the_hold() -> None:
+    async def scenario(hold: Hold) -> None:
+        body = (
+            b'{"v":2,"type":"event","seq":1,"turn":1,"event":{"name":"message.final"},'
+            b'"spilled":{"member":"event.data","path":".outbox/1/frames/1","bytes":2}}'
+        )
+        handle = await hold.opened()
+        waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
+        await read(handle)
+        hold.runtime.compute = None
+        handle.send(frame_bytes(body))
+        cause = await cause_of(waiting)
+        assert isinstance(cause, HoldDroppedError)
+        assert str(cause) == "session session-1 has no compute up"
+        await hold.wait_closed()
+        assert hold.kind.ends == []
 
     run(scenario)
 
