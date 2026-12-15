@@ -271,23 +271,37 @@ async def test_a_hard_link_is_refused_whatever_it_links_to(workspace: _Workspace
     assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
 
 
+_ON_A_DIRECTORY = [
+    pytest.param([], "sub", id="the-workspace-s-directory"),
+    pytest.param([], ".", id="the-put-s-own-directory"),
+    pytest.param([("d", _DIR, "")], "d", id="a-directory-the-tar-makes"),
+    pytest.param([], "rootlink", id="the-workspace-s-link-to-a-directory"),
+]
+
+
 @pytest.mark.parametrize("kind", [_FILE, _FIFO], ids=["file", "fifo"])
-@pytest.mark.parametrize(
-    ("made", "name"),
-    [
-        pytest.param([], "sub", id="the-workspace-s-directory"),
-        pytest.param([], ".", id="the-put-s-own-directory"),
-        pytest.param([("d", _DIR, "")], "d", id="a-directory-the-tar-makes"),
-        pytest.param([], "rootlink", id="the-workspace-s-link-to-a-directory"),
-    ],
-)
+@pytest.mark.parametrize(("made", "name"), _ON_A_DIRECTORY)
+@pytest.mark.parametrize("link_first", [False, True], ids=["link-laid-after", "link-laid-before"])
 async def test_a_member_landing_on_a_directory_leaves_it_a_directory_for_the_members_after_it(
-    workspace: _Workspace, made: list[_Entry], name: str, kind: bytes
+    workspace: _Workspace, made: list[_Entry], name: str, kind: bytes, link_first: bool
 ) -> None:
     value = "x" if kind == _FILE else ""
+    member, link = (name, kind, value), (f"{name}/l", _SYM, "/etc")
+    laid = (link, member) if link_first else (member, link)
     with pytest.raises(SandboxTarMemberOutsideWorkspaceError) as refused:
-        await workspace.check(*made, (name, kind, value), (f"{name}/l", _SYM, "/etc"), (f"{name}/l/x", _FILE, "x"))
+        await workspace.check(*made, *laid, (f"{name}/l/x", _FILE, "x"))
     assert str(refused.value) == f"tar member {name}/l/x leaves the workspace"
+
+
+@pytest.mark.parametrize("kind", [_FILE, _FIFO], ids=["file", "fifo"])
+@pytest.mark.parametrize("name", ["sub", ".", "rootlink"])
+async def test_a_member_landing_on_a_directory_leaves_the_workspace_s_links_under_it_for_the_members_after_it(
+    workspace: _Workspace, name: str, kind: bytes
+) -> None:
+    (workspace.root / name / "held").symlink_to("/etc")
+    with pytest.raises(SandboxTarMemberOutsideWorkspaceError) as refused:
+        await workspace.check((name, kind, "x" if kind == _FILE else ""), (f"{name}/held/x", _FILE, "x"))
+    assert str(refused.value) == f"tar member {name}/held/x leaves the workspace"
 
 
 async def test_a_loop_of_the_tar_s_links_is_refused(workspace: _Workspace) -> None:
