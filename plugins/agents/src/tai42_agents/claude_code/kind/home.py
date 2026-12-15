@@ -20,7 +20,7 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SessionSandbox
 
 from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
-from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, Command
+from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, WORKSPACE_VARIABLE, Command
 
 
 class SessionCommandError(Exception):
@@ -43,7 +43,7 @@ async def run_engine_command(
     return await sandbox.exec(
         [*ENGINE_COMMAND, command],
         cwd=ENGINE_HOME,
-        env={"HOME": SecretStr(HOME_PATH)},
+        env={"HOME": SecretStr(HOME_PATH), WORKSPACE_VARIABLE: SecretStr(sandbox.workspace_path)},
         stdin=stdin,
         timeout_seconds=timeout_seconds,
     )

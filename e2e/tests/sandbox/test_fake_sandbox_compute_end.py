@@ -137,7 +137,7 @@ async def test_the_scripted_engines_daemon_goes_with_its_compute(
     started = await runtime.exec(
         [*commands.ENGINE_COMMAND, commands.Command.START],
         cwd=str(engine_home),
-        env={"HOME": SecretStr(str(home))},
+        env={"HOME": SecretStr(str(home)), commands.WORKSPACE_VARIABLE: SecretStr(runtime.workspace_path)},
         stdin=start_input(),
         timeout_seconds=30,
         output_max_bytes=65536,

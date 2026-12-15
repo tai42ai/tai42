@@ -14,6 +14,7 @@ from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutE
 from tai42_kit.llm.settings import model_replay_settings
 
 from tai42_agents.claude_code.composition import compose_options
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import FatalFrame, HelloFrame
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED
 from tai42_agents.claude_code.kind.life import attach_engine, relay_settings, start_engine
@@ -145,7 +146,11 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
         assert look.argv == LOOK
         assert write.argv[2] == ("mkdir -p /home/sandbox/.tai42/engine && tar -x -C /home/sandbox/.tai42/engine")
         assert write.timeout_seconds == 7
-        assert (start.argv, start.cwd, start.env) == (START, "/home/sandbox/.tai42", {"HOME": "/home/sandbox"})
+        assert (start.argv, start.cwd, start.env) == (
+            START,
+            "/home/sandbox/.tai42",
+            {"HOME": "/home/sandbox", WORKSPACE_VARIABLE: FakeSessionSandbox.root},
+        )
         assert start.timeout_seconds == 7
         length, body = (start.stdin or b"").split(b"\n", 1)
         assert int(length) == len(body)

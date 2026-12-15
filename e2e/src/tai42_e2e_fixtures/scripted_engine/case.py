@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from engine.protocol import CLAUDE_AGENT_SDK_VERSION
-from engine.tai_engine import WORKSPACE
+from engine.tai_engine import session_workspace
 
 from tai42_e2e_fixtures.scripted_engine.engine import ScriptedEngine
 
@@ -31,4 +31,4 @@ class EngineCase:
     play: Callable[[ScriptedEngine], Awaitable[None]]
     before_listen: Callable[[Path], None] = _nothing_to_do
     sdk_version: str = CLAUDE_AGENT_SDK_VERSION
-    workspace: Path = WORKSPACE
+    workspace: Path = field(default_factory=session_workspace)

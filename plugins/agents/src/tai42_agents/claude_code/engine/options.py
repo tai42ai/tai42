@@ -10,7 +10,7 @@ from typing import Any, Final
 from claude_agent_sdk import AgentDefinition, CanUseTool, ClaudeAgentOptions, HookMatcher, McpServerConfig
 from claude_agent_sdk.types import HookEvent
 
-from .appended_text import APPENDED_TEXT
+from .appended_text import appended_text
 
 #: The options the holder composes, each by its ``ClaudeAgentOptions`` name.
 COMPOSED_OPTIONS: Final = frozenset(
@@ -109,7 +109,7 @@ def build_options(
         "resume": resume,
         "settings": json.dumps(settings) if settings else None,
         "stderr": write_log_line,
-        "system_prompt": {"type": "preset", "preset": "claude_code", "append": APPENDED_TEXT},
+        "system_prompt": {"type": "preset", "preset": "claude_code", "append": appended_text(workspace)},
         "verbatim_prompts": False,
     }
     return ClaudeAgentOptions(**options)

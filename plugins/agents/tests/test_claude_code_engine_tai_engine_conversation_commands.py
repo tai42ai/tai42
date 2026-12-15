@@ -10,16 +10,21 @@ from pathlib import Path
 import pytest
 
 from tai42_agents.claude_code.engine.codec import write_down_frame
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 
 from ._engine_conversation import SECRET, Session, lines, owe_what_cannot_be_redacted, write
 from ._engine_home import EngineHome, ended, start_daemon, start_frame
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS
 
+#: The session's workspace the commands are given; a fork reads only its name.
+_WORKSPACE = Path("/workspace")
+
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     enter_session_home(tmp_path, monkeypatch)
+    monkeypatch.setenv(WORKSPACE_VARIABLE, str(_WORKSPACE))
     return tmp_path
 
 
@@ -40,7 +45,7 @@ def printed(engine: EngineHome, command: str, *arguments: str) -> tuple[int, str
 @pytest.fixture
 def session() -> Session:
     """The conversation where the commands look for it: in the project of a session."""
-    return Session(Path("/workspace"))
+    return Session(_WORKSPACE)
 
 
 # --- The redaction an ended life owes -------------------------------------------------------

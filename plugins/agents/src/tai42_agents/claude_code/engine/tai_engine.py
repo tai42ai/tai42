@@ -12,12 +12,13 @@ command that needs the SDK imports what uses it as it runs.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from .commands import ENGINE_COMMAND, EXIT_FAILED, WHOLE_CONVERSATION, Command
+from .commands import ENGINE_COMMAND, EXIT_FAILED, WHOLE_CONVERSATION, WORKSPACE_VARIABLE, Command
 from .copy_store import read_copy
 from .delivery import SpillRemovalError, remove_left_spills
 from .life import StartRefused, start
@@ -29,7 +30,6 @@ from .shutdown import RedactOwed, settle
 
 #: The working directory of every command; relative, since the kernel bounds the length of a socket's path.
 ENGINE_HOME: Final = Path()
-WORKSPACE: Final = Path("/workspace")
 
 _USAGE: Final = f"usage: {' '.join(ENGINE_COMMAND)} " + " | ".join(
     (
@@ -45,6 +45,11 @@ _USAGE: Final = f"usage: {' '.join(ENGINE_COMMAND)} " + " | ".join(
 
 class _ForkRefused(Exception):  # noqa: N818 - the word of what the command did
     """The conversation has no point to copy up to; the text is the one a person reads."""
+
+
+def session_workspace() -> Path:
+    """The session's workspace, as the holder names it to the command."""
+    return Path(os.environ[WORKSPACE_VARIABLE])
 
 
 def pay_owed_redaction() -> FrameError | None:
@@ -77,9 +82,10 @@ def ready_home(redact_owed: RedactOwed, workspace: Path) -> None:
 def _run_daemon(start_frame: StartFrame, listening: Callable[[], None]) -> None:
     from .composition import run_engine
 
-    ready_home(pay_owed_redaction, WORKSPACE)
+    workspace = session_workspace()
+    ready_home(pay_owed_redaction, workspace)
     asyncio.run(
-        run_engine(start_frame, listening, engine_home=ENGINE_HOME, workspace=WORKSPACE, redact_owed=pay_owed_redaction)
+        run_engine(start_frame, listening, engine_home=ENGINE_HOME, workspace=workspace, redact_owed=pay_owed_redaction)
     )
 
 
@@ -90,9 +96,10 @@ def _copy_conversation(turn: int | None) -> str:
     from .turn_point import NoTurnPointError
     from .turns_ledger import TurnsLedger
 
+    workspace = session_workspace()
     conversation = Conversation(
         engine_home=ENGINE_HOME,
-        workspace=WORKSPACE,
+        workspace=workspace,
         turns=TurnsLedger(ENGINE_HOME),
         rewind_record=RewindRecord(ENGINE_HOME),
     )
@@ -100,7 +107,7 @@ def _copy_conversation(turn: int | None) -> str:
         return asyncio.run(
             copy_conversation(
                 engine_home=ENGINE_HOME,
-                workspace=WORKSPACE,
+                workspace=workspace,
                 conversation_id=conversation.stored_id(),
                 turn=turn,
             )

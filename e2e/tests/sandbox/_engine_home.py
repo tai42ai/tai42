@@ -51,8 +51,7 @@ def before_listen(home):
     CASE.get("before_listen", lambda home: None)(home)
 
 if __name__ == "__main__":
-    workspace = Path(os.environ["HOME"]).parent / "workspace"
-    members = {"play": play, "workspace": workspace, **CASE, "before_listen": before_listen}
+    members = {"play": play, **CASE, "before_listen": before_listen}
     raise SystemExit(start_engine(EngineCase(**members)))
 """
 
@@ -188,6 +187,7 @@ class EngineHome:
             "HOME": str(self.path.parent),
             "PYTHONPATH": str(self._site),
             COMPUTE_VARIABLE: str(self._root),
+            commands.WORKSPACE_VARIABLE: str(self.workspace),
             **env,
         }
 

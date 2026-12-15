@@ -154,6 +154,10 @@ class FakeSessionSandbox(SessionSandbox):
     def policy(self) -> SandboxPolicy:
         return self._policy
 
+    @property
+    def workspace_path(self) -> str:
+        return self.root
+
     async def exec(
         self,
         argv: Sequence[str],

@@ -11,6 +11,7 @@ import pytest
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
 from tai42_kit.llm.settings import model_replay_settings
 
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import (
     EngineEvent,
     EventFrame,
@@ -315,7 +316,11 @@ def test_the_code_is_written_and_settle_run_at_every_call() -> None:
         look, write, settle = hold.sandbox.execs
         assert look.argv == LOOK
         assert write.argv[2] == ("mkdir -p /home/sandbox/.tai42/engine && tar -x -C /home/sandbox/.tai42/engine")
-        assert (settle.argv, settle.cwd, settle.env) == (SETTLE, "/home/sandbox/.tai42", {"HOME": "/home/sandbox"})
+        assert (settle.argv, settle.cwd, settle.env) == (
+            SETTLE,
+            "/home/sandbox/.tai42",
+            {"HOME": "/home/sandbox", WORKSPACE_VARIABLE: FakeSessionSandbox.root},
+        )
         assert (settle.stdin, settle.timeout_seconds) == (None, 1)
         assert await settled(hold) is None
         assert len(hold.sandbox.execs) == 6

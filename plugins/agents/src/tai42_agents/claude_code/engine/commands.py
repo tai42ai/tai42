@@ -8,6 +8,9 @@ from typing import Final
 #: What every command starts with, run from the engine's home, where the engine's code is.
 ENGINE_COMMAND: Final = ("python3", "-m", "engine.tai_engine")
 
+#: The variable every command is given the session's workspace in: the sandbox's absolute root of it.
+WORKSPACE_VARIABLE: Final = "TAI_AGENTS_CLAUDE_WORKSPACE"
+
 
 class Command(StrEnum):
     """A command, as the holder runs it and the entry module reads it."""

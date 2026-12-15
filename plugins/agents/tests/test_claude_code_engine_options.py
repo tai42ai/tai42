@@ -16,7 +16,7 @@ from tai42_agents.claude_code.engine.options import COMPOSED_OPTIONS, build_opti
 
 from ._claude_sdk_fake import Connected, ScriptedClaude
 
-WORKSPACE = Path("/workspace")
+WORKSPACE = Path("/srv/sessions/a-workspace")
 HOME = Path("/home/sandbox")
 CLI = "/opt/claude"
 
@@ -24,12 +24,12 @@ SYSTEM_PROMPT = {
     "type": "preset",
     "preset": "claude_code",
     "append": (
-        "You run inside a hosted session of this platform. The project is /workspace, shared with the person "
-        "through the\n"
+        "You run inside a hosted session of this platform. The project is /srv/sessions/a-workspace, shared with the "
+        "person through the\n"
         "platform; your own home is /home/sandbox and is private to this session. The platform's tools are the "
         "MCP server\n"
-        '"tai42": call them as any tool. Files the person sends you are under /workspace/.inbox/<turn>/. To ask '
-        "the person\n"
+        '"tai42": call them as any tool. Files the person sends you are under '
+        "/srv/sessions/a-workspace/.inbox/<turn>/. To ask the person\n"
         "something, use AskUserQuestion; to have a plan approved, use plan mode. Background commands and agents "
         "keep running\n"
         "after your reply and their results reach the person when they finish."
