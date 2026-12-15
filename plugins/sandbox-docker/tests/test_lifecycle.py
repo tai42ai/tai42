@@ -343,6 +343,27 @@ async def test_the_env_of_a_session_is_dropped_with_its_container(fake_docker: F
     assert list(sandbox._create_envs) == ids[2:]
 
 
+async def test_a_listing_keeps_the_env_of_a_session_created_while_its_list_call_is_out(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    engine_list = fake_docker.containers.list
+    created: list[Any] = []
+
+    async def _a_create_lands_after_the_engine_answered(**kwargs: Any) -> list[FakeContainer]:
+        answer = await engine_list(**kwargs)
+        created.append(await sandbox.create_session(session_spec(env={"TOKEN": SecretStr("s3cr3t")})))
+        return answer
+
+    monkeypatch.setattr(fake_docker.containers, "list", _a_create_lands_after_the_engine_answered)
+    assert await sandbox._list_objects() == []
+    monkeypatch.setattr(fake_docker.containers, "list", engine_list)
+
+    ran = await created[0].exec(["printenv", "TOKEN"], timeout_seconds=5)
+    assert ran.exit_code == 0
+
+
 async def test_the_disks_of_a_key_are_removed_unforced_and_once(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
