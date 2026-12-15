@@ -144,9 +144,9 @@ class ManagedSandboxSession(ABC):
         """Unpack ``tar_stream`` as it is into the resolved directory ``path``.
 
         Refused until the provider implements it. ``path`` is an existing directory or one to be made. ``tar_stream``
-        is a tar stream whose every member the kit has judged where it lands: a directory, a regular file, a link or a
-        fifo, inside the workspace and not at the platform's marker. Each lands with its own mode, a symbolic link
-        with its target as given.
+        is a tar stream whose every member the kit has judged where it lands: a directory, a regular file, a symbolic
+        link or a fifo, inside the workspace and not at the platform's marker. Each lands with its own mode, a symbolic
+        link with its target as given.
         """
         raise self._verb_not_supported("_put_directory")
 
