@@ -565,7 +565,7 @@ async def test_a_failed_login_waits_for_the_rewind_that_runs_and_the_next_turn_a
         life.claude.hold("rewind_files")
         holder.send(RewindFrame(id="r-1", turn=2))
         await life.claude.next(Requested)
-        # Each is a fact a restart is owed at; the rewind's own Claude Code is none to restart, so the restart waits.
+        # Each is a fact a restart is owed at; the rewind holds the subprocess, so the restart waits for its end.
         holder.send(on_login("again", model="two", **CHECKPOINTS))
         await holder.taken("again")
         await until(lambda: len(life.engine._acts) == 2)
