@@ -230,7 +230,7 @@ async def check_directory_put_containment(sandbox: ManagedSandbox, config: Sandb
                 session,
                 (entry,),
                 f"a directory put with {shape}",
-                f"tar member {entry[1]} is {named}, which a directory transfer does not carry",
+                f"tar member {entry[1]} is {named}, which a directory put does not carry",
                 refusal=SandboxRefusedError,
             )
     finally:

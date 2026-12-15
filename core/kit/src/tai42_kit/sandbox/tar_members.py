@@ -63,7 +63,7 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
         await asyncio.sleep(0)
         if member.type not in _CARRIED_TYPES:
             kind = _REFUSED_TYPE_NAMES.get(member.type, f"of type {member.type!r}")
-            raise SandboxRefusedError(f"tar member {member.name} is {kind}, which a directory transfer does not carry")
+            raise SandboxRefusedError(f"tar member {member.name} is {kind}, which a directory put does not carry")
         try:
             await landings.check(member)
         except SandboxPathOutsideWorkspaceError as outside:

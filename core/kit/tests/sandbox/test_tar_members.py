@@ -226,7 +226,7 @@ async def test_a_member_of_a_type_no_directory_transfer_carries_is_refused(
 ) -> None:
     with pytest.raises(SandboxRefusedError) as refused:
         await workspace.check(_FIRST, ("dev", kind, ""))
-    assert str(refused.value) == f"tar member dev is {named}, which a directory transfer does not carry"
+    assert str(refused.value) == f"tar member dev is {named}, which a directory put does not carry"
     assert workspace.asked == [str(workspace.root / "first.txt")]
 
 
@@ -265,7 +265,7 @@ async def test_a_hard_link_is_refused_whatever_it_links_to(workspace: _Workspace
         await workspace.put(_tar(_FIRST, *entries))
     assert type(refused.value) is SandboxRefusedError
     hard_link = next(entry for entry in entries if entry[1] == _HARD)
-    assert str(refused.value) == f"tar member {hard_link[0]} is a hard link, which a directory transfer does not carry"
+    assert str(refused.value) == f"tar member {hard_link[0]} is a hard link, which a directory put does not carry"
     assert not (workspace.root / "first.txt").exists()
     assert not (workspace.root.parent / "escaped.txt").exists()
     assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
