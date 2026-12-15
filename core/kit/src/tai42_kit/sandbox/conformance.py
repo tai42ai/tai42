@@ -93,8 +93,10 @@ class _Item:
             "allow_list": config.supports.egress_allow_list,
             "home_path": config.check_home_path,
         }
-        unmet = next((need for need in self.needs if not met[need]), None)
-        return None if unmet is None else f"{self.check.__name__} left out: {_WITHOUT[unmet]}"
+        for need in self.needs:
+            if not met[need]:
+                return f"{self.check.__name__} left out: {_WITHOUT[need]}"
+        return None
 
 
 # Every item of the suite, in the order it runs.
