@@ -34,8 +34,8 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
-from tai42_sandbox_local import holder_start
-from tai42_sandbox_local.computes import HostComputes, end_compute
+from tai42_sandbox_local import holder_start, provider
+from tai42_sandbox_local.computes import HostComputes, end_compute, record_holder
 from tai42_sandbox_local.holder import HolderPlan
 from tai42_sandbox_local.network import RESOLVER, pasta_argv, rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
@@ -334,6 +334,21 @@ async def test_a_holder_gone_before_it_is_kept_fails_the_create_and_nothing_is_l
     with pytest.raises(SandboxError, match=r"^the local provider could not keep the namespace holder: .*Broken pipe"):
         await create_compute(sandbox)
     assert _computes_left(local_root) == []
+
+
+async def test_a_create_whose_directory_a_destroy_removed_before_the_record_kills_its_holder(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def destroyed_first(directory: Path, markers: Any, holder: Any) -> ProviderRef:
+        assert await end_compute({"dir": str(directory)}) is True
+        return await record_holder(directory, markers, holder)
+
+    monkeypatch.setattr(provider, "record_holder", destroyed_first)
+    with pytest.raises(SandboxError, match=r"^the local provider could not record the namespace holder: "):
+        await create_compute(sandbox)
+    assert _computes_left(local_root) == []
+    [pid] = fake_host.holder_pids()
+    await all_ended([pid])
 
 
 async def test_a_create_whose_reach_lacks_an_entry_it_needs_is_refused_as_itself_with_nothing_left(
