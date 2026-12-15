@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -287,15 +286,22 @@ run_isolated_import_driver(sys.argv[2:], bound_s=3600)
 """
 
 
-def test_a_sigterm_to_the_running_test_s_process_group_ends_the_driver_with_it(tmp_path: Path) -> None:
+def test_a_sigterm_to_the_process_running_the_driver_ends_the_driver_with_it(tmp_path: Path) -> None:
     lock, ready = _write_hanging_package(tmp_path)
     command = [sys.executable, "-c", _SIGNALLED_RUN, str(Path(__file__).parent), *_HANGING_ARGUMENTS]
-    with subprocess.Popen([*command, "--path", str(tmp_path)], process_group=0) as test_process:
+    # In this test's process group, so a SIGTERM to that group reaches it too and it ends the driver's group.
+    with subprocess.Popen([*command, "--path", str(tmp_path)]) as test_process:
         try:
             poll_until_blocking(ready.exists)
-            os.killpg(test_process.pid, signal.SIGTERM)
+            test_process.send_signal(signal.SIGTERM)
             assert test_process.wait(timeout=WAIT_TIMEOUT_S) == -signal.SIGTERM
         finally:
-            test_process.kill()
+            # A SIGTERM, which the run relays to the driver's group; a SIGKILL would leave that group running.
+            test_process.terminate()
+            try:
+                test_process.wait(timeout=WAIT_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                test_process.kill()
+                raise
 
     poll_until_blocking(lambda: not _held(lock))
