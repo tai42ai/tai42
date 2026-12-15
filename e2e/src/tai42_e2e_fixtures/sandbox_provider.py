@@ -16,9 +16,9 @@ stack share as they share the ledger:
   ``.compute/<key>.<suffix>``, the suffix minted per compute, holding the kit's host-process
   compute record with the creating worker's process as the holder and the spec's ``engine_hosts`` and
   ``way_hosts`` as its provider fields, and the session's facts
-  (:mod:`~tai42_e2e_fixtures.sandbox_session_facts`), from which any worker builds the runtime
-  session; an ephemeral session's workspace is a fresh directory made inside it and its home
-  ``home`` inside it, both dying with the compute;
+  (:mod:`~tai42_kit.sandbox.host_session_facts`), its home and its environment's image among their
+  fields, from which any worker builds the runtime session; an ephemeral session's workspace is a
+  fresh directory made inside it and its home ``home`` inside it, both dying with the compute;
 * a prepared environment is a directory of its own (:mod:`~tai42_e2e_fixtures.sandbox_environments`),
   whose home seeds a new home.
 
@@ -82,13 +82,16 @@ from tai42_kit.sandbox import (
     SandboxDiskGoneError,
     SandboxDispatchSettings,
     SandboxSettings,
+    SessionFacts,
     StandingCompute,
     compute_directory_of,
     destroy_recorded_compute,
     list_compute_objects,
     make_compute_directory,
+    read_session_facts,
     remove_compute_directory,
     run_host_process,
+    write_session_facts,
 )
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
@@ -108,7 +111,6 @@ from tai42_e2e_fixtures.sandbox_environments import (
 )
 from tai42_e2e_fixtures.sandbox_processes import ComputeProcesses
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
-from tai42_e2e_fixtures.sandbox_session_facts import SessionFacts, read_session_facts, write_session_facts
 from tai42_e2e_fixtures.sandbox_switches import (
     HELD_TRANSFER_SECONDS,
     check_create,
@@ -193,8 +195,12 @@ class FakeSandboxSession(ManagedSandboxSession):
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
         self._provider = sandbox
+        home_path, image = facts.fields.get("home_path"), facts.fields.get("image")
+        if not isinstance(home_path, str) or not (image is None or isinstance(image, str)):
+            raise SandboxError(f"the session facts of the compute {session_id} name no home or image")
         self._facts = facts
-        self._image = facts.image
+        self._home_path = home_path
+        self._image = image
         self._held = processes
 
     @property
@@ -203,7 +209,7 @@ class FakeSandboxSession(ManagedSandboxSession):
 
     @property
     def home_path(self) -> str:
-        return self._facts.home_path
+        return self._home_path
 
     def command_lines(self) -> list[str]:
         """The command line of every process of the compute this worker started that is still running."""
@@ -215,7 +221,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         """The CLEAN subprocess env: ``PATH``, the home as ``HOME``, ``spec.env``, the per-exec
         ``env`` (per-exec keys win) and the runner seam's ``extra``. ``SecretStr`` values are
         unwrapped ONLY here, never logged."""
-        merged: dict[str, str] = {"PATH": _BASE_PATH, "HOME": self._facts.home_path}
+        merged: dict[str, str] = {"PATH": _BASE_PATH, "HOME": self._home_path}
         for key, value in self._facts.env.items():
             merged[key] = value.get_secret_value()
         for key, value in (env or {}).items():
@@ -448,9 +454,8 @@ class FakeSandbox(ManagedSandbox):
                 make_home(self._root, home, spec.prepared_environment)
             facts = SessionFacts(
                 workspace_path=os.path.realpath(workspace),
-                home_path=os.path.realpath(home),
                 env=dict(spec.env),
-                image=image,
+                fields={"home_path": os.path.realpath(home), "image": image},
             )
             write_session_facts(made.directory, facts)
             if spec.prepared_environment is not None:

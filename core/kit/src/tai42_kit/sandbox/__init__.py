@@ -21,8 +21,10 @@ host-process compute record of :mod:`~tai42_kit.sandbox.host_compute_record`
 :func:`~tai42_kit.sandbox.host_compute_record.read_standing_computes`,
 :func:`~tai42_kit.sandbox.host_compute_record.remove_compute_directory`,
 :func:`~tai42_kit.sandbox.host_compute_record.list_compute_objects`,
-:func:`~tai42_kit.sandbox.host_compute_record.destroy_recorded_compute`). Every interactive exec handle is bounded
-by the one :class:`~tai42_kit.sandbox.exec_deadline.ExecDeadline` its exec fixes as it starts.
+:func:`~tai42_kit.sandbox.host_compute_record.destroy_recorded_compute`), and keeps beside each
+compute's record its session's facts (:mod:`~tai42_kit.sandbox.host_session_facts`). Every
+interactive exec handle is bounded by the one :class:`~tai42_kit.sandbox.exec_deadline.ExecDeadline`
+its exec fixes as it starts.
 Both one-shot runners below end the exec at the exec output bound as at its timeout, the output
 kept to the bound in a :class:`~tai42_kit.sandbox.exec_bounds.OneShotOutput`.
 A provider whose execs run inside a
@@ -71,6 +73,7 @@ from tai42_kit.sandbox.host_compute_record import (
 )
 from tai42_kit.sandbox.host_exec import HostExecHandle, run_host_process
 from tai42_kit.sandbox.host_process import HostProcess
+from tai42_kit.sandbox.host_session_facts import SessionFacts, read_session_facts, write_session_facts
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.markers import (
     MARKER_DURABILITY,
@@ -124,6 +127,7 @@ __all__ = [
     "SandboxDiskGoneError",
     "SandboxDispatchSettings",
     "SandboxSettings",
+    "SessionFacts",
     "StandingCompute",
     "TierProbe",
     "compute_directory_of",
@@ -133,6 +137,7 @@ __all__ = [
     "list_compute_objects",
     "make_compute_directory",
     "permissive_policy",
+    "read_session_facts",
     "read_standing_computes",
     "read_while_feeding",
     "remove_compute_directory",
@@ -142,4 +147,5 @@ __all__ = [
     "sandbox_settings",
     "workspace_key_of",
     "write_compute_record",
+    "write_session_facts",
 ]

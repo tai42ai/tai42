@@ -9,7 +9,7 @@ kit base; this provider implements only the primitives of the kit's provider sea
 Every session's compute, persistent or ephemeral, is a compute directory
 ``.tai-sandbox/<key>.<suffix>`` under the root, the suffix minted per compute, holding the kit's
 host-process compute record with the creating worker's process as the holder, and the session's
-facts (:mod:`~tai42_sandbox_local.session_facts`), from which any worker builds the runtime
+facts (:mod:`~tai42_kit.sandbox.host_session_facts`), from which any worker builds the runtime
 session. An ephemeral session's workspace is a fresh scratch directory inside its compute directory
 and dies with it; a persistent session's workspace is ``<root>/<key>`` with its sidecar
 ``.tai-sandbox/<key>.json``, kept disks, never listed. The listing is the kit's reading of the
@@ -62,18 +62,20 @@ from tai42_kit.sandbox import (
     ProviderRef,
     SandboxDiskGoneError,
     SandboxSettings,
+    SessionFacts,
     StandingCompute,
     compute_directory_of,
     destroy_recorded_compute,
     list_compute_directories,
     list_compute_objects,
     make_compute_directory,
+    read_session_facts,
     remove_compute_directory,
+    write_session_facts,
 )
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 
 from tai42_sandbox_local.execs import ComputeExecs
-from tai42_sandbox_local.session_facts import SessionFacts, read_session_facts, write_session_facts
 from tai42_sandbox_local.sessions import LocalSandboxSession
 from tai42_sandbox_local.settings import SandboxLocalSettings, sandbox_local_settings
 

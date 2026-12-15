@@ -31,7 +31,6 @@ from tai42_kit.sandbox.ledger import SessionRow
 import tai42_sandbox_local
 from tai42_sandbox_local import provider as provider_module
 from tai42_sandbox_local.execs import ComputeExecs
-from tai42_sandbox_local.session_facts import SessionFacts, read_session_facts, write_session_facts
 from tai42_sandbox_local.sessions import LocalSandboxSession
 
 from .conftest import local_sandbox, session_spec
@@ -218,19 +217,6 @@ async def test_a_compute_left_on_the_key_is_removed_and_another_key_s_kept(
     assert [r.getMessage() for r in caplog.records if r.name == provider_module.__name__] == [
         f"removed the compute {compute_directory_of(left)} left on workspace ws"
     ]
-
-
-def test_facts_the_host_refuses_to_write_or_read_are_a_failure_naming_the_file_and_no_value(tmp_path: Path) -> None:
-    facts = SessionFacts(workspace_path="/ws", env={"CREDENTIAL": SecretStr("top-secret")})
-    path = tmp_path / "session.json"
-    path.mkdir()
-    with pytest.raises(SandboxError, match="cannot be written") as unwritten:
-        write_session_facts(tmp_path, facts)
-    with pytest.raises(SandboxError, match="cannot be read") as unread:
-        read_session_facts(tmp_path)
-    for failure in (unwritten.value, unread.value):
-        assert str(path) in str(failure)
-        assert "top-secret" not in str(failure)
 
 
 async def test_a_cleanup_that_fails_too_is_noted_on_the_failure_that_asked_for_it(

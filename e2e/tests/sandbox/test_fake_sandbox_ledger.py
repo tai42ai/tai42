@@ -27,11 +27,14 @@ from tai42_kit.sandbox import (
     ComputeMarkers,
     HostProcess,
     ListedEnvironment,
+    SessionFacts,
     make_compute_directory,
     permissive_policy,
+    write_session_facts,
 )
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import overridden_settings, raising, runtime_of, wrapped_primitive
+from tai42_kit.sandbox.host_session_facts import FACTS_NAME
 
 from tai42_e2e import wait_for_async
 
@@ -195,6 +198,18 @@ async def test_a_worker_that_did_not_create_a_session_runs_its_execs_files_and_t
     assert await created.get_file("from-the-peer.txt") == b"peer"
     await handle.destroy()
     assert fake_sandbox.compute_dirs("shared") == []
+
+
+async def test_a_worker_refuses_a_session_whose_facts_name_no_home(fake_sandbox: Any) -> None:
+    created = await fake_sandbox.create_session(fake_spec("homeless", "persistent"))
+    [compute] = fake_sandbox.compute_dirs("homeless")
+    Path(compute, FACTS_NAME).unlink()
+    write_session_facts(Path(compute), SessionFacts(workspace_path=fake_sandbox.workspace_disk("homeless"), env={}))
+    try:
+        with pytest.raises(SandboxError, match="name no home or image"):
+            await _peer(fake_sandbox).get_session(created.id)
+    finally:
+        await fake_sandbox.destroy_session(created.id)
 
 
 async def test_a_worker_ends_its_processes_in_a_compute_another_worker_removed_at_its_next_listing(
