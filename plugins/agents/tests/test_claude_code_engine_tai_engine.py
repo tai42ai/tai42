@@ -689,7 +689,7 @@ def test_a_daemon_begins_with_none_of_an_ended_ones_spills_and_the_redaction_it_
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
         at_the_start.append((left.exists(), kept.read_text()))
 
-    monkeypatch.setattr(tai_engine, "_WORKSPACE", tmp_path)
+    monkeypatch.setattr(tai_engine, "WORKSPACE", tmp_path)
     monkeypatch.setattr(composition, "run_engine", run_engine)
     tai_engine._run_daemon(start_frame(), lambda: None)
     assert at_the_start == [(False, "it is [REDACTED]")]
@@ -707,7 +707,7 @@ def test_a_spill_an_ended_engine_left_that_cannot_be_removed_refuses_the_start_w
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
         raise AssertionError("the engine ran")
 
-    monkeypatch.setattr(tai_engine, "_WORKSPACE", tmp_path)
+    monkeypatch.setattr(tai_engine, "WORKSPACE", tmp_path)
     monkeypatch.setattr(composition, "run_engine", run_engine)
     with pytest.raises(StartRefused) as raised:
         tai_engine._run_daemon(start_frame(), lambda: None)

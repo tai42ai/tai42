@@ -28,8 +28,8 @@ from .rewind_state import rewind_state
 from .shutdown import RedactOwed, settle
 
 #: The working directory of every command; relative, since the kernel bounds the length of a socket's path.
-_ENGINE_HOME: Final = Path()
-_WORKSPACE: Final = Path("/workspace")
+ENGINE_HOME: Final = Path()
+WORKSPACE: Final = Path("/workspace")
 
 _USAGE: Final = f"usage: {' '.join(ENGINE_COMMAND)} " + " | ".join(
     (
@@ -47,10 +47,10 @@ class _ForkRefused(Exception):  # noqa: N818 - the word of what the command did
     """The conversation has no point to copy up to; the text is the one a person reads."""
 
 
-def _redact_owed() -> FrameError | None:
+def pay_owed_redaction() -> FrameError | None:
     """Redact the kept store where that is owed, and say why where it stays owed."""
     try:
-        redact_owed(_ENGINE_HOME, Path.home())
+        redact_owed(ENGINE_HOME, Path.home())
     except RedactionFailed as failure:
         return FrameError(code=failure.code, message=failure.message)
     return None
@@ -77,9 +77,9 @@ def ready_home(redact_owed: RedactOwed, workspace: Path) -> None:
 def _run_daemon(start_frame: StartFrame, listening: Callable[[], None]) -> None:
     from .composition import run_engine
 
-    ready_home(_redact_owed, _WORKSPACE)
+    ready_home(pay_owed_redaction, WORKSPACE)
     asyncio.run(
-        run_engine(start_frame, listening, engine_home=_ENGINE_HOME, workspace=_WORKSPACE, redact_owed=_redact_owed)
+        run_engine(start_frame, listening, engine_home=ENGINE_HOME, workspace=WORKSPACE, redact_owed=pay_owed_redaction)
     )
 
 
@@ -91,15 +91,15 @@ def _copy_conversation(turn: int | None) -> str:
     from .turns_ledger import TurnsLedger
 
     conversation = Conversation(
-        engine_home=_ENGINE_HOME,
-        workspace=_WORKSPACE,
-        turns=TurnsLedger(_ENGINE_HOME),
-        rewind_record=RewindRecord(_ENGINE_HOME),
+        engine_home=ENGINE_HOME,
+        workspace=WORKSPACE,
+        turns=TurnsLedger(ENGINE_HOME),
+        rewind_record=RewindRecord(ENGINE_HOME),
     )
     try:
         return copy_conversation(
-            engine_home=_ENGINE_HOME,
-            workspace=_WORKSPACE,
+            engine_home=ENGINE_HOME,
+            workspace=WORKSPACE,
             conversation_id=conversation.stored_id(),
             turn=turn,
         )
@@ -131,21 +131,21 @@ def main(arguments: Sequence[str]) -> int:
     """Run the command of ``arguments``, and return the process's exit status."""
     match arguments:
         case [Command.START]:
-            return start(_ENGINE_HOME, sys.stdin.buffer.read(), _run_daemon)
+            return start(ENGINE_HOME, sys.stdin.buffer.read(), _run_daemon)
         case [Command.ATTACH]:
-            return relay(_ENGINE_HOME)
+            return relay(ENGINE_HOME)
         case [Command.SETTLE]:
-            return settle(_ENGINE_HOME, _redact_owed)
+            return settle(ENGINE_HOME, pay_owed_redaction)
         case [Command.FORK, point] if point == WHOLE_CONVERSATION:
             return _print_result(lambda: _copy_conversation(None))
         case [Command.FORK, turn] if _are_numbers(turn):
             return _print_result(lambda: _copy_conversation(int(turn)))
         case [Command.FORK_READ, copy_id, offset, length] if _are_numbers(offset, length):
             return _print_result(
-                lambda: read_copy(engine_home=_ENGINE_HOME, copy_id=copy_id, offset=int(offset), length=int(length))
+                lambda: read_copy(engine_home=ENGINE_HOME, copy_id=copy_id, offset=int(offset), length=int(length))
             )
         case [Command.REWIND_STATE, turn] if _are_numbers(turn):
-            return _print_result(lambda: rewind_state(_ENGINE_HOME, int(turn)))
+            return _print_result(lambda: rewind_state(ENGINE_HOME, int(turn)))
         case _:
             sys.stderr.write(f"{_USAGE}\n")
             return 2

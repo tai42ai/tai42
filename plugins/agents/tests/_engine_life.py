@@ -125,7 +125,7 @@ class Life:
             engine_home=Path(),
             workspace=Path.cwd(),
             make_client=self._client,
-            redact_owed=tai_engine._redact_owed,
+            redact_owed=tai_engine.pay_owed_redaction,
         )
         engine_socket = EngineSocket(
             Path(),
