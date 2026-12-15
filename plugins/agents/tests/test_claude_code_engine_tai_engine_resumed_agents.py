@@ -21,9 +21,9 @@ from tai42_agents.claude_code.engine.protocol import (
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous
 from ._claude_turn_engine import turn_frame
-from ._engine_home import DEADLINE_SECONDS
 from ._engine_life import Holder, Life, a_life
 from ._session_home import enter_session_home
+from ._waits import DEADLINE_SECONDS
 
 
 @pytest.fixture(autouse=True)

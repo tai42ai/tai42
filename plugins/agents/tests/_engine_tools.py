@@ -16,8 +16,8 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 
 from ._claude_turn_engine import turn_frame
-from ._engine_home import DEADLINE_SECONDS
 from ._engine_life import Holder, Life, end_of, sent
+from ._waits import DEADLINE_SECONDS
 
 STATUS = ReachTool(name="status", description="Read a status")
 EVENTS = ReachTool(name="events", description="List the events")

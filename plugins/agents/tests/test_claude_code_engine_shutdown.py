@@ -28,7 +28,7 @@ from tai42_agents.claude_code.engine.shutdown import Shutdown, settle
 
 from ._fetch_nothing import fetch_nothing
 from ._refused_removal import refuse_to_remove
-from ._waits import let_run
+from ._waits import DEADLINE_SECONDS, let_run
 
 HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle")
 NOT_REDACTED = FrameError(
@@ -122,7 +122,7 @@ def _run(engine_home: Path, scenario: Callable[[_Engine, asyncio.Task[None]], Aw
     async def play() -> None:
         engine = _Engine(engine_home)
         running = asyncio.create_task(engine.shutdown.run())
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             await scenario(engine, running)
         assert running.done()
 

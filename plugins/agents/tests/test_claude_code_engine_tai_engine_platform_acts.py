@@ -34,11 +34,11 @@ from tai42_agents.claude_code.engine.protocol import (
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected
-from ._engine_home import DEADLINE_SECONDS, start_frame
+from ._engine_home import start_frame
 from ._engine_life import CANCELLED, Holder, Life, a_first_turn, a_life, credentials, end_of, sent
 from ._engine_tools import EVENTS, STATUS, a_turn_with_a_tool, call_result, described, listed, tool_text, turn
 from ._session_home import enter_session_home
-from ._waits import until
+from ._waits import DEADLINE_SECONDS, until
 
 
 @pytest.fixture(autouse=True)

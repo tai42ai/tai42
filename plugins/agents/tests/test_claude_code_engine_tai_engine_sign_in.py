@@ -37,10 +37,10 @@ from ._claude_login_process import (
 from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import Session
-from ._engine_home import DEADLINE_SECONDS, runs, start_of
+from ._engine_home import runs, start_of
 from ._engine_life import Holder, Life, a_first_turn, a_life, on_login
 from ._session_home import enter_session_home
-from ._waits import until
+from ._waits import DEADLINE_SECONDS, until
 
 
 @pytest.fixture(autouse=True)

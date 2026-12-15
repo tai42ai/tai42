@@ -8,7 +8,6 @@ import socket
 import subprocess
 import threading
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
@@ -25,20 +24,12 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 from tai42_agents.claude_code.engine.relay import EXIT_NO_DAEMON
 
-from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome
+from ._engine_home import ENGINE_ID, SDK_VERSION, EngineHome
+from ._waits import DEADLINE_SECONDS
 
 ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[]))
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 RELAY_END = frame_bytes(b'{"v":2,"type":"relay_end"}')
-
-
-@pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[EngineHome]:
-    # A socket's path is bounded by the kernel: the tests name it from the home, as the engine does.
-    monkeypatch.chdir(tmp_path)
-    home = EngineHome(tmp_path)
-    yield home
-    home.end()
 
 
 class Daemon:
@@ -60,7 +51,7 @@ class Daemon:
 
 
 @pytest.fixture
-def daemon(home: EngineHome) -> Iterator[Daemon]:
+def daemon(daemon_home: EngineHome) -> Iterator[Daemon]:
     daemon = Daemon()
     yield daemon
     daemon.close()
@@ -115,9 +106,9 @@ def event(seq: int, text: str) -> EventFrame:
     return EventFrame(seq=seq, turn=1, event=EngineEvent(name="message", data={"text": text}))
 
 
-def test_a_relay_carries_the_holders_frames_and_the_daemons_until_its_stdin_ends(home: EngineHome) -> None:
-    home.start(events=["one"])
-    relay = home.run("attach")
+def test_a_relay_carries_the_holders_frames_and_the_daemons_until_its_stdin_ends(daemon_home: EngineHome) -> None:
+    daemon_home.start(events=["one"])
+    relay = daemon_home.run("attach")
     write(relay, ATTACH + write_down_frame(InterruptFrame(id="d-1", turn=1)))
     expected = [HELLO, event(1, "one"), TakenFrame(id="d-1")]
     size = sum(len(data) for data in _written(expected))
@@ -132,19 +123,19 @@ def _written(up: list[UpFrame]) -> list[bytes]:
     return [write_up_frame(frame, max_body_bytes=262144, store={}.__setitem__) for frame in up]
 
 
-def test_the_frame_a_relay_ended_before_is_presented_on_the_next(home: EngineHome) -> None:
-    home.start(events=["x" * 500, "y" * 500])
+def test_the_frame_a_relay_ended_before_is_presented_on_the_next(daemon_home: EngineHome) -> None:
+    daemon_home.start(events=["x" * 500, "y" * 500])
     hello, first, second = _written([HELLO, event(1, "x" * 500), event(2, "y" * 500)])
     bound = len(hello) + len(first) + len(second) + len(RELAY_END) - 1
 
-    relay = home.run("attach", output_bytes=bound)
+    relay = daemon_home.run("attach", output_bytes=bound)
     write(relay, ATTACH)
     status, stdout, stderr = end(relay)
 
     assert (status, stderr) == (0, "")
     assert frames(stdout) == [HELLO, event(1, "x" * 500), RelayEndFrame()]
     assert len(stdout) <= bound
-    relay = home.run("attach")
+    relay = daemon_home.run("attach")
     write(relay, write_down_frame(AttachFrame(acknowledged=f"{ENGINE_ID}/1", turn=None, asks=[])))
     assert read(relay, len(hello) + len(second)) == hello + second
 
@@ -152,26 +143,26 @@ def test_the_frame_a_relay_ended_before_is_presented_on_the_next(home: EngineHom
 # --- With no daemon -------------------------------------------------------------------------
 
 
-def test_a_home_with_no_socket_has_its_own_exit_status(home: EngineHome) -> None:
-    assert result(home.run("attach")) == (
+def test_a_home_with_no_socket_has_its_own_exit_status(daemon_home: EngineHome) -> None:
+    assert result(daemon_home.run("attach")) == (
         EXIT_NO_DAEMON,
         b"",
         "no engine answers on this home: FileNotFoundError: [Errno 2] No such file or directory\n",
     )
 
 
-def test_a_socket_nothing_accepts_on_has_the_same_exit_status(home: EngineHome, daemon: Daemon) -> None:
+def test_a_socket_nothing_accepts_on_has_the_same_exit_status(daemon_home: EngineHome, daemon: Daemon) -> None:
     daemon.close()
 
-    assert result(home.run("attach")) == (
+    assert result(daemon_home.run("attach")) == (
         EXIT_NO_DAEMON,
         b"",
         "no engine answers on this home: ConnectionRefusedError: [Errno 111] Connection refused\n",
     )
 
 
-def test_a_relay_whose_output_bound_is_no_number_fails(home: EngineHome) -> None:
-    status, stdout, stderr = result(home.run("attach", output_bytes="unset"))
+def test_a_relay_whose_output_bound_is_no_number_fails(daemon_home: EngineHome) -> None:
+    status, stdout, stderr = result(daemon_home.run("attach", output_bytes="unset"))
 
     assert (status, stdout) == (1, b"")
     assert stderr.endswith("ValueError: invalid literal for int() with base 10: 'unset'\n")
@@ -181,10 +172,10 @@ def test_a_relay_whose_output_bound_is_no_number_fails(home: EngineHome) -> None
 
 
 def test_the_frame_that_meets_the_bound_exactly_is_carried_and_the_next_is_not(
-    home: EngineHome, daemon: Daemon
+    daemon_home: EngineHome, daemon: Daemon
 ) -> None:
     frame = frame_bytes(b"x" * 1000)
-    relay = home.run("attach", output_bytes=2 * len(frame) + len(RELAY_END))
+    relay = daemon_home.run("attach", output_bytes=2 * len(frame) + len(RELAY_END))
     connection = daemon.accept()
     connection.sendall(frame * 2)
     assert read(relay, 2 * len(frame)) == frame * 2
@@ -198,27 +189,29 @@ def test_the_frame_that_meets_the_bound_exactly_is_carried_and_the_next_is_not(
 
 @pytest.mark.parametrize("spare", [0, -1])
 def test_what_is_no_length_line_is_forwarded_as_it_came_within_the_bound(
-    home: EngineHome, daemon: Daemon, spare: int
+    daemon_home: EngineHome, daemon: Daemon, spare: int
 ) -> None:
     frame = frame_bytes(b"{}")
-    relay = home.run("attach", output_bytes=len(frame) + len(b"what\n") + len(RELAY_END) + spare)
+    relay = daemon_home.run("attach", output_bytes=len(frame) + len(b"what\n") + len(RELAY_END) + spare)
     with daemon.accept() as connection:
         connection.sendall(frame + b"what\n" + frame)
 
         assert end(relay) == (0, frame + (b"what\n" if spare == 0 else RELAY_END), "")
 
 
-def test_the_daemons_end_ends_the_relay_after_its_whole_frames(home: EngineHome, daemon: Daemon) -> None:
+def test_the_daemons_end_ends_the_relay_after_its_whole_frames(daemon_home: EngineHome, daemon: Daemon) -> None:
     frame = frame_bytes(b"{}")
-    relay = home.run("attach")
+    relay = daemon_home.run("attach")
     with daemon.accept() as connection:
         connection.sendall(frame + b"99\n{")
 
     assert end(relay) == (0, frame, "")
 
 
-def test_a_daemon_that_ends_with_the_holders_bytes_unread_ends_the_relay(home: EngineHome, daemon: Daemon) -> None:
-    relay = home.run("attach")
+def test_a_daemon_that_ends_with_the_holders_bytes_unread_ends_the_relay(
+    daemon_home: EngineHome, daemon: Daemon
+) -> None:
+    relay = daemon_home.run("attach")
     with daemon.accept() as connection:
         write(relay, ATTACH)
         assert connection.recv(1) == ATTACH[:1]
@@ -226,9 +219,11 @@ def test_a_daemon_that_ends_with_the_holders_bytes_unread_ends_the_relay(home: E
     assert end(relay) == (0, b"", "")
 
 
-def test_the_daemons_last_frames_are_carried_whatever_the_holder_still_sends(home: EngineHome, daemon: Daemon) -> None:
+def test_the_daemons_last_frames_are_carried_whatever_the_holder_still_sends(
+    daemon_home: EngineHome, daemon: Daemon
+) -> None:
     last = frame_bytes(b"x" * 600000)
-    relay = home.run("attach")
+    relay = daemon_home.run("attach")
     connection = daemon.accept()
     write(relay, ATTACH)
     assert connection.recv(len(ATTACH)) == ATTACH
@@ -241,9 +236,9 @@ def test_the_daemons_last_frames_are_carried_whatever_the_holder_still_sends(hom
     assert end(relay) == (0, last, "")
 
 
-def test_a_down_frame_of_any_size_arrives_whole(home: EngineHome, daemon: Daemon) -> None:
+def test_a_down_frame_of_any_size_arrives_whole(daemon_home: EngineHome, daemon: Daemon) -> None:
     sent = frame_bytes(os.urandom(1 << 20))
-    relay = home.run("attach")
+    relay = daemon_home.run("attach")
     received = bytearray()
     holder = threading.Thread(target=write, args=(relay, sent))
     with daemon.accept() as connection:
@@ -255,8 +250,8 @@ def test_a_down_frame_of_any_size_arrives_whole(home: EngineHome, daemon: Daemon
     assert received == sent
 
 
-def test_a_holder_that_stops_reading_ends_the_relay(home: EngineHome, daemon: Daemon) -> None:
-    relay = home.run("attach")
+def test_a_holder_that_stops_reading_ends_the_relay(daemon_home: EngineHome, daemon: Daemon) -> None:
+    relay = daemon_home.run("attach")
     assert relay.stdout is not None
     with daemon.accept() as connection:
         relay.stdout.close()

@@ -37,11 +37,11 @@ from ._claude_sdk_fake import Connected, Requested, ScriptedClaude
 from ._claude_transcript_fake import ScriptedTranscript
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import SECRET, Session, lines, owe_what_cannot_be_redacted
-from ._engine_home import DEADLINE_SECONDS, start_frame
+from ._engine_home import start_frame
 from ._engine_life import CANCELLED, Holder, Life, an_attached_life, credentials, end_of, sent
 from ._engine_tools import a_turn_with_a_tool, call_result, listed, tool_text
 from ._session_home import enter_session_home
-from ._waits import let_run, until
+from ._waits import DEADLINE_SECONDS, let_run, until
 
 NO_CONVERSATION = "No conversation found with session ID: an-id"
 CHECKPOINTS = start_frame(enable_file_checkpointing=True)

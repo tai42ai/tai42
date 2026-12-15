@@ -23,12 +23,11 @@ from tai42_agents.claude_code.engine.codec import write_down_frame
 from tai42_agents.claude_code.engine.life import LOCK_NAME
 from tai42_agents.claude_code.engine.protocol import StartFrame
 
-from ._waits import wait_until
+from ._waits import DEADLINE_SECONDS, wait_until
 
 ENGINE_ID = "life-1"
 SDK_VERSION = "0.2.187"
 OUTPUT_BYTES = 786432
-DEADLINE_SECONDS = 30
 
 _ENTRY = '''
 import asyncio, os, subprocess, sys, time

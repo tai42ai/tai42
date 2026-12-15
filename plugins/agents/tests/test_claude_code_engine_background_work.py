@@ -21,7 +21,7 @@ from tai42_agents.claude_code.engine.background_work import (
 from tai42_agents.claude_code.engine.protocol import EngineEvent
 from tai42_agents.claude_code.engine.task_lineage import TaskLineage
 
-from ._waits import let_run
+from ._waits import DEADLINE_SECONDS, let_run
 
 BOUND = 64
 IN_FLIGHT = 9
@@ -361,7 +361,7 @@ def test_two_agents_that_resumed_each_other_have_no_open_work_once_both_ended(
     found: list[Binding | None] = []
     walking = threading.Thread(target=lambda: found.extend(tasks.open_work_of(task) for task in "ab"), daemon=True)
     walking.start()
-    walking.join(5)
+    walking.join(DEADLINE_SECONDS)
     assert found == [None, None]
 
 
@@ -412,7 +412,7 @@ def test_an_agent_whose_start_is_refused_while_it_waits_has_no_turn_and_no_work(
         waiting = await _settled(tasks.work_of("t"))
         assert not waiting.done()
         await _refuse(tasks, lineage, start_message("t"))
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting is None
             assert await tasks.work_of("t") is None
         assert tasks.open_works() == set()
@@ -428,7 +428,7 @@ def test_an_agent_resumed_after_its_refusal_is_its_new_runs(tasks: EngineTasks, 
         waiting = await _settled(tasks.work_of("t"))
         assert not waiting.done()
         await _admit_read(tasks, lineage, resumed, 2)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=2, work_id="r2")
 
     asyncio.run(go())
@@ -444,7 +444,7 @@ def test_an_agent_resumed_in_two_held_turns_waits_for_the_second(tasks: EngineTa
         await let_run(5)
         assert not waiting.done()
         await _admit_read(tasks, lineage, second, 3)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=3, work_id="r2")
 
     asyncio.run(go())
@@ -455,7 +455,7 @@ def test_an_agent_resumed_in_a_refused_turn_is_not_its_finished_runs(tasks: Engi
         await tasks.read(started("t", "r1"), 1)
         await tasks.read(notified("t", "r1"), 1)
         await _refuse(tasks, lineage, start_message("t", "r2"))
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             assert await tasks.work_of("t") is None
 
     asyncio.run(go())
@@ -468,7 +468,7 @@ def test_a_resumed_agents_act_waits_for_the_start_that_resumed_it(tasks: EngineT
         waiting = await _settled(tasks.work_of("t"))
         assert not waiting.done()
         await tasks.read(started("t", "r2"), 2)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=2, work_id="r2")
 
     asyncio.run(go())
@@ -495,7 +495,7 @@ def test_an_agents_act_is_judged_once_what_was_received_before_it_is_read(lineag
         lineage.read_start(resumed)
         await _admit_read(tasks, lineage, resumed, 2)
         is_read.set()
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=2, work_id="r2")
 
     asyncio.run(go())
@@ -508,7 +508,7 @@ def test_whose_work_waits_for_the_agents_start(tasks: EngineTasks) -> None:
         await asyncio.sleep(0)
         assert not waiting.done()
         await tasks.read(started("t"), 1)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=1, work_id="t-run")
 
     asyncio.run(go())
@@ -532,7 +532,7 @@ def test_an_act_waits_for_its_turn_while_the_messages_are_read(outbox: Path) -> 
         await tasks.read(started("t", background=False), 1)
         waiting = asyncio.create_task(tasks.work_of("t"))
         await asyncio.sleep(0)
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(DEADLINE_SECONDS):
             await tasks.read(started("other"), 1)
             assert not waiting.done()
             opened.set()

@@ -35,8 +35,8 @@ from tai42_agents.claude_code.engine.protocol import (
 from . import _claude_sdk_frames as frames
 from ._claude_sdk_fake import Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
-from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, start_frame
-from ._waits import until
+from ._engine_home import ENGINE_ID, SDK_VERSION, start_frame
+from ._waits import DEADLINE_SECONDS, until
 
 ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
 #: Claude Code's answer to an interrupt that found no message waiting.

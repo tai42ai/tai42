@@ -45,7 +45,6 @@ from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import SECRET
 from ._engine_home import (
-    DEADLINE_SECONDS,
     ENGINE_ID,
     SDK_VERSION,
     EngineHome,
@@ -56,7 +55,7 @@ from ._engine_home import (
 from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
 from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
-from ._waits import let_run, until, wait_until
+from ._waits import DEADLINE_SECONDS, let_run, until, wait_until
 
 IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 PEER = {"kind": "peer", "name": "main"}

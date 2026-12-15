@@ -60,9 +60,8 @@ from tai42_agents.claude_code.engine.protocol import (
     UpFrame,
 )
 
-from ._engine_home import DEADLINE_SECONDS
 from ._refused_removal import refuse_to_remove
-from ._waits import let_run
+from ._waits import DEADLINE_SECONDS, let_run
 
 BOUND = 400
 LIFE = "life-1"
@@ -347,7 +346,7 @@ def test_the_wait_ends_once_no_frame_is_kept(delivery: Delivery) -> None:
         assert not waiting.done()
 
         delivery.acknowledge(AckFrame(seq=3))
-        await asyncio.wait_for(waiting, timeout=5)
+        await asyncio.wait_for(waiting, timeout=DEADLINE_SECONDS)
 
     asyncio.run(scenario())
 
@@ -362,7 +361,7 @@ def test_a_dropped_engine_turn_is_neither_presented_nor_waited_for(delivery: Del
     assert presented(delivery, tmp_path) == [kept]
     assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
     delivery.acknowledge(AckFrame(seq=kept.seq))
-    asyncio.run(asyncio.wait_for(delivery.wait_until_acknowledged(), timeout=5))
+    asyncio.run(asyncio.wait_for(delivery.wait_until_acknowledged(), timeout=DEADLINE_SECONDS))
     assert delivery.acknowledge(TurnOpenedFrame(seq=1, turn=2)) is None
 
 

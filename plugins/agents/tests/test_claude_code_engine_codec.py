@@ -62,6 +62,7 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 
 from ._fetch_nothing import fetch_nothing
+from ._waits import DEADLINE_SECONDS
 
 BOUND = 262144
 
@@ -477,7 +478,7 @@ def test_an_up_length_over_the_bound_is_the_fault_before_any_body_is_read() -> N
         await read_up_frame(stream, max_body_bytes=BOUND, fetch=fetch_nothing)
 
     with pytest.raises(ProtocolFault) as fault:
-        asyncio.run(asyncio.wait_for(read(), timeout=5))
+        asyncio.run(asyncio.wait_for(read(), timeout=DEADLINE_SECONDS))
     assert str(fault.value) == "a frame's length over the bound of 262144 bytes: 262145"
     assert fault.value.read == b"262145\n"
 

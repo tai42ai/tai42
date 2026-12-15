@@ -12,8 +12,9 @@ import pytest
 from tai42_agents.claude_code.engine.codec import write_down_frame
 
 from ._engine_conversation import SECRET, Session, lines, owe_what_cannot_be_redacted, write
-from ._engine_home import DEADLINE_SECONDS, EngineHome, ended, start_daemon, start_frame
+from ._engine_home import EngineHome, ended, start_daemon, start_frame
 from ._session_home import enter_session_home
+from ._waits import DEADLINE_SECONDS
 
 
 @pytest.fixture(autouse=True)
