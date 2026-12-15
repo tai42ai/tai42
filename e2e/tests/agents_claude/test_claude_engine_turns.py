@@ -1,7 +1,8 @@
 """The turns a ``claude_code`` engine opens of its own, on the holder's side: each opened through the platform under the
 origin kind its frame names and answered with its number, one whose kind came only at its end named on its
 ``turn.ended``, two opened in order, a refused open answered with the refusal's text, the crossings of an
-``engine_turn`` and a platform turn's ``turn`` frame, and a turn of the engine's own going on across a take-over."""
+``engine_turn`` and a platform turn's ``turn`` frame, one asked for while a version move shuts its engine down refused
+on the new engine, and a turn of the engine's own going on across a take-over."""
 
 from __future__ import annotations
 
@@ -12,16 +13,34 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import (
+    SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
     close,
     event,
     events_named,
     lose_the_holder,
+    opened,
     state,
+    template,
+    written_commands,
 )
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.waiting import wait_for_async
 
-from ._claude_support import engine_home, kind_events, played, playing, sent_turn, steps, turn_ended, written_down
+from ._claude_support import (
+    CLAUDE_CODE,
+    ENGINE_SCRIPTS,
+    engine_home,
+    kind_events,
+    play,
+    played,
+    playing,
+    sent_turn,
+    signed_in,
+    steps,
+    turn_ended,
+    written_down,
+)
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
@@ -146,6 +165,40 @@ async def test_a_turn_frame_crossing_an_unanswered_engine_turn_is_its_answer_and
     refusal = {"code": "engine_turn_refused", "message": f"turn {crossing} ran since the event"}
     assert await _errors_at_turn_0(api, session_id) in ([], [refusal])
     assert [frame["turn"] for frame in await events_named(api, session_id, "turn.started")] == [first, crossing]
+    await close(api, session_id)
+
+
+@pytest.mark.needs("store:postgres")
+async def test_an_engine_s_turn_asked_for_while_a_version_move_shuts_its_engine_down_is_refused_on_the_new_engine(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    """The engine asks at its shutdown's start and holds the holder inside ``kind.shutdown`` until the case has seen
+    the open's command written, so the holder executes it once the engine it was asked on has ended."""
+    stack = claude_agent_stack
+    api = await signed_in(stack, uniq)
+    play(stack, ENGINE_SCRIPTS / "asks_a_turn_at_its_first_shutdown.py")
+    agent = await template(api, uniq, kind=CLAUDE_CODE, keep_running=True)
+    session_id = await opened(api, agent)
+    moved = {"kind": CLAUDE_CODE, "instructions": "Answer in two lines.", "keep_running": True}
+    await api.post(f"/api/agents/{agent}/versions", json=moved)
+    await api.post(f"/api/sessions/{session_id}/agent-version", json={})
+    home = engine_home(stack, session_id)
+    await written_down(home, "asked", 1)
+
+    async def open_written() -> bool:
+        return "engine_turn" in written_commands(stack, session_id)
+
+    message = f"session {session_id} never had its engine turn's command written"
+    await wait_for_async(open_written, deadline=SESSION_DEADLINE, message=message)
+    (home / "released").write_text("released", encoding="utf-8")
+
+    await event(api, session_id, "session.agent_version")
+    await event(api, session_id, "error")
+    refusal = {"code": "engine_turn_refused", "message": "engine ended before the turn opened"}
+    assert await _errors_at_turn_0(api, session_id) == [refusal]
+    assert await events_named(api, session_id, "turn.started") == []
+    detail = await state(api, session_id, "idle")
+    assert (detail["agent_version"], detail["compute"]) == (2, "running")
     await close(api, session_id)
 
 

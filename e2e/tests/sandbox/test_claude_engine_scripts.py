@@ -131,6 +131,29 @@ async def test_the_engine_that_answers_and_never_ends_stays_up_after_its_answer(
     assert not home.is_free()
 
 
+async def test_the_engine_that_asks_a_turn_at_its_first_shutdown_holds_it_until_released_and_a_later_life_does_not(
+    home: EngineHome,
+) -> None:
+    home.play_script(_SCRIPTS / "asks_a_turn_at_its_first_shutdown.py")
+    assert await home.start() == (0, "")
+    relay = await home.attach()
+    await relay.send(protocol.ShutdownFrame(id="end"))
+    asked = await relay.read_a(protocol.EngineTurnFrame)
+    assert asked.kind == "channel"
+    assert relay.hello is not None
+    assert await written_down(home.path, "asked", 1, deadline=_DEADLINE) == [{"engine_id": relay.hello.engine_id}]
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(relay.read(), timeout=1)
+    assert not home.is_free()
+
+    (home.path / "released").write_text("released", encoding="utf-8")
+    assert (await relay.read_a(protocol.ShutdownResultFrame)).errors is protocol.ABSENT
+    await home.wait_until_free()
+    assert await home.start() == (0, "")
+    assert await _shutdown_errors(home) is protocol.ABSENT
+    assert len((home.path / "asked").read_text(encoding="utf-8").splitlines()) == 1
+
+
 async def test_settle_on_a_home_whose_credentials_cannot_be_removed_names_that_step(home: EngineHome) -> None:
     leave_irremovable_credentials(home.path)
     assert await home.run("settle") == (
