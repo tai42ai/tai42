@@ -8,10 +8,12 @@ import logging
 import ssl
 import weakref
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import aiohttp  # pyright: ignore[reportMissingImports]
 import pytest
+import trustme
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxNetwork
 from tai42_kit.backend import PrivateLoop
@@ -90,6 +92,80 @@ def test_an_ended_job_loop_s_client_is_closed_and_the_loop_is_let_go() -> None:
     assert ended() is None
 
 
+async def test_a_dropped_sandbox_s_client_is_closed_by_the_loop_s_release() -> None:
+    reported: list[str] = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, context: reported.append(context["message"]))
+    try:
+        sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+        client = await sandbox._engine.client()
+        dropped = weakref.ref(sandbox)
+        del sandbox
+        gc.collect()
+        assert dropped() is None
+        await release_loop_bound_resources()
+        assert client.session.closed
+        assert client.connector.closed
+        del client
+        gc.collect()
+        assert reported == []
+    finally:
+        loop.set_exception_handler(None)
+
+
+async def test_sandboxes_of_equal_settings_on_one_loop_share_one_client() -> None:
+    first = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    second = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    try:
+        assert await first._engine.client() is await second._engine.client()
+    finally:
+        await release_loop_bound_resources()
+
+
+@pytest.mark.parametrize(
+    ("host", "other_host"),
+    [("unix:///var/run/docker.sock", "unix:///run/other.sock"), ("tcp://engine:2375", "tcp://other:2375")],
+)
+async def test_sandboxes_of_another_host_get_their_own_clients_and_the_release_closes_both(
+    host: str, other_host: str
+) -> None:
+    first = await DockerSandbox(settings=docker_settings(host=host, tls_verify=False))._engine.client()
+    other = await DockerSandbox(settings=docker_settings(host=other_host, tls_verify=False))._engine.client()
+    assert other is not first
+    await release_loop_bound_resources()
+    assert first.connector.closed
+    assert other.connector.closed
+
+
+def _write_client_identity(directory: Path) -> dict[str, str]:
+    """A fresh CA and client identity written under ``directory``, as the settings' three paths."""
+    ca = trustme.CA()
+    identity = ca.issue_cert("client")
+    ca.cert_pem.write_to_path(directory / "ca.pem")
+    identity.cert_chain_pems[0].write_to_path(directory / "cert.pem")
+    identity.private_key_pem.write_to_path(directory / "key.pem")
+    return {
+        "tls_ca_path": str(directory / "ca.pem"),
+        "tls_cert_path": str(directory / "cert.pem"),
+        "tls_key_path": str(directory / "key.pem"),
+    }
+
+
+async def test_sandboxes_of_one_mtls_identity_share_a_client_and_a_rotated_identity_gets_its_own(
+    tmp_path: Path,
+) -> None:
+    paths = _write_client_identity(tmp_path)
+    settings = docker_settings(host="tcp://engine:2376", tls_verify=True, **paths)
+    first = await DockerSandbox(settings=settings)._engine.client()
+    assert await DockerSandbox(settings=settings)._engine.client() is first
+    _write_client_identity(tmp_path)
+    rotated = await DockerSandbox(settings=settings)._engine.client()
+    assert rotated is not first
+    await release_loop_bound_resources()
+    assert first.connector.closed
+    assert rotated.connector.closed
+
+
 async def test_a_retire_leaves_the_loop_s_client_open() -> None:
     sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
     client = await sandbox._engine.client()
@@ -106,22 +182,22 @@ async def test_a_socket_host_is_dialed_through_a_unix_connector(host: str) -> No
     assert client.docker_host == "unix://localhost"
     assert isinstance(client.connector, aiohttp.UnixConnector)
     assert client.connector.path == "/var/run/docker.sock"
-    await client.close()
-    await client.connector.close()
+    await release_loop_bound_resources()
 
 
 async def test_an_mtls_host_is_dialed_over_https_through_a_tcp_connector(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = DockerSandbox(settings=docker_settings(host="tcp://engine:2376", tls_verify=True))
-    monkeypatch.setattr(sandbox._engine, "_build_ssl_context", lambda settings: ssl.create_default_context())
+    monkeypatch.setattr(
+        sandbox._engine, "_load_client_identity", lambda settings: (ssl.create_default_context(), "identity")
+    )
     client = await sandbox._engine.client()
     # Under mTLS the tcp:// endpoint is normalized to https:// so aiodocker runs TLS
     # over the client identity (a bare tcp:// would dial plaintext against :2376).
     assert client.docker_host == "https://engine:2376"
     assert isinstance(client.connector, aiohttp.TCPConnector)
-    await client.close()
-    await client.connector.close()
+    await release_loop_bound_resources()
 
 
 @pytest.mark.parametrize("host", ["tcp://engine:2375", "https://engine:2376"])
@@ -130,8 +206,7 @@ async def test_a_network_host_without_verify_is_dialed_as_given_through_a_tcp_co
     client = await sandbox._engine.client()
     assert client.docker_host == host
     assert isinstance(client.connector, aiohttp.TCPConnector)
-    await client.close()
-    await client.connector.close()
+    await release_loop_bound_resources()
 
 
 async def test_engine_connection_failure_names_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,15 +217,17 @@ async def test_engine_connection_failure_names_host(monkeypatch: pytest.MonkeyPa
     sandbox = DockerSandbox(settings=docker_settings(host="tcp://engine:2376"))
     # The mTLS identity loads cleanly; the engine client's construction ITSELF refuses the
     # connection, so the raised error names SANDBOX_DOCKER_HOST — not the cert paths.
-    monkeypatch.setattr(sandbox._engine, "_build_ssl_context", lambda settings: None)
+    monkeypatch.setattr(
+        sandbox._engine, "_load_client_identity", lambda settings: (ssl.create_default_context(), "identity")
+    )
     with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
         await sandbox._engine.client()
 
 
-def test_build_ssl_context_missing_certs_raises() -> None:
+def test_a_missing_client_identity_file_raises_naming_the_paths() -> None:
     sandbox = DockerSandbox(settings=docker_settings())
     with pytest.raises(SandboxError, match="mTLS client identity"):
-        sandbox._engine._build_ssl_context(docker_settings(tls_ca_path="/nonexistent/ca.pem"))
+        sandbox._engine._load_client_identity(docker_settings(tls_ca_path="/nonexistent/ca.pem"))
 
 
 # -- persistent create ----------------------------------------------------------

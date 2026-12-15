@@ -8,9 +8,11 @@ daemon gone is told to the listener the connection was made with.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import ssl
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
 import aiohttp  # pyright: ignore[reportMissingImports]
 from aiodocker import Docker  # pyright: ignore[reportMissingImports]
@@ -29,10 +31,10 @@ ENGINE_UNREACHABLE_STATUS = 900
 
 
 class EngineClients(ResourceRegistry):
-    """One event loop's REST client of one engine connection, closed with the loop's kit resources."""
+    """One event loop's REST clients, one per engine identity, each closed with the loop's kit resources."""
 
-    async def client(self, create: Callable[[], Docker]) -> Docker:
-        """The loop's client, made by ``create`` on its first use."""
+    async def client(self, identity: str, create: Callable[[], Docker]) -> Docker:
+        """The loop's client of the engine ``identity`` names, made by ``create`` on its first use."""
 
         async def _make() -> tuple[Docker, CleanupFn]:
             client = create()
@@ -43,7 +45,21 @@ class EngineClients(ResourceRegistry):
 
             return client, _close
 
-        return await self._get_or_init_resource("client", _make)
+        return await self._get_or_init_resource(identity, _make)
+
+
+# A client belongs to the engine it dials, not to a connection: every connection to one engine on
+# a loop shares it, and the loop's release closes it whatever connections are left. Exec handles
+# riding it outlive a retire.
+_clients: LoopRegistryMap[EngineClients] = LoopRegistryMap(EngineClients, across_epochs=True)
+
+
+class _ResolvedEngine(NamedTuple):
+    """The engine the settings name: its endpoint, its mTLS client identity, and the key its clients share."""
+
+    endpoint: EngineEndpoint
+    ssl_context: ssl.SSLContext | None
+    identity: str
 
 
 class EngineConnection:
@@ -65,19 +81,19 @@ class EngineConnection:
         self._injected_attach = attach
         self._injected_client = docker
         self._on_engine_gone = on_engine_gone
-        # A client is bound to the event loop it first ran on; exec handles riding it outlive a retire.
-        self._clients = LoopRegistryMap(EngineClients, across_epochs=True)
-        self._endpoint: tuple[EngineEndpoint, ssl.SSLContext | None] | None = None
+        self._resolved: _ResolvedEngine | None = None
 
     async def client(self) -> Any:
-        """The REST client of the engine for the running event loop, one per loop until the loop's release.
+        """The running loop's REST client of the engine the settings name, until the loop's release.
 
-        The release of the loop's kit resources closes it with the connector it dials through.
+        Every connection to that engine (its endpoint and, under mTLS, the content of its client
+        identity) on the loop gets the one client, and the release of the loop's kit resources
+        closes it with the connector it dials through, whether or not this connection still lives.
         """
         if self._injected_client is not None:
             return self._injected_client
         try:
-            return await self._clients.current().client(self._create_client)
+            return await _clients.current().client(self._resolve_engine().identity, self._create_client)
         except (OSError, aiohttp.ClientError, DockerError) as exc:
             raise self.connect_error(exc) from exc
 
@@ -88,19 +104,26 @@ class EngineConnection:
         (:func:`rest_connector`), so aiodocker never picks a socket from a docker context nor
         builds a TLS context from ``DOCKER_TLS_VERIFY`` / ``DOCKER_CERT_PATH``.
         """
-        endpoint, ssl_context = self._resolve_endpoint()
+        endpoint, ssl_context, _ = self._resolve_engine()
         return Docker(url=endpoint.rest_base_url, connector=rest_connector(endpoint, ssl_context=ssl_context))
 
-    def _resolve_endpoint(self) -> tuple[EngineEndpoint, ssl.SSLContext | None]:
-        """The engine endpoint and its mTLS client identity, resolved once for every client of the engine."""
-        if self._endpoint is None:
+    def _resolve_engine(self) -> _ResolvedEngine:
+        """The engine endpoint, its mTLS client identity and their key, resolved once for this connection.
+
+        The key names the endpoint as dialed and, under mTLS, a digest of the identity's files, so a
+        changed host or a rotated identity keys a client of its own.
+        """
+        if self._resolved is None:
             settings = self._settings()
             endpoint = resolve_engine_endpoint(settings.host, tls=settings.tls_verify)
             # mTLS applies only to a remote tcp:// endpoint; a local socket carries no
             # client identity (and must not try to load one).
-            remote_mtls = isinstance(endpoint, TcpEndpoint) and settings.tls_verify
-            self._endpoint = (endpoint, self._build_ssl_context(settings) if remote_mtls else None)
-        return self._endpoint
+            if isinstance(endpoint, TcpEndpoint) and settings.tls_verify:
+                ssl_context, digest = self._load_client_identity(settings)
+                self._resolved = _ResolvedEngine(endpoint, ssl_context, f"{endpoint!r} identity={digest}")
+            else:
+                self._resolved = _ResolvedEngine(endpoint, None, repr(endpoint))
+        return self._resolved
 
     async def attach_exec(self, exec_id: str) -> ExecAttachment:
         """Start the engine exec ``exec_id`` attached to its stream.
@@ -114,32 +137,30 @@ class EngineConnection:
         try:
             if self._injected_attach is not None:
                 return await self._injected_attach(exec_id)
-            endpoint, ssl_context = self._resolve_endpoint()
+            endpoint, ssl_context, _ = self._resolve_engine()
             return await ExecAttachment.open(endpoint, exec_id, ssl_context=ssl_context)
         except DockerError as exc:
             raise self.engine_error(exc) from exc
         except OSError as exc:
             raise self.connect_error(exc) from exc
 
-    def _build_ssl_context(self, settings: DockerSandboxSettings) -> ssl.SSLContext:
-        """The mTLS client identity that speaks the engine control API.
+    def _load_client_identity(self, settings: DockerSandboxSettings) -> tuple[ssl.SSLContext, str]:
+        """The mTLS client identity that speaks the engine control API, and the digest of its three files.
 
         Loaded from the canonical ``/certs/client`` mount; a load failure names the paths, never their
         contents.
         """
+        paths = (settings.tls_ca_path, settings.tls_cert_path, settings.tls_key_path)
         try:
+            digest = hashlib.sha256(b"".join(hashlib.sha256(Path(path).read_bytes()).digest() for path in paths))
             context = ssl.create_default_context(cafile=settings.tls_ca_path)
-            # Loading a real client identity needs real certs — exercised by the live
-            # conformance leg, not the unit gate.
-            context.load_cert_chain(  # pragma: no cover
-                certfile=settings.tls_cert_path, keyfile=settings.tls_key_path
-            )
+            context.load_cert_chain(certfile=settings.tls_cert_path, keyfile=settings.tls_key_path)
         except OSError as exc:
             raise SandboxError(
                 f"cannot load the Docker engine mTLS client identity from {settings.tls_cert_path!r} / "
                 f"{settings.tls_key_path!r} / {settings.tls_ca_path!r}"
             ) from exc
-        return context  # pragma: no cover
+        return context, digest.hexdigest()
 
     def connect_error(self, exc: Exception) -> SandboxError:
         """The typed error of a connection that failed with ``exc``: the daemon is observably gone."""

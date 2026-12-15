@@ -58,13 +58,9 @@ async def test_docker_sandbox_conformance() -> None:
         ttl_seconds=300,
     )
     settings = engine_settings()
-    # Held to the sandbox's exit: the loop's release there closes the engine client only of a
-    # peer still held, and the suite drops each peer after its check.
-    peers: list[DockerSandbox] = []
 
     def make_peer() -> DockerSandbox:
-        peers.append(DockerSandbox(settings=settings))
-        return peers[-1]
+        return DockerSandbox(settings=settings)
 
     async with open_sandbox() as sandbox:
         ledger_url = sandbox.sandbox_settings().redis_url

@@ -33,32 +33,29 @@ CONFORMANCE_ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
 
 
 def session_objects_reader(settings: DockerSandboxSettings) -> Callable[[SessionRow], Awaitable[str]]:
-    """A reader, on its own client to the engine ``settings`` name, of the container and execs of a row's session.
+    """A reader of the container and execs of a row's session, on the loop's client of the engine ``settings`` name.
 
     The text is the container's inspect followed by the inspect of each exec its ``ExecIDs``
     name; a session no container carries the workspace label of raises :class:`SandboxError`.
+    The client is the one every connection to that engine shares, closed at the loop's release.
     """
 
     async def describe(row: SessionRow) -> str:
         key = row.workspace_key
         docker = await EngineConnection(lambda: settings).client()
-        try:
-            containers = await docker.containers.list(all="true", filters=label_filter(f"{MARKER_WORKSPACE}={key}"))
-            if not containers:
-                raise SandboxError(f"the engine shows no container for workspace {key}")
-            texts: list[str] = []
-            for container in containers:
-                shown = await container.show()
-                texts.append(json.dumps(shown, sort_keys=True))
-                texts.extend(
-                    [
-                        json.dumps(await Exec(docker, exec_id).inspect(), sort_keys=True)
-                        for exec_id in shown.get("ExecIDs") or []
-                    ]
-                )
-            return "\n".join(texts)
-        finally:
-            await docker.close()
-            await docker.connector.close()
+        containers = await docker.containers.list(all="true", filters=label_filter(f"{MARKER_WORKSPACE}={key}"))
+        if not containers:
+            raise SandboxError(f"the engine shows no container for workspace {key}")
+        texts: list[str] = []
+        for container in containers:
+            shown = await container.show()
+            texts.append(json.dumps(shown, sort_keys=True))
+            texts.extend(
+                [
+                    json.dumps(await Exec(docker, exec_id).inspect(), sort_keys=True)
+                    for exec_id in shown.get("ExecIDs") or []
+                ]
+            )
+        return "\n".join(texts)
 
     return describe

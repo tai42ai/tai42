@@ -598,15 +598,14 @@ async def test_the_provider_raises_an_engine_refusal_as_a_sandbox_error() -> Non
     await asyncio.to_thread(peer.join)
 
 
-async def test_the_provider_raises_an_untrusted_engine_as_unreachable(certs: EngineCerts) -> None:
+async def test_the_provider_raises_an_untrusted_engine_as_unreachable(
+    certs: EngineCerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
     impostor = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     trustme.CA().issue_cert("127.0.0.1").configure_cert(impostor)
     peer = EnginePeer(count_stdin, tls=impostor)
     sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{peer.port}"))
-    sandbox._engine._endpoint = (
-        TcpEndpoint(url=f"https://127.0.0.1:{peer.port}", host="127.0.0.1", port=peer.port),
-        certs.client_context,
-    )
+    monkeypatch.setattr(sandbox._engine, "_load_client_identity", lambda settings: (certs.client_context, "identity"))
 
     with pytest.raises(SandboxError, match=r"cannot reach the Docker engine .*\(SSLCertVerificationError\)"):
         await sandbox._engine.attach_exec("exec-1")
@@ -615,12 +614,13 @@ async def test_the_provider_raises_an_untrusted_engine_as_unreachable(certs: Eng
         await asyncio.to_thread(peer.join)
 
 
-async def test_the_provider_raises_an_engine_refusing_the_client_identity_as_unreachable(certs: EngineCerts) -> None:
+async def test_the_provider_raises_an_engine_refusing_the_client_identity_as_unreachable(
+    certs: EngineCerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
     port, finished = _engine_refusing_the_client_identity(certs)
     sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{port}"))
-    sandbox._engine._endpoint = (
-        TcpEndpoint(url=f"https://127.0.0.1:{port}", host="127.0.0.1", port=port),
-        _without_client_identity(certs),
+    monkeypatch.setattr(
+        sandbox._engine, "_load_client_identity", lambda settings: (_without_client_identity(certs), "identity")
     )
 
     with pytest.raises(SandboxError, match=r"cannot reach the Docker engine .*\(SSLError\)") as raised:

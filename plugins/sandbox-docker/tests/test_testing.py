@@ -21,7 +21,7 @@ class _Connector:
 
 
 class _ReaderClient:
-    """``fake_docker`` as the reader's own client: its containers, and a close it owns."""
+    """``fake_docker`` as the loop's shared client of the engine: its containers, and a close the release owns."""
 
     def __init__(self, fake_docker: FakeDocker) -> None:
         self.containers = fake_docker.containers
@@ -58,7 +58,7 @@ async def test_the_reader_shows_the_container_of_the_row_s_workspace_alone(
     shown = await session_objects_reader(docker_settings())(await sandbox.read_session(session.id))
 
     assert [json.loads(line)["Config"]["Labels"][MARKER_WORKSPACE] for line in shown.splitlines()] == ["wsShown"]
-    assert reader_client.closed
+    assert not reader_client.closed
 
 
 async def test_the_reader_of_a_workspace_no_container_carries_raises(
@@ -72,4 +72,4 @@ async def test_the_reader_of_a_workspace_no_container_carries_raises(
 
     with pytest.raises(SandboxError, match="the engine shows no container for workspace wsGone"):
         await session_objects_reader(docker_settings())(row)
-    assert reader_client.closed
+    assert not reader_client.closed

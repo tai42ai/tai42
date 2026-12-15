@@ -13,6 +13,7 @@ import pytest
 import trustme
 from aiohttp import web
 from tai42_contract.sandbox import SandboxError
+from tai42_kit.loop_bound import release_loop_bound_resources
 
 from tai42_sandbox_docker.engine_endpoint import (
     EngineEndpoint,
@@ -199,5 +200,4 @@ async def test_the_rest_client_takes_tls_from_the_settings_never_from_the_enviro
     try:
         assert await client.version() == {"ApiVersion": "1.43"}
     finally:
-        await client.close()
-        await client.connector.close()
+        await release_loop_bound_resources()
