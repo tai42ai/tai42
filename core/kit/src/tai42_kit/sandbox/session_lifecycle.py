@@ -10,6 +10,8 @@ that raises leaves the session so that the verb can be run again.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -27,6 +29,7 @@ from tai42_kit.sandbox.interval_acts import act_on_each
 from tai42_kit.sandbox.lapsed_create import end_lapsed_create
 from tai42_kit.sandbox.ledger import ActOutcome, LapsedTakeOutcome, SessionRow
 from tai42_kit.sandbox.provider_seam import ListedCompute, ProviderPrimitives
+from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
@@ -60,10 +63,7 @@ async def sleep_session(sandbox: ManagedSandbox, session_id: str) -> None:
 
 async def _sleep_running(sandbox: ManagedSandbox, row: SessionRow) -> ActOutcome:
     """End the compute of the ``running`` ``row`` and write it ``asleep``."""
-    ended = await _end_compute_of(sandbox, row)
-    if ended is not ActOutcome.WRITTEN:
-        return ended
-    return await sandbox.session_ledger.write_asleep(row, cause="sleep")
+    return await _end_compute_and_write(sandbox, row, lambda: sandbox.session_ledger.write_asleep(row, cause="sleep"))
 
 
 async def destroy_session(sandbox: ManagedSandbox, session_id: str, remove_workspace: bool = True) -> None:
@@ -89,10 +89,12 @@ async def _destroy_created(sandbox: ManagedSandbox, row: SessionRow, *, remove_d
 
     A wake that took the row while its disks were removed is a failure, never a refusal: the disks are gone.
     """
+    return await _end_compute_and_write(sandbox, row, lambda: _remove_ended(sandbox, row, remove_disks=remove_disks))
+
+
+async def _remove_ended(sandbox: ManagedSandbox, row: SessionRow, *, remove_disks: bool) -> ActOutcome:
+    """Remove the row whose compute ended, and its disks where asked."""
     ledger = sandbox.session_ledger
-    ended = await _end_compute_of(sandbox, row)
-    if ended is not ActOutcome.WRITTEN:
-        return ended
     if not remove_disks:
         return await ledger.remove_ended(row, disks_removed=False)
     await sandbox._remove_disks(row.workspace_key)
@@ -134,20 +136,33 @@ async def _destroy_lapsed_create(sandbox: ManagedSandbox, row: SessionRow, *, re
     return taken is LapsedTakeOutcome.TAKEN
 
 
-async def _end_compute_of(sandbox: ManagedSandbox, row: SessionRow) -> ActOutcome:
-    """End the compute ``row`` records, its disks kept; idempotent where it already ended.
+async def _end_compute_and_write(
+    sandbox: ManagedSandbox, row: SessionRow, write: Callable[[], Awaitable[ActOutcome]]
+) -> ActOutcome:
+    """End the compute ``row`` records, its disks kept, then run the verb's write; idempotent where it already ended.
 
     A ``running`` row is first marked as ending. Where it is no longer the row as read nothing is
-    ended, and what was found is returned; else :attr:`ActOutcome.WRITTEN`.
+    ended, and what was found is returned; else what ``write`` returns. Where the end or ``write``
+    raises, the mark is ended before the failure is raised.
     """
+    ledger = sandbox.session_ledger
+    timeout_seconds = sandbox.sandbox_settings().create_timeout_seconds
+    mark = None
     if row.state == "running":
-        timeout_seconds = sandbox.sandbox_settings().create_timeout_seconds
-        begun = await sandbox.session_ledger.begin_end(row, timeout_seconds=timeout_seconds)
+        begun = await ledger.begin_end(row, timeout_seconds=timeout_seconds)
         if begun.outcome is not ActOutcome.WRITTEN:
             return begun.outcome
-    if row.provider_ref is not None:
-        await sandbox._destroy_compute(row.provider_ref)
-    return ActOutcome.WRITTEN
+        mark = begun.mark
+    try:
+        if row.provider_ref is not None:
+            await sandbox._destroy_compute(row.provider_ref)
+        return await write()
+    except (asyncio.CancelledError, Exception) as failed:
+        if mark is None:
+            raise
+        await finish_after_failure(
+            ledger.end_mark(row.id, mark), failed, timeout_seconds=timeout_seconds, what=f"the end of {row.id}'s mark"
+        )
 
 
 async def remove_workspace(sandbox: ManagedSandbox, workspace_key: str) -> None:

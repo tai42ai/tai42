@@ -561,6 +561,181 @@ async def test_a_session_destroyed_beside_a_recovery_is_no_lost_compute(
     assert recovered == []
 
 
+# -- an end that fails, and the recovery after it ---------------------------------------------------
+
+
+def _ends_then_raises(original: _Primitive) -> _Primitive:
+    """A primitive that does its act, then raises as a provider that failed after it."""
+
+    async def _run(*args: Any, **kwargs: Any) -> Any:
+        await original(*args, **kwargs)
+        raise SandboxError("the provider failed after the compute ended")
+
+    return _run
+
+
+async def _end_failing(sandbox: FakeSandbox, session_id: str, verb: str) -> None:
+    """Run ``verb`` on the session, expecting it to raise."""
+    if verb == "reap":
+        sandbox.clock += timedelta(seconds=10)
+        with pytest.raises(SandboxActsFailedError):
+            await sandbox.reap()
+        return
+    if verb == "sleep":
+        end = sandbox.sleep_session(session_id)
+    else:
+        end = sandbox.destroy_session(session_id, remove_workspace=verb == "destroy-removing")
+    with pytest.raises(SandboxError):
+        await end
+
+
+async def _assert_recovered_as_lost(sandbox: FakeSandbox, session_id: str, durability: SandboxDurability) -> None:
+    """A peer's recovery finds the compute the failed end ended and acts on the row at once."""
+    assert sandbox.objects_of(KEY) == []
+    [act] = await _peer(sandbox).recover_orphans()
+    assert act.startswith(f"the provider lists no compute for the running row {session_id} on workspace {KEY}")
+    row = await row_of(sandbox)
+    if durability == "persistent":
+        assert row is not None
+        assert (row.state, row.state_cause) == ("asleep", "recovered")
+    else:
+        assert row is None
+
+
+@pytest.mark.parametrize(
+    ("durability", "verb"),
+    [
+        ("persistent", "sleep"),
+        ("persistent", "destroy"),
+        ("persistent", "destroy-removing"),
+        ("persistent", "reap"),
+        ("ephemeral", "destroy"),
+        ("ephemeral", "reap"),
+    ],
+)
+async def test_an_end_whose_compute_end_raises_once_done_leaves_the_session_to_a_recovery_at_once(
+    durability: SandboxDurability, verb: str
+) -> None:
+    sandbox, session = await _up(durability, ttl_seconds=10)
+
+    with wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises):
+        await _end_failing(sandbox, session.id, verb)
+
+    await _assert_recovered_as_lost(sandbox, session.id, durability)
+
+
+@pytest.mark.parametrize(
+    ("durability", "verb", "failing"),
+    [
+        ("persistent", "destroy-removing", "_remove_disks"),
+        ("persistent", "sleep", "write_asleep"),
+        ("persistent", "reap", "write_asleep"),
+        ("persistent", "destroy", "remove_ended"),
+        ("ephemeral", "destroy", "remove_ended"),
+        ("ephemeral", "reap", "remove_ended"),
+    ],
+)
+async def test_an_end_whose_act_after_the_compute_end_raises_leaves_the_session_to_a_recovery_at_once(
+    durability: SandboxDurability, verb: str, failing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox, session = await _up(durability, ttl_seconds=10)
+    owner = sandbox if failing == "_remove_disks" else sandbox.session_ledger
+    monkeypatch.setattr(owner, failing, raising(OSError("no answer"))(getattr(owner, failing)))
+
+    await _end_failing(sandbox, session.id, verb)
+    monkeypatch.undo()
+
+    await _assert_recovered_as_lost(sandbox, session.id, durability)
+
+
+@pytest.mark.parametrize("verb", ["sleep", "destroy"])
+async def test_an_end_cancelled_once_its_compute_ended_leaves_the_session_to_a_recovery_at_once(verb: str) -> None:
+    sandbox, session = await _up()
+    ended = asyncio.Event()
+
+    def _ended_then_held(original: _Primitive) -> _Primitive:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            await original(*args, **kwargs)
+            ended.set()
+            await asyncio.Event().wait()
+
+        return _run
+
+    with wrapped_primitive(sandbox, "_destroy_compute", _ended_then_held):
+        end = asyncio.create_task(
+            sandbox.sleep_session(session.id) if verb == "sleep" else sandbox.destroy_session(session.id)
+        )
+        await ended.wait()
+        end.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await end
+
+    await _assert_recovered_as_lost(sandbox, session.id, "persistent")
+
+
+async def test_an_end_whose_mark_cannot_be_ended_raises_its_own_failure_noting_the_mark_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox, session = await _up()
+    ledger = sandbox.session_ledger
+    monkeypatch.setattr(ledger, "end_mark", raising(OSError("no redis"))(ledger.end_mark))
+
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises),
+        pytest.raises(SandboxError, match="the provider failed after the compute ended") as raised,
+    ):
+        await sandbox.sleep_session(session.id)
+
+    assert any("OSError('no redis')" in note for note in raised.value.__notes__)
+    monkeypatch.undo()
+    assert await _peer(sandbox).recover_orphans() == []
+    row = await row_of(sandbox)
+    assert row is not None
+    assert row.state == "running"
+
+
+async def test_an_end_that_fails_leaves_the_mark_of_a_later_end_and_a_recovery_leaves_that_end_alone() -> None:
+    sandbox, session = await _up()
+    later, peer = _peer(sandbox), _peer(sandbox)
+    later_marked, first_failed = asyncio.Event(), asyncio.Event()
+    recovered: list[str] = []
+
+    def _waits_for_the_first_to_fail(original: _Primitive) -> _Primitive:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            later_marked.set()
+            await first_failed.wait()
+            recovered.extend(await peer.recover_orphans())
+            return await original(*args, **kwargs)
+
+        return _run
+
+    destroys: list[asyncio.Task[None]] = []
+
+    def _ends_then_raises_once_the_later_end_marked(original: _Primitive) -> _Primitive:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            await original(*args, **kwargs)
+            # Past the first mark's millisecond, so the later end writes a mark of its own.
+            await asyncio.sleep(0.01)
+            destroys.append(asyncio.create_task(later.destroy_session(session.id, remove_workspace=False)))
+            await later_marked.wait()
+            raise SandboxError("the provider failed after the compute ended")
+
+        return _run
+
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises_once_the_later_end_marked),
+        wrapped_primitive(later, "_destroy_compute", _waits_for_the_first_to_fail),
+    ):
+        with pytest.raises(SandboxError, match="the provider failed after the compute ended"):
+            await sandbox.sleep_session(session.id)
+        first_failed.set()
+        await destroys[0]
+
+    assert recovered == []
+    assert await row_of(sandbox) is None
+    assert await kept_disks_recorded(sandbox)
+
+
 # -- the destroy of a session being created --------------------------------------------------------
 
 
