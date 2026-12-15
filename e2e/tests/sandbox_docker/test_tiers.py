@@ -20,6 +20,7 @@ from tai42_kit.sandbox.conformance_harness import overridden_settings
 from ._support import (
     ALLOW_HOST,
     DENY_HOST,
+    NETWORK_PROBE,
     PRIVATE_LISTENER,
     PRIVATE_LISTENER_NAME,
     PUBLIC_HOST,
@@ -28,7 +29,6 @@ from ._support import (
     open_sandbox,
     reaches,
     session_spec,
-    sh,
 )
 
 pytestmark = pytest.mark.needs("no-stack", "helper:docker-engine")
@@ -45,8 +45,11 @@ async def test_a_deployment_service_s_name_resolves_through_the_engine(
     sandbox: DockerSandbox, tier: SandboxNetwork
 ) -> None:
     session = await sandbox.create_session(session_spec(f"tiers-name-{tier}", network=tier))
-    answer = await sh(session, f"nslookup {PRIVATE_LISTENER_NAME}")
-    assert PRIVATE_LISTENER.host in answer.split(), answer
+    answer = await session.exec(
+        list(NETWORK_PROBE.resolve(PRIVATE_LISTENER_NAME)), timeout_seconds=NETWORK_PROBE.timeout_seconds + 20
+    )
+    assert answer.exit_code == 0, answer
+    assert PRIVATE_LISTENER.host in answer.stdout.split(), answer
 
 
 async def test_a_reload_to_two_allowed_addresses_reaches_a_running_session(sandbox: DockerSandbox) -> None:

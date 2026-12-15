@@ -227,7 +227,8 @@ _QUERY_SCRIPTS = {
 NETWORK_PROBE = NetworkProbe(
     connect=lambda endpoint: ["sh", "-c", _CONNECT_SCRIPT, "sh", endpoint.host, str(endpoint.port)],
     query=lambda resolver, protocol: ["sh", "-c", _QUERY_SCRIPTS[protocol], "sh", resolver],
-    resolve=lambda name: ["nslookup", name],
+    # The A record alone: the topology's names have no AAAA record, whose miss fails a lookup of both.
+    resolve=lambda name: ["nslookup", "-type=a", name],
     timeout_seconds=8.0,
     loopback=Endpoint("127.0.0.1", 9),
     resolver=SESSION_RESOLVER,
