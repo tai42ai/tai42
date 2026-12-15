@@ -6,8 +6,9 @@ non-conformant fakes: one that leaves or drops a failed create's row, drops the 
 recovers nothing, runs a session with no prepared environment in place of the one it lacks,
 leaves standing the compute of a create taken over, brings up a second compute of a row over a
 leftover, removes what stands on its key without renewing its claim, goes on past a renewal that
-raised, raises an error of its own in place of its renewal's, or answers every end of a compute as
-made.
+raised, raises an error of its own in place of its renewal's, answers every end of a compute as
+made, or, naming each ephemeral compute its own, fails on a persistent leftover under its key's
+name or removes it without renewing its claim.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_create import (
     check_a_create_on_an_environment_not_ready,
     check_a_create_over_a_leftover_compute,
+    check_a_create_over_a_leftover_under_the_key_s_name,
     check_a_create_taken_over,
     check_a_create_whose_end_fails_too,
     check_a_create_whose_primitive_raises,
@@ -113,6 +115,21 @@ class _RenewalSkippingSandbox(FakeSandbox):
         self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         return await super()._create_compute(row, spec, way_host_addresses, no_claim_to_lose)
+
+
+class _OwnNameRenewalSkippingSandbox(_RenewalSkippingSandbox, EphemeralOwnNameSandbox):
+    """A provider naming each ephemeral compute its own that removes its key's leftover without renewing its claim."""
+
+
+class _ConflictFailingSandbox(EphemeralOwnNameSandbox):
+    """A provider naming each ephemeral compute its own whose create fails on a compute standing under its name."""
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+    ) -> ProviderRef:
+        if self.computes_under_the_name_of(row.workspace_key, spec.durability):
+            raise SandboxError("conflict: the name is in use")
+        return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
 class _LostClaimSwallowingSandbox(FakeSandbox):
@@ -236,3 +253,13 @@ async def test_a_lapsed_creator_that_swallows_its_lost_claim_and_comes_up_beside
 async def test_a_lapsed_creator_that_raises_another_error_in_place_of_its_renewal_s_is_caught() -> None:
     with pytest.raises(AssertionError, match="did not raise its renewal's error: SandboxError"):
         await _drive(check_a_creator_whose_claim_lapsed_removes_nothing, _RenewalErrorReplacingSandbox())
+
+
+async def test_a_create_that_fails_on_a_leftover_under_its_key_s_name_is_caught() -> None:
+    with pytest.raises(AssertionError, match=r"did not raise its renewal's error: SandboxError\('conflict"):
+        await _drive(check_a_create_over_a_leftover_under_the_key_s_name, _ConflictFailingSandbox())
+
+
+async def test_a_create_that_removes_a_leftover_under_its_key_s_name_without_renewing_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a creator whose claim lapsed over a compute standing on its key removed"):
+        await _drive(check_a_create_over_a_leftover_under_the_key_s_name, _OwnNameRenewalSkippingSandbox())

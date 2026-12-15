@@ -6,7 +6,9 @@ raised carries both and the next recovery ends the compute. A creator that stops
 leaves its claim to lapse; the recovery then removes its row and the next create adopts the disks.
 A create whose claim another worker took ends what it made. A create over a compute an earlier
 creator left on the key goes on: a leftover its compute's name conflicts with is removed, an end of
-it after that reported as no act, and one under another name is left to the recovery. A creator whose own claim
+it after that reported as no act, and one under another name is left to the recovery. A persistent
+compute stands under its key's name, so a persistent create always meets its key's leftover: it
+renews its claim first and comes up as its row's one compute on the key. A creator whose own claim
 lapsed removes nothing standing on its key.
 """
 
@@ -56,6 +58,8 @@ from tai42_kit.sandbox.conformance_key import (
 )
 from tai42_kit.sandbox.create_checks import resolve_spec
 from tai42_kit.sandbox.kit_session import KitSandboxSession
+from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.provider_seam import ProviderRef
 from tai42_kit.sandbox.session_create import creating_row
 
 # The claim timeout of the creator that stops, and how long after its last renewal the claim has lapsed.
@@ -295,6 +299,34 @@ async def check_a_create_over_a_leftover_compute(sandbox: ManagedSandbox, config
         await sandbox._destroy_compute(leftover)
 
 
+async def check_a_create_over_a_leftover_under_the_key_s_name(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """A persistent create over a compute left under its key's name renews its claim before it meets it, then goes on.
+
+    A persistent compute stands under its key's name, so the create meets the leftover as a conflict
+    on its name: a creator whose claim lapsed stops at its renewal's error, the leftover standing, and
+    one holding its claim comes up as its row's one compute on the key.
+    """
+    key = "conf-leftover-key-name"
+    spec = persistent_spec(config, key)
+    resolved = resolve_spec(spec, permissive_policy())
+    await sandbox._ensure_disks(key, resolved)
+    leftover_row = creating_row(sandbox, resolved)
+    leftover = await sandbox._create_compute(leftover_row, resolved, (), no_claim_to_lose)
+    what = "a create over a leftover under the key's name"
+    try:
+        await _expect_a_lapsed_creator_stopped(sandbox, resolved, leftover_row, meets_its_name=True)
+        session = await sandbox.create_session(spec)
+        standing = [listed.row_id for listed in await computes_on(sandbox, key)]
+        if standing != [session.id]:
+            raise AssertionError(f"{what} did not leave its row's one compute on its key: {standing}")
+        await expect_exec_works(session, f"an exec after {what}")
+    finally:
+        await sandbox._destroy_compute(leftover)
+        await drop_key(sandbox, key)
+
+
 async def check_a_creator_whose_claim_lapsed_removes_nothing(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
@@ -309,6 +341,21 @@ async def check_a_creator_whose_claim_lapsed_removes_nothing(
     resolved = resolve_spec(conformance_spec(config, workspace_key=key), permissive_policy())
     holder = creating_row(sandbox, resolved)
     standing = await sandbox._create_compute(holder, resolved, (), no_claim_to_lose)
+    try:
+        await _expect_a_lapsed_creator_stopped(sandbox, resolved, holder, meets_its_name=False)
+    finally:
+        await sandbox._destroy_compute(standing)
+
+
+async def _expect_a_lapsed_creator_stopped(
+    sandbox: ManagedSandbox, resolved: SandboxSessionSpec, holder: SessionRow, *, meets_its_name: bool
+) -> None:
+    """Run a create of ``resolved`` whose every renewal raises over the compute of ``holder``, and judge it.
+
+    It must raise its renewal's error as it is and leave the compute of ``holder`` standing. A create
+    that returns is ended; it passes only where it called no renewal and its name may meet no
+    conflict (``meets_its_name`` false).
+    """
     lost = ClaimLostError("the claim of a conformance create was lost at its renewal")
     renewals = 0
 
@@ -318,18 +365,18 @@ async def check_a_creator_whose_claim_lapsed_removes_nothing(
         raise lost
 
     what = "a creator whose claim lapsed over a compute standing on its key"
+    made: ProviderRef | None = None
     try:
-        try:
-            made = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, (), _lapsed)
-        except Exception as stopped:
-            if stopped is not lost:
-                raise AssertionError(f"{what} did not raise its renewal's error: {stopped!r}") from stopped
-        else:
-            await sandbox._destroy_compute(made)
-            if renewals:
-                raise AssertionError(f"{what} went on past its renewal's error and made a compute")
-        on_the_key = [listed.row_id for listed in await computes_on(sandbox, key)]
-        if holder.id not in on_the_key:
-            raise AssertionError(f"{what} removed the compute standing there: {on_the_key}")
-    finally:
-        await sandbox._destroy_compute(standing)
+        made = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, (), _lapsed)
+    except Exception as stopped:
+        if stopped is not lost:
+            raise AssertionError(f"{what} did not raise its renewal's error: {stopped!r}") from stopped
+    if made is not None:
+        await sandbox._destroy_compute(made)
+    on_the_key = [listed.row_id for listed in await computes_on(sandbox, holder.workspace_key)]
+    if holder.id not in on_the_key:
+        raise AssertionError(f"{what} removed the compute standing there: {on_the_key}")
+    if made is not None and renewals:
+        raise AssertionError(f"{what} went on past its renewal's error and made a compute")
+    if made is not None and meets_its_name:
+        raise AssertionError(f"{what}, under the key's name, made a compute without renewing its claim")
