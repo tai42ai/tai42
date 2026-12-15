@@ -146,8 +146,8 @@ async def written_down(home: Path, record: str, count: int) -> list[dict[str, An
 
 
 async def starts(home: Path, count: int) -> list[dict[str, Any]]:
-    """The ``engine_id`` and the ``options`` of each start of ``stays_up.py`` on the engine's ``home``, in order, once
-    ``count`` are written; each has placed its credential file by then."""
+    """The ``engine_id``, ``options`` and ``remote_control`` of each start of ``stays_up.py`` on the engine's
+    ``home``, in order, once ``count`` are written; each has placed its credential file by then."""
     return await written_down(home, "starts", count)
 
 
