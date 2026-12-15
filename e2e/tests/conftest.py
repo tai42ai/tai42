@@ -1058,15 +1058,15 @@ def sandbox_local_claude_stack(infra: Infra, tmp_path_factory: pytest.TempPathFa
 
 
 @pytest.fixture(scope="module")
-def claude_agent_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """The sessions stack with the ``claude_code`` kind over the fake sandbox provider, the scripted engine in the
-    place of the engine's daemon: a case puts its script in the stack's case slot, with no restart. Its connections
-    are made over random connector keys. Seeded with a root key (``seed_auth=True``)."""
+def claude_agent_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the fake sandbox provider: the engine and Claude Code
+    run as they ship, their model calls answered by ``llm_stub``, which a case scripts. Its connections are made
+    over random connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("claude-agent"),
         build_claude_agent_stack,
-        resource_kwargs=connector_keys(),
+        resource_kwargs={**connector_keys(), "anthropic_base_url": llm_stub.root_url},
         seed_auth=True,
     )
 

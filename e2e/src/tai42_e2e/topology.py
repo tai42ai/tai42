@@ -94,6 +94,8 @@ class StackResources:
     checkpoint_redis_idx: int | None = None
     checkpoint_redis_url: str | None = None
     llm_base_url: str | None = None
+    # The scripted model server's root on the Anthropic Messages wire, a stack's ``ANTHROPIC_BASE_URL``.
+    anthropic_base_url: str | None = None
     gh_webhook_secret: str | None = None
     # The Stripe integration profile's three coordinates. ``stripe_webhook_secret`` is the
     # HMAC secret the topic's ``stripe`` verifier reads and the test signs deliveries with

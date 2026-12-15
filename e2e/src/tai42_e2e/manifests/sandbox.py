@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import replace
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.agent_templates import agent_kind_row
@@ -21,9 +20,6 @@ from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
 from tai42_e2e.settings import LLM_PROVIDERS
 from tai42_e2e.topology import StackConfig, StackResources, Topology
-from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
-from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot
-from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -198,12 +194,15 @@ def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) ->
 
 
 def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The sessions stack with the ``claude_code`` kind over the fake provider, the scripted engine in the place of
-    the engine's daemon. A start runs the script that stands in the stack's case slot, so one stack serves every
-    case; the engine's other commands run its own code. Access control is on (``seed_auth=True``)."""
+    """The sessions stack with the ``claude_code`` kind over the fake provider: a session runs the engine and
+    Claude Code as they ship, their model calls reaching the scripted model server (``res.anthropic_base_url``)
+    through the deployment's Claude Code settings. A case's credential is its owner's connection, of any value.
+    Access control is on (``seed_auth=True``)."""
+    if res.anthropic_base_url is None:
+        raise RuntimeError("build_claude_agent_stack requires resources.anthropic_base_url, the scripted model server")
     base = _build_claude_code_sessions_stack(res, variants)
-    routes = exec_routes(case_slot(Path(res.storage_root)))
-    return replace(base, name="claude-agent", env={**base.env, EXEC_ROUTES_SETTING: json.dumps(routes)})
+    settings = {"env": {"ANTHROPIC_BASE_URL": res.anthropic_base_url}}
+    return replace(base, name="claude-agent", env={**base.env, "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps(settings)})
 
 
 def build_deep_agent_durable_stack(res: StackResources, variants: Variants) -> StackConfig:

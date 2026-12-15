@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,6 @@ from tai42_e2e.manifests import build_claude_agent_stack, build_sandbox_local_cl
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import Variants, resolve_variants
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
-from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot
-from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -29,6 +28,9 @@ _VARIANTS = resolve_variants(HarnessSettings(backend="arq", identity="redis", st
 _BUILDERS = [build_claude_agent_stack, build_sandbox_local_claude_stack]
 
 _PREFIX = "TAI_AGENTS_CLAUDE_"
+
+#: The scripted model server's root a stack is allocated with.
+_MODEL_SERVER = "http://127.0.0.1:8123"
 
 
 def _res(storage_root: Path) -> StackResources:
@@ -42,6 +44,7 @@ def _res(storage_root: Path) -> StackResources:
         pg_password="postgres",
         pg_db="tai42_e2e_probe",
         storage_root=str(storage_root),
+        anthropic_base_url=_MODEL_SERVER,
     )
 
 
@@ -59,18 +62,26 @@ def test_the_stack_installs_the_kind_with_its_connector_and_an_image_its_setting
         settings_module = importlib.import_module(f"{row.module}.settings")
         assert installed_kind("claude_code") is not None
     kind_env = {key: value for key, value in config.env.items() if key.startswith(_PREFIX)}
-    assert list(kind_env) == [f"{_PREFIX}BASE_IMAGE"]
+    assert set(kind_env) <= {f"{_PREFIX}BASE_IMAGE", f"{_PREFIX}SETTINGS"}
     for key, value in kind_env.items():
         monkeypatch.setenv(key, value)
     settings = settings_module.ClaudeCodeSettings()
     assert settings.base_image == kind_env[f"{_PREFIX}BASE_IMAGE"]
 
 
-def test_the_fake_provider_s_stack_routes_the_daemon_to_its_case_slot(tmp_path: Path) -> None:
+def test_the_fake_provider_s_stack_runs_the_engine_itself_against_the_scripted_model_server(tmp_path: Path) -> None:
     res = _res(tmp_path)
     config = build_claude_agent_stack(res, _VARIANTS)
     assert config.manifest["sandbox_module"] == build_sessions_stack(res, _VARIANTS).manifest["sandbox_module"]
-    assert json.loads(config.env[EXEC_ROUTES_SETTING]) == exec_routes(case_slot(tmp_path))
+    assert EXEC_ROUTES_SETTING not in config.env
+    assert json.loads(config.env[f"{_PREFIX}SETTINGS"]) == {"env": {"ANTHROPIC_BASE_URL": _MODEL_SERVER}}
+    assert f"{_PREFIX}DEPLOYMENT_CREDENTIAL" not in config.env
+
+
+def test_the_fake_provider_s_stack_refuses_resources_without_the_model_server(tmp_path: Path) -> None:
+    res = replace(_res(tmp_path), anthropic_base_url=None)
+    with pytest.raises(RuntimeError, match="anthropic_base_url"):
+        build_claude_agent_stack(res, _VARIANTS)
 
 
 def test_the_host_provider_s_stack_runs_the_engine_itself_under_the_policy_the_provider_satisfies(
