@@ -113,6 +113,28 @@ def _copyable(rows: list[dict[str, Any]]) -> list[str]:
     ]
 
 
+def _point_before(entries: list[dict[str, Any]], message: str) -> int:
+    """The index in ``entries`` of the point before the turn whose message is ``message``: the parent of the turn's
+    entry, the newest ``user`` entry whose uuid is ``message`` or ``queued_command`` attachment whose source it is."""
+    held = [
+        entry
+        for entry in entries
+        if (entry.get("type") == "user" and entry.get("uuid") == message)
+        or (
+            entry.get("type") == "attachment"
+            and isinstance(entry.get("attachment"), dict)
+            and entry["attachment"].get("type") == "queued_command"
+            and entry["attachment"].get("source_uuid") == message
+        )
+    ]
+    assert held, f"the transcript holds no entry of the message {message}"
+    parent = held[-1].get("parentUuid")
+    assert parent is not None, f"nothing precedes the entry of the message {message}"
+    found = [index for index, entry in enumerate(entries) if entry.get("uuid") == parent]
+    assert found, f"the transcript holds no entry {parent}"
+    return found[0]
+
+
 def _copied(rows: list[dict[str, Any]]) -> list[str]:
     """The source's uuid of each of the copied ``rows``, in order; the copy gives each row a uuid of its own."""
     return [str(row["forkedFrom"]["messageUuid"]) for row in rows]
@@ -375,12 +397,14 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     fork = str(forked.json()["id"])
     await event(api, fork, "session.opened")
     copy = _copied(copied_entries(stack, fork))
-    rows = _copyable(kept_entries(engine_home(stack, source)))
+    entries = kept_entries(engine_home(stack, source))
+    rows = _copyable(entries)
     assert copy == rows[: len(copy)], "the fork's transcript is not the source's up to a point"
     if _notification_echoed(started, ended):
         echo = first_message(engine_home(stack, source), started["turn"])
-        assert rows[len(copy) : len(copy) + 1] == [echo], (
-            "the fork's transcript does not end right before the notification's echo"
+        assert echo is not None, "the notification's turn has no line"
+        assert copy == _copyable(entries[: _point_before(entries, echo) + 1]), (
+            "the fork's transcript does not end at the point before the notification's echo"
         )
     else:
         assert len(copy) >= len(sent_at), "the fork's transcript is short of the source's as it was sent"
