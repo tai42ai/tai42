@@ -23,7 +23,7 @@ from tai42_kit.llm import get_llm
 from tai42_kit.llm.middleware.leading_user import lead_with_user
 from tai42_kit.llm.models import requires_leading_user_turn
 
-from tai42_e2e.settings import HarnessSettings, real_llm_provider
+from tai42_e2e.settings import HarnessSettings, real_llm_model, real_llm_provider
 
 # One event loop for the module. langchain-anthropic and langchain-openai hand every chat model one
 # process-wide pooled HTTP client, and google-genai keeps one aiohttp session per client per event
@@ -52,7 +52,7 @@ _ASSISTANT_FIRST: list[AnyMessage] = [SystemMessage("s"), AIMessage("opener"), H
 
 def _model():  # type: ignore[no-untyped-def]
     provider = real_llm_provider(os.environ)
-    model = os.environ.get("REAL_E2E_LLM_MODEL", provider.default_llm_model)
+    model = real_llm_model(os.environ, provider)
     llm = get_llm(provider.provider, model=model, api_key=SecretStr(os.environ[provider.api_key_env]))
     return provider.provider, llm
 

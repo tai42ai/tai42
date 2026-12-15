@@ -26,25 +26,29 @@ def test_a_leg_is_marked_and_skips_naming_what_it_needs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("configured", "kind_settings", "expected"),
+    ("selected", "configured", "kind_settings", "expected"),
     [
-        (None, None, {"model": "claude-haiku-4-5-20251001"}),
-        ("", {"max_turns": 2}, {"model": "claude-haiku-4-5-20251001", "max_turns": 2}),
-        ("a-model", None, {"model": "a-model"}),
-        ("a-model", {"model": "another"}, {"model": "another"}),
+        (None, None, None, {"model": "claude-haiku-4-5-20251001"}),
+        ("anthropic", "", {"max_turns": 2}, {"model": "claude-haiku-4-5-20251001", "max_turns": 2}),
+        ("anthropic", "a-model", None, {"model": "a-model"}),
+        ("anthropic", "a-model", {"model": "another"}, {"model": "another"}),
+        (None, "gpt-4o-mini", None, {"model": "claude-haiku-4-5-20251001"}),
+        ("openai", "gpt-4o-mini", None, {"model": "claude-haiku-4-5-20251001"}),
     ],
 )
-async def test_a_session_runs_the_cheap_model_unless_one_is_named(
+async def test_a_session_runs_the_cheap_model_unless_one_of_anthropic_is_named(
     monkeypatch: pytest.MonkeyPatch,
     uniq: Callable[[str], str],
+    selected: str | None,
     configured: str | None,
     kind_settings: dict[str, Any] | None,
     expected: dict[str, Any],
 ) -> None:
-    if configured is None:
-        monkeypatch.delenv("REAL_E2E_LLM_MODEL", raising=False)
-    else:
-        monkeypatch.setenv("REAL_E2E_LLM_MODEL", configured)
+    for variable, value in (("REAL_E2E_LLM_PROVIDER", selected), ("REAL_E2E_LLM_MODEL", configured)):
+        if value is None:
+            monkeypatch.delenv(variable, raising=False)
+        else:
+            monkeypatch.setenv(variable, value)
     asked: dict[str, Any] = {}
 
     async def template(api: ApiClient, uniq: Callable[[str], str], **fields: Any) -> str:

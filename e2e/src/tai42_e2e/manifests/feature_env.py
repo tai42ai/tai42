@@ -10,6 +10,7 @@ from tai42_e2e.settings import (
     HarnessSettings,
     real_classifier_provider,
     real_embedding_provider,
+    real_llm_model,
     real_llm_provider,
 )
 from tai42_e2e.topology import StackResources
@@ -124,7 +125,7 @@ def _llm_env(res: StackResources) -> dict[str, str]:
         provider = real_llm_provider(os.environ)
         env["LLM_PROVIDER_LLM"] = provider.provider
         env["LLM_API_KEY"] = os.environ[provider.api_key_env]
-        env["LLM_MODEL"] = os.environ.get("REAL_E2E_LLM_MODEL", provider.default_llm_model)
+        env["LLM_MODEL"] = real_llm_model(os.environ, provider)
     elif res.llm_base_url is not None:
         env["LLM_BASE_URL"] = res.llm_base_url
         env["LLM_API_KEY"] = "e2e-test"

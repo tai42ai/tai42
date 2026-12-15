@@ -15,7 +15,7 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CLAUDE_CODE
 from tai42_e2e.session_driving import opened, template
-from tai42_e2e.settings import LLM_PROVIDERS, HarnessSettings
+from tai42_e2e.settings import LLM_PROVIDERS, HarnessSettings, real_llm_model
 from tai42_e2e_fixtures.scripted_engine.wire import protocol
 
 #: How long a real turn is waited for, its engine's start included.
@@ -35,8 +35,8 @@ ANTHROPIC_LEG = [*REAL_LEG, NEEDS_ANTHROPIC_KEY]
 
 
 def anthropic_model() -> str:
-    """The cheap Anthropic model of the harness: ``REAL_E2E_LLM_MODEL`` where set."""
-    return os.environ.get("REAL_E2E_LLM_MODEL") or LLM_PROVIDERS["anthropic"].default_llm_model
+    """The Anthropic model a leg runs on."""
+    return real_llm_model(os.environ, LLM_PROVIDERS["anthropic"])
 
 
 async def anthropic_session(

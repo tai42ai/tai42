@@ -98,6 +98,15 @@ def real_llm_provider(environ: Mapping[str, str]) -> LlmProvider:
     return _resolve_llm_provider(environ, "REAL_E2E_LLM_PROVIDER", embeddings=False)
 
 
+def real_llm_model(environ: Mapping[str, str], provider: LlmProvider) -> str:
+    """The model a real leg runs on ``provider``: ``REAL_E2E_LLM_MODEL`` where set and ``provider`` is the one the
+    real ``llm`` seam selects, the variable naming a model of that provider; else ``provider``'s cheap default."""
+    configured = environ.get("REAL_E2E_LLM_MODEL")
+    if configured and real_llm_provider(environ) == provider:
+        return configured
+    return provider.default_llm_model
+
+
 def real_embedding_provider(environ: Mapping[str, str]) -> LlmProvider:
     """The provider the real ``embeddings`` seam uses — ``REAL_E2E_EMBEDDING_PROVIDER``
     (default ``openai``). Restricted to providers whose kit embedding builder exists; a

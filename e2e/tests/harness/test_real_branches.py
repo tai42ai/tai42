@@ -111,6 +111,18 @@ def test_llm_real_selects_configured_provider(monkeypatch: pytest.MonkeyPatch) -
     assert env["LLM_MODEL"] == "claude-haiku-4-5-20251001"
 
 
+@pytest.mark.parametrize(("configured", "model"), [("", "gpt-4o-mini"), ("gpt-4.1-nano", "gpt-4.1-nano")])
+def test_llm_real_runs_the_configured_model_where_one_is_named(
+    monkeypatch: pytest.MonkeyPatch, configured: str, model: str
+) -> None:
+    monkeypatch.setenv("TAI_E2E_REAL", "llm")
+    monkeypatch.delenv("REAL_E2E_LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-xyz")
+    monkeypatch.setenv("REAL_E2E_LLM_MODEL", configured)
+    env = _llm_env(_res(llm_base_url="http://127.0.0.1:9/v1"))
+    assert env["LLM_MODEL"] == model
+
+
 def test_embeddings_real_rejects_chat_only_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     # anthropic serves chat but not embeddings — selecting it for the embeddings seam
     # raises loudly (never silently falls back to a default provider).
