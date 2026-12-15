@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
+import re
 import ssl
 import weakref
 from datetime import timedelta
@@ -220,14 +221,23 @@ async def test_engine_connection_failure_names_host(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(
         sandbox._engine, "_load_client_identity", lambda settings: (ssl.create_default_context(), "identity")
     )
-    with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
+    with pytest.raises(SandboxError, match=re.escape("SANDBOX_DOCKER_HOST 'tcp://engine:2376'")):
         await sandbox._engine.client()
 
 
 def test_a_missing_client_identity_file_raises_naming_the_paths() -> None:
     sandbox = DockerSandbox(settings=docker_settings())
-    with pytest.raises(SandboxError, match="mTLS client identity"):
-        sandbox._engine._load_client_identity(docker_settings(tls_ca_path="/nonexistent/ca.pem"))
+    settings = docker_settings(
+        tls_ca_path="/nonexistent/ca.pem", tls_cert_path="/nonexistent/cert.pem", tls_key_path="/nonexistent/key.pem"
+    )
+    with pytest.raises(
+        SandboxError,
+        match=re.escape(
+            "cannot load the Docker engine mTLS client identity from "
+            "'/nonexistent/cert.pem' / '/nonexistent/key.pem' / '/nonexistent/ca.pem'"
+        ),
+    ):
+        sandbox._engine._load_client_identity(settings)
 
 
 # -- persistent create ----------------------------------------------------------
