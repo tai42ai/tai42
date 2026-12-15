@@ -15,17 +15,11 @@ from tai42_sandbox_docker.testing import session_objects_reader
 from .conftest import FakeDocker, docker_sandbox, docker_settings, session_spec
 
 
-class _Connector:
-    async def close(self) -> None:
-        return None
-
-
 class _ReaderClient:
     """``fake_docker`` as the loop's shared client of the engine: its containers, and a close the release owns."""
 
     def __init__(self, fake_docker: FakeDocker) -> None:
         self.containers = fake_docker.containers
-        self.connector = _Connector()
         self.closed = False
 
     async def close(self) -> None:
