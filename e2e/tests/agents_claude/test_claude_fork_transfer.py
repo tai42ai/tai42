@@ -1,0 +1,177 @@
+"""A fork's copy of a ``claude_code`` session's conversation carried into the new session's home: made on the
+source's home and nowhere else, carried in pieces past the sandbox's output bound, its placed values redacted, the
+copy's leftovers removed; the new home holding the copy's id and no turn of the source's, and its first turn going
+on with the copy; a source whose engine never started; and the fork's first build over the copied workspace."""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from tai42_kit.sandbox.settings import SandboxSettings
+
+from tai42_e2e.connections import start_connect
+from tai42_e2e.restarts import deployment_settings
+from tai42_e2e.session_driving import close, file_put, input_reply, opened, person, template
+from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
+from tai42_e2e_fixtures.scripted_engine.wire import conversation_files
+
+from ._claude_conversation import (
+    connects,
+    conversation,
+    conversing,
+    copied,
+    kept_conversation,
+    ledger,
+    said,
+    transcript,
+    transcripts,
+)
+from ._claude_support import (
+    CLAUDE_CODE,
+    ENGINE_SCRIPTS,
+    assert_engine_code_written,
+    engine_home,
+    files_under,
+    forked,
+    play,
+    signed_in,
+    stored_folder,
+)
+
+pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+
+
+def _workspace(stack: TaiStack, session_id: str) -> Path:
+    """The session's workspace, on the host: the fake provider's workspace disk of the session."""
+    return Path(workspace_disk(stack.config.env[ROOT_SETTING], session_id))
+
+
+async def test_a_copy_larger_than_the_sandbox_s_output_bound_is_carried_whole_in_pieces(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, source = await conversing(stack, uniq, "writes_a_long_reply.py")
+    await said(api, source, "one")
+    home = engine_home(stack, source)
+    conversation_id = kept_conversation(home)
+    assert conversation_id is not None
+    bound = SandboxSettings.model_fields["exec_output_max_bytes"].default
+    assert transcript(home, conversation_id).stat().st_size > bound
+    fork = await forked(api, source)
+    assert copied(stack, fork) == conversation(home)
+    await close(api, fork)
+    await close(api, source)
+
+
+@pytest.mark.needs("process:restart", "mutable")
+async def test_a_copy_taken_while_the_engine_is_up_holds_no_placed_value(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    with deployment_settings(stack, {"TAI_MCP_SANDBOX_SCRUB_TRANSCRIPT": "true"}):
+        api = person(stack, uniq)
+        key = uniq("key")
+        await start_connect(api, CLAUDE_CODE, way="api_key", fields={"anthropic_api_key": key})
+        play(stack, ENGINE_SCRIPTS / "converses.py")
+        source = await opened(api, await template(api, uniq, kind=CLAUDE_CODE, keep_running=True))
+        await input_reply(api, source, f"use {key}")
+        assert conversation(engine_home(stack, source)) == [f"use {key}", f"reply to use {key}"]
+        fork = await forked(api, source)
+        assert copied(stack, fork) == ["use [REDACTED]", "reply to use [REDACTED]"]
+        await close(api, fork)
+        await close(api, source)
+
+
+async def test_a_copy_is_made_on_the_source_s_home_alone_and_leaves_nothing_there(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, source = await conversing(stack, uniq)
+    await said(api, source, "one", "two")
+    home = engine_home(stack, source)
+    workspace = files_under(_workspace(stack, source))
+    store = {path: path.read_bytes() for path in transcripts(home)}
+    leftover = home / conversation_files.COPY_STORE / "projects" / "-left" / "left.jsonl"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("left by a copy that never ended\n", encoding="utf-8")
+
+    fork = await forked(api, source)
+    assert copied(stack, fork) == ["one", "reply to one", "two", "reply to two"]
+    assert not (home / conversation_files.COPY_STORE).exists()
+    assert {path: path.read_bytes() for path in transcripts(home)} == store
+    assert files_under(_workspace(stack, source)) == workspace
+    assert files_under(_workspace(stack, fork)) == workspace
+    await close(api, fork)
+    await close(api, source)
+
+
+async def test_the_new_home_keeps_the_copy_s_id_and_no_turn_and_its_first_turn_goes_on_with_the_copy(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, source = await conversing(stack, uniq)
+    await said(api, source, "one", "two")
+    fork = await forked(api, source)
+    home = engine_home(stack, fork)
+    copy_id = kept_conversation(home)
+    assert copy_id is not None
+    assert copy_id != kept_conversation(engine_home(stack, source))
+    assert [path.name for path in transcripts(home)] == [conversation_files.transcript_name(copy_id)]
+    assert ledger(home) == []
+
+    await said(api, fork, "three")
+    assert connects(home) == [{"resume": copy_id, "resume_session_at": None}]
+    assert conversation(home)[-2:] == ["three", "reply to three"]
+    await close(api, fork)
+    await close(api, source)
+
+
+async def test_a_fork_of_a_source_whose_engine_never_started_writes_the_engine_s_code_and_copies_whole(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, source = await conversing(stack, uniq)
+    await said(api, source, "one")
+    home = engine_home(stack, source)
+    shutil.rmtree(home / "engine")
+    fork = await forked(api, source)
+    assert_engine_code_written(home)
+    assert copied(stack, fork) == ["one", "reply to one"]
+    await close(api, fork)
+    await close(api, source)
+
+
+@pytest.mark.needs("kind:storage")
+async def test_a_fork_s_first_build_writes_the_template_s_files_over_the_copied_workspace(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api = await signed_in(stack, uniq)
+    source = await opened(
+        api,
+        await template(
+            api,
+            uniq,
+            kind=CLAUDE_CODE,
+            instructions="v1",
+            skills=[{"name": "notes", "source": await stored_folder(api, uniq, {"SKILL.md": "Write notes."})}],
+            kind_folders=[{"name": "kept", "source": await stored_folder(api, uniq, {"plugin.json": "{}"})}],
+            kind_settings={"slash_commands": {"tidy": "Tidy up."}},
+        ),
+    )
+    await file_put(api, source, ".claude/commands/mine.md", b"My own command.")
+    fork = await forked(api, source)
+
+    assert files_under(_workspace(stack, fork)) == files_under(_workspace(stack, source))
+    assert files_under(_workspace(stack, fork) / ".claude") == {
+        "skills/notes/SKILL.md": "Write notes.",
+        "commands/tidy.md": "Tidy up.",
+        "commands/mine.md": "My own command.",
+    }
+    assert files_under(engine_home(stack, fork) / "plugins") == {"kept/plugin.json": "{}"}
+    await close(api, fork)
+    await close(api, source)

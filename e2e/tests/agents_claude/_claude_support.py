@@ -389,3 +389,12 @@ def assert_engine_code_written(home: Path) -> None:
     assert {module.name: module.read_bytes() for module in (home / "engine").glob("*.py")} == {
         module.name: module.read_bytes() for module in shipped.glob("*.py")
     }
+
+
+def files_under(directory: Path) -> dict[str, str]:
+    """The text of each file under ``directory``, by its path there."""
+    return {
+        str(path.relative_to(directory)): path.read_text(encoding="utf-8")
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
