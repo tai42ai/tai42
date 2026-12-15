@@ -488,6 +488,12 @@ jobs:
           CONNECTOR_STORE_REDIS_URL=redis://localhost:6379 \
           TAI42_SKELETON_REAL_REDIS_URL=redis://localhost:6380 \
             uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing
+      - name: Install busybox
+        # The kit's sandbox tests run the commands a session image carries as busybox's applets too.
+        if: ${{ matrix.dir == 'core/kit' }}
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends busybox
       - name: Pytest (kit — offline suite + real-Postgres integration suite)
         # The Postgres client pool, the LangGraph postgres checkpoint saver, and the
         # LangGraph postgres store are exercised against a real Postgres, and the
