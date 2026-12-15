@@ -117,29 +117,23 @@ def _transcript_rows(stack: TaiStack, session_id: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+#: The types of the transcript rows a fork copies: the SDK's transcript types less ``progress``.
+_COPIED_TYPES = frozenset({"user", "assistant", "system", "attachment"})
+
+
 def _copyable(rows: list[dict[str, Any]]) -> list[str]:
-    """The uuid of each row of ``rows`` a fork copies, in order: it leaves out a subagent's rows and progress rows."""
+    """The uuid of each row of ``rows`` a fork copies, in order: each row of a copied type with a string uuid that
+    is no subagent's."""
     return [
-        str(row["uuid"])
+        row["uuid"]
         for row in rows
-        if "uuid" in row and not row.get("isSidechain") and row.get("type") != "progress"
+        if row.get("type") in _COPIED_TYPES and isinstance(row.get("uuid"), str) and not row.get("isSidechain")
     ]
 
 
 def _copied(rows: list[dict[str, Any]]) -> list[str]:
     """The source's uuid of each row of ``rows`` a fork copied, in order; the copy gives each row a uuid of its own."""
     return [str(row["forkedFrom"]["messageUuid"]) for row in rows if "forkedFrom" in row]
-
-
-def _assert_the_file_as_it_stood(copy: list[str], sent_at: list[str], source: list[str]) -> None:
-    """Assert the rows a fork copied, ``copy``, begin with the source's rows ``source`` as they stood once the fork
-    was sent: ``sent_at`` whole, then only rows the source holds in that order, and none of the source's after them."""
-    shared = 0
-    while shared < min(len(copy), len(source)) and copy[shared] == source[shared]:
-        shared += 1
-    assert copy[: len(sent_at)] == sent_at, "the fork's transcript does not begin with the source's as it was sent"
-    assert shared >= len(sent_at)
-    assert not set(copy[shared:]) & set(source), "the fork's transcript holds the source's rows out of their order"
 
 
 def _of_turn(logged: list[dict[str, Any]], name: str, turn: int) -> list[dict[str, Any]]:
@@ -395,6 +389,14 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     assert forked.is_success, forked.text
     fork = str(forked.json()["id"])
     await event(api, fork, "session.opened")
+    copy = _copied(_transcript_rows(stack, fork))
+    rows = _copyable(_transcript_rows(stack, source))
+    assert copy == rows[: len(copy)], "the fork's transcript is not the source's up to a point"
+    if _notification_echoed(started, ended):
+        echo = _first_message(stack, source, started["turn"])
+        assert echo in rows[len(copy) :], "the fork's transcript does not end before the notification's echo"
+    else:
+        assert len(copy) >= len(sent_at), "the fork's transcript is short of the source's as it was sent"
     count = (await event_names(api, fork)).count("turn.started") + 1
     await api.post(f"/api/sessions/{fork}/input", json={"text": "Reply with exactly: forked"})
 
@@ -411,14 +413,6 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
         assert _errors(logged) == []
         (final,) = [frame for frame in logged if frame["event"] == "message.final"]
         assert final["data"]["text"].strip()
-        copy = _copied(_transcript_rows(stack, fork))
-        rows = _copyable(_transcript_rows(stack, source))
-        if _notification_echoed(started, ended):
-            echo = _first_message(stack, source, started["turn"])
-            assert copy == rows[: len(copy)], "the fork's transcript is not the source's up to a point"
-            assert echo in rows[len(copy) :], "the fork's transcript does not end before the notification's echo"
-        else:
-            _assert_the_file_as_it_stood(copy, sent_at, rows)
     await close(api, fork)
     await close(api, source)
 
