@@ -40,6 +40,18 @@ async def _start_sleep(runtime: LocalSandboxSession) -> HostExecHandle:
     return handle
 
 
+async def _start_running_sleep(runtime: LocalSandboxSession, ref: ProviderRef) -> HostExecHandle:
+    """A ``sleep`` started, returned once it runs in the session's workspace."""
+    argv = ["sh", "-c", "touch .running && exec sleep 60"]
+    handle = await runtime._exec_start(argv, cwd=runtime.workspace_path, timeout_seconds=60)
+    assert isinstance(handle, HostExecHandle)
+    running = compute_directory_of(ref) / "scratch" / "workspace" / ".running"
+    async with asyncio.timeout(10):
+        while not running.exists():
+            await asyncio.sleep(0.01)
+    return handle
+
+
 async def _assert_killed(handle: HostExecHandle) -> None:
     async with asyncio.timeout(5):
         items = [item async for item in handle.output]
@@ -119,7 +131,7 @@ async def test_a_compute_another_worker_removed_has_this_worker_s_execs_ended_at
 ) -> None:
     ref = await create_compute(sandbox)
     kept = await create_compute(sandbox, session_row("ws-2"))
-    handle = await _start_sleep(await _runtime(sandbox, ref))
+    handle = await _start_running_sleep(await _runtime(sandbox, ref), ref)
     running = await _start_sleep(await _runtime(sandbox, kept))
     shutil.rmtree(compute_directory_of(ref))
 
