@@ -100,6 +100,7 @@ from tai42_kit.sandbox.markers import (
     MARKER_WORKSPACE,
     ComputeMarkers,
     EnvironmentMarkers,
+    way_hosts_of,
 )
 from tai42_kit.sandbox.network import PRIVATE_RANGES, NetfilterRule, PublicReach, ReachEntry, ReachPolicy, tier_rules
 from tai42_kit.sandbox.provider_seam import (
@@ -188,6 +189,7 @@ __all__ = [
     "run_sandbox_conformance",
     "sandbox_settings",
     "tier_rules",
+    "way_hosts_of",
     "workspace_key_of",
     "write_compute_record",
     "write_session_facts",

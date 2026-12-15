@@ -6,6 +6,7 @@ compute's say which session it serves, an environment object's which prepared en
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict
@@ -73,6 +74,12 @@ class ComputeMarkers(BaseModel):
         if self.way_hosts:
             text[MARKER_WAY_HOSTS] = ",".join(self.way_hosts)
         return text
+
+
+def way_hosts_of(text: Mapping[str, str]) -> tuple[str, ...]:
+    """The way-host addresses the markers ``text`` hold, as :meth:`ComputeMarkers.as_text` wrote them."""
+    value = text.get(MARKER_WAY_HOSTS)
+    return tuple(value.split(",")) if value else ()
 
 
 class EnvironmentMarkers(BaseModel):

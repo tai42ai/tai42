@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from tai42_kit.sandbox import ComputeMarkers, EnvironmentMarkers
+from tai42_kit.sandbox import ComputeMarkers, EnvironmentMarkers, way_hosts_of
 
 from .seam_provider import seam_spec
 
@@ -38,6 +38,13 @@ def test_a_compute_with_no_row_and_no_way_host_carries_neither_marker() -> None:
         "tai42.sandbox.durability": "ephemeral",
         "tai42.sandbox.network": "none",
     }
+
+
+@pytest.mark.parametrize("way_hosts", [(), ("192.0.2.1",), ("192.0.2.1", "2001:db8::1")])
+def test_the_way_hosts_an_object_carries_read_back_as_its_markers_wrote_them(way_hosts: tuple[str, ...]) -> None:
+    markers = ComputeMarkers.of_session(workspace_key="ws-1", row_id="sbx-1", spec=seam_spec(), way_hosts=way_hosts)
+
+    assert way_hosts_of({"team": "relay", **markers.as_text()}) == way_hosts
 
 
 def test_an_environment_object_carries_its_presence_and_its_key_alone() -> None:
