@@ -14,6 +14,7 @@ Every session's owner holds no connection, so its turns run on the deployment's 
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from tai42_e2e.real_claude_code import (
     anthropic_session,
     assert_the_pinned_engine_answered,
 )
+from tai42_e2e.sandbox_engine import ENGINE_HOST_VARIABLE
 from tai42_e2e.session_driving import (
     close,
     engine_turns,
@@ -57,10 +59,13 @@ from ._claude_support import SANDBOX_HOME, claude_session, engine_home
 
 pytestmark = REAL_LEG
 
-#: Skips a leg on the docker provider where the run has no container engine for it.
+#: Skips a leg on the docker provider where the run has not opted into it or names no container engine for it.
 needs_docker_engine = pytest.mark.skipif(
-    not HarnessSettings().sandbox_docker,
-    reason="the Claude Code legs on the docker provider need TAI_E2E_SANDBOX_DOCKER=1 and the compose sandbox engine",
+    not (HarnessSettings().sandbox_docker and os.environ.get(ENGINE_HOST_VARIABLE)),
+    reason=(
+        f"the Claude Code legs on the docker provider need TAI_E2E_SANDBOX_DOCKER=1 and {ENGINE_HOST_VARIABLE}, the "
+        "address of the compose file's `sandbox` engine"
+    ),
 )
 
 #: Skips the gateway's leg where the run holds no gateway key.
