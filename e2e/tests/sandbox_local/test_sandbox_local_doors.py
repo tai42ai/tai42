@@ -42,6 +42,10 @@ async def test_sandbox_door_reports_local_provider_and_resolved_policy(sandbox_l
         "durable": True,
     }, f"unexpected resolved policy: {info['policy']}"
 
+    # The host provider enforces the open tier alone, and no allow-list is in force.
+    assert info["tiers_enforced"] == ["egress"], f"unexpected tiers: {info}"
+    assert info["egress_allow_list"] is False, f"no allow-list is set: {info}"
+
 
 @pytest.mark.needs(
     "kind:sandbox:local",

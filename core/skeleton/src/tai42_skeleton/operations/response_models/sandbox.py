@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import BaseModel
+from tai42_contract.sandbox import SandboxNetwork
 
 
 class SandboxPolicy(BaseModel):
@@ -21,21 +20,14 @@ class SandboxPolicy(BaseModel):
     durable: bool
 
 
-class SandboxPreparedEnvironment(BaseModel):
-    """One prepared environment the provider has cached: its definition's digest and the provider's ref."""
-
-    cache_key: str
-    ref: str
-
-
 class SandboxInfo(BaseModel):
     """Sandbox identity plus the always-present resolved ``policy``.
 
-    ``provider``/``module`` are ``null`` and ``sessions`` is 0 when no provider is
-    registered (``present`` false). ``network_tiers`` are the tiers the provider declares it
-    enforces — empty for a provider that declares none, which offers no network tiers;
-    ``egress_allow_list`` is whether the deployment's egress allow-list is set;
-    ``prepared_environments`` are the environments the provider has cached.
+    ``provider``/``module`` are ``null`` and every count 0 when no provider is registered
+    (``present`` false). ``tiers_enforced`` are the network tiers the provider enforces, in the
+    order of their openness; ``egress_allow_list`` is whether the public reach in force is an
+    allow-list's, ``false`` with no provider; ``prepared_environments`` counts the ready prepared
+    environments and ``sessions`` the session rows.
     """
 
     present: bool
@@ -43,6 +35,6 @@ class SandboxInfo(BaseModel):
     module: str | None = None
     sessions: int
     policy: SandboxPolicy
-    network_tiers: list[Literal["none", "internal", "egress"]]
+    tiers_enforced: list[SandboxNetwork]
     egress_allow_list: bool
-    prepared_environments: list[SandboxPreparedEnvironment]
+    prepared_environments: int
