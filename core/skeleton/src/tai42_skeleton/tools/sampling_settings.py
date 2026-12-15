@@ -17,16 +17,23 @@ class SamplingSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_SAMPLING_")
 
-    # Per-sample token ceiling on the platform-LLM fallback: applied as the
-    # default when the caller passes no max_tokens; a caller asking for more is
-    # refused loudly (never silently clamped). The default is deliberately
-    # generous (model-appropriate long-generation headroom) so legitimate long
-    # generations do not trip the refuse; operators tune it down. Must be positive.
-    max_tokens_per_call: int = Field(default=32768, gt=0)
+    max_tokens_per_call: int = Field(
+        default=32768,
+        gt=0,
+        description=(
+            "Most tokens one sampling request through the platform's model may ask for, and the limit when it asks for "
+            "none; a larger request is refused."
+        ),
+    )
 
-    # How many ctx.sample() calls one in-process tool invocation may make through
-    # the bridge before it is refused loudly. Must be positive.
-    max_calls_per_invocation: int = Field(default=20, gt=0)
+    max_calls_per_invocation: int = Field(
+        default=20,
+        gt=0,
+        description=(
+            "Most sampling requests one tool call may make through the platform's model before further ones are "
+            "refused."
+        ),
+    )
 
 
 @settings_cache

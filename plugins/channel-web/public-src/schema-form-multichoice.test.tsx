@@ -77,8 +77,18 @@ describe('SchemaFormAnswer multi-choice field', () => {
       properties: { ...TAGS.properties, note: { type: 'string', title: 'Note' } },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Pick', fields: ['tags'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Say', fields: ['note'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Pick',
+        elements: [{ kind: 'field', name: 'tags' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Say',
+        elements: [{ kind: 'field', name: 'note' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     const { onAnswer } = renderCard(
       formQuestion(schema, { values: {}, options: { tags: CHOICES } }, pages),

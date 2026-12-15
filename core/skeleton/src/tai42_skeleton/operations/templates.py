@@ -264,7 +264,7 @@ async def delete_template_dir(path: str) -> dict:
 @operation(
     summary="Render a template",
     tags=["templates"],
-    errors=[BadRequestError, NotFoundError, *USE_ERRORS],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, *USE_ERRORS],
     request_model=TemplateRender,
     response_model=RenderedTemplate,
 )

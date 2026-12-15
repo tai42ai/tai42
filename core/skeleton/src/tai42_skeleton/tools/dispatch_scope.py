@@ -18,7 +18,6 @@ from contextlib import AbstractContextManager, asynccontextmanager, contextmanag
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.tools import (
     ToolInvocation,
     current_tool_invocation,
@@ -33,20 +32,16 @@ from tai42_skeleton.runs.connections_used import connection_used_record, noting_
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.tools.attribution import stamp_preset_attribution, stamp_run_attribution
+from tai42_skeleton.tools.door_run import DoorRun, door_run, outermost_run
 from tai42_skeleton.tools.run_admission import AdmittedRun, admit_outermost_dispatch
-from tai42_skeleton.tools.stage_frames import run_stage_scope
-from tai42_skeleton.tools.state_binding import (
-    apply_binding_injections,
-    apply_binding_updates,
-    deferred_binding_scope,
-    merge_bindings,
-)
+from tai42_skeleton.tools.state_binding import merge_bindings
 from tai42_skeleton.tools.turn_budget import turn_budget
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from tai42_contract.connectors.models import ResolvedConnection
+    from tai42_contract.states import StateBinding
     from tai42_contract.tools import ToolRunKind
 
     from tai42_skeleton.app.server import TaiMCP
@@ -58,37 +53,25 @@ logger = logging.getLogger(__name__)
 class DispatchScope:
     """The handle the ``run_tool`` seam drives to record the run's terminal outcome.
 
-    Invariant every door's dispatch shares: binding UPDATES apply ONLY on a real output. A
-    park signal — an async-suspend ``SuspendedInteraction`` or a ``ResumeBuffered`` (a resume
-    that left sibling asks open) returned up through the in-process door, or their wire
-    markers at the MCP edge — is NOT a clean output, so it applies no updates (its
-    injections, which ran before the dispatch, still stand). :meth:`observe` takes the raw
-    in-process result and treats either park signal as a park by TYPE (the MCP edge observes
-    a resume-buffered marker as the ``ResumeBuffered`` it carries); :meth:`observe_park`
-    records a suspended park recognized from the MCP wire marker by its interaction id. Both
-    record the park on the runs-index row and no-op when no row was opened — a nested
-    dispatch, or the store OFF.
+    Invariant every door's dispatch shares: binding UPDATES apply ONLY on a real output, a rule the
+    outermost dispatch's :class:`~tai42_skeleton.tools.door_run.DoorRun` owns. :meth:`observe`
+    takes the raw in-process result (the MCP edge observes a resume-buffered marker as the
+    ``ResumeBuffered`` it carries); :meth:`observe_park` records a suspended park recognized from
+    the MCP wire marker by its interaction id. Both forward to the door run when this dispatch is
+    the outermost one, and record the park on the runs-index row when one was opened — never for a
+    nested dispatch, or with the store OFF.
     """
 
     def __init__(self, attempt_sink: list[dict[str, Any]] | None = None) -> None:
-        """Start with no open run and no observed dispatch result; ``attempt_sink`` takes a nested call's attempts."""
+        """Start with no open run and no door run; ``attempt_sink`` takes a nested call's attempts."""
         self._run: RunRecord | None = None
         self._attempt_sink = attempt_sink
-        # The dispatch's terminal result and whether it was a clean (non-park) success —
-        # read by the binding apply-after so state updates run ONLY on a real output. A
-        # raised dispatch never reaches ``observe`` (its exception unwinds the scope), so an
-        # errored run applies no updates.
-        self._result: object = None
-        self._succeeded: bool = False
+        self._door: DoorRun | None = None
 
     def observe(self, result: object) -> None:
-        """Record the in-process ``result`` and whether it was a clean (non-park) success."""
-        self._result = result
-        # A park signal (a ``SuspendedInteraction`` or a ``ResumeBuffered`` return) is not a
-        # clean output — no updates apply. Mirrors ``RunRecord.observe``, so the in-process door
-        # and the MCP edge (via ``observe_park``) share one invariant: updates run ONLY on a real
-        # output.
-        self._succeeded = not isinstance(result, (SuspendedInteraction, ResumeBuffered))
+        """Record the in-process ``result`` on the door run and the runs-index row."""
+        if self._door is not None:
+            self._door.observe(result)
         if self._run is not None:
             self._run.observe(result)
 
@@ -109,31 +92,15 @@ class DispatchScope:
 
         ``output`` is the serialized result that carried the marker.
         """
-        # A park is not a clean output — no updates apply to a suspended run.
-        self._succeeded = False
+        if self._door is not None:
+            self._door.observe_park()
         if self._run is not None:
             self._run.observe_park(interaction_id, output=output)
 
 
-# Armed for the span of a dispatch so a NESTED dispatch (a tool that itself dispatches a
-# tool) never re-applies the binding — it is applied ONCE, at the outermost dispatch (the
-# door target). Independent of the preset attribution guard, which the runs-index/trace root
-# uses and which arms only for registered presets.
-_binding_scope_armed: ContextVar[bool] = ContextVar("tai42_binding_scope_armed", default=False)
-
 # Armed by a caller that records one nested call of its run on an entry of its own: the next
 # dispatch takes the list for its attempts and disarms it for the dispatches inside it.
 _call_attempts: ContextVar[list[dict[str, Any]] | None] = ContextVar("tai42_call_attempts", default=None)
-
-
-@contextmanager
-def nested_in_open_run() -> Iterator[None]:
-    """Run the body's dispatches as nested in a run its caller opened and records: none is outermost."""
-    token = _binding_scope_armed.set(True)
-    try:
-        yield
-    finally:
-        _binding_scope_armed.reset(token)
 
 
 @contextmanager
@@ -145,39 +112,6 @@ def collecting_call_attempts() -> Iterator[list[dict[str, Any]]]:
         yield attempts
     finally:
         _call_attempts.reset(token)
-
-
-@asynccontextmanager
-async def _binding_application(
-    app: TaiMCP, merged: object, arguments: dict[str, Any] | None, scope: DispatchScope, door_id: str
-) -> AsyncIterator[None]:
-    """Apply the merged binding ONCE around the dispatch.
-
-    Injections write ``arguments`` (in place) BEFORE it, updates apply through the store AFTER a clean
-    success. A ``None`` merge — no binding, or a nested dispatch that is not the outermost — is a guarded
-    no-op, so a pure tool is byte-for-byte untouched.
-
-    Injections and updates share ONE guard: whenever the merge is a binding they both engage,
-    over ``arguments`` itself (an empty dict kept by identity, so an in-place injection reaches
-    the dispatch) or a fresh ``{}`` when the door carried none. A dispatch with no arguments
-    never silently skips its injections.
-
-    The merged binding (+ its post-injection input + the door id) is also DEPOSITED for the span of
-    the dispatch, so a run that PARKS deep inside captures it and applies the UPDATES once at its
-    real terminal (``interactions.continuation.drive_and_deliver``) rather than dropping them on the
-    pause.
-    """
-    from tai42_contract.states import StateBinding
-
-    args = arguments if arguments is not None else {}
-    if not isinstance(merged, StateBinding):
-        yield
-        return
-    await apply_binding_injections(app, merged, args)
-    with deferred_binding_scope(merged, args, door_id):
-        yield
-    if scope._succeeded:
-        await apply_binding_updates(app, merged, args, scope._result, door_id)
 
 
 @asynccontextmanager
@@ -225,19 +159,17 @@ async def dispatch_scope(
     own binding never fires, and the door binding is never re-applied. Injections write
     ``arguments`` (in place) before the dispatch, updates apply after a clean success.
 
-    The OUTERMOST dispatch also opens the run's own empty preset output stage frame stack and
-    records its door face (:func:`~tai42_skeleton.tools.stage_frames.run_stage_scope`), so a
+    The OUTERMOST dispatch opens the door's run (:func:`~tai42_skeleton.tools.door_run.door_run`),
+    which applies that binding and opens the run's own empty preset output stage frame stack, so a
     park inside the run sorts the frames it sits under and no stack leaks into another run.
     """
-    outermost = not _binding_scope_armed.get()
+    outermost = outermost_run()
     admitted = await admit_outermost_dispatch(key, run_kind) if outermost else None
     scope = DispatchScope(attempt_sink=None if outermost else _call_attempts.get())
     attempts_token = _call_attempts.set(None)
     prior = current_tool_invocation()
     door_binding = prior.state_binding if prior is not None else None
     invocation_token = set_current_tool_invocation(ToolInvocation(tool_name=key, state_binding=door_binding))
-    binding_token = _binding_scope_armed.set(True)
-    stage_scope: AbstractContextManager[None] = run_stage_scope() if outermost else nullcontext()
     connection_notes: AbstractContextManager[None] = (
         noting_connections(scope.note_connection) if outermost else nullcontext()
     )
@@ -253,26 +185,22 @@ async def dispatch_scope(
             with (
                 tool_call_frame(name=key, extras=extras, continues_chain=continues_chain),
                 stamp_run_attribution(),
-                stage_scope,
                 connection_notes,
             ):
                 async with turn_budget():
                     manager = app.preset_manager
                     is_preset = manager.is_registered(key)
                     version = manager.active_version(key) if is_preset else None
-                    # The preset's own binding merges only when THIS dispatch is the door target
-                    # (outermost) AND a registered preset; the door binding is carried in ``prior``.
-                    preset_binding = manager.get_spec(key).state_binding if (is_preset and outermost) else None
-                    merged = merge_bindings(door_binding, preset_binding) if outermost else None
                     preset_stamp = stamp_preset_attribution(key, version) if version is not None else nullcontext()
+                    # The runs-index row encloses the door run, so a failed update is the row's
+                    # failure as it is the door's.
                     async with (
                         _outermost_run(admitted, key, version, arguments, scope),
-                        _binding_application(app, merged, arguments, scope, key),
+                        _outermost_door_run(app, key, arguments, door_binding, scope, outermost=outermost),
                     ):
                         with preset_stamp:
                             yield scope
     finally:
-        _binding_scope_armed.reset(binding_token)
         _call_attempts.reset(attempts_token)
         reset_current_tool_invocation(invocation_token)
 
@@ -308,3 +236,31 @@ async def _outermost_run(
             return
         with state_context(admitted.context.model_copy(update={"run": run.run_id})):
             yield
+
+
+@asynccontextmanager
+async def _outermost_door_run(
+    app: TaiMCP,
+    key: str,
+    arguments: dict[str, Any] | None,
+    door_binding: StateBinding | None,
+    scope: DispatchScope,
+    *,
+    outermost: bool,
+) -> AsyncIterator[None]:
+    """Open an OUTERMOST dispatch's door run on ``scope``, over the door binding merged with the preset's own.
+
+    The preset's own binding merges only when this dispatch is the door target and a registered
+    preset. The run input is ``arguments`` itself (an empty dict kept by identity, so an in-place
+    injection reaches the dispatch) or a fresh ``{}`` when the door carried none, so a dispatch
+    with no arguments never silently skips its injections. A NESTED dispatch opens none.
+    """
+    if not outermost:
+        yield
+        return
+    manager = app.preset_manager
+    preset_binding = manager.get_spec(key).state_binding if manager.is_registered(key) else None
+    merged = merge_bindings(door_binding, preset_binding)
+    async with door_run(app, merged, arguments if arguments is not None else {}, key) as run:
+        scope._door = run
+        yield

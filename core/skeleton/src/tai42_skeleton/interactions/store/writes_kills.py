@@ -98,7 +98,7 @@ class _StoreKillWrites(_StoreWritesBase):
         continuation ticket.
 
         The caller passes the run's ``delivery``/``run_delivery_id``/``subjects``/``chain_keys``/
-        ``continuation_tool`` it read off the surviving record (state hash or continuation-due), and
+        ``continuation_tool``/``turn_id`` it read off the surviving record (state hash or continuation-due), and
         the kill-due TTL, first-attempt score and hard ``deadline_ms`` (the reaper's give-up
         horizon).
         """

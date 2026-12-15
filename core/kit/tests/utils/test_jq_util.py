@@ -3,6 +3,7 @@
 import pickle
 
 import pytest
+from pydantic import ValidationError
 
 pytest.importorskip("jq")
 
@@ -260,6 +261,23 @@ class TestDigestFirstProtocol:
         assert _program_key(".a", "", ("x", "y")) != _program_key(".a", "", ("xy",))
         assert _program_key(".a", "", ()) != _program_key(".a", "", ("",))
         assert _program_key(".a", "def f: 1;", ("n",)) == _program_key(".a", "def f: 1;", ("n",))
+
+    def test_the_digest_memo_holds_as_many_digests_as_the_compiled_cache(self, monkeypatch):
+        _program_key(".a", "", ())
+        assert jq_util._program_key_memo is not None
+        assert jq_util._program_key_memo.cache_info().maxsize == 512
+        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", "3")
+        reset_all_settings()
+        _program_key(".a", "", ())
+        assert jq_util._program_key_memo.cache_info().maxsize == 3
+
+    async def test_a_non_positive_compiled_cache_size_refuses_the_call_before_any_job(
+        self, in_process_pool, monkeypatch
+    ):
+        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", "0")
+        with pytest.raises(ValidationError, match="compiled_cache_size"):
+            await run_jq_first(".a", {"a": 1})
+        assert in_process_pool.calls == []
 
 
 class TestCompileErrorType:

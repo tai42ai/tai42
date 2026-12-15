@@ -67,12 +67,12 @@ class SandboxHolder:
         """Return the registered provider or raise :class:`SandboxUnavailableError`.
 
         The ONE acquisition chokepoint every consumer reaches — a constant-message,
-        loud raise naming the selecting setting and the manifest field when no provider
-        backs the slot, never a silent ``None``.
+        loud raise naming the manifest field when no provider backs the slot, never a
+        silent ``None``.
         """
         if self._sandbox is None:
             raise SandboxUnavailableError(
                 "no sandbox provider is registered: set the manifest 'sandbox_module' scalar slot "
-                "(selected via TAI_MCP_SANDBOX) to a package that registers one"
+                "to a package that registers one"
             )
         return self._sandbox

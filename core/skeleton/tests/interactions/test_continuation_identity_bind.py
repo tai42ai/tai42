@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
+    NO_RUN_RESULT,
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_WITHDRAWN,
     AnswerFormat,
@@ -144,9 +145,9 @@ async def _drive(wired, *, delivery: DeliveryAddress | None, receives_outcome: b
         answer={"a": 1},
         answered_by="alice",
         reply_to_medium_message_id=None,
-        medium_message_id=None,
         params=None,
         park_context=_PARK_CONTEXT,
+        resumer_context=None,
         park_asked_by=("main",),
         delivery=delivery,
         run_delivery_id="rd-1",
@@ -295,7 +296,7 @@ async def test_a_refused_detached_drive_ends_failed_on_its_subject_and_is_never_
     tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"ok": 1}})
 
     with caplog.at_level(logging.ERROR, logger=continuation_module.__name__):
-        assert await _drive(wired, delivery=_ADDRESS) is None
+        assert await _drive(wired, delivery=_ADDRESS) is NO_RUN_RESULT
 
     assert tools.calls == []
     outcome = await wired.store.claim_outcome(wired.fake, run_completion_id("rd-1"))
@@ -390,7 +391,7 @@ async def test_a_park_captured_with_access_control_off_rebinds_as_the_deployment
     token = set_resume_continuation_tool("resume_tool")
     try:
         with run_delivery(RunDelivery("rd-off", None)):
-            async with bind_execution_identity(None, bound_fingerprint=None, door="api", owner=None):
+            async with bind_execution_identity(None, bound_fingerprint=None, door="api:tools", owner=None):
                 binding = resolve_async_continuation()
     finally:
         reset_resume_continuation_tool(token)
@@ -406,9 +407,9 @@ async def test_a_park_captured_with_access_control_off_rebinds_as_the_deployment
         answer={"a": 1},
         answered_by="alice",
         reply_to_medium_message_id=None,
-        medium_message_id=None,
         params=None,
         park_context=None,
+        resumer_context=None,
         park_asked_by=(),
         delivery=None,
         run_delivery_id="rd-off",
@@ -446,9 +447,9 @@ async def _drive_inline_as_the_deployment(wired) -> Any:
         answer={"a": 1},
         answered_by="alice",
         reply_to_medium_message_id=None,
-        medium_message_id=None,
         params=None,
         park_context=None,
+        resumer_context=None,
         park_asked_by=(),
         delivery=None,
         run_delivery_id="rd-dep",

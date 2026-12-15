@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "Tools for Acme."
 requires-python = ">=3.13"
 license = "Apache-2.0"
-dependencies = ["tai42-contract>=31.4,<32"]
+dependencies = ["tai42-contract>=35.1,<36"]
 
 [build-system]
 requires = ["hatchling"]

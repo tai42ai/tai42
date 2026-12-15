@@ -1,8 +1,8 @@
 /**
- * The display-only parts of a form page: its ordered display blocks (headings, body
- * text, images, and data slots) and a review step's generic readback of entered values.
- * Neither is an input control — they render alongside (or, for a review page, instead of)
- * a page's fields.
+ * The display-only parts of a form page: a display block (a heading, body text, an image,
+ * or a data slot) and a review step's generic readback of entered values. Neither is an
+ * input control — a display block draws in its place among a page's fields; the readback
+ * draws after a review page's display blocks.
  *
  * UNTRUSTED PAYLOADS: a block's `text`/`alt` renders only as React-escaped text; an image
  * `src` — the block's own or a reaction's value for its slot — is set as an attribute only
@@ -50,7 +50,7 @@ function renderDisplayImage(
 /** One display block: an image (its slot's reaction source, else its own), or a
  * heading/body whose text is its slot's current value (when it names one) or its static
  * `text`. An empty text block renders nothing. */
-function DisplayBlockView({
+export function DisplayBlockView({
   block,
   slots,
   imageSources,
@@ -75,26 +75,6 @@ function DisplayBlockView({
     >
       {text}
     </p>
-  );
-}
-
-/** A page's ordered display-only blocks (headings, body text, images, slots). */
-export function DisplayBlocks({
-  blocks,
-  slots,
-  imageSources,
-}: {
-  readonly blocks: readonly DisplayBlock[];
-  readonly slots: Readonly<Record<string, DisplayText>>;
-  readonly imageSources: ReadonlyMap<string, string | null>;
-}): ReactElement | null {
-  if (blocks.length === 0) return null;
-  return (
-    <div className="tcw-form-display">
-      {blocks.map((block, index) => (
-        <DisplayBlockView key={index} block={block} slots={slots} imageSources={imageSources} />
-      ))}
-    </div>
   );
 }
 

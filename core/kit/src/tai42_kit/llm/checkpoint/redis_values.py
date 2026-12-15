@@ -48,9 +48,9 @@ COMPRESSED_JSON_BLOB_TYPE: Final = "json+zlib"
 class RedisJsonValueEncoding:
     """The Redis checkpoint store's JSON encoding of a faithfully rewritten value, for the chunker and resolver.
 
-    A value is encoded once by orjson with the library serializer's own default handler, which writes
-    the library's markers for its ``Interrupt``, ``Send`` and ``_DeltaSnapshot`` objects: the same text
-    the library serializer writes for a rewritten value.
+    A value is encoded once by orjson with the serializer's default handler, which writes the library's
+    markers for its ``Interrupt``, ``Send`` and ``_DeltaSnapshot`` objects and the kit's envelope for a
+    ``SharedValue``: the same text the serializer writes for a rewritten value.
     """
 
     def __init__(self, serializer: FaithfulRedisSerializer, compress_threshold: int | None) -> None:
@@ -58,6 +58,10 @@ class RedisJsonValueEncoding:
         self.serializer = serializer
         self._default = serializer._default_handler
         self.compress_threshold = compress_threshold
+
+    def with_serializer(self, serde: Any) -> RedisJsonValueEncoding:
+        """This encoding itself: it encodes with its own serializer, never the saver's."""
+        return self
 
     def encode(self, value: Any) -> tuple[str, bytes]:
         """The JSON text of a rewritten ``value``."""
@@ -124,6 +128,7 @@ def _reusable_references(stored: Any, found: set[str]) -> bool:
     """Add the digests ``stored`` (a channel as the store holds it) references; ``False`` when they are hidden.
 
     A compressed ``inflate`` envelope hides what it references, so a channel stored as one is walked again.
+    Any other kit envelope is walked through its payload, which a ``SharedValue``'s reference sits in.
     """
     kind = type(stored)
     if kind is dict:
@@ -134,7 +139,9 @@ def _reusable_references(stored: Any, found: set[str]) -> bool:
                 found.update(ref.closure)
                 return True
             args = stored.get("args")
-            return not (isinstance(args, list) and args and args[0] == "inflate")
+            if isinstance(args, list) and args and args[0] == "inflate":
+                return False
+            return _reusable_references(args, found)
         return all(_reusable_references(item, found) for item in stored.values())
     if kind is list:
         return all(_reusable_references(item, found) for item in stored)

@@ -280,6 +280,15 @@ def test_a_frozen_dataclass_round_trips():
     assert got_document == got_write == FrozenPoint(4)
 
 
+def test_a_shared_value_round_trips_inline_through_the_faithful_codec():
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    value = SharedValue({"amount": Decimal("1.25"), "pair": (1, 2), "n": 3})
+    got_document, got_write, stored = _both_paths(value)
+    assert stored["id"] == list(KIT_ENVELOPE_ID)
+    assert got_document == got_write == value
+
+
 def test_a_nested_model_and_aliases_round_trip():
     class_value = Row(count=2, amount=Decimal("0.10"))
     got_document, got_write, _ = _both_paths([class_value, {"r": class_value}])
@@ -557,6 +566,19 @@ def test_an_interrupt_at_document_level_revives():
 # --------------------------------------------------------------------------- #
 # Compressed msgpack blobs
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("strict", [False, True], ids=["default", "strict-msgpack"])
+@pytest.mark.parametrize("codec", [None, BlobCompressCodec(10)], ids=["no codec", "blob compression"])
+def test_a_shared_value_round_trips_inline_through_jsonplus(monkeypatch, strict, codec):
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    monkeypatch.setattr(lg_msgpack, "STRICT_MSGPACK_ENABLED", strict)
+    serde = _GuardedSerializer(JsonPlusSerializer(), codec)
+    value = SharedValue({"amount": Decimal("1.25"), "items": [1, 2], "pad": "z" * 100})
+    got = serde.loads_typed(serde.dumps_typed(value))
+    assert type(got) is SharedValue
+    assert got == value
+
+
 def test_a_large_msgpack_blob_is_compressed_and_read_back():
     inner = JsonPlusSerializer()
     blob_codec = BlobCompressCodec(1024)
@@ -879,7 +901,6 @@ def test_a_saver_without_a_codec_reads_through_its_own_serializer():
     saver = _guard_saver_serialization(InMemorySaver(), checkpoint_provider("memory"), 65536)
     serde: Any = saver.serde
     assert serde.loads_typed(serde.dumps_typed({"n": Decimal("1.5")})) == {"n": Decimal("1.5")}
-    assert serde.with_msgpack_allowlist == serde._inner.with_msgpack_allowlist
 
 
 # --------------------------------------------------------------------------- #

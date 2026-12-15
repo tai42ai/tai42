@@ -109,13 +109,14 @@ from tai42_channel_whatsapp.flows_components import (
     RESERVED_PROPERTY,
     calendar_range_component,
     component_names,
-    display_component_list,
+    display_component,
     dynamic_component,
     field_control,
     payload_labels,
 )
 from tai42_channel_whatsapp.flows_dates import (
     declared_date_bounds,
+    floor_ends,
     schema_without_date_bound_values,
 )
 from tai42_channel_whatsapp.flows_endpoint import (
@@ -126,9 +127,11 @@ from tai42_channel_whatsapp.flows_endpoint import (
     form_endpoint_driven,
     guard_endpoint_names,
     reaction_sets,
+    same_screen_floor_starts,
     screen_data_refs,
 )
 from tai42_channel_whatsapp.flows_resolve import (
+    form_element_order,
     form_range_merges,
     pages_without_slot_content,
     resolve_pages,
@@ -466,10 +469,13 @@ def _build_form_screen(
     screen_count: int,
     routing_model: dict[str, list[str]],
 ) -> dict[str, Any]:
-    """One Flow screen for a page: its display blocks, field components, review readback, and footer.
+    """One Flow screen for a page: its elements' components, review readback, and footer.
 
-    Display blocks render in declared order ahead of the inputs; each control draws its native shapes
-    and binds its ``error-message``; a reacting field carries a ``data_exchange`` action; a
+    The page's elements draw in :func:`~tai42_channel_whatsapp.flows_resolve.form_element_order` —
+    a display element as its display component in its place among the fields; each control draws its native shapes
+    and binds its ``error-message``; a reacting field, and the START of a date-range END drawn on the
+    same screen (:func:`~tai42_channel_whatsapp.flows_endpoint.same_screen_floor_starts`), carry a
+    ``data_exchange`` action; a
     ``visibleWhen`` field renders under client-side ``If``s — one per
     matching value when shown for several (Meta's ``||`` refuses a disjunction of equality
     comparisons), each case uniquely named, its answer riding the data_exchange payload one plain
@@ -490,11 +496,15 @@ def _build_form_screen(
     screen_data = screen_data_refs(data_model) if spec.endpoint else {}
 
     variants = screen_field_variants(this_fields, earlier_fields, spec.properties, spec.names)
-    display_blocks = display_component_list(page, spec.slots)
     merged_ends = set(spec.range_merges)
     merged_starts = {start: end for end, start in spec.range_merges.items()}
+    floor_starts = same_screen_floor_starts(this_fields, spec.properties, spec.option_fields, spec.range_merges)
     components: list[dict[str, Any]] = []
-    for name in this_fields:
+    for element in form_element_order(page["elements"], spec.properties, spec.range_merges):
+        if element["kind"] != "field":
+            components.append(display_component(element, spec.slots))
+            continue
+        name = str(element["name"])
         if name in merged_ends:
             # A merged range END emits no control of its own — its START draws the one range control.
             continue
@@ -533,9 +543,10 @@ def _build_form_screen(
             spec.option_fields,
             spec.names,
             spec.field_invalid.get(name),
+            floored=name in spec.floor_ends,
         )
         caption = field_caption(name, component, spec.properties[name])
-        if name in spec.field_changed:
+        if name in spec.field_changed or name in floor_starts:
             component = attach_field_reaction(
                 component, name, this_fields, earlier_fields, spec.names, variants, spec.range_merges, screen_data
             )
@@ -563,7 +574,7 @@ def _build_form_screen(
         "id": page_screen_id(index),
         "title": page_title,
         "terminal": is_terminal,
-        "layout": {"type": "SingleColumnLayout", "children": [*display_blocks, *components, *readback, footer]},
+        "layout": {"type": "SingleColumnLayout", "children": [*components, *readback, footer]},
     }
     if data_model:
         screen["data"] = data_model
@@ -627,7 +638,7 @@ def build_form_flow(
     """The ``(flow_json, key)`` for a per-send/stepped form ask — publishable Flow JSON.
 
     One screen per page (``pages`` absent → one screen carrying every property in
-    schema order); each screen holds its display blocks, field components and footer directly
+    schema order); each screen holds its elements' components and footer directly
     (no ``Form`` wrapper) and its ``id`` is letters-and-underscores only. Each schema property
     is mapped to a unique identifier-safe component name (:func:`component_names`), which
     is what every component ``name``, data key, reference and navigate-payload key uses, so
@@ -639,8 +650,8 @@ def build_form_flow(
     renders a ``CheckboxGroup``; a string with a short schema ``enum`` a ``RadioButtonsGroup``
     (else a ``Dropdown`` — also when ``option_fields`` names an option-bearing string); a
     date field a single-mode ``CalendarPicker``; any other string a ``TextInput``. Each control draws
-    the shapes Meta checks natively and binds its ``error-message``. A page's ``display`` blocks render ahead
-    of its inputs, a ``review`` page adds a generic value readback, and a ``visibleWhen``
+    the shapes Meta checks natively and binds its ``error-message``. A page's display elements draw in
+    their place among its fields, a ``review`` page adds a generic value readback, and a ``visibleWhen``
     field renders under client-side ``If``s — one per matching value when shown for several, each
     uniquely named.
 
@@ -700,6 +711,7 @@ def build_form_flow(
         err_fields=error_fields(properties, required, option_fields, names, set(range_merges)),
         askless_endpoint=askless and endpoint,
         boolean_words=dict(boolean_words or {}),
+        floor_ends=floor_ends(properties, option_fields, range_merges),
     )
 
     screen_count = len(resolved_pages)

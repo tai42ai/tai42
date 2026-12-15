@@ -25,6 +25,7 @@ from typing import Any, ClassVar
 from rq import SimpleWorker, Worker
 from rq.defaults import DEFAULT_LOGGING_DATE_FORMAT, DEFAULT_LOGGING_FORMAT
 from rq.exceptions import StopRequested
+from rq.scheduler import RQScheduler
 from rq.timeouts import (
     HorseMonitorTimeoutException,
     TimerDeathPenalty,
@@ -57,7 +58,7 @@ _HORSE_POLL_SECONDS = 0.25
 
 # How often the non-forking pools' refresher thread wakes while a job runs in-process: each wake
 # reports the worker's progress, promising the next wake within this tick, and rq's own
-# heartbeats are refreshed once per ``job_monitoring_interval`` of those wakes. A spawn or job
+# heartbeats are refreshed once per ``job_monitoring_interval`` of those wakes. A fork or job
 # waiting on the fork gate on the work loop's thread reports on the same tick.
 _REFRESH_TICK_SECONDS = 1.0
 
@@ -76,14 +77,14 @@ class _TaiWorkerMixin:
     * Installs the kit's fork safety (:meth:`guard_forks`) over every fork of the process that
       runs the interpreter's fork hooks: every such child resets its inherited copy of the fork
       gate and evicts the monitoring writer it inherited. The fork gate's guard holds a job span
-      around each fork, so on ``prefork`` and ``solo`` the ``prefork`` work-horse, the
-      ``rq-scheduler`` the work loop spawns and its maintenance pass re-spawns, and any other fork
-      made off an event loop's thread wait out a config reload's re-import of the manifest
+      around each fork, so on ``prefork`` and ``solo`` the ``prefork`` work-horse and any other
+      fork made off an event loop's thread wait out a config reload's re-import of the manifest
       modules. A forked child is exposed only at the fork instant: it copies ``importlib``'s
-      module-lock table at ``fork()``. The ``gevent`` pool runs rq's scheduler as a thread of its
-      own process (:class:`CustomRQGeventWorker`), so no fork of its own waits. The non-forking
-      pools also hold a span around each whole in-process job
-      (:meth:`CustomRQSimpleWorker.execute_job`); a fork inside it nests in it.
+      module-lock table at ``fork()``. The non-forking pools also hold a span around each whole
+      in-process job (:meth:`CustomRQSimpleWorker.execute_job`); a fork inside it nests in it.
+    * Runs rq's scheduler as a thread of this process (:class:`ThreadedScheduler`), started with
+      the work loop and restarted by its maintenance pass; the work loop's end joins it
+      (:meth:`stop_scheduler`).
     * Reports the work loop's progress (``report_progress``) on every rq heartbeat: each
       bounded dequeue poll and each job boundary, and once per ``_REFRESH_TICK_SECONDS`` while a
       fork or a job waits on the fork gate on the work loop's own thread (:meth:`work` runs the
@@ -104,6 +105,11 @@ class _TaiWorkerMixin:
     _report_progress: ProgressReporter
     _is_work_horse: bool
     _liveness_failure: Exception | None = None
+    queues: Any  # provided by the RQ worker base class
+    connection: Any  # provided by the RQ worker base class
+    serializer: Any  # provided by the RQ worker base class
+    log: logging.Logger  # provided by the RQ worker base class
+    scheduler: RQScheduler | None  # provided by the RQ worker base class
 
     def __init__(self, *args: Any, report_progress: ProgressReporter, **kwargs: Any) -> None:
         """Build the rq worker, reporting each pass of its work loop to ``report_progress``."""
@@ -145,9 +151,8 @@ class _TaiWorkerMixin:
     def work(self, *args: Any, **kwargs: Any) -> bool:
         """Run rq's work loop as the fork gate's engine loop: a wait on the gate on its thread reports its progress.
 
-        Such a wait (the fork of a work-horse or of the ``rq-scheduler``, an in-process job's
-        span) reports a pass each ``_REFRESH_TICK_SECONDS``. The forked work-horse never runs
-        this loop.
+        Such a wait (the fork of a work-horse, an in-process job's span) reports a pass each
+        ``_REFRESH_TICK_SECONDS``. The forked work-horse never runs this loop.
         """
         with fork_gate.engine_loop(tick=self._tick_gate_wait, tick_every=_REFRESH_TICK_SECONDS):
             return super().work(*args, **kwargs)  # pyright: ignore[reportAttributeAccessIssue]
@@ -184,6 +189,56 @@ class _TaiWorkerMixin:
     @property
     def dequeue_timeout(self) -> int:
         return _DEQUEUE_POLL_SECONDS
+
+    def _start_scheduler(
+        self,
+        burst: bool = False,
+        logging_level: str | None = "INFO",
+        date_format: str = DEFAULT_LOGGING_DATE_FORMAT,
+        log_format: str = DEFAULT_LOGGING_FORMAT,
+    ) -> None:
+        """Start rq's scheduler on a thread of this process once it holds a queue's scheduler lock.
+
+        rq's own start forks the scheduler (:mod:`tai42_backend_rq.scheduler_thread` tells why this
+        worker does not). In burst mode it enqueues the jobs already due and starts nothing, as
+        rq's does.
+        """
+        self.scheduler = ThreadedScheduler(
+            self.queues,
+            connection=self.connection,
+            logging_level=logging_level if logging_level is not None else self.log.level,
+            date_format=date_format,
+            log_format=log_format,
+            serializer=self.serializer,
+        )
+        self.scheduler.acquire_locks()
+        if not self.scheduler.acquired_locks:
+            return
+        if burst:
+            try:
+                self.scheduler.register_birth()
+                self.scheduler.enqueue_scheduled_jobs()
+            finally:
+                self.scheduler.release_locks()
+                self.scheduler.register_death()
+        else:
+            self.scheduler.start()
+
+    def stop_scheduler(self) -> None:
+        """Stop the scheduler thread by its flag and wait for it to end.
+
+        A live thread sees the flag within one scheduler interval, then releases its locks and deletes
+        its key. A thread that has already died ends the wait at once and leaves its locks and key in
+        Redis until their TTL (the scheduler interval plus 60 seconds) lets them expire. rq's own stop
+        signals a scheduler process by pid, which a thread has none of. With no scheduler built there
+        is nothing to stop.
+        """
+        scheduler = self.scheduler
+        if scheduler is None:
+            return
+        scheduler.request_stop()
+        if scheduler._process is not None:
+            scheduler._process.join()
 
     def prepare_execution(self, job: Any) -> Any:
         """Run ``job`` under this worker's job budget, ``RQ_TASK_TIMEOUT``.
@@ -224,13 +279,17 @@ class _TaiWorkerMixin:
         dequeued job returns immediately, as rq's own call returns it.
 
         A failed progress report stops the loop the same way, before it takes another job.
+
+        A burst worker passes no ``timeout``: it takes a job that is already queued, or returns none
+        at once, which ends the ``work`` loop.
         """
-        poll = self.dequeue_timeout
+        if timeout is not None:
+            timeout = self.dequeue_timeout
         while True:
             if self._stop_requested or self._liveness_failure is not None:
                 raise StopRequested()
-            result = super().dequeue_job_and_maintain_ttl(poll, max_idle_time=poll)  # pyright: ignore[reportAttributeAccessIssue]
-            if result is not None:
+            result = super().dequeue_job_and_maintain_ttl(timeout, max_idle_time=timeout)  # pyright: ignore[reportAttributeAccessIssue]
+            if result is not None or timeout is None:
                 return result
 
 
@@ -334,11 +393,10 @@ class CustomRQWorker(_TaiWorkerMixin, Worker):
 class CustomRQSimpleWorker(_TaiWorkerMixin, SimpleWorker):
     """The non-forking worker (``solo`` and ``gevent`` pools): jobs run in the worker process itself.
 
-    Its fork gate spans the WHOLE job (see :meth:`execute_job`), besides, on ``solo``, the fork
-    guard's span over the fork instant of the ``rq-scheduler`` child it spawns. A job has no child
-    and no inherited lock snapshot here: its body executes in this very process and imports
-    lazily against the same live ``sys.modules`` a reload is churning, so the exposure lasts
-    as long as the job does.
+    Its fork gate spans the WHOLE job (see :meth:`execute_job`). A job has no child and no
+    inherited lock snapshot here: its body executes in this very process and imports lazily
+    against the same live ``sys.modules`` a reload is churning, so the exposure lasts as long as
+    the job does.
 
     On ``solo`` each job runs its coroutine on a fresh loop of its own (:class:`PrivateLoopJob`).
 
@@ -525,69 +583,18 @@ class CustomRQGeventWorker(CustomRQSimpleWorker):
     Each job hands its coroutine to the host's running loop (:class:`HostLoopJob`), and each job's
     budget is kept by a timer on the job's hub, which ends the job's wait and cancels its coroutine
     there.
-    rq's scheduler runs as a thread of this process (:class:`ThreadedScheduler`), a greenlet under
-    the pool's patch, so a job that holds the CPU stalls it together with the host loop. This worker
-    forks no child of its own. A thread ``threading`` starts in the patched process is a greenlet
-    on the OS thread that runs the host's loop, so the fork guard, which never blocks a loop, makes
-    no fork from one wait. A native OS thread runs no loop: the refresher each job starts
-    (:func:`_start_os_thread`), and gevent's own threadpool. A fork from one waits out a running
-    re-import and reports no progress; the refresher itself never forks. For every Python-level
-    fork other code in the process makes, the guard resets the child's copy of the fork gate and
-    evicts the monitoring writer the child inherited.
+    The scheduler's thread is a greenlet under the pool's patch, so a job that holds the CPU stalls
+    it together with the host loop. This worker forks no child of its own. A thread ``threading``
+    starts in the patched process is a greenlet on the OS thread that runs the host's loop, so the
+    fork guard, which never blocks a loop, makes no fork from one wait. A native OS thread runs no
+    loop: the refresher each job starts (:func:`_start_os_thread`), and gevent's own threadpool. A
+    fork from one waits out a running re-import and reports no progress; the refresher itself never
+    forks. For every Python-level fork other code in the process makes, the guard resets the
+    child's copy of the fork gate and evicts the monitoring writer the child inherited.
     """
 
     job_class = HostLoopJob
     death_penalty_class = WatchedGeventDeathPenalty
-
-    def _start_scheduler(
-        self,
-        burst: bool = False,
-        logging_level: str | None = "INFO",
-        date_format: str = DEFAULT_LOGGING_DATE_FORMAT,
-        log_format: str = DEFAULT_LOGGING_FORMAT,
-    ) -> None:
-        """Start rq's scheduler on a thread of this process once it holds a queue's scheduler lock.
-
-        rq's own start forks the scheduler, which in this patched process would copy the host loop
-        into the child (:mod:`tai42_backend_rq.scheduler_thread`). In burst mode it enqueues the
-        jobs already due and starts nothing, as rq's does.
-        """
-        self.scheduler = ThreadedScheduler(
-            self.queues,
-            connection=self.connection,
-            logging_level=logging_level if logging_level is not None else self.log.level,
-            date_format=date_format,
-            log_format=log_format,
-            serializer=self.serializer,
-        )
-        self.scheduler.acquire_locks()
-        if not self.scheduler.acquired_locks:
-            return
-        if burst:
-            try:
-                self.scheduler.register_birth()
-                self.scheduler.enqueue_scheduled_jobs()
-            finally:
-                self.scheduler.release_locks()
-                self.scheduler.register_death()
-        else:
-            self.scheduler.start()
-
-    def stop_scheduler(self) -> None:
-        """Stop the scheduler thread by its flag and wait for it to end.
-
-        A live thread sees the flag within one scheduler interval, then releases its locks and deletes
-        its key. A thread that has already died ends the wait at once and leaves its locks and key in
-        Redis until their TTL (the scheduler interval plus 60 seconds) lets them expire. rq's own stop
-        signals a scheduler process by pid, which a thread has none of. With no scheduler built there
-        is nothing to stop.
-        """
-        scheduler = self.scheduler
-        if scheduler is None:
-            return
-        scheduler.request_stop()
-        if scheduler._process is not None:
-            scheduler._process.join()
 
 
 def _start_os_thread(target: Callable[..., None], args: tuple[Any, ...]) -> None:

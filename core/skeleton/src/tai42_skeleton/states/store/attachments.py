@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from contextlib import AbstractAsyncContextManager
+from typing import Any, Final
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -10,12 +11,28 @@ from psycopg.types.json import Jsonb
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_kit.clients.impl.postgres import read_connection
 
+from tai42_skeleton.db.lock_keys import STATE_ATTACHMENTS_LOCK_NAMESPACE
+from tai42_skeleton.db.locks import advisory_name_lock
+from tai42_skeleton.states.db import STATES_COMPONENT
+
 from .base import _StoreBase
 from .connection import _pool, _settings
+
+# The one name locked under ``STATE_ATTACHMENTS_LOCK_NAMESPACE``: the lock is fleet-wide, not per state.
+_ATTACHMENTS_LOCK_NAME: Final = "state-attachments"
 
 
 class _AttachmentStore(_StoreBase):
     """The ``state_attachments`` table."""
+
+    def attachments_lock(self) -> AbstractAsyncContextManager[None]:
+        """Hold the fleet-wide lock over the attachments and the door bindings judged against them.
+
+        A transaction advisory lock on the states database, on a connection of its own; the acquire
+        blocks, bounded by the DSN's ``statement_timeout``. Taking it twice from one task waits on
+        itself: the service holds it re-entrantly.
+        """
+        return advisory_name_lock(STATES_COMPONENT, STATE_ATTACHMENTS_LOCK_NAMESPACE, _ATTACHMENTS_LOCK_NAME)
 
     async def get_attachment(self, state: str, template: str) -> dict[str, Any] | None:
         async with (

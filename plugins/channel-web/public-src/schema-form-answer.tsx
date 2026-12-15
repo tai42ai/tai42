@@ -1,8 +1,9 @@
 /**
  * The paged, prefill-aware form the ask path and the ask-less form card share: the
  * schema's defaults overlaid with `formData.values`, `formData.options` replacing a
- * property's choices, and `pages` rendered as steps — each step drawing its ordered
- * display blocks and, for a review step, a generic readback of entered values. The
+ * property's choices, and `pages` rendered as steps — each step drawing its elements in
+ * order (its input fields and display blocks among them) and, for a review step, a generic
+ * readback of entered values after its display blocks. The
  * terminal button's copy is the caller's — a question ANSWERS/Submits, an ask-less card
  * SENDS — so the one implementation serves both without new copy of its own.
  *
@@ -12,10 +13,18 @@
  * with a per-send choice list draws through `OptionField`.
  */
 import type { JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
-import { Badge, Button, isFieldVisible, SchemaForm, Spinner } from '@tai42/studio-sdk';
+import {
+  Badge,
+  Button,
+  isFieldVisible,
+  pageElementRuns,
+  SchemaForm,
+  schemaWithRangeFloors,
+  Spinner,
+} from '@tai42/studio-sdk';
 import type { ReactElement, RefObject } from 'react';
 
-import { DisplayBlocks, ReviewReadback } from '@/form-display';
+import { DisplayBlockView, ReviewReadback } from '@/form-display';
 import { OptionField } from '@/form-option-field';
 import { isRecord } from '@/guards';
 import { singleFieldSchema, toSdkFieldWording } from '@/schema-form-helpers';
@@ -38,7 +47,9 @@ export function MalformedNotice({ message }: { readonly message: string }): Reac
 /** One field of the current step: nothing when a `visibleWhen` predicate hides it, a
  * per-send option control when a choice list is supplied, a loud notice for a field the
  * schema does not declare, else the schema's own single-field control (which the SDK
- * renders as multi-select / radio / native date / conditional as the property declares). */
+ * renders as multi-select / radio / native date / conditional as the property declares).
+ * The control is narrowed from the schema with each range END bounded by its START's
+ * current date, so an END's picker starts at its START. */
 function FormField({
   field,
   schema,
@@ -84,7 +95,7 @@ function FormField({
   }
   return (
     <SchemaForm
-      schema={singleFieldSchema(schema, field)}
+      schema={singleFieldSchema(schemaWithRangeFloors(schema, value), field)}
       value={value}
       onChange={onChange}
       errors={errors}
@@ -147,9 +158,6 @@ function FormNav({
   );
 }
 
-/** The rendered form surface for the current step: the step marker, a loud reaction-error
- * banner, the page's display blocks, its body (input fields or a review readback), and the
- * Back / Next / Submit navigation. The stateful `useReactingForm` owns the value/handlers. */
 /** A stepped form's progress words: the caller's line with `{step}` and `{steps}` filled,
  * else the widget's own. */
 function stepProgress(line: string | null, step: number, steps: number): string {
@@ -165,6 +173,10 @@ function updateFailed(line: string | null, error: ReactionError): string {
   return fillToken(line, 'reason', error.reason ?? '').trim();
 }
 
+/** The rendered form surface for the current step: the step marker, a loud reaction-error
+ * banner, the page's elements in drawing order (each display block in its place among the
+ * input fields), a review page's readback, and the Back / Next / Submit navigation. The
+ * stateful `useReactingForm` owns the value/handlers. */
 function FormSurface({
   schema,
   page,
@@ -225,6 +237,7 @@ function FormSurface({
   readonly onSubmit: () => void;
 }): ReactElement {
   const objectValue = isRecord(value) ? value : {};
+  const properties = isRecord(schema.properties) ? schema.properties : {};
   return (
     <div className="tcw-question-actions tcw-question-form">
       {stepped ? (
@@ -238,25 +251,34 @@ function FormSurface({
         </p>
       ) : null}
       <div className="tcw-form-page" ref={pageRef}>
-        <DisplayBlocks blocks={page.display} slots={slots} imageSources={imageSources} />
+        {pageElementRuns(page.elements, properties).flatMap((run, index) =>
+          run.kind === 'fields'
+            ? run.names.map((field) => (
+                <FormField
+                  key={field}
+                  field={field}
+                  schema={schema}
+                  options={options}
+                  value={value}
+                  errors={errors}
+                  idPrefix={idPrefix}
+                  fieldWording={fieldWording}
+                  fieldPlaceholder={fieldPlaceholder}
+                  onChange={onChange}
+                />
+              ))
+            : [
+                <DisplayBlockView
+                  key={`element-${index}`}
+                  block={run.element}
+                  slots={slots}
+                  imageSources={imageSources}
+                />,
+              ],
+        )}
         {page.kind === 'review' ? (
           <ReviewReadback schema={schema} value={objectValue} fieldWording={fieldWording} />
-        ) : (
-          page.fields.map((field) => (
-            <FormField
-              key={field}
-              field={field}
-              schema={schema}
-              options={options}
-              value={value}
-              errors={errors}
-              idPrefix={idPrefix}
-              fieldWording={fieldWording}
-              fieldPlaceholder={fieldPlaceholder}
-              onChange={onChange}
-            />
-          ))
-        )}
+        ) : null}
       </div>
       <FormNav
         stepped={stepped}

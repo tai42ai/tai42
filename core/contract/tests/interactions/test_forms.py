@@ -12,6 +12,7 @@ import pytest
 from tai42_contract.interactions.models import (
     AnswerFormat,
     DisplayBlock,
+    FieldElement,
     FormControl,
     FormData,
     FormOption,
@@ -61,8 +62,11 @@ def test_form_data_and_pages_valid():
     req = _form(
         data=data.model_dump(),
         pages=[
-            FormPage(title="Who", fields=["name", "color"]).model_dump(),
-            {"title": "More", "fields": ["count", "agree"]},
+            FormPage(
+                title="Who",
+                elements=[FieldElement(kind="field", name="name"), FieldElement(kind="field", name="color")],
+            ).model_dump(),
+            {"title": "More", "elements": [{"kind": "field", "name": "count"}, {"kind": "field", "name": "agree"}]},
         ],
     )
     assert req.answer_format is AnswerFormat.FORM
@@ -122,27 +126,53 @@ def test_form_data_empty_option_list_raises():
 
 def test_form_pages_missing_property_raises():
     with pytest.raises(ValueError, match="form pages omit properties"):
-        _form(pages=[{"title": "Only", "fields": ["name", "color", "count"]}])
+        _form(
+            pages=[
+                {
+                    "title": "Only",
+                    "elements": [
+                        {"kind": "field", "name": "name"},
+                        {"kind": "field", "name": "color"},
+                        {"kind": "field", "name": "count"},
+                    ],
+                }
+            ]
+        )
 
 
 def test_form_pages_duplicate_property_raises():
     with pytest.raises(ValueError, match="appears on more than one page"):
         _form(
             pages=[
-                {"title": "A", "fields": ["name", "color"]},
-                {"title": "B", "fields": ["name", "count", "agree"]},
+                {"title": "A", "elements": [{"kind": "field", "name": "name"}, {"kind": "field", "name": "color"}]},
+                {
+                    "title": "B",
+                    "elements": [
+                        {"kind": "field", "name": "name"},
+                        {"kind": "field", "name": "count"},
+                        {"kind": "field", "name": "agree"},
+                    ],
+                },
             ]
         )
 
 
 def test_form_pages_unknown_property_raises():
     with pytest.raises(ValueError, match="names unknown property 'ghost'"):
-        _form(pages=[{"title": "A", "fields": ["name", "color", "count", "agree", "ghost"]}])
-
-
-def test_form_page_empty_fields_raises():
-    with pytest.raises(ValueError, match="fields must be a non-empty list"):
-        FormPage(title="A", fields=[])
+        _form(
+            pages=[
+                {
+                    "title": "A",
+                    "elements": [
+                        {"kind": "field", "name": "name"},
+                        {"kind": "field", "name": "color"},
+                        {"kind": "field", "name": "count"},
+                        {"kind": "field", "name": "agree"},
+                        {"kind": "field", "name": "ghost"},
+                    ],
+                }
+            ]
+        )
 
 
 def test_form_select_refuses_data_and_pages():
@@ -212,8 +242,8 @@ def test_form_reactions_valid():
         format_payload={
             "schema": _FORM_SCHEMA,
             "pages": [
-                {"title": "Who", "fields": ["name", "color"]},
-                {"title": "More", "fields": ["count", "agree"]},
+                {"title": "Who", "elements": [{"kind": "field", "name": "name"}, {"kind": "field", "name": "color"}]},
+                {"title": "More", "elements": [{"kind": "field", "name": "count"}, {"kind": "field", "name": "agree"}]},
             ],
             "reactions": {"field_changed": ["name"], "page_advanced": ["Who"], "submitted": True},
         },
@@ -231,7 +261,17 @@ def test_form_reactions_unknown_field_raises():
 def test_form_reactions_unknown_page_raises():
     with pytest.raises(ValueError, match="page_advanced names unknown page 'Nope'"):
         _form(
-            pages=[{"title": "Who", "fields": ["name", "color", "count", "agree"]}],
+            pages=[
+                {
+                    "title": "Who",
+                    "elements": [
+                        {"kind": "field", "name": "name"},
+                        {"kind": "field", "name": "color"},
+                        {"kind": "field", "name": "count"},
+                        {"kind": "field", "name": "agree"},
+                    ],
+                }
+            ],
             reactions={"page_advanced": ["Nope"]},
         )
 
@@ -248,8 +288,8 @@ def test_form_reactions_page_advanced_ambiguous_title_raises():
     with pytest.raises(ValueError, match="page_advanced names ambiguous page 'Who'"):
         _form(
             pages=[
-                {"title": "Who", "fields": ["name", "color"]},
-                {"title": "Who", "fields": ["count", "agree"]},
+                {"title": "Who", "elements": [{"kind": "field", "name": "name"}, {"kind": "field", "name": "color"}]},
+                {"title": "Who", "elements": [{"kind": "field", "name": "count"}, {"kind": "field", "name": "agree"}]},
             ],
             reactions={"page_advanced": ["Who"]},
         )
@@ -262,8 +302,8 @@ def test_form_reactions_page_advanced_unique_title_passes():
         format_payload={
             "schema": _FORM_SCHEMA,
             "pages": [
-                {"title": "Who", "fields": ["name", "color"]},
-                {"title": "More", "fields": ["count", "agree"]},
+                {"title": "Who", "elements": [{"kind": "field", "name": "name"}, {"kind": "field", "name": "color"}]},
+                {"title": "More", "elements": [{"kind": "field", "name": "count"}, {"kind": "field", "name": "agree"}]},
             ],
             "reactions": {"page_advanced": ["Who"]},
         },
@@ -405,20 +445,14 @@ def test_display_block_present_content_non_blank():
         DisplayBlock(kind="image", src="https://cdn.example/a.png", alt="  ")
 
 
-def test_form_review_page_allows_empty_fields():
-    page = FormPage(title="Review", fields=[], kind="review", display=[DisplayBlock(kind="heading", text="Check")])
-    assert page.kind == "review"
-    assert page.fields == []
-
-
-def test_form_input_page_empty_fields_still_raises():
-    with pytest.raises(ValueError, match="fields must be a non-empty list"):
-        FormPage(title="A", fields=[])
+def test_form_input_page_with_no_elements_raises():
+    with pytest.raises(ValueError, match="input form page 'A' carries no field element"):
+        FormPage(title="A", elements=[])
 
 
 def test_form_review_page_with_fields_raises():
     with pytest.raises(ValueError, match="review form page 'Review' carries no input fields"):
-        FormPage(title="Review", fields=["name"], kind="review")
+        FormPage(title="Review", elements=[FieldElement(kind="field", name="name")], kind="review")
 
 
 def test_form_pages_display_slot_uniqueness_enforced():
@@ -427,8 +461,14 @@ def test_form_pages_display_slot_uniqueness_enforced():
             pages=[
                 {
                     "title": "A",
-                    "fields": ["name", "color", "count", "agree"],
-                    "display": [{"kind": "body", "slot": "total"}, {"kind": "heading", "slot": "total"}],
+                    "elements": [
+                        {"kind": "body", "slot": "total"},
+                        {"kind": "heading", "slot": "total"},
+                        {"kind": "field", "name": "name"},
+                        {"kind": "field", "name": "color"},
+                        {"kind": "field", "name": "count"},
+                        {"kind": "field", "name": "agree"},
+                    ],
                 }
             ]
         )
@@ -437,8 +477,16 @@ def test_form_pages_display_slot_uniqueness_enforced():
 def test_form_pages_with_review_page_cover_the_input_properties():
     req = _form(
         pages=[
-            {"title": "Fill", "fields": ["name", "color", "count", "agree"]},
-            {"title": "Review", "fields": [], "kind": "review", "display": [{"kind": "heading", "text": "Check"}]},
+            {
+                "title": "Fill",
+                "elements": [
+                    {"kind": "field", "name": "name"},
+                    {"kind": "field", "name": "color"},
+                    {"kind": "field", "name": "count"},
+                    {"kind": "field", "name": "agree"},
+                ],
+            },
+            {"title": "Review", "elements": [{"kind": "heading", "text": "Check"}], "kind": "review"},
         ]
     )
     assert req.answer_format is AnswerFormat.FORM
@@ -491,11 +539,11 @@ def test_form_control_members():
 
 
 def test_form_page_button_label_non_blank():
-    page = FormPage(title="Who", fields=["name"], button_label="Next step")
+    page = FormPage(title="Who", elements=[FieldElement(kind="field", name="name")], button_label="Next step")
     assert page.button_label == "Next step"
-    assert FormPage(title="Who", fields=["name"]).button_label is None
+    assert FormPage(title="Who", elements=[FieldElement(kind="field", name="name")]).button_label is None
     with pytest.raises(ValueError, match="form page button_label must be non-blank when set"):
-        FormPage(title="Who", fields=["name"], button_label="   ")
+        FormPage(title="Who", elements=[FieldElement(kind="field", name="name")], button_label="   ")
 
 
 _PROTO_PROPERTY = {"type": "object", "properties": {"__proto__": {"type": "string"}, "name": {"type": "string"}}}
@@ -504,7 +552,16 @@ _PROTO_PROPERTY_REFUSAL = (
     "prototype, so a form drawn in a browser cannot keep a field by that name"
 )
 _PROTO_SLOT_PAGES = [
-    {"title": "A", "fields": ["name", "color", "count", "agree"], "display": [{"kind": "body", "slot": "__proto__"}]}
+    {
+        "title": "A",
+        "elements": [
+            {"kind": "body", "slot": "__proto__"},
+            {"kind": "field", "name": "name"},
+            {"kind": "field", "name": "color"},
+            {"kind": "field", "name": "count"},
+            {"kind": "field", "name": "agree"},
+        ],
+    }
 ]
 _PROTO_SLOT_REFUSAL = (
     "form display slot '__proto__' is not an allowed name: JavaScript reads it as an object's "
@@ -696,8 +753,15 @@ def test_check_form_pages_refuses_a_time_on_another_page_than_its_date() -> None
     from tai42_contract.interactions.models import check_form_pages
 
     pages = [
-        FormPage(title="Dates", fields=["start", "start_time", "end"]),
-        FormPage(title="Times", fields=["end_time"]),
+        FormPage(
+            title="Dates",
+            elements=[
+                FieldElement(kind="field", name="start"),
+                FieldElement(kind="field", name="start_time"),
+                FieldElement(kind="field", name="end"),
+            ],
+        ),
+        FormPage(title="Times", elements=[FieldElement(kind="field", name="end_time")]),
     ]
     with pytest.raises(ValueError, match=re.escape("property 'end_time' is the time of 'end' and must sit on")):
         check_form_pages(_timed_range(), pages)
@@ -708,8 +772,13 @@ def test_check_form_pages_refuses_a_time_on_another_page_sharing_its_date_page_t
 
     # Page titles may repeat: the two pages are still two pages.
     pages = [
-        FormPage(title="Step", fields=["start", "end"]),
-        FormPage(title="Step", fields=["start_time", "end_time"]),
+        FormPage(
+            title="Step", elements=[FieldElement(kind="field", name="start"), FieldElement(kind="field", name="end")]
+        ),
+        FormPage(
+            title="Step",
+            elements=[FieldElement(kind="field", name="start_time"), FieldElement(kind="field", name="end_time")],
+        ),
     ]
     with pytest.raises(
         ValueError,
@@ -725,9 +794,14 @@ def test_check_form_pages_accepts_a_time_on_the_page_of_its_date() -> None:
     from tai42_contract.interactions.models import check_form_pages
 
     pages = [
-        FormPage(title="From", fields=["start", "start_time"]),
-        FormPage(title="To", fields=["end_time", "end"]),
-        FormPage(title="Check", fields=[], kind="review"),
+        FormPage(
+            title="From",
+            elements=[FieldElement(kind="field", name="start"), FieldElement(kind="field", name="start_time")],
+        ),
+        FormPage(
+            title="To", elements=[FieldElement(kind="field", name="end_time"), FieldElement(kind="field", name="end")]
+        ),
+        FormPage(title="Check", elements=[], kind="review"),
     ]
     check_form_pages(_timed_range(), pages)
 
@@ -738,3 +812,80 @@ def test_the_time_of_key_is_exported_by_the_contract() -> None:
 
     assert TIME_OF_KEY == "timeOf"
     assert form_dates.TIME_OF_KEY is TIME_OF_KEY
+
+
+# === FormPage.elements: one ordered list of field and display elements ===
+
+
+def test_form_page_elements_keep_their_declared_order() -> None:
+    page = FormPage.model_validate(
+        {
+            "title": "Numbers",
+            "elements": [
+                {"kind": "field", "name": "name"},
+                {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "color"},
+            ],
+        }
+    )
+    assert page.field_names == ("name", "color")
+    assert page.display_blocks == (DisplayBlock(kind="body", slot="total"),)
+    assert [element.kind for element in page.elements] == ["field", "body", "field"]
+
+
+def test_form_page_dump_carries_elements_only() -> None:
+    page = FormPage(
+        title="Numbers",
+        elements=[FieldElement(kind="field", name="name"), DisplayBlock(kind="heading", text="Hi")],
+    )
+    dumped = page.model_dump(exclude_none=True)
+    assert dumped == {
+        "title": "Numbers",
+        "elements": [{"kind": "field", "name": "name"}, {"kind": "heading", "text": "Hi"}],
+        "kind": "input",
+    }
+
+
+def test_form_input_page_with_no_field_element_raises() -> None:
+    with pytest.raises(ValueError, match="input form page 'A' carries no field element"):
+        FormPage.model_validate({"title": "A", "elements": [{"kind": "heading", "text": "Hi"}]})
+
+
+def test_form_review_page_with_display_elements_only_is_valid() -> None:
+    page = FormPage.model_validate(
+        {"title": "Review", "kind": "review", "elements": [{"kind": "heading", "text": "Check"}]}
+    )
+    assert page.field_names == ()
+
+
+def test_form_page_repeating_a_field_on_one_page_names_the_page() -> None:
+    with pytest.raises(ValueError, match="form page 'A' names property 'name' more than once"):
+        _form(
+            pages=[
+                {
+                    "title": "A",
+                    "elements": [
+                        {"kind": "field", "name": "name"},
+                        {"kind": "field", "name": "name"},
+                        {"kind": "field", "name": "color"},
+                        {"kind": "field", "name": "count"},
+                        {"kind": "field", "name": "agree"},
+                    ],
+                }
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    "element",
+    [{"name": "name"}, {"kind": "paragraph", "text": "x"}],
+    ids=["no-kind", "unknown-kind"],
+)
+def test_form_page_element_without_a_known_kind_raises(element: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="kind"):
+        FormPage.model_validate({"title": "A", "elements": [{"kind": "field", "name": "name"}, element]})
+
+
+def test_field_element_name_must_be_non_blank() -> None:
+    with pytest.raises(ValueError, match="form field element name must be non-blank"):
+        FieldElement(kind="field", name="  ")

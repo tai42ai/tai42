@@ -19,7 +19,7 @@ from tai42_channel_whatsapp.flows_components import component_names, split_range
 from tai42_channel_whatsapp.flows_endpoint import RESERVED_REACTION_KEYS
 from tai42_channel_whatsapp.flows_visibility import split_answer_cases
 from tai42_channel_whatsapp.inbound.form_geometry import screen_fields
-from tai42_channel_whatsapp.inbound.forms import coerce_value
+from tai42_channel_whatsapp.inbound.forms import coerce_value, left_empty
 
 
 def read_split_answers(form: EndpointForm, screen: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -115,10 +115,11 @@ def partial_values(data: dict[str, Any], properties: dict[str, Any]) -> dict[str
 def filled_values(values: dict[str, Any]) -> dict[str, Any]:
     """The values actually filled, so none other is shape-checked or sent as the answer.
 
-    An empty text control is unfilled (a required one is Meta's own native check), and so is a
-    value a reaction cleared (``None``) or emptied (``""``, ``[]``).
+    A control left empty (:func:`~tai42_channel_whatsapp.inbound.forms.left_empty`) is unfilled (a
+    required one is Meta's own native check), and so is a value a reaction cleared (``None``) or
+    emptied (``""``, ``[]``).
     """
-    return {name: value for name, value in values.items() if value not in (None, "", [])}
+    return {name: value for name, value in values.items() if value is not None and not left_empty(value)}
 
 
 def answer_with_update(partial: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:

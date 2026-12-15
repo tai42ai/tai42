@@ -9,7 +9,8 @@ the real module. No real Redis/Postgres/SQLite connection is opened.
 import os
 import sys
 import types
-from typing import Any, cast
+from dataclasses import dataclass
+from typing import Any, TypedDict, cast
 
 import pytest
 
@@ -20,6 +21,7 @@ from tai42_kit.llm.checkpoint import checkpoint_provider
 from tai42_kit.llm.checkpoint.stores import postgres as postgres_store_mod
 from tai42_kit.llm.checkpoint.stores import redis as redis_store_mod
 from tai42_kit.llm.checkpoint.stores import sqlite as sqlite_store_mod
+from tai42_kit.settings import NotConfiguredError
 
 from .conftest import client_target, install_fake_named_pool, install_refusing_probe, install_spy_client, redis_retry_of
 
@@ -87,18 +89,18 @@ async def test_postgres_none_conn_string_raises_named_error_without_identity():
     # None + postgres falls back to the base Postgres DSN, which raises a named
     # error naming PG_HOST when its identity is unset (env is cleared by the
     # autouse suite fixture).
-    with pytest.raises(ValueError, match="Postgres connection is not configured"):
+    with pytest.raises(NotConfiguredError, match="Postgres connection is not configured"):
         await cp.create_checkpoint_resource("postgres", None)
 
 
 async def test_redis_none_conn_string_raises_named_error_without_url(monkeypatch):
     # None + redis falls back to the base Redis URL; with none configured the
     # named error fires BEFORE the langgraph import (a fake module without
-    # AsyncRedisSaver would fail to import, so reaching the ValueError proves the
+    # AsyncRedisSaver would fail to import, so reaching the named error proves the
     # guard runs first).
     fake_mod: Any = types.ModuleType("langgraph.checkpoint.redis")
     monkeypatch.setitem(sys.modules, "langgraph.checkpoint.redis", fake_mod)
-    with pytest.raises(ValueError, match="LLM_PROVIDER_CHECKPOINT_CONN_STRING") as excinfo:
+    with pytest.raises(NotConfiguredError, match="LLM_PROVIDER_CHECKPOINT_CONN_STRING") as excinfo:
         await cp.create_checkpoint_resource("redis", None)
     message = str(excinfo.value)
     assert message == redis_store_mod.REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE
@@ -925,3 +927,50 @@ def test_a_saver_built_outside_a_loop_refuses_its_sync_doors():
         saver.put(config, empty_checkpoint(), {}, {})
     with pytest.raises(RuntimeError, match="built outside a running event loop"):
         saver.get_tuple(config)
+
+
+# --------------------------------------------------------------------------- #
+# A compiled graph's msgpack allowlist reaches the saver the registry hands it
+# --------------------------------------------------------------------------- #
+@dataclass
+class _Allowlisted:
+    """A state value type a strict msgpack serializer reads back only when the graph allowlists it."""
+
+    text: str
+
+
+class _AllowlistedState(TypedDict):
+    item: _Allowlisted
+
+
+@pytest.mark.parametrize(("shared", "text"), [("false", "small"), ("true", "x" * 4096)], ids=["inline", "shared-value"])
+async def test_a_strict_saver_reads_back_a_type_the_graph_allowlists(monkeypatch, shared, text):
+    import langgraph._internal._serde as lg_serde
+    import langgraph.checkpoint.serde._msgpack as lg_msgpack
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+    from langgraph.graph import END, START, StateGraph
+
+    from tai42_kit.settings import reset_all_settings
+
+    monkeypatch.setattr(lg_msgpack, "STRICT_MSGPACK_ENABLED", True)
+    monkeypatch.setattr(lg_serde, "STRICT_MSGPACK_ENABLED", True)
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUES", shared)
+    monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES", "1024")
+    reset_all_settings()
+    try:
+        resource, closer = await cp.create_checkpoint_resource("memory")
+        resource.handle.serde = JsonPlusSerializer()
+        saver = cp.get_saver_from_resource("memory", resource)
+
+        graph = StateGraph(_AllowlistedState)
+        graph.add_node("write", lambda state: {"item": _Allowlisted(text)})
+        graph.add_edge(START, "write")
+        graph.add_edge("write", END)
+        app = graph.compile(checkpointer=saver)
+        config: Any = {"configurable": {"thread_id": "t1"}}
+        await app.ainvoke({"item": _Allowlisted("start")}, config)
+
+        assert (await app.aget_state(config)).values["item"] == _Allowlisted(text)
+        await closer()
+    finally:
+        reset_all_settings()

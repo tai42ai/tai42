@@ -385,15 +385,7 @@ def _register_platform_registry_entries(app: TaiMCP) -> None:
 
     app.lifecycle.on_startup(register_platform_owned_kinds)
     app.lifecycle.on_reload(register_platform_owned_kinds)
-    # The platform's own state-consumer listers (hooks/schedules/agents) re-arm the
-    # same way: the consumer-lister registry is reset on each start(), so these
-    # platform-owned families re-register here (the public register_consumer_lister
-    # seam is for plugins, which register their own consumer kinds). A state bound only by a hook or a
-    # schedule is thus shown as a consumer and refused deletion.
-    from tai42_skeleton.states.consumers import register_platform_consumer_listers
-
-    app.lifecycle.on_startup(register_platform_consumer_listers)
-    app.lifecycle.on_reload(register_platform_consumer_listers)
+    _register_platform_state_seams(app)
 
 
 def _register_storage_lifecycles(app: TaiMCP) -> None:
@@ -407,6 +399,24 @@ def _register_storage_lifecycles(app: TaiMCP) -> None:
 
     app.lifecycle.on_startup(register_platform_template_delete_referees)
     app.lifecycle.on_reload(register_platform_template_delete_referees)
+
+
+def _register_platform_state_seams(app: TaiMCP) -> None:
+    """Register the platform's own state-store seams each epoch's fresh registries need.
+
+    The consumer-lister and attach-validator registries are reset on each start(), so the
+    platform-owned entries re-register at boot and on every reload (the public seams are for
+    plugins, which register their own). The consumer listers (hooks/schedules/agents/presets) show a
+    state bound only by one of them as a consumer and refuse its deletion; the attach validator
+    keeps a programs template off a state a stored door binding reads or changes through a custom jq.
+    """
+    from tai42_skeleton.states.consumers import register_platform_consumer_listers
+    from tai42_skeleton.tools.programs_attach_guard import register_platform_attach_validators
+
+    app.lifecycle.on_startup(register_platform_consumer_listers)
+    app.lifecycle.on_reload(register_platform_consumer_listers)
+    app.lifecycle.on_startup(register_platform_attach_validators)
+    app.lifecycle.on_reload(register_platform_attach_validators)
 
 
 def _install_connector_log_redaction() -> None:

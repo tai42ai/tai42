@@ -214,7 +214,10 @@ async def test_get_form_ticket_renders_pages_as_steps(wired):
         "type": "object",
         "properties": {"name": {"type": "string"}, "count": {"type": "integer"}},
     }
-    pages = [{"title": "Who", "fields": ["name"]}, {"title": "How many", "fields": ["count"]}]
+    pages = [
+        {"title": "Who", "elements": [{"kind": "field", "name": "name"}]},
+        {"title": "How many", "elements": [{"kind": "field", "name": "count"}]},
+    ]
     await _seed_form_payload(wired, format_payload={"schema": schema, "pages": pages})
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     assert resp.status_code == 200
@@ -395,8 +398,8 @@ async def test_get_form_ticket_draws_the_length_bounds_on_a_single_line_input(wi
 async def test_get_form_ticket_draws_the_page_button_label_and_chrome(wired):
     schema = {"type": "object", "properties": {"name": {"type": "string"}, "count": {"type": "integer"}}}
     pages = [
-        {"title": "Who", "fields": ["name"], "button_label": "Continue"},
-        {"title": "How many", "fields": ["count"], "button_label": "Send request"},
+        {"title": "Who", "elements": [{"kind": "field", "name": "name"}], "button_label": "Continue"},
+        {"title": "How many", "elements": [{"kind": "field", "name": "count"}], "button_label": "Send request"},
     ]
     payload = {
         "schema": schema,
@@ -494,32 +497,40 @@ async def test_get_form_ticket_draws_the_wording_text_attributes(wired):
     assert "data-text-date_unavailable" not in body
 
 
-async def test_get_form_ticket_renders_display_blocks_and_review(wired):
-    schema = {"type": "object", "properties": {"name": {"type": "string"}}}
+async def test_get_form_ticket_renders_display_blocks_among_the_fields_and_review(wired):
+    schema = {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"}}}
     pages = [
         {
             "title": "Who",
-            "fields": ["name"],
-            "display": [
+            "elements": [
                 {"kind": "heading", "text": "Your details"},
+                {"kind": "field", "name": "name"},
                 {"kind": "body", "text": "Tell us who you are."},
+                {"kind": "field", "name": "age"},
                 {"kind": "image", "src": "https://cdn.example/x.png", "alt": "a logo"},
             ],
         },
-        {"title": "Review", "kind": "review", "fields": [], "display": [{"kind": "body", "text": "Confirm?"}]},
+        {"title": "Review", "kind": "review", "elements": [{"kind": "body", "text": "Confirm?"}]},
     ]
     await _seed_form_payload(wired, format_payload={"schema": schema, "pages": pages})
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     body = bytes(resp.body).decode()
-    assert "<h3>Your details</h3>" in body
-    assert '<p class="display-body">Tell us who you are.</p>' in body
-    assert '<img src="https://cdn.example/x.png" alt="a logo">' in body
+    drawn = [
+        "<h3>Your details</h3>",
+        'data-field="name"',
+        '<p class="display-body">Tell us who you are.</p>',
+        'data-field="age"',
+        '<img src="https://cdn.example/x.png" alt="a logo">',
+        '<p class="display-body">Confirm?</p>',
+        "<dl data-readback></dl>",
+    ]
+    positions = [body.index(marker) for marker in drawn]
+    # Every element draws at its declared place; the review step's display precedes its readback.
+    assert positions == sorted(positions)
     # The page policy admits the image sources a display block draws from: a remote https
     # url and the deployment's own same-origin served-media reference.
     directives = [directive.strip() for directive in resp.headers["content-security-policy"].split(";")]
     assert "img-src 'self' https:" in directives
-    # The review step carries the generic readback target and no input field.
-    assert "<dl data-readback></dl>" in body
     # The readback is driven from the labels embedded on the form.
     assert "data-labels=" in body
 
@@ -531,11 +542,11 @@ async def test_get_form_ticket_marks_slotted_images_so_the_script_draws_a_reacti
     pages = [
         {
             "title": "Who",
-            "fields": ["name"],
-            "display": [
+            "elements": [
                 {"kind": "image", "slot": "chart", "src": "https://cdn.example/1.png", "alt": "Chart"},
                 {"kind": "image", "slot": "badge", "alt": "Badge"},
                 {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "name"},
             ],
         },
     ]
@@ -556,10 +567,10 @@ async def test_get_form_ticket_keeps_a_slotted_text_block_own_text_for_a_null_va
     pages = [
         {
             "title": "Who",
-            "fields": ["name"],
-            "display": [
+            "elements": [
                 {"kind": "heading", "slot": "title", "text": "Your <entry>"},
                 {"kind": "body", "slot": "total"},
+                {"kind": "field", "name": "name"},
             ],
         },
     ]
@@ -784,7 +795,7 @@ def test_the_page_checks_every_shape_itself_rather_than_the_browsers_submit_vali
 
 
 def test_the_page_script_catches_shapes_and_pins_the_door_refusal():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "function shapeError(" in FORM_SUBMIT_SCRIPT
     assert "new RegExp(" in FORM_SUBMIT_SCRIPT
@@ -796,7 +807,7 @@ def test_the_page_script_catches_shapes_and_pins_the_door_refusal():
 def test_the_page_script_radio_branch_skips_an_absent_value_before_comparing():
     # A reaction clears a field with ``null``; a radio option whose value is the string "null"
     # must not read as picked, so the radio branch checks for an absent value before comparing.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert (
         "el.checked = value !== null && value !== undefined && String(el.value) === String(value);"
@@ -807,7 +818,7 @@ def test_the_page_script_radio_branch_skips_an_absent_value_before_comparing():
 def test_the_door_refusal_is_pinned_once_even_when_its_field_is_on_another_step():
     # The refusal's sentence is pinned under the named field once; showing the step that holds
     # the field keeps the pinned box (``show`` clears no field error), so the field reads it once.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert FORM_SUBMIT_SCRIPT.count("pinFieldError(data.field, reason)") == 1
     show_body = FORM_SUBMIT_SCRIPT.split("function show(i) {", 1)[1].split("\n  function ", 1)[0]
@@ -895,8 +906,16 @@ def test_an_instant_pair_marks_its_end_and_a_mixed_pair_does_not():
 
 def test_the_review_readback_lists_each_time_after_its_date():
     pages = [
-        {"title": "When", "fields": ["start", "end", "start_time", "end_time"]},
-        {"title": "Review", "kind": "review", "fields": []},
+        {
+            "title": "When",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+                {"kind": "field", "name": "start_time"},
+                {"kind": "field", "name": "end_time"},
+            ],
+        },
+        {"title": "Review", "kind": "review", "elements": []},
     ]
     body = _page(_timed_range(), pages=pages)
     match = re.search(r'data-labels="([^"]*)"', body)
@@ -906,11 +925,36 @@ def test_the_review_readback_lists_each_time_after_its_date():
 
 
 def test_the_page_script_orders_same_day_times_and_reads_written_dates():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "data-range-start-time" in FORM_SUBMIT_SCRIPT
     assert "data-range-instant" in FORM_SUBMIT_SCRIPT
     assert "iso.slice(0, 10)" in FORM_SUBMIT_SCRIPT
+
+
+def test_the_page_script_pairs_a_range_only_while_its_start_row_is_shown():
+    # The server drops a hidden START from the answer, so the page judges a pair (order, span,
+    # same-day time) only while START's row is shown.
+    shown_start = _script_function("shownStart")
+    assert "row.hidden ? null : control" in shown_start
+    assert "var startControl = shownStart(el);" in _script_function("shapeError")
+    assert "var startDate = endDate ? shownStart(endDate) : null;" in _script_function("timeBeforeStart")
+
+
+def test_the_page_script_bounds_each_range_end_picker_by_its_shown_start():
+    # Each range END date input's min is the later of its own min and its shown date START's
+    # value, redrawn whenever a value, a shown row or the shown step changes.
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
+
+    bound = _script_function("boundRangeEnds")
+    assert "var start = shownStart(el);" in bound
+    assert "start.type === 'date'" in bound
+    assert "day > own" in bound
+    assert "form.addEventListener('input', refreshFromValues);" in FORM_SUBMIT_SCRIPT
+    assert "refreshFromValues(); maybeReactField(ev.target);" in FORM_SUBMIT_SCRIPT
+    assert "refreshFromValues();\n    fillReadback(steps[i]);" in FORM_SUBMIT_SCRIPT
+    # Under a START-drawn min but not its own, the END reads the order sentence, not the bound one.
+    assert "v.rangeUnderflow && underOwnMin(el)" in _script_function("shapeError")
 
 
 # === the caller's form and field words on the callback page ==================
@@ -969,7 +1013,7 @@ def test_the_callers_yes_no_words_ride_the_boolean_control():
 
 
 def test_the_review_readback_draws_a_boolean_with_the_callers_words():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "data-true-label" in FORM_SUBMIT_SCRIPT
     assert "data-false-label" in FORM_SUBMIT_SCRIPT
@@ -1005,13 +1049,13 @@ def test_a_required_control_without_the_callers_sentence_carries_no_required_wor
 
 
 def test_the_page_script_shows_the_callers_required_sentence():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     assert "getAttribute('data-required')" in FORM_SUBMIT_SCRIPT
 
 
 def test_rebuilt_radios_keep_the_callers_required_sentence():
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     rebuild = FORM_SUBMIT_SCRIPT.split("function rebuildChoices(name, options) {", 1)[1].split("\n  function ", 1)[0]
     radios = rebuild.split("var fieldset = first.closest('fieldset');", 1)[1]
@@ -1020,7 +1064,7 @@ def test_rebuilt_radios_keep_the_callers_required_sentence():
 
 
 def _script_function(name: str) -> str:
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     return FORM_SUBMIT_SCRIPT.split(f"function {name}(", 1)[1].split("\n  function ", 1)[0]
 
@@ -1054,7 +1098,7 @@ def test_a_page_advance_reaction_moves_on_only_when_the_page_it_leaves_still_pas
     # The advance runs once the reaction answers: a failed reaction (null) or one returning
     # per-field errors holds the page, and the page the folded update leaves is checked again
     # with the same check the Next button ran before the reaction.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     advanced = _script_function("advanceAfterReaction")
     assert "if (update === null) { return; }" in advanced
@@ -1067,7 +1111,7 @@ def test_a_page_advance_reaction_moves_on_only_when_the_page_it_leaves_still_pas
 def test_a_submitted_reaction_sends_the_answer_only_when_the_form_it_leaves_still_passes():
     # A clean submitted reaction can withdraw a required pick: the folded form is checked again with
     # the caller-word check every page ran, so the answer leaves only when every page still passes.
-    from tai42_skeleton.routers.interactions.pages import FORM_SUBMIT_SCRIPT
+    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
 
     sent = _script_function("sendAfterReaction")
     assert "if (update === null) { return; }" in sent
@@ -1085,3 +1129,100 @@ def test_the_whole_form_check_holds_the_first_page_that_fails_with_its_sentence_
     assert "if (stepValid(i)) { continue; }" in whole
     assert "current = i; show(i); stepValid(i);" in whole
     assert whole.index("if (stepValid(i)) { continue; }") < whole.index("current = i; show(i); stepValid(i);")
+
+
+# === a page's display elements drawn among its fields =========================
+
+
+def _markup(body: str) -> str:
+    return body.split("<script>")[0]
+
+
+def _drawn_order(body: str) -> list[str]:
+    # The page's controls and display blocks, in markup order: a field by name, a block by its text.
+    markup = _markup(body)
+    found = [(m.start(), m.group(1)) for m in re.finditer(r'<input data-field="([^"]+)"', markup)]
+    found += [(m.start(), m.group(1)) for m in re.finditer(r'<p class="display-body">([^<]*)</p>', markup)]
+    return [name for _start, name in sorted(found)]
+
+
+def test_a_display_element_between_two_fields_draws_between_them():
+    body = _page(
+        {"left": {"type": "string"}, "right": {"type": "string"}},
+        pages=[
+            {
+                "title": "Numbers",
+                "elements": [
+                    {"kind": "field", "name": "left"},
+                    {"kind": "body", "text": "Between"},
+                    {"kind": "field", "name": "right"},
+                ],
+            }
+        ],
+    )
+    assert _drawn_order(body) == ["left", "Between", "right"]
+
+
+def test_leading_and_trailing_display_elements_lead_and_trail():
+    body = _page(
+        {"left": {"type": "string"}},
+        pages=[
+            {
+                "title": "One",
+                "elements": [
+                    {"kind": "body", "text": "First"},
+                    {"kind": "field", "name": "left"},
+                    {"kind": "body", "text": "Last"},
+                ],
+            }
+        ],
+    )
+    assert _drawn_order(body) == ["First", "left", "Last"]
+
+
+def test_a_display_element_between_a_date_and_its_time_draws_after_the_time():
+    # A conditional field keeps the range unmerged, so each time draws as its own row after its date.
+    note = {"note": {"type": "string", "visibleWhen": {"field": "end", "equals": "2026-01-01"}}}
+    names = ["start", "start_time", "end", "end_time", "note"]
+    elements = [{"kind": "field", "name": name} for name in names]
+    elements.insert(1, {"kind": "body", "text": "Between"})
+    body = _page(_timed_range(**note), pages=[{"title": "When", "elements": elements}])
+    assert _drawn_order(body) == ["start", "start_time", "Between", "end", "end_time", "note"]
+
+
+def test_a_display_element_between_a_drawn_range_start_and_end_draws_after_the_range():
+    body = _page(
+        {
+            "start": {"type": "string", "format": "date"},
+            "end": {"type": "string", "format": "date", "rangeStart": "start"},
+        },
+        pages=[
+            {
+                "title": "When",
+                "elements": [
+                    {"kind": "field", "name": "start"},
+                    {"kind": "body", "text": "Between"},
+                    {"kind": "field", "name": "end"},
+                ],
+            }
+        ],
+    )
+    markup = _markup(body)
+    assert markup.index("</fieldset>") < markup.index("Between")
+    assert _drawn_order(body) == ["start", "end", "Between"]
+
+
+def test_a_review_page_draws_its_display_elements_then_the_readback():
+    body = _page(
+        {"left": {"type": "string"}},
+        pages=[
+            {"title": "One", "elements": [{"kind": "field", "name": "left"}]},
+            {
+                "title": "Check",
+                "kind": "review",
+                "elements": [{"kind": "heading", "text": "Look"}, {"kind": "body", "text": "Confirm?"}],
+            },
+        ],
+    )
+    review = _markup(body).split('data-page-title="Check"', 1)[1]
+    assert review.index("<h3>Look</h3>") < review.index("Confirm?") < review.index("<dl data-readback></dl>")

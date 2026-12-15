@@ -69,7 +69,7 @@ def binding_template_refs(binding: StateBinding) -> list[TemplateRef]:
     """Each stored id a state binding's slots name, in field order.
 
     Sites read ``states[<i>].subject_expr``, ``states[<i>].scope_expr``,
-    ``states[<i>].input_injections[<j>].jq`` and ``states[<i>].updates[<j>].jq|adapter|op_id``.
+    ``states[<i>].input_injections[<j>].jq|params`` and ``states[<i>].updates[<j>].jq|adapter|op_id``.
     """
     refs: list[TemplateRef] = []
     for i, attach in enumerate(binding.states):
@@ -77,6 +77,7 @@ def binding_template_refs(binding: StateBinding) -> list[TemplateRef]:
         refs += _ref(attach.scope_expr, f"states[{i}].scope_expr")
         for j, injection in enumerate(attach.input_injections):
             refs += _ref(injection.jq, f"states[{i}].input_injections[{j}].jq")
+            refs += _ref(injection.params, f"states[{i}].input_injections[{j}].params")
         for j, update in enumerate(attach.updates):
             refs += _ref(update.jq, f"states[{i}].updates[{j}].jq")
             refs += _ref(update.adapter, f"states[{i}].updates[{j}].adapter")

@@ -1,5 +1,7 @@
 """Real-Postgres scaffolding for the pending-save outbox tests: the test bed.
 
+The ``marks`` bed and its helpers hold writes on a conversation turn for its reply's outcome.
+
 OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` and point
 ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; without it the tests skip visibly.
 """
@@ -7,13 +9,22 @@ OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` an
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Iterator
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
 import pytest
-from tai42_contract.states.models import StateBatchWrite, StateContext, StateDeclaration, StateSubject, WriteOrigin
+from tai42_contract.doors import DoorDeclaration
+from tai42_contract.states import AttachBody, StateTemplateDocument
+from tai42_contract.states.models import (
+    StateBatchWrite,
+    StateContext,
+    StateDeclaration,
+    StateSubject,
+    SubjectCandidates,
+    WriteOrigin,
+)
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
@@ -25,9 +36,11 @@ from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
+from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
+from ..._held_door import held_door
 from ..._real_pg_opt_in import require_real_pg
 
 SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
@@ -146,3 +159,90 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
     await execute("DELETE FROM state_writes WHERE state = %s", (state,))
     await execute("DELETE FROM state_records WHERE state = %s", (state,))
     await execute("DELETE FROM state_declarations WHERE name = %s", (state,))
+
+
+@pytest.fixture
+async def marks(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
+    """The bed's state with a ``mark`` update program taking ``label`` and the outcome's ``status``.
+
+    The door :func:`on_turn` enters by is declared while the bed stands."""
+    monkeypatch.setattr(outcome_mod, "live_states_service", lambda: bed.svc)
+    template = f"tp-{uuid.uuid4().hex[:12]}"
+    await bed.svc.put_template(
+        StateTemplateDocument.model_validate(
+            {
+                "name": template,
+                "schema": {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}},
+                "template_jq": {
+                    "mark": {
+                        "purpose": "update",
+                        "params": ["label", "status"],
+                        "writes": [["note"], ["n"]],
+                        "jq": {
+                            "content": '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)},'
+                            ' {op: "set", path: ["n"], value: ((.n // 0) + 1)}]'
+                        },
+                    },
+                },
+            }
+        ),
+        replace=False,
+    )
+    await bed.svc.attach(bed.state, template, AttachBody(path=["m"]))
+    with held_door(_TURN_DOOR):
+        yield bed
+    # A row holding calls only writes no state, so it is found by the turn context's thread instead.
+    await execute(
+        "DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[] OR subject_keys && ARRAY[%s]::text[]",
+        (bed.state, _TURN_THREAD_KEY),
+    )
+    await execute("DELETE FROM state_attachments WHERE state = %s", (bed.state,))
+    await execute("DELETE FROM state_templates WHERE name = %s", (template,))
+
+
+_TURN_DOOR = DoorDeclaration(
+    name="channel:twilio", identity="record", thread="session", may_start=("tool-run", "model-call"), owner=__name__
+)
+"""The door a held turn's message came in by."""
+
+_TURN_THREAD_KEY = '["tool","relay","thread","t1"]'
+"""The subject key of the thread :func:`on_turn`'s candidates name."""
+
+
+def new_turn() -> str:
+    """A fresh conversation turn id."""
+    return f"turn-{uuid.uuid4().hex[:12]}"
+
+
+@contextmanager
+def on_turn(turn_id: str | None, *, door: str = _TURN_DOOR.name, run: str | None = None) -> Iterator[None]:
+    """A state context on ``turn_id`` at ``door`` in run ``run``, its subject the thread ``t1`` of tool ``relay``."""
+    ctx = StateContext(
+        door=door,
+        candidates=SubjectCandidates(target_kind="tool", target_name="relay", by_kind={}),
+        thread="t1",
+        turn_id=turn_id,
+        run=run,
+    )
+    with state_context(ctx):
+        yield
+
+
+def mark_write(bed: OutboxBed, label: str = "asked", *, key: str = "t1", input_: Any = None) -> StateBatchWrite:
+    """A write of the ``mark`` program on ``key``, by default with ``label`` as its only input."""
+    return StateBatchWrite(
+        state=bed.state,
+        subject=bed.subject(key),
+        template_jq="mark",
+        input={"label": label} if input_ is None else input_,
+        origin=WriteOrigin(consumer="c", run_id="run-1"),
+    )
+
+
+async def hold_on_outcome(bed: OutboxBed, turn_id: str, *writes: StateBatchWrite) -> None:
+    """Commit a unit on ``turn_id`` holding ``writes`` for its reply's outcome."""
+    with on_turn(turn_id):
+        async with bed.svc.open_unit() as unit:
+            await unit.stage([], on_outcome=list(writes))
+            result = await unit.commit()
+    assert result.outcome_writes == len(writes)

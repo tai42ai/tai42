@@ -27,7 +27,7 @@ from ._working_signal_support import (
     TARGET,
     CountingChannel,
     ManualClock,
-    SendStore,
+    SignalStore,
     actives,
     clears,
     install_app,
@@ -51,8 +51,9 @@ async def env(monkeypatch, fake_redis, fake_client_ctx):
     install_clock(monkeypatch, ManualClock())
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    sends = SendStore()
-    install_store(monkeypatch, sends)
+    records = SignalStore()
+    records.newest[TARGET] = "m-1"
+    install_store(monkeypatch, records)
     install_run_target(monkeypatch)
     settings = InteractionsSettings()
     for module in (visit_module, continuation_module):
@@ -61,7 +62,7 @@ async def env(monkeypatch, fake_redis, fake_client_ctx):
 
     monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
     store = InteractionStore(settings.key_prefix)
-    yield channel, sends, store, fake_redis
+    yield channel, store, fake_redis
     await stop_all()
 
 
@@ -85,10 +86,9 @@ async def _park(store: InteractionStore, fake_redis, iid: str) -> None:
 
 
 async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again_for_the_last(env, monkeypatch):
-    channel, sends, store, fake_redis = env
+    channel, store, fake_redis = env
     for iid in ("q1", "q2"):
         await _park(store, fake_redis, iid)
-        sends.ask_on(iid)
     seen: dict[str, tuple[int, int]] = {}
 
     async def _drive(tool, interaction_id, answer, *args, **kwargs):
@@ -100,7 +100,7 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
     turn = record("turn-1")
     working_signal.start_turn(turn)
     await settle()
-    assert actives(channel) == [(True, TARGET[2], "wamid-1")]
+    assert actives(channel) == [(True, TARGET[2], "m-1")]
 
     token = set_park_completion(DELIVER_TOOL_COMPLETION_NAME, {"message_id": turn.message_id})
     try:
@@ -117,7 +117,7 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
         reset_park_completion(token)
 
     assert seen == {"q1": (1, 1), "q2": (2, 1)}
-    assert actives(channel)[-1] == (True, TARGET[2], "wamid-1")
+    assert actives(channel)[-1] == (True, TARGET[2], "m-1")
     working_signal.stop(turn.message_id)
     await settle()
     assert len(clears(channel)) == 2

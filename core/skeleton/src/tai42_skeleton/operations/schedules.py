@@ -53,6 +53,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from typing import Annotated, Any
 
 from pydantic import Field, TypeAdapter, ValidationError
@@ -95,6 +96,7 @@ from tai42_kit.utils.schedule_subject import (
     platform_schedule_write,
 )
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -118,6 +120,7 @@ from tai42_skeleton.operations.response_models.schedules import ScheduleListResp
 from tai42_skeleton.ownership import creating_owner
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding_save import binding_save
 from tai42_skeleton.tools.time import server_time
 
 logger = logging.getLogger(__name__)
@@ -489,42 +492,49 @@ async def create_schedule(
     )
     dispatch_name, arguments = await _resolve_schedule_dispatch(tool_name, tool_kwargs, cadence, schedule_name)
     _refuse_reserved_schedule_keys(arguments)
-    # Check the contract's stored ids and attach-on-use + validate the binding at SAVE (create),
-    # before persisting the schedule — a refusal fails the create as a 4xx, never a schedule that
-    # fires broken.
-    with definition_door("schedule"):
-        await check_schedule_definition(state_binding, contract if has_contract else None)
-    if not recurring:
+    # Admit the binding into the save region before persisting the schedule — a refusal fails the
+    # create as a 4xx; a failed dispatch detaches what the create attached; a run-once fire runs
+    # after the region, as a use, not a save.
+    region = binding_save(instance.app) if state_binding is not None else nullcontext(None)
+    async with region as save:
+        with definition_door("schedule"):
+            await check_schedule_definition(
+                save,
+                state_binding,
+                contract if has_contract else None,
+                name=arguments[SCHEDULE_NAME_KEY] if recurring else None,
+            )
+        fingerprint = await _fingerprint_for_the_creator(await resolve_caller(), runs_as) if recurring else None
+        # Decided here over the exact arguments the dispatch below fires; each recurring fire's tool
+        # calls are decided again against the key it runs as.
         await authorize_submitted_tool(dispatch_name, arguments)
-        return await _dispatch_schedule_creation(
-            dispatch_name,
-            lambda: _fire_run_once(
-                dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract
-            ),
+        if recurring:
+            _stamp_recurring_reserved(
+                arguments,
+                subject=subject,
+                state_binding=state_binding,
+                runs_as=runs_as,
+                fingerprint=fingerprint,
+                contract=contract,
+                has_contract=has_contract,
+            )
+
+            async def _submit() -> Any:
+                # Mark the branch dispatch as the platform's own schedule write: the branch preparer trusts
+                # the reserved keys stamped just above only when this marker is on the stack, so a caller who
+                # names the ``schedule_task`` branch directly can never forge them. The branch reads, decides
+                # and writes the schedule under its lock, its owner's standing held.
+                with platform_schedule_write():
+                    return await tai42_app.tools.run_tool(dispatch_name, arguments)
+
+            return await _dispatch_schedule_creation(dispatch_name, _submit)
+
+    async def _fire() -> Any:
+        return await _fire_run_once(
+            dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract
         )
-    fingerprint = await _fingerprint_for_the_creator(await resolve_caller(), runs_as)
-    # Decided here over the exact arguments the dispatch below fires; each recurring fire's tool
-    # calls are decided again against the key it runs as.
-    await authorize_submitted_tool(dispatch_name, arguments)
-    _stamp_recurring_reserved(
-        arguments,
-        subject=subject,
-        state_binding=state_binding,
-        runs_as=runs_as,
-        fingerprint=fingerprint,
-        contract=contract,
-        has_contract=has_contract,
-    )
 
-    async def _dispatch() -> Any:
-        # Mark the branch dispatch as the platform's own schedule write: the branch preparer trusts
-        # the reserved keys stamped just above only when this marker is on the stack, so a caller who
-        # names the ``schedule_task`` branch directly can never forge them. The branch reads, decides
-        # and writes the schedule under its lock, its owner's standing held.
-        with platform_schedule_write():
-            return await tai42_app.tools.run_tool(dispatch_name, arguments)
-
-    return await _dispatch_schedule_creation(dispatch_name, _dispatch)
+    return await _dispatch_schedule_creation(dispatch_name, _fire)
 
 
 async def _fingerprint_for_the_creator(caller: Any, runs_as: str | None) -> str | None:

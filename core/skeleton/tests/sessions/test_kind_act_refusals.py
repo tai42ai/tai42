@@ -184,7 +184,7 @@ async def test_a_stored_row_the_raise_cannot_read_reaches_the_kind_as_it_is(
     async def unreadable_route(*args: Any, **kwargs: Any) -> Any:
         raise unreadable
 
-    monkeypatch.setattr(asks, "_ask_address", unreadable_route)
+    monkeypatch.setattr(asks, "_answered_address", unreadable_route)
     with pytest.raises(ValidationError) as raised:
         await bound_holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
     assert raised.value is unreadable

@@ -24,7 +24,7 @@ from tai42_contract.states.errors import (
 
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
-from tai42_skeleton.tools.state_binding import BINDING_REFUSALS, is_binding_refusal
+from tai42_skeleton.tools.binding_save import BINDING_REFUSALS, is_binding_refusal
 
 
 class _ProbeValueRefusalError(ValueValidationError):

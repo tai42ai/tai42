@@ -50,7 +50,15 @@ async def send_session_reply(reply: SessionReply) -> None:
             inbound_text="",
             origin="operator",
             engine_originated=reply.engine_originated,
-            **_outcome_fields(route.door, _ResolvedOutcome(parts=[_text_part(text)]), route, inbound_kind="message"),
+            **_outcome_fields(
+                route.door,
+                _ResolvedOutcome(parts=[_text_part(text)]),
+                route,
+                inbound_kind="message",
+                target_action=None,
+                target=None,
+                unseen_pending=None,
+            ),
         )
         await manager.records.create_record(record, route=route, refresh_mode=True)
     await deliver(reply.reply_id)

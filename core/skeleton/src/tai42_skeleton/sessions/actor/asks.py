@@ -30,7 +30,12 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError, no_answer_text
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
-from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
+from tai42_skeleton.interactions.session_ask import (
+    AnsweredAddress,
+    SessionAskPlace,
+    deliver_session_ask,
+    draft_session_ask,
+)
 from tai42_skeleton.interactions.store import AskWithdrawnError
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
@@ -86,8 +91,8 @@ class RaisedAsk:
     waiter: asyncio.Future[AskOutcome] | None = None
 
 
-async def _ask_address(held: HeldSession, turn: int) -> tuple[str | None, str | None]:
-    """The channel and the recipient of the route ``turn`` came through; ``(None, None)`` for a turn through none.
+async def _answered_address(held: HeldSession, turn: int) -> AnsweredAddress | None:
+    """The participant address of the route ``turn`` came through; ``None`` for a turn through no channel's route.
 
     An input's turn is read from the input's ``reply_to``, an engine-originated turn's from the record's ``origin``.
     """
@@ -95,17 +100,17 @@ async def _ask_address(held: HeldSession, turn: int) -> tuple[str | None, str | 
     if row is not None:
         reply_to = row.reply_to
         if reply_to is None:
-            return None, None
+            return None
         route_name, address = str(reply_to["route"]), str(reply_to["address"])
     elif held.record.origin is not None:
         route_name, address = held.record.origin.route, held.record.origin.address
     else:
-        return None, None
+        return None
     route = await get_conversations_manager().get_route(route_name)
     if route is None:
         raise LookupError(f"session {held.session_id}: the route {route_name} its turn {turn} came through is gone")
     channel = door_channel(route.door)
-    return (None, None) if channel is None else (channel, address)
+    return None if channel is None else AnsweredAddress(channel, address, route.our_identity)
 
 
 def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str, Any]:
@@ -184,7 +189,6 @@ async def raise_session_ask(
     bind = await turn_bind(holder, site.turn)
     with refused_where_unbound():
         identity = await bound_session_identity(held.record)
-    channel, recipient = await _ask_address(held, site.turn)
     place = SessionAskPlace(
         session_id=held.session_id,
         owner=held.record.owner,
@@ -193,8 +197,7 @@ async def raise_session_ask(
         state_context=StateContext(
             door=bind.door, candidates=None, thread=held.session_id, run=turn_run_id(held.session_id, site.turn)
         ),
-        channel=channel,
-        recipient=recipient,
+        address=await _answered_address(held, site.turn),
     )
     with execution_identity_scope(bind.identity), _refused_by_the_machinery(site):
         draft = await draft_session_ask(
@@ -250,6 +253,10 @@ class CallAsker:
     def owner(self) -> str:
         """The session owner's principal."""
         return self.holder.held.record.owner
+
+    async def answered_address(self) -> AnsweredAddress | None:
+        """The participant address the call's turn answers."""
+        return await _answered_address(self.holder.held, self.turn)
 
     async def ask(
         self,

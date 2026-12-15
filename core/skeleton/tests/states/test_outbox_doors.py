@@ -361,7 +361,7 @@ def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytes
     set_execution_gate(monkeypatch, enable=False)
     spy = spy_on_drains(monkeypatch)
     context = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(
             target_kind=_SUBJECT.target_kind, target_name=_SUBJECT.target_name, by_kind={_SUBJECT.kind: _SUBJECT.key}
         ),

@@ -3,7 +3,7 @@
 ``question_format(answer_format, ...)`` answers "what would an ask with these arguments check its
 answer against": the same format parse, the same per-format argument rule and the same answer
 payload the live ``ask`` door stores, minus EXTERNAL's delivery keys. A caller holding only a
-declared format (an engine node, a plugin) checks an answer through
+declared format (from its own configuration) checks an answer through
 ``tai42_app.interactions.check_answer`` with it and agrees with the door by construction.
 """
 

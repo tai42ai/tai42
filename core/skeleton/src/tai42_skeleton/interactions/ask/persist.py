@@ -38,6 +38,7 @@ def build_request(
     sensitive: bool,
     channel: str | None,
     recipient: str | None,
+    sender_identity: str | None = None,
     addressee: Addressee | None,
     stored_media: list[MediaItem] | None,
     park_binding: AsyncParkBinding,
@@ -51,9 +52,9 @@ def build_request(
     """Build the durable ``InteractionRequest`` for the question.
 
     Carries its answer format + payload, the digression policy/notice, the deadline window,
-    the delivery channel/recipient, the addressee (``audience`` and its kind), the addressing
-    (``to``/``payload``), the expiry disposition, the stored media, and (for an async park) the
-    resolved continuation binding plus the run's captured delivery identity + address.
+    the delivery channel/recipient/sending identity, the addressee (``audience`` and its kind), the
+    addressing (``to``/``payload``), the expiry disposition, the stored media, and (for an async
+    park) the resolved continuation binding plus the run's captured delivery identity + address.
     """
     return InteractionRequest(
         interaction_id=interaction_id,
@@ -77,6 +78,7 @@ def build_request(
         sensitive=sensitive,
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         audience=addressee.principal if addressee is not None else None,
         audience_kind=addressee.kind if addressee is not None else None,
         # The key the raising run is bound as, off its bound identity; None for an account-bound run.
@@ -137,6 +139,7 @@ async def persist_question(
     sensitive: bool,
     channel: str | None,
     recipient: str | None,
+    sender_identity: str | None = None,
     addressee: Addressee | None,
     media: list[MediaItem | dict[str, Any]] | None,
     mode: Literal["sync", "async"],
@@ -191,6 +194,7 @@ async def persist_question(
             sensitive=sensitive,
             channel=channel,
             recipient=recipient,
+            sender_identity=sender_identity,
             addressee=addressee,
             stored_media=stored_media,
             park_binding=park_binding,

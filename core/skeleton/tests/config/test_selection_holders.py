@@ -143,7 +143,7 @@ _KINDS = {"schedule": holder_kinds.SCHEDULE, "preset": holder_kinds.PRESET}
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
-    """The world with the server's listing scripted on the reload admin, served by the bound ``instance.app``."""
+    """The world with the server's listing scripted on the reload admin, the process app bound on ``tai42_app``."""
     instance.app._rename_referee_registry.reset()
     with tai42_app.bound(instance.app):
         yield _World(monkeypatch)

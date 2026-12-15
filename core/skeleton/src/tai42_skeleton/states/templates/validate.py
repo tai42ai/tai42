@@ -167,7 +167,7 @@ async def _check_reconcile(reconcile: StateTemplateReconcile) -> None:
 def _validate_fragment_schema(name: str, fragment: dict[str, Any]) -> None:
     """The fragment, with defaults substituted, must pass the shared object-schema validator.
 
-    Object-rooted, ≥1 property, a valid draft 2020-12 schema.
+    Object-rooted, a valid draft 2020-12 schema.
     """
     try:
         validate_schema(fragment)
@@ -265,6 +265,7 @@ async def validate_template(doc: Any) -> StateTemplate:
         parameters=dict(typed.parameters),
         schema=schema,
         regimes=list(typed.regimes),
+        reads=typed.reads,
         declarations=typed.declarations,
         trace=typed.trace,
         template_jq=template_jq,

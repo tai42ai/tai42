@@ -31,6 +31,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions.models import (
+    FieldElement,
     FormData,
     FormOption,
     FormPage,
@@ -135,7 +136,7 @@ async def test_notify_user_rejects_caller_sender_identity_as_400(monkeypatch: py
     helper = _RecordingHelper()
     monkeypatch.setattr(notifications_ops, "_notify_user", helper)
 
-    with pytest.raises(BadRequestError, match="sender_identity is set internally"):
+    with pytest.raises(BadRequestError, match="sender_identity is set by the platform"):
         await notifications_ops.notify_user("hi", channel="telegram", sender_identity="+15550001")
 
     assert helper.calls == []
@@ -356,7 +357,7 @@ async def test_notify_user_forwards_form_data_and_pages(monkeypatch: pytest.Monk
     monkeypatch.setattr(notifications_ops, "_notify_user", helper)
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     data = FormData(values={"name": "Ada"}, options={"name": [FormOption(value="Ada")]})
-    pages = [FormPage(title="You", fields=["name"])]
+    pages = [FormPage(title="You", elements=[FieldElement(kind="field", name="name")])]
 
     await notifications_ops.notify_user("fill this in", channel="web", schema=schema, data=data, pages=pages)
 
@@ -500,7 +501,10 @@ async def test_a_notification_the_contract_refuses_is_a_400_naming_the_rule_and_
         ({"schema": _FORM_SCHEMA, "options": [ReplyOption(text="A")]}, "schema and options are mutually exclusive"),
         ({"message": "", "media": [_IMAGE], "options": [ReplyOption(text="A")]}, "carries no options"),
         ({"data": FormData(values={"name": "x"})}, "no schema carries no form data"),
-        ({"pages": [FormPage(title="You", fields=["name"])]}, "no schema carries no form pages"),
+        (
+            {"pages": [FormPage(title="You", elements=[FieldElement(kind="field", name="name")])]},
+            "no schema carries no form pages",
+        ),
         ({"form_tag": "ref-42"}, "no schema carries no form tag"),
         ({"schema": _FORM_SCHEMA, "form_tag": "has:colon"}, "form_tag: Value error, form_tag must be 1 to"),
         (

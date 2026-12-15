@@ -44,7 +44,7 @@ def is_nonterminal(result: Any) -> bool:
     """Whether a resume's return is a STILL-PARKED step, not a terminal to deliver.
 
     A ``SuspendedInteraction`` (the run re-parked on a new ask) and a ``ResumeBuffered`` (sibling
-    asks of the same super-step are still open) are both non-terminal: nothing is delivered and the
+    asks of the same step are still open) are both non-terminal: nothing is delivered and the
     new interaction carries the run's delivery forward.
     """
     return isinstance(result, (SuspendedInteraction, ResumeBuffered))

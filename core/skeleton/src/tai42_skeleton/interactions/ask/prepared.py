@@ -65,6 +65,7 @@ class PreparedAsk:
     sensitive: bool
     channel: str | None
     recipient: str | None
+    sender_identity: str | None
     channel_obj: Channel | None
     window: timing.DeadlineWindow
     callback: timing.CallbackTicket | None
@@ -78,6 +79,7 @@ class PreparedAsk:
         return delivery.build_delivery_frame(
             interaction_id=self.interaction_id,
             recipient=self.recipient,
+            sender_identity=self.sender_identity,
             question=self.question,
             payload=self.payload,
             fmt=self.fmt,
@@ -129,6 +131,7 @@ class AskDraft:
     store: InteractionStore
     channel: str | None
     recipient: str | None
+    sender_identity: str | None
     mode: Literal["sync", "async"]
     expiry_at: datetime | None
     to: Literal["user", "caller"]
@@ -155,6 +158,7 @@ class AskDraft:
             sensitive=shape.sensitive,
             channel=self.channel,
             recipient=self.recipient,
+            sender_identity=self.sender_identity,
             addressee=self.validation.addressee,
             media=shape.media,
             mode=self.mode,
@@ -177,6 +181,7 @@ class AskDraft:
             sensitive=shape.sensitive,
             channel=self.channel,
             recipient=self.recipient,
+            sender_identity=self.sender_identity,
             channel_obj=self.validation.channel_obj,
             window=self.window,
             callback=self.callback,
@@ -194,6 +199,7 @@ async def draft_ask(
     verifier: Any,
     channel: str | None,
     recipient: str | None,
+    sender_identity: str | None,
     mode: Literal["sync", "async"],
     timeout: float | None,
     expiry_at: datetime | None,
@@ -263,6 +269,7 @@ async def draft_ask(
         store=InteractionStore(helper.interactions_settings().key_prefix),
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         mode=mode,
         expiry_at=expiry_at,
         to=to,

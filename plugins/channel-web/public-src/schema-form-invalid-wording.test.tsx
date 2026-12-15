@@ -104,8 +104,18 @@ describe("a form field's declared invalid sentence", () => {
       properties: { ...emailSchema().properties, note: { type: 'string' } },
     };
     const pages: readonly FormPage[] = [
-      { title: 'Contact', fields: ['email'], display: [], kind: 'input', buttonLabel: null },
-      { title: 'Note', fields: ['note'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: 'Contact',
+        elements: [{ kind: 'field', name: 'email' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
+      {
+        title: 'Note',
+        elements: [{ kind: 'field', name: 'note' }],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ];
     renderCard(formQuestion(schema, null, pages, null, EMAIL_INVALID));
 

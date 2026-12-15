@@ -38,8 +38,8 @@ describe('applyFrame: chat.form', () => {
           options: { colour: [{ value: 'r', label: 'Red' }] },
         },
         pages: [
-          { title: 'Basics', fields: ['note'] },
-          { title: 'Extras', fields: ['colour'] },
+          { title: 'Basics', elements: [{ kind: 'field', name: 'note' }] },
+          { title: 'Extras', elements: [{ kind: 'field', name: 'colour' }] },
         ],
       }),
     );
@@ -51,8 +51,8 @@ describe('applyFrame: chat.form', () => {
         options: { colour: [{ value: 'r', label: 'Red' }] },
       },
       pages: [
-        { title: 'Basics', fields: ['note'] },
-        { title: 'Extras', fields: ['colour'] },
+        { title: 'Basics', elements: [{ kind: 'field', name: 'note' }] },
+        { title: 'Extras', elements: [{ kind: 'field', name: 'colour' }] },
       ],
     });
   });
@@ -131,7 +131,10 @@ describe('applyFrame: chat.form', () => {
     ],
     ['a form whose pages is not a list', formFrame({ pages: 'first' })],
     ['a form with an empty pages list', formFrame({ pages: [] })],
-    ['a form page missing its title', formFrame({ pages: [{ fields: ['note'] }] })],
+    [
+      'a form page missing its title',
+      formFrame({ pages: [{ elements: [{ kind: 'field', name: 'note' }] }] }),
+    ],
   ])('surfaces %s as malformed rather than dropping the widget', (_label, bad) => {
     expect(applyFrame(EMPTY_MODEL, bad).kind).toBe('malformed');
   });

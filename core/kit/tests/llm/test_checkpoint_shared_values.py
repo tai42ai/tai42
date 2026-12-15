@@ -257,6 +257,68 @@ async def test_a_value_removed_behind_the_savers_back_fails_every_read(store: St
 
 
 # --------------------------------------------------------------------------- #
+# SharedValue: a value stored once per thread, whatever its size
+# --------------------------------------------------------------------------- #
+def _marked_payload() -> dict[str, Any]:
+    """About 53 KB of small entries: under the 64 KiB threshold, so only the marker stores it once."""
+    return {f"entry{index:03d}": f"{index}-" + "m" * 500 for index in range(100)}
+
+
+@pytest.mark.parametrize("provider", ["redis", "postgres"])
+async def test_a_marked_value_under_the_threshold_is_one_value_for_every_checkpoint_of_its_thread(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    opened, closer = await _open(provider, monkeypatch, "true", "65536")
+    thread_id = f"marked-{uuid.uuid4().hex}"
+    config = _config(thread_id)
+    marked = SharedValue(_marked_payload())
+    try:
+        saved, previous = await put_checkpoint(
+            opened.saver, config, None, {"run": marked, "n": 0}, {"run": "1", "n": "1"}
+        )
+        saved, previous = await put_checkpoint(opened.saver, saved, previous, {"run": marked, "n": 1}, {"n": "2"})
+        saved, previous = await put_checkpoint(
+            opened.saver, saved, previous, {"run": marked, "n": 2}, {"run": "2", "n": "3"}
+        )
+        await opened.saver.aput_writes(saved, [("run", marked)], task_id="task-1")
+        assert len(await opened.digests(thread_id)) == 1
+        listed = [t async for t in opened.saver.alist(config)]
+        assert [t.checkpoint["channel_values"] for t in listed] == [{"run": marked, "n": n} for n in (2, 1, 0)]
+        assert listed[0].pending_writes == [("task-1", "run", marked)]
+        await opened.saver.adelete_thread(thread_id)
+        assert await opened.digests(thread_id) == set()
+    finally:
+        await opened.saver.adelete_thread(thread_id)
+        await closer()
+        reset_all_settings()
+
+
+@pytest.mark.parametrize("provider", ["redis", "postgres"])
+async def test_a_marked_value_with_sharing_off_is_stored_inline_and_reads_back_marked(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    opened, closer = await _open(provider, monkeypatch, "false")
+    thread_id = f"marked-off-{uuid.uuid4().hex}"
+    config = _config(thread_id)
+    marked = SharedValue(_marked_payload())
+    try:
+        saved, _previous = await put_checkpoint(opened.saver, config, None, {"run": marked}, {"run": "1"})
+        await opened.saver.aput_writes(saved, [("run", marked)], task_id="task-1")
+        assert await opened.digests(thread_id) == set()
+        tup = await opened.saver.aget_tuple(config)
+        assert tup.checkpoint["channel_values"] == {"run": marked}
+        assert tup.pending_writes == [("task-1", "run", marked)]
+    finally:
+        await opened.saver.adelete_thread(thread_id)
+        await closer()
+        reset_all_settings()
+
+
+# --------------------------------------------------------------------------- #
 # Postgres: a large string channel, which the library keeps inline in every checkpoint row
 # --------------------------------------------------------------------------- #
 _TEXT = "".join(f"paragraph {index}. " for index in range(400))
@@ -352,6 +414,29 @@ async def test_every_value_and_the_index_carry_the_waiting_ttl_and_a_write_rearm
         await put_checkpoint(redis_store.saver, saved, previous, {"docs": DOCS, "n": 1}, {"n": "1"})
         rearmed = await _value_ttls(redis_store, thread_id)
         assert all(waiting - 60 <= ttl <= waiting for ttl in rearmed.values()), rearmed
+    finally:
+        await redis_store.saver.adelete_thread(thread_id)
+
+
+async def test_a_checkpoint_reusing_a_marked_channel_rearms_its_value(redis_store: Store) -> None:
+    from tai42_kit.llm.checkpoint.chunking import SharedValue
+
+    thread_id = f"ttl-marked-{uuid.uuid4().hex}"
+    waiting = 10080 * 60
+    client = redis_store.resource.handle.client
+    marked = SharedValue({"small": 1})
+    try:
+        saved, previous = await put_checkpoint(
+            redis_store.saver, _config(thread_id), None, {"run": marked}, {"run": "1"}
+        )
+        ttls = await _value_ttls(redis_store, thread_id)
+        assert len(ttls) == 2  # the value and the index
+        for key in ttls:
+            await client.expire(key, 100)
+        await put_checkpoint(redis_store.saver, saved, previous, {"run": marked, "n": 1}, {"n": "1"})
+        rearmed = await _value_ttls(redis_store, thread_id)
+        assert all(waiting - 60 <= ttl <= waiting for ttl in rearmed.values()), rearmed
+        assert (await redis_store.saver.aget_tuple(_config(thread_id))).checkpoint["channel_values"]["run"] == marked
     finally:
         await redis_store.saver.adelete_thread(thread_id)
 

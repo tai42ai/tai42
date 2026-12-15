@@ -47,11 +47,11 @@ export interface FormPrefill {
   readonly options: Readonly<Record<string, readonly FormOptionData[]>>;
 }
 
-/** The kind of an ordered display-only block a form page may carry alongside its
- * input fields: a `heading` or `body` text block, or an `image`. */
+/** The kind of a display-only block a form page may carry among its input fields: a
+ * `heading` or `body` text block, or an `image`. */
 export type DisplayBlockKind = 'heading' | 'body' | 'image';
 
-/** One ordered, display-only block on a form page (never an input): `text` carries a
+/** One display-only block on a form page (never an input): `text` carries a
  * heading/body's words; `src`/`alt` carry an image's source and alt text; an optional
  * `slot` names a slot whose current value the block shows in place of static `text`
  * (filled by a reaction's `display` update — a computed total among them). Each optional field is `null` when the wire omitted it. */
@@ -63,19 +63,26 @@ export interface DisplayBlock {
   readonly slot: string | null;
 }
 
-/** One step of a stepped form: `title` heads the step and `fields` names the
- * top-level properties shown on it, in order. Across a form's pages every property
- * appears exactly once; absent pages means one page. `display` is the step's ordered
- * display-only blocks (empty when it carries none); `kind` marks a terminal `review`
- * step — a generic readback of entered values and the confirm footer, carrying no new
- * input fields — or an ordinary `input` step. `buttonLabel` is the text of the step's
+/** One input field on a form page: `name` is the top-level property it shows. */
+export interface FieldElement {
+  readonly kind: 'field';
+  readonly name: string;
+}
+
+/** One element of a form page, in drawing order: an input field or a display block. */
+export type FormPageElement = FieldElement | DisplayBlock;
+
+/** One step of a stepped form: `title` heads the step and `elements` are what it draws,
+ * in order — its input fields and display blocks among them. Across a form's pages every
+ * property appears as a field exactly once; absent pages means one page. `kind` marks a
+ * terminal `review` step — its display blocks, a generic readback of entered values and
+ * the confirm footer, carrying no field — or an ordinary `input` step. `buttonLabel` is the text of the step's
  * primary button — the one that advances from an input step or submits from the last —
  * in the sender's words; `null` when the step sets none, so the step shows the generic
  * word. */
 export interface FormPage {
   readonly title: string;
-  readonly fields: readonly string[];
-  readonly display: readonly DisplayBlock[];
+  readonly elements: readonly FormPageElement[];
   readonly kind: 'input' | 'review';
   readonly buttonLabel: string | null;
 }

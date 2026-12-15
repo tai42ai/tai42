@@ -9,7 +9,15 @@ from pydantic import ValidationError
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.hooks import HookRegister
 from tai42_contract.presets.models import PresetBody, PresetSeed
-from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateUpdate
+from tai42_contract.states import (
+    OUTCOME_STATUS_KEY,
+    StateAttach,
+    StateBinding,
+    StateInjection,
+    StateUpdate,
+    outcome_input_params,
+    outcome_program_refusal,
+)
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolInvocation
 
@@ -63,6 +71,7 @@ def test_a_jq_slot_carries_a_stored_id_source() -> None:
     )
     again = StateBinding.model_validate(binding.model_dump())
     assert again == binding
+    assert again.states[0].subject_expr is not None
     assert again.states[0].subject_expr.id == "subject-program"
     assert again.states[0].updates[0].jq is not None
     assert again.states[0].updates[0].jq.id == "batch-program"
@@ -75,6 +84,21 @@ def test_injection_sets_exactly_one_source() -> None:
         StateInjection(into="x")
 
 
+def test_injection_carries_a_params_program_beside_a_named_template_jq() -> None:
+    injection = StateInjection(
+        template_jq="alpha.rows", params=TemplatedText(content="{cursor: .cursor, count: .count}"), into="rows"
+    )
+    again = StateInjection.model_validate(injection.model_dump())
+    assert again == injection
+    assert again.params == TemplatedText(content="{cursor: .cursor, count: .count}")
+    assert StateInjection(template_jq="total", into="total").params is None
+
+
+def test_injection_refuses_params_beside_a_custom_jq() -> None:
+    with pytest.raises(ValidationError, match="'params' only with 'template_jq'"):
+        StateInjection(jq=TemplatedText(content="."), params=TemplatedText(content="{}"), into="x")
+
+
 def test_update_sets_exactly_one_source_and_custom_has_no_adapter() -> None:
     with pytest.raises(ValidationError, match="exactly one"):
         StateUpdate(template_jq="a", jq=TemplatedText(content="."))
@@ -82,11 +106,42 @@ def test_update_sets_exactly_one_source_and_custom_has_no_adapter() -> None:
         StateUpdate(jq=TemplatedText(content="[]"), adapter=TemplatedText(content="{x: .output}"))
 
 
-def test_attach_refuses_a_bad_state_name_and_requires_a_subject() -> None:
+def test_update_applies_on_the_result_unless_it_names_the_outcome() -> None:
+    assert StateUpdate(template_jq="a").on == "result"
+    update = StateUpdate.model_validate({"template_jq": "a", "on": "outcome"})
+    assert update.on == "outcome"
+    with pytest.raises(ValidationError):
+        StateUpdate.model_validate({"template_jq": "a", "on": "later"})
+
+
+def test_an_outcome_update_names_a_template_program() -> None:
+    # The platform completes the program's input object with the outcome; a custom jq has no input to complete.
+    with pytest.raises(ValidationError, match="'on': 'outcome'"):
+        StateUpdate(jq=TemplatedText(content="[]"), on="outcome")
+
+
+def test_the_outcome_key_is_the_platforms_name_for_the_delivery_status() -> None:
+    assert OUTCOME_STATUS_KEY == "status"
+
+
+def test_attach_refuses_a_bad_state_name() -> None:
     with pytest.raises(ValidationError):
         StateAttach(state="Bad Name", subject_expr=TemplatedText(content=".id"))
-    with pytest.raises(ValidationError):
-        StateAttach.model_validate({"state": "status"})
+
+
+def test_attach_with_no_subject_expr_validates() -> None:
+    # An omitted subject takes the ambient candidate of the state's declared subject kind at run time.
+    attach = StateAttach.model_validate({"state": "status"})
+    assert attach.subject_expr is None
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+def test_only_a_tool_target_config_carries_a_state_binding(target_kind: str) -> None:
+    binding = StateBinding(states=[StateAttach(state="status")])
+    config = TargetConversationConfig(target_kind="tool", target_name="assistant", state_binding=binding)
+    assert config.state_binding == binding
+    with pytest.raises(ValidationError, match="state_binding is valid only for a tool target"):
+        TargetConversationConfig.model_validate({**config.model_dump(), "target_kind": target_kind})
 
 
 def test_binding_requires_at_least_one_state() -> None:
@@ -104,3 +159,19 @@ def test_every_door_definition_carries_the_optional_binding() -> None:
     assert hook.state_binding == binding
     assert ToolInvocation(tool_name="x", state_binding=binding).state_binding == binding
     assert ToolInvocation(tool_name="x").state_binding is None
+
+
+@pytest.mark.parametrize("declared", [[], ["status"], ["status", "amount"]])
+def test_outcome_program_takes_a_program_declaring_no_params_or_the_status_key(declared: list[str]) -> None:
+    assert outcome_program_refusal(declared) is None
+
+
+def test_outcome_program_refuses_params_without_the_status_key() -> None:
+    refusal = outcome_program_refusal(["amount"])
+    assert refusal is not None
+    assert "['amount']" in refusal
+    assert repr(OUTCOME_STATUS_KEY) in refusal
+
+
+def test_outcome_input_params_are_the_declared_params_but_the_status_key() -> None:
+    assert outcome_input_params(["status", "amount", "note"]) == ["amount", "note"]

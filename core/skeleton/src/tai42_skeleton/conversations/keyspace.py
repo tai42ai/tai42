@@ -2,9 +2,9 @@
 
 Every literal key string lives ONLY here. A provider-supplied id sits LAST in its key and the segment
 before it is checked ``:``-free, so no provider value can bleed across a segment boundary — the sole
-exceptions are ``message_ref_key``, ``outbound_order_key``, ``open_code_key`` and the two redeem-throttle
-keys, whose variable part is a single opaque ``sha256`` terminal segment folding charset-unconstrained
-inputs into a hash, so they carry no qualifier guard.
+exceptions are ``message_ref_key``, ``outbound_order_key``, ``newest_inbound_key``, ``open_code_key``
+and the two redeem-throttle keys, whose variable part is a single opaque ``sha256`` terminal segment
+folding charset-unconstrained inputs into a hash, so they carry no qualifier guard.
 
 The person keyspaces beside the person row hold its erase mark, the ids it absorbed, its thread's
 recorded routes and an absorbed id's absorbed-into pointer; each writer's threads list the route-keyed
@@ -133,7 +133,15 @@ class ConversationsKeyspace:
         )
 
     def outbound_order_key(self, channel: str, our_identity: str, client_address: str) -> str:
-        """Key of the last outbound message sent to one participant, the one the next send there holds for.
+        """Key of the last outbound message sent to one participant, the one the next send there holds for."""
+        return self._participant_key("order", channel, our_identity, client_address)
+
+    def newest_inbound_key(self, channel: str, our_identity: str, client_address: str) -> str:
+        """Key of the medium id of the newest message one participant sent on its conversation."""
+        return self._participant_key("inbound_newest", channel, our_identity, client_address)
+
+    def _participant_key(self, family: str, channel: str, our_identity: str, client_address: str) -> str:
+        """Key of one participant conversation in the ``family`` keyspace.
 
         The participant conversation is the channel, our identity and the participant address; the
         identity and address are charset-unconstrained, so the variable part is a SINGLE opaque terminal
@@ -145,7 +153,7 @@ class ConversationsKeyspace:
         opaque = hashlib.sha256(
             json.dumps([channel, our_identity, client_address], separators=(",", ":")).encode()
         ).hexdigest()
-        return f"{self.prefix}:order:{opaque}"
+        return f"{self.prefix}:{family}:{opaque}"
 
     def message_ref_key(self, channel: str, our_identity: str, client_address: str, medium_message_id: str) -> str:
         """Message-ref key: the ordered list of the record ``message_id``s that carry one medium message id.

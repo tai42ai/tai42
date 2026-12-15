@@ -13,6 +13,7 @@ import type {
   DisplayText,
   FormOptionData,
   FormPage,
+  FormPageElement,
   FormPrefill,
   FormReactions,
   FormUpdate,
@@ -427,47 +428,49 @@ function displayBlockOf(raw: unknown): DisplayBlock | undefined {
   return { kind: kind as DisplayBlockKind, text, src, alt, slot };
 }
 
-/** A page's ordered display blocks: absent → `[]`; a list whose every block validates →
- * the parsed list; `undefined` (malformed) on anything off-shape. */
-function displayBlocksOf(raw: unknown): readonly DisplayBlock[] | undefined {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) return undefined;
-  const blocks: DisplayBlock[] = [];
-  for (const one of raw) {
-    const block = displayBlockOf(one);
-    if (block === undefined) return undefined;
-    blocks.push(block);
-  }
-  return blocks;
+/** One page element: a `field` element naming a non-blank property, or a display block.
+ * `undefined` on anything off-shape. */
+function pageElementOf(raw: unknown): FormPageElement | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.kind !== 'field') return displayBlockOf(raw);
+  const { name } = raw;
+  if (typeof name !== 'string' || name.trim() === '') return undefined;
+  return { kind: 'field', name };
 }
 
-/** One form page: a non-blank `title`, an ordered list of non-blank field names (NON-EMPTY
- * for an `input` page; empty for a `review` page, which carries no input fields), its
- * ordered display blocks (absent → `[]`), its `kind` (absent → `input`), and its
- * `button_label` (absent → `null`; a non-blank string else the frame is malformed, like
- * every other wording field). `undefined` on anything off-shape. */
+/** A page's elements in drawing order: a list whose every element validates → the parsed
+ * list; `undefined` (malformed) on anything off-shape. */
+function pageElementsOf(raw: unknown): readonly FormPageElement[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const elements: FormPageElement[] = [];
+  for (const one of raw) {
+    const element = pageElementOf(one);
+    if (element === undefined) return undefined;
+    elements.push(element);
+  }
+  return elements;
+}
+
+/** One form page: a non-blank `title`, its elements in drawing order (at least one field
+ * for an `input` page; a `review` page carries display blocks only), its `kind` (absent →
+ * `input`), and its `button_label` (absent → `null`; a non-blank string else the frame is
+ * malformed, like every other wording field). `undefined` on anything off-shape. */
 function formPageOf(raw: unknown): FormPage | undefined {
   if (!isRecord(raw)) return undefined;
-  const { title, fields } = raw;
+  const { title } = raw;
   if (typeof title !== 'string' || title.trim() === '') return undefined;
-  if (!Array.isArray(fields)) return undefined;
-  const names: string[] = [];
-  for (const field of fields) {
-    if (typeof field !== 'string' || field.trim() === '') return undefined;
-    names.push(field);
-  }
+  const elements = pageElementsOf(raw.elements);
+  if (elements === undefined) return undefined;
   const rawKind = raw.kind;
   let kind: 'input' | 'review';
   if (rawKind === undefined) kind = 'input';
   else if (rawKind === 'input' || rawKind === 'review') kind = rawKind;
   else return undefined;
-  // An input page with no fields is a dead step (no controls); a review page carries none.
-  if (kind === 'input' && names.length === 0) return undefined;
-  const display = displayBlocksOf(raw.display);
-  if (display === undefined) return undefined;
+  // An input page with no field is a dead step (no controls); a review page carries none.
+  if (kind === 'input' && !elements.some((element) => element.kind === 'field')) return undefined;
   const buttonLabel = buttonLabelOf(raw.button_label);
   if (buttonLabel === undefined) return undefined;
-  return { title, fields: names, display, kind, buttonLabel };
+  return { title, elements, kind, buttonLabel };
 }
 
 /** A page's primary-button label: absent → `null`; a non-blank string → itself;

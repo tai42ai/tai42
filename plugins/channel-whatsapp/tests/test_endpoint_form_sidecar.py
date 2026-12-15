@@ -23,7 +23,7 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 async def test_endpoint_form_sidecar_round_trips(fake_redis: FakeRedis):
     form = EndpointForm(
         schema={"type": "object", "properties": {"a": {"type": "string", "format": "email"}}},
-        pages=[{"title": "T", "fields": ["a"], "kind": "input", "display": []}],
+        pages=[{"title": "T", "elements": [{"kind": "field", "name": "a"}], "kind": "input"}],
         reactions={"field_changed": [], "page_advanced": ["T"], "submitted": False, "choices": []},
         option_fields=["a"],
         invalid={"a": "Use your work address"},

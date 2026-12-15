@@ -12,7 +12,12 @@
  * what this returns; it owns no state of its own.
  */
 import type { JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
-import { changedTopLevelKeys, firstPageWithError, withFoldedUpdate } from '@tai42/studio-sdk';
+import {
+  changedTopLevelKeys,
+  fieldNamesOf,
+  firstPageWithError,
+  withFoldedUpdate,
+} from '@tai42/studio-sdk';
 import type { RefObject } from 'react';
 import { useRef, useState } from 'react';
 
@@ -97,8 +102,7 @@ interface FormState {
 /** The step a form falls back to only to satisfy the index type; it never renders. */
 const EMPTY_PAGE: FormPage = {
   title: '',
-  fields: [],
-  display: [],
+  elements: [],
   kind: 'input',
   buttonLabel: null,
 };
@@ -226,7 +230,10 @@ interface AnswerChecks {
 function makeAnswerChecks(ctx: HandlerContext): AnswerChecks {
   const { schema, fieldWording, page, stepped, resolvedPages, st, setPageIndex } = ctx;
   const pagePasses = (answer: unknown, options: OptionMap): boolean => {
-    const found = errorsForFields(answerErrors(schema, options, answer, fieldWording), page.fields);
+    const found = errorsForFields(
+      answerErrors(schema, options, answer, fieldWording),
+      fieldNamesOf(page.elements),
+    );
     st.setErrors(found);
     return Object.keys(found).length === 0;
   };
@@ -234,7 +241,12 @@ function makeAnswerChecks(ctx: HandlerContext): AnswerChecks {
     const found = answerErrors(schema, options, answer, fieldWording);
     st.setErrors(found);
     if (Object.keys(found).length === 0) return true;
-    const target = stepped ? firstPageWithError(resolvedPages, found) : -1;
+    const target = stepped
+      ? firstPageWithError(
+          resolvedPages.map((shown) => ({ fields: fieldNamesOf(shown.elements) })),
+          found,
+        )
+      : -1;
     if (target !== -1) setPageIndex(target);
     return false;
   };

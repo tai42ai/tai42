@@ -36,6 +36,7 @@ from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_f
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import (
     NO_REPLY_WINDOW,
+    NO_UNSEEN,
     FakeChannel,
     FakeManager,
     _settle,
@@ -97,7 +98,7 @@ async def _turn(
         inbound_text="hello",
         delivery_status=DeliveryStatus.ACCEPTED,
     )
-    outcome = await tool_turn_module._run_tool_turn(
+    outcome, _action = await tool_turn_module._run_tool_turn(
         route,
         "hello",
         thread,
@@ -105,6 +106,7 @@ async def _turn(
         record=record,
         batch=overlap_module.Batch(lead=record, members=[record]),
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     return outcome, tools
 
@@ -159,6 +161,7 @@ async def test_the_late_delivery_maps_the_reply_in_the_continuation_s_re_bind_of
                 result="late",
                 status=PARK_COMPLETION_SUCCEEDED,
                 inbound_kind="message",
+                target_name=route.target_name,
             )
     await _settle()
     record = await _store().get_record("late-1")

@@ -27,7 +27,13 @@ class CacheSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CACHE_")
 
-    max_entries: int = Field(default=1024)
+    max_entries: int = Field(
+        default=1024,
+        description=(
+            "Most results each cache wrapper keeps; past it expired results go first, then the least recently used. "
+            "Must be positive."
+        ),
+    )
 
 
 @settings_cache

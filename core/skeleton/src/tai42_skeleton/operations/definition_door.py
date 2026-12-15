@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from tai42_contract.states.errors import AttachConflictError, StateNotFoundError, StatesError
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
-from tai42_skeleton.tools.state_binding import is_binding_refusal
+from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 
 @contextmanager

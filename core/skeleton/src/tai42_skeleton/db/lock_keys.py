@@ -3,10 +3,11 @@
 Session- and transaction-scoped advisory locks share one key space per database, and
 every skeleton store binds the skeleton component's database, so each single-bigint key
 here differs from every other one, the kit's migration-runner key included.
-``PRESET_LOCK_NAMESPACE``, ``PERSON_LIMIT_LOCK_NAMESPACE``, ``OWNED_RECORD_LOCK_NAMESPACE`` and
-``AGENT_SESSIONS_LOCK_NAMESPACE`` are each the int32 first half of a two-key lock
-(:func:`tai42_skeleton.db.locks.advisory_name_lock`), a key space PostgreSQL keeps
-apart from the single-bigint one. A plugin declares its own keys.
+``PRESET_LOCK_NAMESPACE``, ``PERSON_LIMIT_LOCK_NAMESPACE``, ``OWNED_RECORD_LOCK_NAMESPACE``,
+``AGENT_SESSIONS_LOCK_NAMESPACE`` and ``STATE_ATTACHMENTS_LOCK_NAMESPACE`` are each the int32 first
+half of a two-key lock (:func:`tai42_skeleton.db.locks.advisory_name_lock`), a key space PostgreSQL
+keeps apart from the single-bigint one; they differ from each other, as the states component's
+database may be the skeleton's. A plugin declares its own keys.
 """
 
 from __future__ import annotations
@@ -34,6 +35,10 @@ OWNED_RECORD_LOCK_NAMESPACE: Final = 0x6F776E64  # "ownd"
 # The namespace a template's open-sessions count and a session's insert of it lock the template in.
 AGENT_SESSIONS_LOCK_NAMESPACE: Final = 0x61676E74  # "agnt"
 
+# The namespace of the one fleet-wide lock over the states store's attachments and the door
+# bindings judged against them (``advisory_name_lock`` on the states component's database).
+STATE_ATTACHMENTS_LOCK_NAMESPACE: Final = 0x73617474  # "satt"
+
 __all__ = [
     "AGENT_SESSIONS_LOCK_NAMESPACE",
     "FIRST_PRINCIPAL_LOCK_KEY",
@@ -42,4 +47,5 @@ __all__ = [
     "OWNED_RECORD_LOCK_NAMESPACE",
     "PERSON_LIMIT_LOCK_NAMESPACE",
     "PRESET_LOCK_NAMESPACE",
+    "STATE_ATTACHMENTS_LOCK_NAMESPACE",
 ]

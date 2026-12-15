@@ -82,10 +82,10 @@ _NOT_CONFIGURED_NOUN = "marketplace install store"
 class MarketplaceInstall(BaseModel):
     """Install a marketplace plugin by ``ref``, or an MCP server from its ``address`` — exactly one of the two.
 
-    By ref: ``version`` pins a version; ``env`` / ``secret_keys`` are accepted for an install whose
-    spec declares install-time env (an item's required ``!ENV`` markers): these values are written
-    to the env store in the same transaction that writes the provides entry (never deferred), and
-    ``secret_keys`` marks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``).
+    By ref: ``version`` pins a version; ``env`` carries env values for any plugin: the settings it
+    reads, or an item's ``!ENV`` markers. They are written to the env store in the same
+    transaction that writes the provides entry (never deferred), and ``secret_keys`` marks the
+    given keys secret (appended to ``TAI_ENV_SECRET_KEYS``).
     ``route_mounts`` remaps a route-carrying item's declared base (``{item_name: base}``);
     ``accept_public_routes`` acknowledges that the install's public routes answer WITHOUT
     authentication (required when any public route is declared).
@@ -120,8 +120,8 @@ class MarketplaceUninstall(BaseModel):
 class MarketplaceUpdate(BaseModel):
     """Update an installed plugin to a newer (or named) version.
 
-    ``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version adding a
-    required ``!ENV`` marker is loudly refused unless its value is supplied here.
+    ``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`, for any plugin; a new version
+    adding a required ``!ENV`` marker is loudly refused unless its value is supplied here.
     ``route_mounts`` remaps a route-carrying item's base (a surviving item with no override
     keeps its stored base); ``accept_public_routes`` acknowledges public routes NOT already
     approved in the installed version.
@@ -458,10 +458,10 @@ async def marketplace_install(
     """Resolve, pip install, patch the manifest, reload, and record attribution — or install from an address.
 
     By ref: nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any
-    failure (see :meth:`Installer.install`). When the spec declares install-time env
-    ``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers in the same combined
-    transaction. ``route_mounts`` remaps declared route bases; ``accept_public_routes``
-    acknowledges public routes. The result's ``routes`` lists every route the install mounted.
+    failure (see :meth:`Installer.install`). ``env`` / ``secret_keys`` are stored for any
+    plugin in the same transaction that writes its manifest entry. ``route_mounts`` remaps
+    declared route bases; ``accept_public_routes`` acknowledges public routes. The result's
+    ``routes`` lists every route the install mounted.
     An install-time env change carrying a recycle-class key rolls a worker recycle (the receipt's
     ``reload.recycle``); when it converged and this worker needs its own restart, it recycles
     itself after replying. From an address: the item created (see

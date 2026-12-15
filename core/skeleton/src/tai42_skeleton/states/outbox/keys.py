@@ -32,6 +32,16 @@ def subject_key_of(subject: StateSubject) -> str:
     return subject_key(subject.target_kind, subject.target_name, subject.kind, subject.key)
 
 
+def fold_keys(state: str, subjects: Iterable[StateSubject]) -> tuple[set[str], set[str]]:
+    """The record keys under ``state`` and the subject keys of ``subjects``: one subject, its canonical and aliases."""
+    record_keys: set[str] = set()
+    subject_keys: set[str] = set()
+    for subject in subjects:
+        record_keys.add(record_key(state, subject))
+        subject_keys.add(subject_key_of(subject))
+    return record_keys, subject_keys
+
+
 def target_key(target_kind: str, target_name: str) -> str:
     """The key of one conversation target."""
     return _key((target_kind, target_name))

@@ -19,7 +19,7 @@ from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
-from tai42_skeleton.conversations.turn.outcome import _FailedOutcome
+from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ToolOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.conversations.turn.session_turn import session_took
 
@@ -164,11 +164,13 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
     text: a route gone, or a lookup that fails (logged with its traceback), leaves the built-in line.
     """
     taken = await session_took(record)
+    outcome: _ToolOutcome
     if taken is not None:
-        completed = _outcome_record(record, taken, None)
+        outcome, route = taken, None
     else:
-        failed = _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
-        completed = _outcome_record(record, failed, await _route_of(record))
+        outcome = _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
+        route = await _route_of(record)
+    completed = _outcome_record(record, outcome, route, target_action=None, target=None, unseen_pending=None)
     landed = await store.complete_record(completed)
     if landed != 1:
         logger.warning(

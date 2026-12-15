@@ -105,7 +105,6 @@ def _spawn_detached_delivery(
     answer: Any,
     answered_by: str,
     reply_to_medium_message_id: str | None,
-    medium_message_id: str | None,
     params: dict[str, str] | None,
     park_context: StateContext | None,
     park_asked_by: Sequence[str],
@@ -137,9 +136,9 @@ def _spawn_detached_delivery(
             answer=answer,
             answered_by=answered_by,
             reply_to_medium_message_id=reply_to_medium_message_id,
-            medium_message_id=medium_message_id,
             params=params,
             park_context=park_context,
+            resumer_context=None,
             park_asked_by=park_asked_by,
             caller_ask_landing=caller_ask_landing,
             chain_keys=chain_keys,
@@ -168,13 +167,13 @@ def continuation_due_timing(settings: InteractionsSettings) -> tuple[int, int]:
     """``(record TTL, first-attempt time in ms)`` for a durable continuation-due record, computed at call time.
 
     TTL = the idle retention horizon; the first
-    redelivery attempt is seeded one reaper interval out, so a healthy fire clears the
+    redelivery attempt is seeded one redelivery delay out, so a healthy fire clears the
     record before the reaper would ever redeliver it. Callers pass these to
     ``record_answer`` so the outbox enqueue commits in the SAME transaction as the
     claim; the caller supplies its own ``settings`` (the store holds none).
     """
     now_ms = int(datetime.now(UTC).timestamp() * 1000)
-    return settings.idle_ttl_seconds, now_ms + int(settings.expiry_reaper_interval_seconds * 1000)
+    return settings.idle_ttl_seconds, now_ms + int(settings.redelivery_delay_seconds * 1000)
 
 
 def dispatch_continuation(
@@ -209,7 +208,6 @@ def dispatch_continuation(
         answer=response.answer,
         answered_by=response.answered_by,
         reply_to_medium_message_id=response.reply_to_medium_message_id,
-        medium_message_id=response.medium_message_id,
         params=response.params,
         park_context=request.continuation_state_context,
         park_asked_by=request.asked_by,
@@ -247,7 +245,6 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
         answer=due.answer,
         answered_by=due.answered_by,
         reply_to_medium_message_id=due.reply_to_medium_message_id,
-        medium_message_id=due.medium_message_id,
         params=due.params,
         park_context=due.state_context,
         park_asked_by=due.asked_by,

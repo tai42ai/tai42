@@ -130,13 +130,18 @@ class Channel(Protocol):
     caller's refresh loop never starts, read defensively with ``getattr(channel,
     "working_signal_expiry_seconds", None)``. An OPTIONAL method ``async def
     signal_working(self, *, recipient: str, sender_identity: str | None = None,
-    provider_message_id: str | None = None, active: bool = True) -> None`` asserts
+    medium_message_id: str | None = None, active: bool = True) -> None`` asserts
     (``active=True``) or clears (``active=False``) the working-on-it indicator to
     ``recipient`` (the participant address, as ``notify`` addresses one), optionally
-    from ``sender_identity`` (``None`` = channel default). ``provider_message_id`` is the
-    id of the newest inbound message from the recipient that this work answers, as the
-    channel reported it, or ``None`` when there is none; a medium whose API ties the
-    indicator to a specific inbound message references it. A channel whose indicator
+    from ``sender_identity`` (``None`` = channel default). ``medium_message_id`` is the
+    id the medium gave the newest message the recipient sent on this conversation — the
+    same id a quote of that message names — or ``None`` when the conversation holds no
+    such message within its retention. The platform reads it from the conversation's
+    store, so it is the same whatever started or resumed the work: a message, an answer
+    over the medium, an answer given elsewhere, a caller's resume, a redelivery or an
+    expiry. A medium whose API ties the indicator to a specific inbound message
+    references it; a medium whose indicator belongs to the conversation ignores it. A
+    channel whose indicator
     self-expires implements only the assert and treats ``active=False`` as a no-op; a
     channel that emits explicit frames sends a start frame on ``True`` and a stop frame
     on ``False``. It is fire-and-forget, carries no reply, and raises
@@ -158,8 +163,9 @@ class Channel(Protocol):
     — its worker lost inside the send — is never settled: what it reserved lapses with the
     question's ``timeout_at``. The channel releases EVERYTHING it reserved or cached for
     ``settlement.interaction_id`` at delivery — the per-address pending correlation, any
-    per-interaction sidecar or record — resolving the address from ``settlement.recipient`` exactly
-    as its ``deliver`` resolved ``delivery.recipient``, and settles what its medium shows of the
+    per-interaction sidecar or record — resolving the address from ``settlement.recipient`` and
+    ``settlement.sender_identity`` exactly as its ``deliver`` resolved ``delivery.recipient`` and
+    ``delivery.sender_identity``, and settles what its medium shows of the
     question. It MUST compare the stored interaction id and never drop a hold another ask now has on
     the same address. What a channel keeps for a delivered question lapses with the question's
     ``timeout_at``, within the second (a hold is reserved for the whole seconds left, rounded up),
@@ -203,9 +209,11 @@ class Channel(Protocol):
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
         """Push ``delivery`` to the medium, or raise :class:`ChannelDeliveryError`.
 
-        Send the question to the resolved recipient — ``delivery.recipient``
-        when set (after checking it against the plugin's operator allowlist),
-        else the plugin's operator-configured default — and arrange for
+        Send the question to the address ``resolve_address(delivery.recipient,
+        delivery.sender_identity)`` names — the recipient checked against the
+        plugin's operator allowlist, or the plugin's operator-configured default
+        when unset; the identity from ``delivery.sender_identity`` when set, else
+        the plugin's own — and arrange for
         the reply to reach ``delivery.callback_url`` — either a tappable link
         carrying the URL, or an inbound-route correlation the plugin stores.
         Any delivery failure — an unreachable or rejecting medium, a recipient

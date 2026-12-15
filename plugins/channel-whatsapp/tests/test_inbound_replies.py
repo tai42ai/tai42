@@ -102,7 +102,7 @@ async def test_answer_is_body_verbatim_minus_outer_whitespace(handler, channels,
 async def test_uncorrelated_routed_inbound_calls_accept_with_verbatim_args(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    result = await handler(signed_request(message_payload(text="ship it")))
+    result = await handler(signed_request(message_payload(text="looks good")))
 
     assert result.status_code == 200
     assert not fake_httpx.calls  # bridge does not use the ask forward
@@ -113,7 +113,7 @@ async def test_uncorrelated_routed_inbound_calls_accept_with_verbatim_args(
             "client_address": WA_ID,
             # The provider attests the wa_id, so it is also the accountable cap key.
             "cap_key": WA_ID,
-            "text": "ship it",
+            "text": "looks good",
             "provider_message_id": _WAMID,
             "medium_message_id": _WAMID,
             "reply_to_medium_message_id": None,

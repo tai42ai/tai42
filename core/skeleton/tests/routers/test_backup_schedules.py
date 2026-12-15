@@ -17,12 +17,13 @@ from tai42_contract.app import tai42_app
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import in_platform_schedule_write
 
+from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup
 from tai42_skeleton.tools.binding import UnknownToolError
 
-from .._fakes.state_binding_validation import record_binding_and_restore_validation
+from .._fakes.binding_save_seam import patch_binding_save
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._http_responses import response_data, response_json
 from ._backup_request import backup_post
@@ -57,7 +58,7 @@ def _install(monkeypatch, tools: _FakeTools) -> None:
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(backup=registry, tools=tools))
 
 
-_EMPTY_REPORT = {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+_EMPTY_REPORT = {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
 
 def _record(name: str, tool: str, kwargs: dict) -> dict:
@@ -104,7 +105,7 @@ async def test_import_without_backend_reports_error_and_not_ok(monkeypatch):
 
 async def test_schedules_round_trip_through_bound_backend(monkeypatch):
     backend_doc = [_record("nightly", "cleanup", {"scope": "all"}), _record("hourly", "sync", {})]
-    import_report = {"created": 2, "updated": 0, "skipped": 0, "skipped_existing": 0, "errors": []}
+    import_report = {"created": 2, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
     tools = _FakeTools(
         {
             "backend_export_schedules": backend_doc,
@@ -149,7 +150,7 @@ async def test_schedules_backend_structured_errors_render_as_strings(monkeypatch
         "created": 0,
         "updated": 0,
         "skipped": 1,
-        "skipped_existing": 0,
+        "skipped_existing": [],
         "errors": [{"index": 0, "name": "nightly", "error": "unsupported schedule"}],
     }
     tools = _FakeTools({"backend_import_schedules": import_report})
@@ -165,7 +166,7 @@ async def test_schedules_backend_structured_errors_render_as_strings(monkeypatch
 
 async def test_schedules_import_forwards_overwrite_mode(monkeypatch):
     backend_doc = [_record("nightly", "cleanup", {})]
-    import_report = {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": 0, "errors": []}
+    import_report = {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
     tools = _FakeTools({"backend_import_schedules": import_report})
     _install(monkeypatch, tools)
 
@@ -187,10 +188,15 @@ def _bound_row(name: str, state: str) -> dict:
     return {"name": name, "kwargs": {"tool": "cleanup", SCHEDULE_STATE_BINDING_ARG: binding}}
 
 
+def _patch_binding_validation(monkeypatch, error_for=None) -> list:
+    """Patch the restore's save region: record each admitted ``(binding, holder)``, raise ``error_for(binding)``."""
+    return patch_binding_save(monkeypatch, sections, error_for).calls
+
+
 async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_reported(monkeypatch):
     from tai42_contract.states.errors import StateNotFoundError
 
-    calls = record_binding_and_restore_validation(
+    calls = _patch_binding_validation(
         monkeypatch,
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
@@ -199,7 +205,7 @@ async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_repo
         "created": 1,
         "updated": 0,
         "skipped": 1,
-        "skipped_existing": 0,
+        "skipped_existing": [],
         # The backend saw [good, plain]: its row 1 is the payload's row 2.
         "errors": [{"index": 1, "name": "plain", "error": "unsupported schedule"}],
     }
@@ -217,13 +223,26 @@ async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_repo
     ]
     assert section["skipped"] == 2
     assert section["created"] == 1
-    assert [binding.states[0].state for binding in calls] == ["ghost", "status"]
+    assert [binding.states[0].state for binding, _holder in calls] == ["ghost", "status"]
+
+
+async def test_a_restored_binding_row_names_its_schedule_as_the_binding_holder(monkeypatch):
+    from tai42_skeleton.tools.programs_attach_guard import schedule_holder
+
+    calls = _patch_binding_validation(monkeypatch)
+    _install(monkeypatch, _FakeTools({"backend_import_schedules": _EMPTY_REPORT}))
+
+    rows = [_bound_row("nightly", "status"), _bound_row("hourly", "status")]
+    document = {"version": 1, "sections": {"schedules": rows}}
+    await import_backup(backup_post({"document": document, "sections": ["schedules"]}))
+
+    assert [holder for _binding, holder in calls] == [schedule_holder("nightly"), schedule_holder("hourly")]
 
 
 async def test_a_malformed_binding_row_is_refused_per_row(monkeypatch):
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
-    record_binding_and_restore_validation(monkeypatch)
+    _patch_binding_validation(monkeypatch)
     tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
     _install(monkeypatch, tools)
     malformed = {"name": "bad", "kwargs": {SCHEDULE_STATE_BINDING_ARG: {"states": "not-a-list"}}}
@@ -260,7 +279,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(monkeypa
     from tai42_contract.states.errors import StatesError, StatesNotConfiguredError
 
     for fault in (StatesError("store down"), StatesNotConfiguredError("store down")):
-        record_binding_and_restore_validation(monkeypatch, lambda b, fault=fault: fault)
+        _patch_binding_validation(monkeypatch, lambda b, fault=fault: fault)
         tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
         _install(monkeypatch, tools)
 
@@ -276,7 +295,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(monkeypa
 async def test_a_document_that_is_not_a_row_list_is_forwarded_to_the_backend_unchanged(monkeypatch):
     # Only a row list carries bindings the platform can read; any other document is the backend's
     # to judge, forwarded as it is.
-    calls = record_binding_and_restore_validation(monkeypatch)
+    calls = _patch_binding_validation(monkeypatch)
     tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
     _install(monkeypatch, tools)
     opaque = {"format": "backend-native", "rows": [_bound_row("nightly", "status")]}

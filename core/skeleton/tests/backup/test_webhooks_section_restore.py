@@ -11,7 +11,7 @@ from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.hooks import trigger_link_backup, trigger_links
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, create_trigger_link, resolve_trigger_token
 
-from .._fakes.state_binding_validation import record_binding_and_restore_validation
+from .._fakes.binding_save_seam import patch_saved_binding
 from .conftest import _link_record, _wipe
 
 # -- envelope round-trip ------------------------------------------------------
@@ -653,7 +653,7 @@ def _doc(*hooks: dict) -> dict:
 async def test_a_refused_binding_is_a_per_hook_rejection_and_a_good_binding_attaches(store, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
-    calls = record_binding_and_restore_validation(
+    calls = patch_saved_binding(
         monkeypatch,
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
@@ -663,7 +663,7 @@ async def test_a_refused_binding_is_a_per_hook_rejection_and_a_good_binding_atta
     assert report.errors == ["hook 'bad': state 'ghost' is not declared"]
     assert report.skipped == 1
     assert report.created == 1
-    assert [binding.states[0].state for binding in calls] == ["ghost", "status"]
+    assert [binding.states[0].state for binding, _holder in calls] == ["ghost", "status"]
     assert set(await store.manager.list_hooks()) == {"good"}
 
 
@@ -672,7 +672,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(store, m
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    record_binding_and_restore_validation(monkeypatch, lambda b: fault)
+    patch_saved_binding(monkeypatch, lambda b: fault)
 
     with pytest.raises(type(fault), match="store down"):
         await webhooks_section._import_webhooks(_doc(_bound_hook("h", "status")))

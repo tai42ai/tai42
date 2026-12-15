@@ -2,7 +2,7 @@
 
 import logging
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import SettingsConfigDict
 
 from tai42_kit.settings import TaiBaseSettings, settings_cache
@@ -15,7 +15,10 @@ class LoggingSettings(TaiBaseSettings):
     # the single ``log_level`` field reads ``TAI_LOG_LEVEL``.
     model_config = SettingsConfigDict(env_prefix="TAI_")
 
-    log_level: str = "INFO"
+    log_level: str = Field(
+        default="INFO",
+        description="Minimum level of the log records the process emits: DEBUG, INFO, WARNING, ERROR or CRITICAL.",
+    )
 
     @field_validator("log_level")
     @classmethod

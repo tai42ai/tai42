@@ -236,17 +236,17 @@ async def test_an_erase_of_a_person_a_link_absorbs_before_its_mark_is_refused_an
 
     monkeypatch.setattr(interactions_helper, "cancel_parks_for_thread", _cancel_spy)
     svc = _service()
-    real_drain = svc.drain_target_saves
+    real_drain = svc.drain_saves_for_erase
     drains: list[str] = []
     failing = [drain_fails]
 
-    async def _drain(target_kind, target_name):
+    async def _drain(target_kind, target_name, subjects):
         drains.append(target_name)
         if failing[0]:
             raise UnavailableError("the pending saves are unreachable")
-        return await real_drain(target_kind, target_name)
+        return await real_drain(target_kind, target_name, subjects)
 
-    monkeypatch.setattr(svc, "drain_target_saves", _drain)
+    monkeypatch.setattr(svc, "drain_saves_for_erase", _drain)
     persons = lua_env.manager.persons
     marking = pause_call(monkeypatch, persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))

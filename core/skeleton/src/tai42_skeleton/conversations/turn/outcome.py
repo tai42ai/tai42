@@ -57,13 +57,12 @@ class _SilentOutcome:
     On the channel door nothing is ever sent (terminal ``silent``); on the api door an explicit
     silent marker is delivered through the durable machine.
 
-    ``note`` is an OPTIONAL internal detail (recorded, never delivered) that names WHY the
-    turn is silent when that is worth keeping — set for a turn that went silent because the
-    run PAUSED with its reply still pending, so the record reads as not-yet-answered rather
-    than a plain designed no-reply. ``None`` for an ordinary silent outcome, which records no
-    detail.
+    ``reply_pending`` is ``True`` for a turn that went silent because its visit left the target
+    parked: the turn's reply is the record of the run's later answer, not this one. ``note`` is the
+    internal detail recorded, never delivered, of a message a session took as its input.
     """
 
+    reply_pending: bool = False
     note: str | None = None
 
 

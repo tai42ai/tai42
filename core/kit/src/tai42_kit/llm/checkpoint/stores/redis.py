@@ -24,7 +24,7 @@ from tai42_kit.llm.checkpoint.providers import (
 from tai42_kit.llm.checkpoint.store_format import generation_marker
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 from tai42_kit.llm.settings import llm_checkpoint_connection_options, llm_provider_settings
-from tai42_kit.settings import not_configured_message
+from tai42_kit.settings import NotConfiguredError, not_configured_message
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
@@ -277,7 +277,7 @@ class RedisCheckpointProvider(CheckpointProvider):
             }
             label = "LLM_PROVIDER_CHECKPOINT_CONN_STRING"
         if kwargs["url"] is None:
-            raise ValueError(REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE)
+            raise NotConfiguredError(REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE)
 
         from tai42_kit.clients.impl.redis import async_redis_from_url, redis_from_url_kwargs
         from tai42_kit.llm.checkpoint import codec

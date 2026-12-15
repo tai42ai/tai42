@@ -9,9 +9,12 @@ plain string that pydantic validation would otherwise reject. A leaf under a per
 
 from __future__ import annotations
 
-from tai42_contract.secrets import SecretValue
+from typing import Annotated
 
-from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation
+from tai42_contract.secrets import SecretValue
+from tai42_kit.utils.data import SecretArgument
+
+from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
 
 # -- reveal a secret value under every TYPED string leaf --------------------------------
 
@@ -375,3 +378,33 @@ def test_reveal_does_not_mutate_the_input() -> None:
     original = {"payload": {"token": secret}}
     reveal_for_validation(original, _TYPED_DICT_PARAM)
     assert original["payload"]["token"] is secret
+
+
+# -- a parameter that takes a marked secret itself stays wrapped ---------------------------
+
+
+def test_reveal_keeps_the_wrapper_for_a_key_the_tool_accepts_secrets_for() -> None:
+    secret = SecretValue("s3cr3t")
+    revealed = reveal_for_validation(
+        {"token": secret, "other": SecretValue("x")},
+        {"properties": {"token": {"type": "string"}, "other": {"type": "string"}}},
+        accepting=frozenset({"token"}),
+    )
+    assert revealed["token"] is secret
+    assert revealed["other"] == "x"
+
+
+def test_an_undeclared_key_is_revealed_under_the_roots_typed_extras() -> None:
+    open_root = {"properties": {"a": {"type": "string"}}, "additionalProperties": {"type": "string"}}
+    assert reveal_for_validation({"k": SecretValue("s3cr3t")}, open_root) == {"k": "s3cr3t"}
+
+
+def test_secret_accepting_keys_reads_the_marks_of_declared_and_extra_parameters() -> None:
+    def marked(*, token: Annotated[str, SecretArgument], plain: str, **extra: Annotated[str, SecretArgument]) -> None:
+        return None
+
+    def closed(*, token: Annotated[str, SecretArgument], plain: str) -> None:
+        return None
+
+    assert secret_accepting_keys(marked, ["token", "plain", "k"]) == {"token", "k"}
+    assert secret_accepting_keys(closed, ["token", "plain", "k"]) == {"token"}

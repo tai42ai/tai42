@@ -18,6 +18,7 @@ import tai42_skeleton.runs.store as runs_store
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notifications_sink import NotificationSubject
 from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import platform_events
 from tai42_skeleton.interactions import settings as interactions_settings
 from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import loud
@@ -51,8 +52,11 @@ def _failed_row(run_id: str | None = None) -> OutboxRow:
         last_error="ValueValidationError: refused",
         failed_phase="records",
         created_at=datetime.now(UTC),
+        applicable_at=datetime.now(UTC),
         records_applied_at=None,
         failed_at=datetime.now(UTC),
+        turn_id=None,
+        landed_status=None,
     )
 
 
@@ -178,7 +182,7 @@ async def test_an_event_emit_that_raises_is_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: _Hooks(fail=True))
-    with caplog.at_level(logging.WARNING, logger=loud.__name__):
+    with caplog.at_level(logging.WARNING, logger=platform_events.__name__):
         await loud.report_failed(_failed_row(), error_kind=None)
     assert "failed to emit 'states_outbox_save_failed' for pending save 11" in caplog.text
 

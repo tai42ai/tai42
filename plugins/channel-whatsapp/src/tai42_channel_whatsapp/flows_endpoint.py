@@ -24,7 +24,7 @@ from tai42_contract.interactions import SHAPE_KEYWORDS, FormReactionEventKind
 
 from tai42_channel_whatsapp.flow_crypto import request_plaintext_max_bytes
 from tai42_channel_whatsapp.flows_components import field_control
-from tai42_channel_whatsapp.flows_dates import DATE_BOUND_SUFFIXES
+from tai42_channel_whatsapp.flows_dates import DATE_BOUND_SUFFIXES, floor_ends
 from tai42_channel_whatsapp.flows_shapes import ERROR_MESSAGE_TYPES, field_needs_endpoint
 from tai42_channel_whatsapp.flows_visibility import answer_refs, form_splits_fields
 
@@ -290,6 +290,24 @@ def attach_field_reaction(
             f"date, or opt-in); a {ctype} has no on-change event on WhatsApp"
         )
     return component
+
+
+def same_screen_floor_starts(
+    this_fields: list[str], properties: dict[str, Any], option_fields: set[str], range_merges: dict[str, str]
+) -> set[str]:
+    """The fields among ``this_fields`` whose pick refreshes the floor of a date-range END on the same screen.
+
+    Each is the START of an END among ``this_fields`` whose picker draws its START's floor
+    (:func:`~tai42_channel_whatsapp.flows_dates.floor_ends`). Its control carries the
+    ``field_changed`` ``data_exchange`` action whether or not a reaction is declared on it, and the
+    data endpoint answers that exchange with the refreshed floor.
+    """
+    on_screen = set(this_fields)
+    return {
+        str(properties[end]["rangeStart"])
+        for end in floor_ends(properties, option_fields, range_merges)
+        if end in on_screen and properties[end]["rangeStart"] in on_screen
+    }
 
 
 def reaction_sets(

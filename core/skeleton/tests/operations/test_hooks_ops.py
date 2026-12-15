@@ -38,12 +38,13 @@ from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import trigger_links as trigger_link_ops
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.tools.programs_attach_guard import hook_holder
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.binding_save_seam import patch_saved_binding
 from .._fakes.caller_identity import caller_identity
 from .._fakes.live_principals import every_owner_live
 from .._fakes.projected_tools import ProjectedToolsRecorder
-from .._fakes.state_binding_validation import record_binding_validation
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._fakes.webhook_verifier import RecordingVerifier
 
@@ -214,7 +215,7 @@ _STATE_BINDING = StateBinding(states=[StateAttach(state="ghost", subject_expr=Te
 async def test_register_with_a_binding_naming_an_undeclared_state_is_not_found(
     hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
+    patch_saved_binding(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid hook params: state 'ghost' is not declared$"):
         await hooks_ops.register_hook(
             name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
@@ -227,7 +228,7 @@ async def test_register_with_a_store_fault_during_the_binding_check_propagates(
     hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch, fault: StatesError
 ) -> None:
     # A store fault is never a client error: it leaves the operation unmapped (the door's 500).
-    record_binding_validation(monkeypatch, fault)
+    patch_saved_binding(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await hooks_ops.register_hook(
             name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
@@ -236,12 +237,12 @@ async def test_register_with_a_store_fault_during_the_binding_check_propagates(
     assert await hooks_manager.list_hooks() == {}
 
 
-async def test_register_validates_and_attaches_the_binding_before_storing(
+async def test_register_saves_the_binding_for_the_hook_before_storing(
     hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = record_binding_validation(monkeypatch, None)
+    calls = patch_saved_binding(monkeypatch)
     await hooks_ops.register_hook(name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING)
-    assert calls == [_STATE_BINDING]
+    assert calls == [(_STATE_BINDING, hook_holder("h1"))]
     assert set(await hooks_manager.list_hooks()) == {"h1"}
 
 

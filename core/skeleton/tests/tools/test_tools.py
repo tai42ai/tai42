@@ -121,7 +121,11 @@ def test_mcp_tool_to_func_builds_callable():
 
     assert callable(func)
     params = inspect.signature(func).parameters
-    assert set(params) == {"q"}
+    # The schema leaves additionalProperties unset, so the root is open: ``q`` plus ``**extra``.
+    assert [(p.name, p.kind) for p in params.values()] == [
+        ("q", inspect.Parameter.KEYWORD_ONLY),
+        ("extra", inspect.Parameter.VAR_KEYWORD),
+    ]
 
 
 # -- no per-tenant scoping -----------------------------------------------------

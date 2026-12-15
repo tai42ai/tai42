@@ -125,13 +125,15 @@ async def test_form_reply_forwards_coerced_answer_dict(handler, channels, fake_r
 
     result = await handler(
         signed_request(
-            form_reply_payload({"flow_token": "int-1", "note": "ship it", "qty": "7", "amount": "3.5", "agree": True})
+            form_reply_payload(
+                {"flow_token": "int-1", "note": "looks good", "level": "7", "ratio": "3.5", "agree": True}
+            )
         )
     )
 
     assert result.status_code == 200
-    # flow_token stripped; qty string→int; amount string→float; agree bool passthrough; note string.
-    assert channels.inbound_calls[0].answer == {"note": "ship it", "qty": 7, "amount": 3.5, "agree": True}
+    # flow_token stripped; level string→int; ratio string→float; agree bool passthrough; note string.
+    assert channels.inbound_calls[0].answer == {"note": "looks good", "level": 7, "ratio": 3.5, "agree": True}
     # A form ask owns its retry notice — its correction surface is a re-opened Flow.
     assert channels.inbound_calls[0].bridge.owns_retry_notice is True
     assert not await _pending_intact(fake_redis)  # released by the ladder (mirrored)
@@ -157,21 +159,21 @@ async def test_form_reply_bad_coercion_forwards_raw_then_re_sends_flow(
     _seed_flow_cache(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     # The ladder returns the door's own field-naming reason on RETRY_KEPT.
-    channels.inbound_retry_reason = "answer at qty: 3.5 is not an integer"
-    channels.inbound_retry_field = "qty"
+    channels.inbound_retry_reason = "answer at level: 3.5 is not an integer"
+    channels.inbound_retry_field = "level"
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "qty": "3.5"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "level": "3.5"})))
 
     assert result.status_code == 200
-    assert channels.inbound_calls[0].answer == {"note": "x", "qty": "3.5"}  # raw, uncoerced, handed to the ladder
+    assert channels.inbound_calls[0].answer == {"note": "x", "level": "3.5"}  # raw, uncoerced, handed to the ladder
     resend = fake_httpx.calls[0]["json"]  # the ONLY send now — the answer forward is the ladder's
     assert resend["interactive"]["type"] == "flow"
     assert resend["interactive"]["action"]["parameters"]["flow_token"] == "int-1"
     assert resend["interactive"]["action"]["parameters"]["flow_id"] == "flow-cached"
     body = resend["interactive"]["body"]["text"]
     assert _FORM_QUESTION in body  # the question is repeated
-    assert "qty" in body  # the door's field-naming reason rides the re-sent Flow body (parity restored)
+    assert "level" in body  # the door's field-naming reason rides the re-sent Flow body (parity restored)
     assert await _pending_intact(fake_redis)  # kept for the re-submission
     assert _stored_rejections(fake_redis) == 1
 
@@ -188,11 +190,11 @@ async def test_form_reply_non_finite_number_forwarded_raw(
     fake_httpx.responses.append(_flow_accepted())
 
     result = await handler(
-        signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "amount": raw_number}))
+        signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "ratio": raw_number}))
     )
 
     assert result.status_code == 200
-    assert channels.inbound_calls[0].answer == {"note": "x", "amount": raw_number}  # raw, uncoerced
+    assert channels.inbound_calls[0].answer == {"note": "x", "ratio": raw_number}  # raw, uncoerced
     assert fake_httpx.calls[0]["json"]["interactive"]["type"] == "flow"  # recovered by a fresh Flow
     assert await _pending_intact(fake_redis)
     assert _stored_rejections(fake_redis) == 1
@@ -549,14 +551,17 @@ async def test_form_deliver_then_rejection_reuses_the_same_flow_through_the_real
     # The real key path end to end (no hand-seeded cache): a form ask is delivered
     # (create + publish + cache + send), then a door rejection re-sends the SAME Flow —
     # same flow id, entry screen, and per-send data — resolved through the same cache key.
-    from tai42_contract.interactions.models import FormData, FormOption, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
     schema = {
         "type": "object",
         "properties": {"tier": {"type": "string", "enum": ["g", "s"]}, "note": {"type": "string"}},
     }
     data = FormData(values={"note": "hi"}, options={"tier": [FormOption(value="g", label="Gold")]})
-    pages = [FormPage(title="Plan", fields=["tier"]), FormPage(title="Say", fields=["note"])]
+    pages = [
+        FormPage(title="Plan", elements=[FieldElement(kind="field", name="tier")]),
+        FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+    ]
 
     # Deliver: cache miss → create + publish + send.
     fake_httpx.get_responses.append(flow_list_page())
@@ -771,7 +776,7 @@ async def test_notify_form_reply_accepts_coerced_form_and_rendered_text(
     result = await handler(
         signed_request(
             form_reply_payload(
-                {"flow_token": _nf_token(), "note": "ship it", "qty": "7", "amount": "3.5", "agree": "true"}
+                {"flow_token": _nf_token(), "note": "looks good", "level": "7", "ratio": "3.5", "agree": "true"}
             )
         )
     )
@@ -788,14 +793,14 @@ async def test_notify_form_reply_accepts_coerced_form_and_rendered_text(
             "cap_key": WA_ID,
             # The rendered label:value lines every consumer sees — the boolean is JSON
             # (``true``), matching the web channel, never Python's ``True`` repr...
-            "text": "note: ship it\nqty: 7\namount: 3.5\nagree: true",
+            "text": "note: looks good\nlevel: 7\nratio: 3.5\nagree: true",
             "provider_message_id": _WAMID,
             "medium_message_id": _WAMID,
             "reply_to_medium_message_id": None,
             "params": None,
             # ...and the structured copy: flow_token stripped, values coerced to the
             # cached schema's types.
-            "form": {"note": "ship it", "qty": 7, "amount": 3.5, "agree": True},
+            "form": {"note": "looks good", "level": 7, "ratio": 3.5, "agree": True},
             "attachments": None,
             "location": None,
             # A 3-segment token carries no tag.
@@ -814,11 +819,11 @@ async def test_notify_form_reply_returns_the_caller_set_form_tag(
     _, schema_hash = build_form_flow(_FORM_SCHEMA)
     token = f"{_NF_PREFIX}{schema_hash}:cafef00d:ref-42"
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": token, "note": "ship it"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": token, "note": "looks good"})))
 
     assert result.status_code == 200
     call = stub_app.conversations.accept_calls[0]
-    assert call["form"] == {"note": "ship it"}
+    assert call["form"] == {"note": "looks good"}
     assert call["form_tag"] == "ref-42"
 
 
@@ -829,13 +834,13 @@ async def test_notify_form_reply_cache_miss_degrades_to_raw_values(
     # still accepted — never drops.
     with caplog.at_level(logging.WARNING):
         result = await handler(
-            signed_request(form_reply_payload({"flow_token": _nf_token(), "note": "ship it", "qty": "7"}))
+            signed_request(form_reply_payload({"flow_token": _nf_token(), "note": "looks good", "level": "7"}))
         )
 
     assert result.status_code == 200
     call = stub_app.conversations.accept_calls[0]
-    assert call["form"] == {"note": "ship it", "qty": "7"}  # raw: no schema to coerce against
-    assert call["text"] == "note: ship it\nqty: 7"
+    assert call["form"] == {"note": "looks good", "level": "7"}  # raw: no schema to coerce against
+    assert call["text"] == "note: looks good\nlevel: 7"
     assert _SEEN_KEY in fake_redis.store
     assert any("forwarding raw" in record.getMessage() for record in caplog.records)
 
@@ -845,10 +850,10 @@ async def test_notify_form_reply_unset_waba_id_degrades_to_raw_values(
 ):
     # No CHANNEL_WHATSAPP_WABA_ID: the cache cannot even be addressed — same degrade,
     # never a raise that would have Meta redeliver a permanently-failing reply.
-    result = await handler(signed_request(form_reply_payload({"flow_token": _nf_token(), "qty": "7"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": _nf_token(), "level": "7"})))
 
     assert result.status_code == 200
-    assert stub_app.conversations.accept_calls[0]["form"] == {"qty": "7"}
+    assert stub_app.conversations.accept_calls[0]["form"] == {"level": "7"}
     assert _SEEN_KEY in fake_redis.store
 
 
@@ -922,10 +927,10 @@ async def test_non_prefixed_form_reply_takes_the_ask_path_unchanged(
     await _seed_pending_form()
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "qty": "7"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "level": "7"})))
 
     assert result.status_code == 200
-    assert channels.inbound_calls[0].answer == {"note": "x", "qty": 7}
+    assert channels.inbound_calls[0].answer == {"note": "x", "level": 7}
     assert stub_app.conversations.accept_calls == []
 
 
@@ -1180,8 +1185,17 @@ async def test_a_resend_reproduces_the_first_sends_boolean_words(
     from tai42_contract.interactions.models import FieldWording
 
     pages = [
-        {"title": "Ask", "fields": ["note", "qty", "amount", "agree"], "kind": "input", "display": []},
-        {"title": "Check", "fields": [], "kind": "review", "display": []},
+        {
+            "title": "Ask",
+            "elements": [
+                {"kind": "field", "name": "note"},
+                {"kind": "field", "name": "level"},
+                {"kind": "field", "name": "ratio"},
+                {"kind": "field", "name": "agree"},
+            ],
+            "kind": "input",
+        },
+        {"title": "Check", "elements": [], "kind": "review"},
     ]
     wording = Wording(form=FormWording(fields={"agree": FieldWording(true_label="Si", false_label="Nein")}))
     await _reserve_worded(fake_redis, wording, pages)
@@ -1247,15 +1261,18 @@ async def test_a_correction_re_send_reuses_the_embedded_picture_without_fetching
 ):
     # The pending ask holds the picture already embedded, so a link that died after the first
     # send cannot break the correction: the same Flow, the same data, no second fetch.
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
     from tai42_kit.net import MediaFetchError
 
     link = "https://pics.example/a.jpg"
     pages = [
         FormPage(
             title="Form",
-            fields=list(_FORM_SCHEMA["properties"]),
-            display=[DisplayBlock(kind="image", src=link), DisplayBlock(kind="image", slot="preview", src=link)],
+            elements=[
+                DisplayBlock(kind="image", src=link),
+                DisplayBlock(kind="image", slot="preview", src=link),
+                *(FieldElement(kind="field", name=name) for name in _FORM_SCHEMA["properties"]),
+            ],
         )
     ]
     delivery = make_delivery(answer_format="form", schema=_FORM_SCHEMA, question=_FORM_QUESTION, pages=pages)
@@ -1285,14 +1302,17 @@ async def test_a_correction_re_send_reuses_the_embedded_stored_picture_without_r
     # The pending ask holds the stored picture already embedded, so a picture that expired after
     # the first send cannot break the correction: the same Flow, the same data, no second read.
     from tai42_contract.interactions import MediaNotFoundError, StoredMedia
-    from tai42_contract.interactions.models import DisplayBlock, FormPage
+    from tai42_contract.interactions.models import DisplayBlock, FieldElement, FormPage
 
     stored = "/api/interactions/media/" + "S" * 43
     pages = [
         FormPage(
             title="Form",
-            fields=list(_FORM_SCHEMA["properties"]),
-            display=[DisplayBlock(kind="image", src=stored), DisplayBlock(kind="image", slot="preview", src=stored)],
+            elements=[
+                DisplayBlock(kind="image", src=stored),
+                DisplayBlock(kind="image", slot="preview", src=stored),
+                *(FieldElement(kind="field", name=name) for name in _FORM_SCHEMA["properties"]),
+            ],
         )
     ]
     stub_app.media.read_result = StoredMedia(mime="image/jpeg", data=PICTURE_JPEG)

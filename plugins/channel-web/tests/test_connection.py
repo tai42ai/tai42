@@ -4,7 +4,7 @@ client, the shared-default fallback, and the timeout-stripped tail connection.""
 from __future__ import annotations
 
 import pytest
-from tai42_kit.settings import reset_all_settings
+from tai42_kit.settings import NotConfiguredError, reset_all_settings
 
 from tai42_channel_web.store import connection
 from tai42_channel_web.store.questions import (
@@ -49,7 +49,7 @@ async def test_every_store_op_raises_when_redis_url_unset(stub_app, monkeypatch:
         restore_question("int-1", record),
         settle_question("int-1", "answered", _deadline()),
     ):
-        with pytest.raises(ValueError, match="CHANNEL_WEB_REDIS_URL"):
+        with pytest.raises(NotConfiguredError, match="CHANNEL_WEB_REDIS_URL"):
             await call
 
 

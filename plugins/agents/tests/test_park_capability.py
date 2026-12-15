@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from fakeredis import aioredis
-from tai42_kit.interactions.park_index import superstep_id
+from tai42_kit.interactions.park_index import step_id
 
 from tai42_agents._internal.park import build_park_identity, persist_park
 from tai42_agents._internal.park import capability as cap
@@ -279,10 +279,10 @@ def test_retention_horizon_refuses_a_provider_without_one() -> None:
 # The per-thread live-barrier set and the agents live-thread filter
 # --------------------------------------------------------------------------- #
 async def _persist(thread_id: str, member: str) -> str:
-    step = superstep_id([member])
+    step = step_id([member])
     await agents_park_index().persist(
         thread_id=thread_id,
-        superstep=step,
+        step=step,
         entries={member: {}},
         expected={member: None},
         entry_ttl={member: 600},

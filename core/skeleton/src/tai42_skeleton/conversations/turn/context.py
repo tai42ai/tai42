@@ -5,7 +5,7 @@ Surfaced on the turn's payload and deposited around its target run.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.channels import ReplyWindow
 from tai42_contract.conversations import ConversationRoute, Person, door_channel
@@ -14,14 +14,17 @@ from tai42_contract.states import PERSON_KIND, StateContext, SubjectCandidates
 
 from tai42_skeleton.conversations.models import ConversationRecord
 
+if TYPE_CHECKING:
+    from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
+
 
 def _inbound_id_and_source(record: ConversationRecord) -> tuple[str | None, str | None]:
     """The inbound descriptor's ``id`` and ``source`` for this record.
 
     The ``id`` is the channel provider id / the event id / the api record id; the
     ``source`` is the channel name / ``event:{kind}`` / ``api`` — the door the
-    turn entered through, named generically. Shared by the ``turn`` block and the
-    ambient conversation state context so both name the same inbound message.
+    turn entered through, named generically. Shared by the ``turn`` block, its ``unseen``
+    entries and the ambient conversation state context so all name the same inbound message.
     """
     if record.inbound_kind == "event":
         # The model invariant guarantees an event record carries its ``inbound_event``.
@@ -31,6 +34,32 @@ def _inbound_id_and_source(record: ConversationRecord) -> tuple[str | None, str 
     if channel is not None:
         return record.provider_message_id, channel
     return record.message_id, "api"
+
+
+def _event_block(record: ConversationRecord) -> dict[str, object]:
+    """The ``{id, kind, payload}`` block of an event record's structured inbound."""
+    # The model invariant guarantees an event record carries its ``inbound_event``.
+    event = record.inbound_event or {}
+    return {"id": event["event_id"], "kind": event["kind"], "payload": event["payload"]}
+
+
+def _record_inbound_fields(record: ConversationRecord) -> dict[str, object]:
+    """The structured inbound a record carried beside its text, each key present only when carried.
+
+    ``form``, ``form_tag``, ``attachments``, ``location`` and ``reply_to``, as the record stores them.
+    """
+    fields: dict[str, object] = {}
+    if record.inbound_form is not None:
+        fields["form"] = record.inbound_form
+    if record.inbound_form_tag is not None:
+        fields["form_tag"] = record.inbound_form_tag
+    if record.inbound_attachments is not None:
+        fields["attachments"] = [a.model_dump(mode="json") for a in record.inbound_attachments]
+    if record.inbound_location is not None:
+        fields["location"] = record.inbound_location.model_dump(mode="json")
+    if record.inbound_reply_to is not None:
+        fields["reply_to"] = record.inbound_reply_to.model_dump(mode="json")
+    return fields
 
 
 def _resolved_locale(person: Person | None, record: ConversationRecord, route: ConversationRoute) -> str | None:
@@ -56,6 +85,7 @@ def _turn_block(
     person: Person | None,
     thread_id: str,
     reply_window: ReplyWindow,
+    unseen: ThreadUnseen,
 ) -> dict[str, object]:
     """The generic ``turn`` block surfaced on a tool turn's payload.
 
@@ -65,7 +95,8 @@ def _turn_block(
     reads — the target scope plus the ``person`` id (null off a non-multichannel
     target) and the resolved ``thread`` id, the same candidates the ambient state
     context carries. ``reply_window`` is the pair's window as the channel reported it
-    (``{state, closes_at}``; ``none`` where the channel or address has no window).
+    (``{state, closes_at}``; ``none`` where the channel or address has no window). ``unseen`` is the
+    thread's exchanges the target has not seen (:func:`read_unseen`), surfaced as its block.
     """
     inbound_id, source = _inbound_id_and_source(record)
     return {
@@ -79,6 +110,7 @@ def _turn_block(
             "locale": _resolved_locale(person, record, route),
         },
         "reply_window": reply_window.model_dump(mode="json"),
+        "unseen": unseen.block(),
     }
 
 

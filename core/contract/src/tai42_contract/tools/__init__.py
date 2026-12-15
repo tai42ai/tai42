@@ -69,7 +69,7 @@ class ReferenceHolder(BaseModel):
     ``kind`` is the holder's kind (``"hook"``, ``"preset version"``; a plugin declares its own),
     ``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant
     map names), ``name`` the holder's own name, ``locator`` the fields that place the reference
-    inside the holder (a version, a position in it), ``summary`` the line a person reads, and
+    inside the holder (a version, an element id), ``summary`` the line a person reads, and
     ``owned_kind`` the key of the owned kind whose record ``name`` is (``None``: no owned record).
     A caller whose role may not read ``tag``, or who may not read the record a holder is, reads
     those holders of one kind as a single count holder: ``kind`` and ``tag`` as above, ``name``

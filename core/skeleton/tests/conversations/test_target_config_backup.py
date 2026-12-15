@@ -12,7 +12,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.conversations.target_config_backup import export_target_configs, import_target_configs
 
-from .._fakes.state_binding_validation import record_binding_and_restore_validation
+from .._fakes.binding_save_seam import patch_saved_binding
 from .fake_config_redis import FakeConfigRedis
 
 
@@ -147,7 +147,7 @@ def _row(name: str, state: str = "status") -> dict:
 async def test_a_bad_binding_is_a_per_row_refusal_and_a_good_one_attaches(store, monkeypatch):
     from tai42_contract.states.errors import StateNotFoundError
 
-    calls = record_binding_and_restore_validation(
+    calls = patch_saved_binding(
         monkeypatch,
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
@@ -168,7 +168,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(store, m
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    record_binding_and_restore_validation(monkeypatch, lambda b: fault)
+    patch_saved_binding(monkeypatch, lambda b: fault)
 
     with pytest.raises(type(fault), match="store down"):
         await import_target_configs({"target_configs": [_row("lookup")]}, "skip")
@@ -179,19 +179,19 @@ async def test_a_preset_target_config_restores_before_its_preset_exists(store, m
     # The target's existence is the door's rule against the live registries, never the restore's:
     # a config whose target is a preset a later section restores is stored, and its binding's
     # templates are attached, on a deployment that has no such preset yet.
-    calls = record_binding_and_restore_validation(monkeypatch)
+    calls = patch_saved_binding(monkeypatch)
 
     report = await import_target_configs({"target_configs": [_row("probe-preset")]}, "skip")
 
     assert report.created == 1
     assert report.errors == []
     assert len(calls) == 1
-    assert calls[0].states[0].templates == ["t1"]
+    assert calls[0][0].states[0].templates == ["t1"]
     assert await store.get("tool", "probe-preset") is not None
 
 
 async def test_a_binding_whose_jq_does_not_compile_is_a_per_row_refusal(store, monkeypatch):
-    record_binding_and_restore_validation(monkeypatch, lambda b: ValueError("subject_expr is not valid jq"))
+    patch_saved_binding(monkeypatch, lambda b: ValueError("subject_expr is not valid jq"))
 
     report = await import_target_configs({"target_configs": [_row("lookup")]}, "skip")
 
