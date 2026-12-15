@@ -114,15 +114,18 @@ async def _destroy_lapsed_create(sandbox: ManagedSandbox, row: SessionRow, *, re
     provider's listing names by the row's id. A failure leaves the row with its claim lapsed.
     """
     ledger = sandbox.session_ledger
-    computes = [
-        listed
-        for listed in await sandbox._list_objects()
-        if isinstance(listed, ListedCompute) and listed.row_id == row.id
-    ]
+
+    async def _computes() -> list[ListedCompute]:
+        return [
+            listed
+            for listed in await sandbox._list_objects()
+            if isinstance(listed, ListedCompute) and listed.row_id == row.id
+        ]
+
     taken, _ended = await end_lapsed_create(
         sandbox,
         row,
-        computes,
+        _computes,
         remove_disks=remove_disks,
         exit_after_failure=lambda claim: ledger.lapse(row.id, claim),
     )

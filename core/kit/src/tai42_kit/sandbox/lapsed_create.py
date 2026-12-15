@@ -18,16 +18,17 @@ if TYPE_CHECKING:
 async def end_lapsed_create(
     sandbox: ManagedSandbox,
     row: SessionRow,
-    computes: Iterable[ListedCompute],
+    list_computes: Callable[[], Awaitable[Iterable[ListedCompute]]],
     *,
     remove_disks: bool,
     exit_after_failure: Callable[[Claim], Awaitable[object]],
 ) -> tuple[LapsedTakeOutcome, list[str]]:
-    """Take the ``creating`` ``row`` whose claim lapsed, end the ``computes`` naming it and remove it.
+    """Take the ``creating`` ``row`` whose claim lapsed, end the computes ``list_computes`` names and remove it.
 
     Returns what the take found, nothing done where it took nothing, and the text of each compute
-    this call ended. Every compute is tried; the disks go, where ``remove_disks``, only once every
-    end succeeded. After a failure ``exit_after_failure`` of the claim taken decides the row.
+    this call ended. The computes are listed under the claim taken, and every one is tried; the
+    disks go, where ``remove_disks``, only once every end succeeded. After a failure
+    ``exit_after_failure`` of the claim taken decides the row.
     """
     ledger = sandbox.session_ledger
     claim = Claim.new(sandbox.sandbox_settings().create_timeout_seconds)
@@ -41,7 +42,7 @@ async def end_lapsed_create(
 
     async def _end() -> list[str]:
         ended = await act_on_each(
-            computes,
+            await list_computes(),
             _end_one,
             label=lambda compute: f"the end of {compute_text(compute)}",
             what=f"the end of {row.id}",

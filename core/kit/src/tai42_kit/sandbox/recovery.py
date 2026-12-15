@@ -103,8 +103,11 @@ async def _end_lapsed_create(sandbox: ManagedSandbox, row: SessionRow, computes:
         if await sandbox.session_ledger.remove_claimed(row, claim, disks_removed=False):
             logger.warning("sandbox recovery: %s, the end of its computes not finished", removed)
 
+    async def _computes() -> list[ListedCompute]:
+        return computes
+
     taken, ended = await end_lapsed_create(
-        sandbox, row, computes, remove_disks=False, exit_after_failure=_remove_row_all_the_same
+        sandbox, row, _computes, remove_disks=False, exit_after_failure=_remove_row_all_the_same
     )
     return ", ".join([removed, *ended]) if taken is LapsedTakeOutcome.TAKEN else None
 

@@ -557,6 +557,27 @@ async def test_a_destroy_of_a_session_being_created_is_refused_and_ends_nothing(
     assert sandbox.acts == []
 
 
+@pytest.mark.parametrize("listing", ["answers", "raises"])
+async def test_a_destroy_of_a_session_being_created_is_refused_before_it_lists_the_provider(listing: str) -> None:
+    sandbox, row = await _creating(CreateOutcome.FIRST)
+    listings: list[object] = []
+
+    def _counted(original: _Primitive) -> _Primitive:
+        async def _list(*args: Any, **kwargs: Any) -> Any:
+            listings.append(args)
+            if listing == "raises":
+                raise OSError("no listing")
+            return await original(*args, **kwargs)
+
+        return _list
+
+    with wrapped_primitive(sandbox, "_list_objects", _counted), pytest.raises(SandboxSessionBeingCreatedError):
+        await sandbox.destroy_session(row.id)
+
+    assert listings == []
+    assert await row_of(sandbox) == row
+
+
 @pytest.mark.parametrize("way", [CreateOutcome.FIRST, CreateOutcome.ADOPTION, CreateOutcome.WAKE])
 @pytest.mark.parametrize("remove_workspace", [True, False])
 async def test_a_destroy_of_a_lapsed_create_ends_the_compute_it_made_and_its_row(
@@ -610,7 +631,7 @@ async def test_a_destroy_of_a_lapsed_create_that_fails_leaves_the_row_and_the_di
     assert await kept_disks_recorded(sandbox)
 
 
-@pytest.mark.parametrize("failing", ["_destroy_compute", "_remove_disks"])
+@pytest.mark.parametrize("failing", ["_list_objects", "_destroy_compute", "_remove_disks"])
 async def test_a_destroy_of_a_lapsed_create_that_failed_can_be_run_again_at_once(failing: str) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
 
@@ -668,7 +689,8 @@ async def test_a_destroy_of_a_lapsed_create_slower_than_its_claim_keeps_it() -> 
     assert await row_of(sandbox) is None
 
 
-async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_row() -> None:
+@pytest.mark.parametrize("unanswered", ["_list_objects", "_remove_disks"])
+async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_row(unanswered: str) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     reached = asyncio.Event()
 
@@ -679,7 +701,7 @@ async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_r
 
         return _wait
 
-    with wrapped_primitive(sandbox, "_remove_disks", _unanswered):
+    with wrapped_primitive(sandbox, unanswered, _unanswered):
         destroy = asyncio.create_task(sandbox.destroy_session(row.id))
         await reached.wait()
         destroy.cancel()
@@ -691,7 +713,10 @@ async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_r
     assert left.state == "creating"
 
 
-async def test_a_destroy_of_a_lapsed_create_whose_claim_is_taken_leaves_the_row_to_its_new_holder() -> None:
+@pytest.mark.parametrize("primitive", ["_list_objects", "_destroy_compute"])
+async def test_a_destroy_of_a_lapsed_create_whose_claim_is_taken_leaves_the_row_to_its_new_holder(
+    primitive: str,
+) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     taker = Claim.new(60)
 
@@ -701,7 +726,7 @@ async def test_a_destroy_of_a_lapsed_create_whose_claim_is_taken_leaves_the_row_
         assert await sandbox.session_ledger.take_lapsed_create(row.id, taker) is LapsedTakeOutcome.TAKEN
 
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", _once_before(_taken_by_another)),
+        wrapped_primitive(sandbox, primitive, _once_before(_taken_by_another)),
         pytest.raises(ClaimLostError),
     ):
         await sandbox.destroy_session(row.id, remove_workspace=False)
