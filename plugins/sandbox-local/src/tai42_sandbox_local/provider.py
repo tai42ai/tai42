@@ -241,7 +241,7 @@ class LocalSandbox(ManagedSandbox):
         disk = _workspace_disk(settings.root, row.workspace_key)
         if spec.durability == "persistent" and not disk.is_dir():
             raise SandboxDiskGoneError("workspace")
-        await self._remove_leftovers(parent, row.workspace_key)
+        await self._remove_leftovers(parent, row.workspace_key, renew)
         markers = ComputeMarkers.of_session(
             workspace_key=row.workspace_key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)
         )
@@ -260,11 +260,19 @@ class LocalSandbox(ManagedSandbox):
             raise
         return made.provider_ref
 
-    async def _remove_leftovers(self, parent: Path, workspace_key: str) -> None:
-        """Remove every compute standing on ``workspace_key``: what a creator that stopped left behind."""
-        for directory in list_compute_directories(parent):
-            if directory.name.partition(".")[0] != workspace_key:
-                continue
+    async def _remove_leftovers(self, parent: Path, workspace_key: str, renew: ClaimRenewal) -> None:
+        """Remove every compute standing on ``workspace_key``: what a creator that stopped left behind.
+
+        The caller's claim is renewed first, so a creator whose claim lapsed removes nothing.
+        """
+        leftovers = [
+            directory
+            for directory in list_compute_directories(parent)
+            if directory.name.partition(".")[0] == workspace_key
+        ]
+        if leftovers:
+            await renew()
+        for directory in leftovers:
             if await remove_compute_directory(directory, end_holder=self._end_held_compute):
                 logger.warning("removed the compute %s left on workspace %s", directory, workspace_key)
 

@@ -20,6 +20,7 @@ from tai42_contract.sandbox import (
     SandboxStreamExit,
 )
 from tai42_kit.sandbox import (
+    ClaimLostError,
     ClaimRenewal,
     HostExecHandle,
     ListedCompute,
@@ -222,6 +223,53 @@ async def test_a_compute_left_on_the_key_is_removed_and_another_key_s_kept(
     assert [r.getMessage() for r in caplog.records if r.name == provider_module.__name__] == [
         f"removed the compute {compute_directory_of(left)} left on workspace ws"
     ]
+
+
+async def test_a_create_over_a_compute_left_on_the_key_renews_its_claim_before_removing_it(
+    sandbox: LocalSandbox,
+) -> None:
+    left = await _compute(sandbox)
+    standing_at_the_renewal: list[bool] = []
+
+    async def _renew() -> None:
+        standing_at_the_renewal.append(compute_directory_of(left).is_dir())
+
+    ref = await _compute(sandbox, _row(), renew=_renew)
+    assert standing_at_the_renewal == [True]
+    assert not compute_directory_of(left).exists()
+    assert compute_directory_of(ref).is_dir()
+
+
+async def test_a_create_on_a_key_where_nothing_stands_makes_no_renewal(sandbox: LocalSandbox) -> None:
+    async def _lost() -> None:
+        raise ClaimLostError("the claim of the create was lost at its renewal")
+
+    ref = await _compute(sandbox, renew=_lost)
+    assert compute_directory_of(ref).is_dir()
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        ClaimLostError("the claim of the create was lost at its renewal"),
+        SandboxError("the ledger did not answer"),
+        asyncio.CancelledError(),
+    ],
+    ids=["claim-taken", "renewal-failed", "cancelled"],
+)
+async def test_a_creator_stopped_at_its_renewal_removes_nothing_of_the_compute_standing_on_its_key(
+    sandbox: LocalSandbox, local_root: Path, stop: BaseException
+) -> None:
+    taker_s = await _compute(sandbox, _row())
+
+    async def _renew() -> None:
+        raise stop
+
+    with pytest.raises(type(stop)) as stopped:
+        await _compute(sandbox, _row(), renew=_renew)
+    assert stopped.value is stop
+    assert compute_directory_of(taker_s).is_dir()
+    assert [path.name for path in (local_root / ".tai-sandbox").iterdir()] == [compute_directory_of(taker_s).name]
 
 
 async def test_a_cleanup_that_fails_too_is_noted_on_the_failure_that_asked_for_it(
