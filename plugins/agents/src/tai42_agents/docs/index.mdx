@@ -590,6 +590,51 @@ Of a service-account key, the private key is redacted, in whole or in part, line
 shown cut short, or a key shown in another encoding such as base64, stays. The file's other fields,
 such as the project and the account's email, may stay.
 
+### Fork and rewind
+
+**Fork.** A session forked from one of this kind, from before a turn or as it stands, goes on with
+the source's conversation. The source's engine copies the conversation, up to the message before
+that turn or whole, beside the one the source keeps, which is not changed; the copy is read through
+the source's exec and written into the new session's home one piece at a time, each at most
+`TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES` once encoded, and the new session's first engine resumes it.
+A copy as it stands ends where a rewind of the source cut the conversation, and holds nothing of a
+turn Claude Code began by itself that the platform has not opened. Of the source's home only the
+conversation is carried: nothing else Claude Code keeps there is copied. With the platform
+`sandbox_scrub_transcript` flag on, the secret values the source's kept transcript has not yet been
+redacted of are replaced with `[REDACTED]` in the copy (see
+[Stated residual and redaction](#stated-residual-and-redaction)).
+
+Where there is nothing to carry (the source has no conversation, or it was cleared, or the turn is
+the conversation's first), the new session starts a new one. Where the copy cannot be made, the new
+session fails with `fork_failed`, whose text says why; a turn with no point in the source's
+conversation gives the texts listed for the rewind, below.
+
+**Rewind.** A rewind of the session to before a turn brings the engine up and takes Claude Code's
+conversation back to the message before that turn: the turns from it on are dropped, and Claude
+Code resumes from there. With `file_checkpointing` on, the files Claude Code checkpointed are first
+restored to that point, and `session.rewound` carries `files_restored: true`; with it off, the files
+stay as they are and `files_restored` is false. A rewind to before the conversation's first turn
+leaves none: the next turn starts a new one.
+
+The rewind is refused with `rewind_refused`, nothing moved, where:
+
+- Claude Code is running a turn of its own: "the engine is running a turn of its own: rewind once it
+  ends";
+- the turn has no point in the conversation: "turn N has no point in the engine's conversation: the
+  conversation was cleared since, or Claude Code showed the kind no message of it; name another
+  turn", or "turn N has no point in the conversation Claude Code resumes: it is before a compaction,
+  which keeps only its summary, or its message was never answered; name another turn", or "the
+  transcript holds no message of turn N";
+- Claude Code refuses to resume the conversation, or to restore the files: its own text.
+
+Where the engine ends during a rewind, the kind reads on the home how far it got. A rewind that was
+done is reported as done. One that had moved nothing is refused with the engine's end's text. One
+left between is refused with "the engine ended during the rewind to turn N; the files may be
+restored to its point already and the conversation is not cut: rewind again to finish it", and a
+home that cannot be read with "the engine ended during the rewind to turn N and its home could not
+be read: …; rewind again". A rewind asked again for the same turn finishes what was left, or
+reports the result of the one that was done.
+
 ### The image and the pin
 
 A session runs on `TAI_AGENTS_CLAUDE_BASE_IMAGE`, or on a template's own image
