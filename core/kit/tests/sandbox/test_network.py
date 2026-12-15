@@ -276,6 +276,7 @@ async def test_an_engine_host_that_does_not_resolve_leaves_the_others_built(name
 
 
 @pytest.mark.parametrize("host", ["", "a..b", "x" * 64 + ".example.com", "not a host"])
+@pytest.mark.usefixtures("names")
 async def test_a_string_that_is_no_host_name_is_a_name_that_does_not_resolve(host: str) -> None:
     policy = await _build([host], {"one": _kind([host])})
     assert [entry.error for entry in policy.entries] == [
