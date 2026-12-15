@@ -16,8 +16,8 @@ from tai42_skeleton.sessions.actor.held import RunningTurn
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
 
-#: The cause of a turn's end, and of its asks' withdrawal, where the kind reported its engine's end during it.
-ENGINE_GONE: WithdrawCause = "engine gone"
+#: The cause the engine's end writes: of a turn's end and its asks' withdrawal, an open work's loss, an input's drop.
+ENGINE_GONE_CAUSE: WithdrawCause = "engine gone"
 
 
 async def stop_turn(holder: Holder, turn: RunningTurn, cause: WithdrawCause = "stopped") -> None:
@@ -35,9 +35,14 @@ def stopped_at_engine_end(turn: RunningTurn) -> bool:
     if turn.stopped:
         return False
     turn.stopped = True
-    turn.stop_cause = ENGINE_GONE
-    turn.ended_cause = ENGINE_GONE
+    turn.stop_cause = ENGINE_GONE_CAUSE
+    turn.ended_cause = ENGINE_GONE_CAUSE
     return True
+
+
+def stop_due_at_engine_end(turn: RunningTurn) -> bool:
+    """Whether ``turn`` is to be stopped for the engine's end the kind reported: no door stopped it, its events run."""
+    return turn.engine_gone_message is not None and not turn.stopped and not turn.events_ended
 
 
 async def stop_turn_at_engine_end(holder: Holder, turn: RunningTurn) -> None:
@@ -61,4 +66,10 @@ async def _end_calls_and_interrupt(holder: Holder, turn: RunningTurn) -> None:
     await holder.held.kind.interrupt(holder.runtime)
 
 
-__all__ = ["ENGINE_GONE", "stop_turn", "stop_turn_at_engine_end", "stopped_at_engine_end"]
+__all__ = [
+    "ENGINE_GONE_CAUSE",
+    "stop_due_at_engine_end",
+    "stop_turn",
+    "stop_turn_at_engine_end",
+    "stopped_at_engine_end",
+]

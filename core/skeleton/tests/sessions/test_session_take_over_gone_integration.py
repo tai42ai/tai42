@@ -1,6 +1,7 @@
 """A take-over that finds the engine gone, on a REAL Postgres and Redis: ``attach``'s own ``gone`` and the kind's report
 of its engine's end during ``attach``, read as ``gone`` whatever the member returns, each closing the open work as lost
-with the session's one ``error``, and the engine brought up again with ``keep_running``.
+with the session's one ``error``; then the one rule: the engine brought up again with ``keep_running``, else
+``kind.shutdown`` called where an end was written.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -51,9 +52,9 @@ async def _taken_over(world: SessionWorld, session_id: str) -> None:
     await world.until_kind_called("attach")
 
 
-def _starts_after_attach(world: SessionWorld) -> int:
+def _after_attach(world: SessionWorld, call: str) -> int:
     calls = world.kind.calls
-    return calls[calls.index("attach") :].count("start")
+    return calls[calls.index("attach") :].count(call)
 
 
 async def _engine_gone_errors(world: SessionWorld, session_id: str) -> list[dict[str, object]]:
@@ -81,6 +82,8 @@ async def test_attach_s_own_gone_with_work_open_closes_it_as_lost_with_the_platf
     assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": TAKEN_OVER_GONE}]
     assert await _open_work(session_id) == {}
     assert await world.state(session_id) == "idle"
+    assert _after_attach(world, "shutdown") == 1
+    assert _after_attach(world, "start") == 0
 
 
 async def test_attach_s_own_gone_with_nothing_open_writes_nothing(world: SessionWorld) -> None:
@@ -90,6 +93,7 @@ async def test_attach_s_own_gone_with_nothing_open_writes_nothing(world: Session
     await world.released(session_id)
     assert await _engine_gone_errors(world, session_id) == []
     assert await _losses(world, session_id) == []
+    assert _after_attach(world, "shutdown") == 0
 
 
 async def test_a_report_during_attach_over_the_open_turn_is_read_as_gone_with_the_kind_s_message(
@@ -99,7 +103,7 @@ async def test_a_report_during_attach_over_the_open_turn_is_read_as_gone_with_th
     await world.turn_held(session_id, "deploy", turn=2)
     _attach_answering(world, "mid_turn", "process exited")
     await _taken_over(world, session_id)
-    await poll_until(lambda: _starts_after_attach(world) == 1)
+    await poll_until(lambda: _after_attach(world, "start") == 1)
     (lost,) = [event for event in await world.events_named(session_id, "turn.ended") if event.turn == 2]
     assert (lost.data["stopped"], lost.data["cause"]) == (True, "worker lost")
     assert await _losses(world, session_id) == [{"work_id": "w1", "cause": "engine gone"}]
@@ -115,4 +119,5 @@ async def test_a_report_during_attach_with_nothing_open_writes_the_kind_s_messag
     await world.released(session_id)
     assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": "process exited"}]
     assert await _losses(world, session_id) == []
-    assert _starts_after_attach(world) == 0
+    assert _after_attach(world, "start") == 0
+    assert _after_attach(world, "shutdown") == 1

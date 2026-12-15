@@ -94,10 +94,20 @@ async def find_input(input_id: str) -> InputRecord | None:
 
 async def read_input(input_id: str) -> InputRecord:
     """The input record ``input_id``; one that is not there raises."""
-    row = await find_input(input_id)
-    if row is None:
+    return _existing(input_id, await find_input(input_id))
+
+
+async def read_input_in(write: SessionWrite, input_id: str) -> InputRecord:
+    """The input record ``input_id`` read in ``write``'s transaction; one that is not there raises."""
+    cursor = await write.execute(_GET_SQL, (input_id,))
+    row = await cursor.fetchone()
+    return _existing(input_id, None if row is None else _record_of(row))
+
+
+def _existing(input_id: str, record: InputRecord | None) -> InputRecord:
+    if record is None:
         raise LookupError(f"input {input_id} does not exist")
-    return row
+    return record
 
 
 async def input_of_turn(session_id: str, turn: int) -> InputRecord | None:
@@ -133,6 +143,7 @@ __all__ = [
     "inputs_with_attachments",
     "insert_input",
     "read_input",
+    "read_input_in",
     "release_input_media",
     "unbind_input_media",
 ]

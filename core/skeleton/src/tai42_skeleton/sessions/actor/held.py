@@ -76,10 +76,12 @@ class RunningTurn:
     what the turn's run or end raised, for either; ``ended`` is set at the end's settlement either way.
     ``stop_cause`` is why a stop withdraws the turn's pending asks, and ``ended_cause`` the cause its ``turn.ended``
     names, where one does. ``address`` is the address the turn answers to, ``None`` for none; ``answered`` whether a
-    final of its own was sent there. ``engine_gone`` is the message of the kind's report of its engine's end during
-    the turn, the turn's end writing it; ``end_writing`` is set once that end write has read it, a later report being
-    one between turns. ``origin_kind_unnamed`` is whether an engine turn's ``turn.started`` carries no origin kind,
-    and ``ended_origin_kind`` the kind its end then names, written on its ``turn.ended``.
+    final of its own was sent there. ``engine_gone_message`` is the message of the kind's report of its engine's end
+    during the turn, the turn's end writing it. ``events_ended`` is set once the turn's events ended and its end began:
+    no stop step runs on it then. ``end_writing`` is set once the end write, holding the hold's writes lock, read the
+    turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
+    ``turn.started`` carries no origin kind, and ``ended_origin_kind`` the kind its end then names, written on its
+    ``turn.ended``.
     """
 
     number: int
@@ -99,7 +101,8 @@ class RunningTurn:
     failure: BaseException | None = None
     address: TurnAddress | None = None
     answered: bool = False
-    engine_gone: str | None = None
+    engine_gone_message: str | None = None
+    events_ended: bool = False
     end_writing: bool = False
     origin_kind_unnamed: bool = False
     ended_origin_kind: str | None = None
@@ -176,10 +179,11 @@ class HeldSession:
     by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
     drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
     waited on through, until the ask's end is handed to it. ``engine_call`` is the kind's ``start``, ``shutdown`` or
-    ``attach`` in flight. ``engine_found_gone`` is set by the kind's report of its engine's end and cleared once the one
-    rule decided the engine after it; any start or end of the engine clears it. ``engine_gone_at_attach`` is the message
-    of the kind's first report of its engine's end during ``attach``, read by the take-over at the member's return.
-    ``turn_step`` is the step serving a turn before its ``turn.started``, while it runs.
+    ``attach`` in flight. ``engine_found_gone`` is set by the kind's report of its engine's end and by a take-over's
+    write of the end its ``attach`` read, and cleared once the one rule decided the engine after it; any start or end
+    of the engine clears it. ``engine_gone_at_attach`` is the message of the kind's first report of its engine's end
+    during ``attach``, read by the take-over at the member's return.
+    ``turn_step`` is the step serving a turn, from its command's execution to its ``turn.started``, while it runs.
     """
 
     session_id: str

@@ -21,7 +21,7 @@ from tai42_kit.time_testing import poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.sessions.actor import turns
+from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.log import LoggedEvent
 
@@ -198,6 +198,63 @@ async def test_a_report_inside_an_engine_turn_s_step_leaves_its_command_unapplie
     assert _calls_since(world, mark, "place") == 1
     assert _calls_since(world, mark, "start") == 1
     assert await world.state(session_id) == "idle"
+
+
+async def test_a_report_while_the_engine_turn_s_step_reads_the_compute_leaves_its_command_unapplied(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    compute = engine_turns.compute_state
+
+    async def reported_then_read(*args: Any) -> Any:
+        await world.runtime.engine_gone(GONE)
+        return await compute(*args)
+
+    monkeypatch.setattr(engine_turns, "compute_state", reported_then_read)
+    mark = len(world.kind.calls)
+
+    with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
+        await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
+
+    events = await world.events(session_id)
+    assert _the_write_of(events, "error") == [
+        ("error", 0, {"code": "engine_gone", "message": GONE}),
+        ("error", 0, {"code": "engine_turn_refused", "message": "engine ended before the turn opened"}),
+    ]
+    assert "turn.started" not in [event.event for event in events]
+    assert await commands_taken_and_done(session_id, "engine_turn") == [(True, True)]
+    assert _calls_since(world, mark, "place") == 0
+
+
+async def test_a_report_while_the_input_s_step_binds_its_identity_drops_it_in_the_report_s_write(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    rebuild = turns.rebuild_execution_identity
+    reports: list[str] = []
+
+    async def reported_then_rebuilt(*args: Any) -> Any:
+        if not reports:
+            reports.append(GONE)
+            await world.runtime.engine_gone(GONE)
+        return await rebuild(*args)
+
+    monkeypatch.setattr(turns, "rebuild_execution_identity", reported_then_rebuilt)
+    mark = len(world.kind.calls)
+
+    sent = await world.send(session_id, "hello")
+
+    assert sent["turn"] is None
+    await until_commands_done(world, session_id, "input")
+    await _until_called_since(world, mark, "start")
+    events = await world.events(session_id)
+    assert _the_write_of(events, "input.dropped") == [
+        ("error", 0, {"code": "engine_gone", "message": GONE}),
+        ("input.dropped", 0, {"input_id": sent["input_id"], "cause": "engine gone"}),
+    ]
+    assert "turn.started" not in [event.event for event in events]
+    assert _calls_since(world, mark, "start") == 1
+    assert _calls_since(world, mark, "place") == 0
 
 
 async def test_a_report_waiting_on_the_turn_started_write_is_the_turn_s(

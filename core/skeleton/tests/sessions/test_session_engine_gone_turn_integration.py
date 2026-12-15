@@ -7,7 +7,7 @@ OPT-IN (the harness in ``conftest.py``).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
@@ -191,8 +191,10 @@ async def test_a_report_after_the_turn_s_end_write_read_it_is_written_as_one_bet
 ) -> None:
     write_turn_end = turns.write_turn_end
 
-    async def reported_after_the_write(held: HeldSession, end: TurnEnd, *, also: Ending | None = None) -> None:
-        await write_turn_end(held, end, also=also)
+    async def reported_after_the_write(
+        held: HeldSession, read_end: Callable[[], TurnEnd], *, also: Ending | None = None
+    ) -> None:
+        await write_turn_end(held, read_end, also=also)
         await world.runtime.engine_gone(GONE)
 
     monkeypatch.setattr(turns, "write_turn_end", reported_after_the_write)
@@ -205,6 +207,30 @@ async def test_a_report_after_the_turn_s_end_write_read_it_is_written_as_one_bet
     assert "cause" not in ended.data
     assert error.data == {"code": "engine_gone", "message": GONE}
     assert error.at != ended.at
+    assert "interrupt" not in world.kind.calls
+
+
+async def test_a_report_after_the_turn_s_events_ended_and_before_its_end_write_ends_it_stopped_engine_gone(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_turn_end = turns.write_turn_end
+
+    async def reported_before_the_write(
+        held: HeldSession, read_end: Callable[[], TurnEnd], *, also: Ending | None = None
+    ) -> None:
+        await world.runtime.engine_gone(GONE)
+        await write_turn_end(held, read_end, also=also)
+
+    monkeypatch.setattr(turns, "write_turn_end", reported_before_the_write)
+    session_id = await world.opened(keep_running=True)
+    await world.send(session_id, "hi")
+
+    await world.until_event(session_id, "turn.ended")
+    end = _the_end_write(await world.events(session_id))
+    assert [event.event for event in end] == ["turn.ended", "error"]
+    assert {key: end[0].data.get(key) for key in ("stopped", "cause")} == {"stopped": True, "cause": "engine gone"}
+    assert _loss_and_error(end) == [("error", 0, None, {"code": "engine_gone", "message": GONE})]
+    assert (await turn_row(session_id, 1)).outcome == "aborted"
     assert "interrupt" not in world.kind.calls
 
 

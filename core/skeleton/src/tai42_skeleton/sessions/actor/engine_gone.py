@@ -1,12 +1,12 @@
-"""The kind's report that the engine up under its holder has ended, and the one rule's decision after it.
+"""The kind's report that the engine up under its holder ended, and the one rule's decision on an engine found gone.
 
 The report makes the holder's fact that the engine is up false. Inside a turn it is kept on the turn, nothing written at
 the call; between turns the loss and the session's one ``error`` are written at the report, in one fenced write, which
 ends the step serving a turn before its ``turn.started`` where one runs. During ``attach`` the report is kept for the
 take-over, which reads it as ``attach``'s answer ``gone``. A report during the kind's ``start`` is refused; one during
 or after the holder's ``shutdown``, a second report of one end and one on a session that failed change nothing. Once
-no turn runs, the engine is brought up again with ``keep_running``, or ``kind.shutdown`` is called where no work is
-open and no turn is about to run.
+no turn runs after the report, or after a take-over wrote the end its ``attach`` read, the engine is brought up again
+with ``keep_running``, or ``kind.shutdown`` is called where no work is open and no turn is about to run.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from tai42_skeleton.sessions.actor.endings import shutdown_engine_between_turns
 from tai42_skeleton.sessions.actor.engine import start_engine
 from tai42_skeleton.sessions.actor.failure import close_open_work, nothing_more
+from tai42_skeleton.sessions.actor.turn_stop import ENGINE_GONE_CAUSE
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.writes import SessionWrite
 
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
 
 #: The code of the session's one ``error`` of an engine's end.
-ENGINE_GONE = "engine_gone"
+ENGINE_GONE_CODE = "engine_gone"
 
 #: Why an engine turn's command is not applied where its engine ended before the turn opened.
 ENGINE_ENDED_BEFORE_TURN = "engine ended before the turn opened"
@@ -40,8 +41,8 @@ async def write_engine_loss(held: HeldSession, write: SessionWrite, message: str
     Each open work is closed as lost ``engine gone``, then ``error {code: "engine_gone", message}`` is written at
     turn ``0``.
     """
-    await close_open_work(held, write, "engine gone")
-    await write.append(held.session_id, 0, "error", {"code": ENGINE_GONE, "message": message})
+    await close_open_work(held, write, ENGINE_GONE_CAUSE)
+    await write.append(held.session_id, 0, "error", {"code": ENGINE_GONE_CODE, "message": message})
 
 
 async def report_engine_gone(held: HeldSession, message: str) -> None:
@@ -85,14 +86,14 @@ def _kept_on_the_turn(held: HeldSession, message: str) -> bool:
         turn = held.turn_step.turn
     if turn is None or turn.end_writing:
         return False
-    turn.engine_gone = message
+    turn.engine_gone_message = message
     return True
 
 
-async def decide_engine_after_report(holder: Holder, *, turn_due: bool) -> None:
-    """The one rule after a report of the engine's end, once no turn runs.
+async def decide_engine_found_gone(holder: Holder, *, turn_due: bool) -> None:
+    """The one rule after an engine found gone, once no turn runs.
 
-    The record is read in a fenced write, so the decision follows the report's own write. On a session that has not
+    The record is read in a fenced write, so the decision follows the loss's own write. On a session that has not
     ended whose compute is up: the engine started again with ``keep_running``; else, with no work open and no turn
     about to run (``turn_due``), ``kind.shutdown`` called, its result read by the one predicate.
     """
@@ -110,9 +111,9 @@ async def decide_engine_after_report(holder: Holder, *, turn_due: bool) -> None:
 
 __all__ = [
     "ENGINE_ENDED_BEFORE_TURN",
-    "ENGINE_GONE",
+    "ENGINE_GONE_CODE",
     "REPORTED_DURING_START",
-    "decide_engine_after_report",
+    "decide_engine_found_gone",
     "report_engine_gone",
     "write_engine_loss",
 ]

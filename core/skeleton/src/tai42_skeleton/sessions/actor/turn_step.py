@@ -1,4 +1,4 @@
-"""The step that serves a turn before its ``turn.started``: its command taken once.
+"""The step that serves a turn, from its command's execution to its ``turn.started``: its command taken once.
 
 The step's command is taken by the first of: its ``turn.started`` write, an ending of the step, or the kind's report
 of its engine's end, whose write ends the step with the step's ending at that end. An ending of a step taken already
@@ -23,13 +23,13 @@ if TYPE_CHECKING:
 class TurnStep:
     """The step serving one turn: ``at_engine_end`` its ending in the report of the engine's end.
 
-    ``taken`` once its command was taken; ``engine_gone`` where the report took it; ``turn`` the turn its
+    ``taken`` once its command was taken; ``taken_at_engine_end`` where the report took it; ``turn`` the turn its
     ``turn.started`` write opened, before the holder runs it.
     """
 
     at_engine_end: Ending
     taken: bool = False
-    engine_gone: bool = False
+    taken_at_engine_end: bool = False
     turn: RunningTurn | None = None
 
     def ending(self, ending: Ending) -> Ending:
@@ -47,7 +47,7 @@ class TurnStep:
         """End the step in the report's ``write`` of its engine's end, unless its command was taken already."""
         if self.taken:
             return
-        self.engine_gone = True
+        self.taken_at_engine_end = True
         await self.ending(self.at_engine_end)(write)
 
     def started(self, turn: RunningTurn) -> None:
@@ -58,7 +58,7 @@ class TurnStep:
 
 @asynccontextmanager
 async def serving_turn(held: HeldSession, at_engine_end: Ending) -> AsyncIterator[TurnStep]:
-    """The step serving a turn of ``held``, kept on it while it runs."""
+    """The step serving a turn of ``held``, kept on it while it runs: entered before the command's first read."""
     step = TurnStep(at_engine_end)
     held.turn_step = step
     try:

@@ -5,7 +5,7 @@ A turn that answers to an address leaves its command for what it owes the addres
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -44,12 +44,14 @@ def reported_usage(data: Mapping[str, Any]) -> TokenUsage:
     return TokenUsage(input_tokens=data["input_tokens"], output_tokens=data["output_tokens"], cost_usd=data["cost_usd"])
 
 
-async def write_turn_end(held: HeldSession, end: TurnEnd, *, also: Ending | None = None) -> None:
+async def write_turn_end(held: HeldSession, read_end: Callable[[], TurnEnd], *, also: Ending | None = None) -> None:
     """Write the turn's one ``turn.ended``, ``also`` and its row's terminal in one write, then read the record.
 
-    The asks still pending on the turn are withdrawn in the same write.
+    The turn's end is ``read_end``'s, read first in the write, in the hold's writes lock: a fact recorded on the turn
+    before the write took the lock is in its end. The asks still pending on the turn are withdrawn in the same write.
     """
     async with held.fenced() as write:
+        end = read_end()
         record = await held.reread(write)
         await withdraw_turn_asks(held, write, end.number, end.asks_cause)
         await write.append(held.session_id, end.number, "turn.ended", end.ended)

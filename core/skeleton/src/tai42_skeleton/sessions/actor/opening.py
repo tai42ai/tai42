@@ -152,7 +152,11 @@ async def _refuse_lost_engine_turns(holder: Holder, write: SessionWrite) -> None
 
 
 async def take_over(holder: Holder) -> None:
-    """End what a lost holder held alone, then reattach where the compute is up and end a turn no engine runs."""
+    """End what a lost holder held alone, then reattach where the compute is up and end a turn no engine runs.
+
+    An engine ``attach`` found gone whose end the take-over wrote is the drain's to decide by the one rule; one that
+    keeps an engine up brings it up again here.
+    """
     held = holder.held
     record = await held.reread()
     if record.state in {"opening", "closed"}:
@@ -209,13 +213,15 @@ async def _write_engine_found_gone(held: HeldSession, reported: str | None) -> N
     """The loss of an engine the take-over found gone, in one fenced write, with the session's one ``error``.
 
     Its message is the kind's ``reported`` one; with none, the platform's own text where work is open, and nothing
-    written where none is.
+    written where none is: no end read, only an engine down. An end written is the one rule's to decide, as a
+    report's is.
     """
     async with held.fenced() as write:
         record = await held.reread(write)
         if reported is None and not record.open_work:
             return
         await write_engine_loss(held, write, GONE_AT_TAKE_OVER if reported is None else reported)
+    held.engine_found_gone = True
 
 
 async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_state: EngineState) -> None:
@@ -235,21 +241,18 @@ async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_
         message = f"turn {number} was lost with its worker"
         await write.append(held.session_id, number, "error", {"code": "worker_lost", "message": message})
 
-    await write_turn_end(
-        held,
-        TurnEnd(
-            number=number,
-            command_id=await _taken_turn_command(held, open_turn),
-            run_id=turn_run_id(held.session_id, number),
-            ended={"stopped": True, "cause": "worker lost", "duration_ms": 0},
-            outcome="aborted",
-            usage=await _logged_usage(held.session_id, number),
-            connections=None,
-            asks_cause="worker lost",
-            done=False,
-        ),
-        also=worker_lost,
+    end = TurnEnd(
+        number=number,
+        command_id=await _taken_turn_command(held, open_turn),
+        run_id=turn_run_id(held.session_id, number),
+        ended={"stopped": True, "cause": "worker lost", "duration_ms": 0},
+        outcome="aborted",
+        usage=await _logged_usage(held.session_id, number),
+        connections=None,
+        asks_cause="worker lost",
+        done=False,
     )
+    await write_turn_end(held, lambda: end, also=worker_lost)
 
 
 async def _taken_turn_command(held: HeldSession, open_turn: AcknowledgedTurn) -> int:

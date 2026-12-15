@@ -49,7 +49,7 @@ from tai42_skeleton.sessions.actor.failure import execute_fail, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError, WorkerStoppedError
 from tai42_skeleton.sessions.actor.runtime import HolderRuntime
 from tai42_skeleton.sessions.actor.started_turns import answer_queued_behind, answer_started
-from tai42_skeleton.sessions.actor.turn_stop import stop_turn_at_engine_end
+from tai42_skeleton.sessions.actor.turn_stop import stop_due_at_engine_end, stop_turn_at_engine_end
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten
 from tai42_skeleton.sessions.queue import Command, pending_command, pending_commands, release_hold
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -348,14 +348,14 @@ class Holder:
     def _next_act(self, commands: list[Command]) -> tuple[int | None, Coroutine[Any, Any, object]] | None:
         """The drain's one next act, on a command or with ``None`` on work of its own; ``None`` where none is due.
 
-        A running turn the kind reported its engine's end during is stopped first, as a stop is. Once no turn runs
-        the kind's first ``fail`` comes first: a fact about the engine the other commands run under. Then, before any
-        other command, what nothing wants up is ended: the compute of a failure this hold wrote, once, its disks kept;
-        else the one rule's act after the kind reported its engine's end, or its between-turn act, so no command runs
-        on a compute or an engine going down.
+        A running turn the kind reported its engine's end during is stopped first, as a stop is, while its events have
+        not ended. Once no turn runs the kind's first ``fail`` comes first: a fact about the engine the other commands
+        run under. Then, before any other command, what nothing wants up is ended: the compute of a failure this hold
+        wrote, once, its disks kept; else the one rule's act on an engine found gone, or its between-turn act, so no
+        command runs on a compute or an engine going down.
         """
         turn = self.held.turn
-        if turn is not None and turn.engine_gone is not None and not turn.stopped and self._turn_running():
+        if turn is not None and stop_due_at_engine_end(turn) and self._turn_running():
             return None, stop_turn_at_engine_end(self, turn)
         answered = self._answered(commands)
         if answered is not None:
@@ -367,7 +367,7 @@ class Holder:
             return None, self._end_failed_compute()
         if self.held.engine_found_gone and not self._turn_running():
             turn_due = any(command.kind == "input" for command in commands)
-            return None, engine_gone.decide_engine_after_report(self, turn_due=turn_due)
+            return None, engine_gone.decide_engine_found_gone(self, turn_due=turn_due)
         if self._engine_unwanted():
             return None, endings.shutdown_engine_between_turns(self, nothing_more)
         command = self._next(commands)
