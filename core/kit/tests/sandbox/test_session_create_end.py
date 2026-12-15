@@ -6,7 +6,7 @@ The end leaves no compute, keeps the disks, and leaves the key as the create's t
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -33,10 +33,8 @@ from tai42_kit.time_testing import in_virtual_time, wait_reached
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .ledger_cases import stored_entries
-from .replaced_method import replace_method
+from .replaced_method import Method, replace_method
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
-
-type _Act = Callable[..., Awaitable[Any]]
 
 _EVERY_WAY = [CreateOutcome.FIRST, CreateOutcome.ADOPTION, CreateOutcome.WAKE]
 # The steps of a create after its take: each by the object it is a method of, and whether the compute stands by then.
@@ -451,10 +449,10 @@ async def test_an_ephemeral_create_whose_landed_running_write_gives_no_answer_le
     assert not await kept_disks_recorded(sandbox)
 
 
-def _landed_then(ending: str, create: Callable[[], asyncio.Task[Any]]) -> Callable[[_Act], _Act]:
+def _landed_then(ending: str, create: Callable[[], asyncio.Task[Any]]) -> Callable[[Method], Method]:
     """A running write that lands, then is cancelled or loses its answer."""
 
-    def _wrap(original: _Act) -> _Act:
+    def _wrap(original: Method) -> Method:
         async def _write(*args: object, **kwargs: object) -> object:
             written = await original(*args, **kwargs)
             if ending == "lost-answer":
@@ -602,7 +600,7 @@ async def test_a_create_whose_landed_row_is_touched_before_its_release_leaves_th
     ledger = sandbox.session_ledger
     landed: list[str] = []
 
-    def _landed_unanswered(original: _Act) -> _Act:
+    def _landed_unanswered(original: Method) -> Method:
         async def _write(row: SessionRow, *args: object, **kwargs: object) -> object:
             await original(row, *args, **kwargs)
             landed.append(row.id)
@@ -682,7 +680,7 @@ async def test_the_end_leaves_a_session_a_peer_slept_and_woke_in_its_gap_alone(
     assert [obj.provider_ref for obj in sandbox.objects_of(KEY)] == [left.provider_ref]
 
 
-def _answering(answer: object) -> _Act:
+def _answering(answer: object) -> Method:
     async def _act(*_args: object, **_kwargs: object) -> object:
         return answer
 

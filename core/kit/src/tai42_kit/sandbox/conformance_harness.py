@@ -47,6 +47,9 @@ if TYPE_CHECKING:
     from tai42_kit.sandbox.settings import SandboxSettings
 
 
+type Primitive = Callable[..., Awaitable[Any]]
+"""A provider primitive as :func:`wrapped_primitive` hands it to a wrap, and as the wrap gives it back."""
+
 # An exec output bound no case's output reaches.
 _BEYOND_ANY_OUTPUT = 1 << 62
 
@@ -254,9 +257,7 @@ async def no_claim_to_lose() -> None:
 
 
 @contextlib.contextmanager
-def wrapped_primitive(
-    sandbox: ManagedSandbox, name: str, wrap: Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]
-) -> Iterator[None]:
+def wrapped_primitive(sandbox: ManagedSandbox, name: str, wrap: Callable[[Primitive], Primitive]) -> Iterator[None]:
     """Run the block with the provider primitive ``name`` of ``sandbox`` replaced by ``wrap`` of it.
 
     A block inside another's wrap of the same primitive wraps that one, and gives it back.
@@ -273,10 +274,10 @@ def wrapped_primitive(
             delattr(sandbox, name)
 
 
-def raising(error: BaseException) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+def raising(error: BaseException) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive raises ``error``."""
 
-    def _wrap(_original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(_original: Primitive) -> Primitive:
         async def _raise(*_args: Any, **_kwargs: Any) -> Any:
             raise error
 
@@ -285,10 +286,10 @@ def raising(error: BaseException) -> Callable[[Callable[..., Awaitable[Any]]], C
     return _wrap
 
 
-def raising_once_done(error: BaseException) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+def raising_once_done(error: BaseException) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive does its act, then raises ``error``."""
 
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: Primitive) -> Primitive:
         async def _done_then_raise(*args: Any, **kwargs: Any) -> Any:
             await original(*args, **kwargs)
             raise error
@@ -298,12 +299,10 @@ def raising_once_done(error: BaseException) -> Callable[[Callable[..., Awaitable
     return _wrap
 
 
-def raising_on(
-    argument: object, error: BaseException
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+def raising_on(argument: object, error: BaseException) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive raises ``error`` where its first argument is ``argument``."""
 
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: Primitive) -> Primitive:
         async def _raise_on(first: object, *args: Any, **kwargs: Any) -> Any:
             if first == argument:
                 raise error
@@ -314,10 +313,10 @@ def raising_on(
     return _wrap
 
 
-def delayed(seconds: float) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+def delayed(seconds: float) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive runs ``seconds`` late."""
 
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: Primitive) -> Primitive:
         async def _late(*args: Any, **kwargs: Any) -> Any:
             await asyncio.sleep(seconds)
             return await original(*args, **kwargs)
@@ -327,15 +326,13 @@ def delayed(seconds: float) -> Callable[[Callable[..., Awaitable[Any]]], Callabl
     return _wrap
 
 
-def held(
-    reached: asyncio.Event, released: asyncio.Event, *, done: bool = False
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+def held(reached: asyncio.Event, released: asyncio.Event, *, done: bool = False) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive sets ``reached`` and waits for ``released``.
 
     It waits before its act, or with ``done`` after it.
     """
 
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: Primitive) -> Primitive:
         async def _hold() -> None:
             reached.set()
             await park_until(released)
@@ -353,9 +350,7 @@ def held(
     return _wrap
 
 
-def unanswered(
-    reached: asyncio.Event, *, done: bool = False
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+def unanswered(reached: asyncio.Event, *, done: bool = False) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive sets ``reached`` and never answers; ``done``: once it acted."""
     return held(reached, asyncio.Event(), done=done)
 
@@ -373,11 +368,11 @@ def _once(act: Callable[[], Awaitable[object]]) -> Callable[[], Awaitable[None]]
 
 def preceded_by(
     act: Callable[[], Awaitable[object]],
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap that runs ``act`` before the primitive's first call."""
     first = _once(act)
 
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: Primitive) -> Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             await first()
             return await original(*args, **kwargs)
@@ -389,11 +384,11 @@ def preceded_by(
 
 def followed_by(
     act: Callable[[], Awaitable[object]],
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap that runs ``act`` once the primitive's first call returned."""
     first = _once(act)
 
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: Primitive) -> Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             answer = await original(*args, **kwargs)
             await first()
@@ -406,13 +401,13 @@ def followed_by(
 
 def renewed_after(
     act: Callable[[], Awaitable[object]],
-) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive runs ``act``, then awaits the renewal it was handed.
 
     The renewal is the primitive's last positional argument; the primitive runs after it returns.
     """
 
-    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wrap(original: Primitive) -> Primitive:
         async def _run(*args: Any) -> Any:
             await act()
             await cast("ClaimRenewal", args[-1])()

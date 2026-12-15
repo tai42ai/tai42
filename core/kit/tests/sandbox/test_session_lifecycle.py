@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
@@ -29,6 +28,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import KitSandboxSession, ListedCompute
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
+    Primitive,
     delayed,
     followed_by,
     held,
@@ -48,8 +48,6 @@ from .fakes import FakeSandbox
 from .ledger_cases import a_creating_row, stored_entries
 from .replaced_method import replace_method
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, row_of
-
-type _Primitive = Callable[..., Awaitable[Any]]
 
 # The silence bound of a claim a case leaves to lapse, and a wait past it.
 _SHORT_SECONDS = 0.05
@@ -660,7 +658,7 @@ async def test_an_end_that_fails_leaves_the_entry_of_a_later_end_and_a_recovery_
     later_entered, first_failed = asyncio.Event(), asyncio.Event()
     recovered: list[str] = []
 
-    def _waits_for_the_first_to_fail(original: _Primitive) -> _Primitive:
+    def _waits_for_the_first_to_fail(original: Primitive) -> Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             later_entered.set()
             await first_failed.wait()
@@ -671,7 +669,7 @@ async def test_an_end_that_fails_leaves_the_entry_of_a_later_end_and_a_recovery_
 
     destroys: list[asyncio.Task[None]] = []
 
-    def _ends_then_raises_once_the_later_end_entered(original: _Primitive) -> _Primitive:
+    def _ends_then_raises_once_the_later_end_entered(original: Primitive) -> Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             await original(*args, **kwargs)
             destroys.append(asyncio.create_task(later.destroy_session(session.id, remove_workspace=False)))
@@ -800,7 +798,7 @@ async def test_a_destroy_of_a_session_being_created_is_refused_before_it_lists_t
     sandbox, row = await _creating(CreateOutcome.FIRST)
     listings: list[object] = []
 
-    def _counted(original: _Primitive) -> _Primitive:
+    def _counted(original: Primitive) -> Primitive:
         async def _list(*args: Any, **kwargs: Any) -> Any:
             listings.append(args)
             if listing == "raises":

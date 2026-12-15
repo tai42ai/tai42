@@ -22,6 +22,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ListedCompute, ListedEnvironment, ProviderObject
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
+    Primitive,
     followed_by,
     held,
     preceded_by,
@@ -43,8 +44,6 @@ _SHORT_SECONDS = 0.05
 _PAST_SHORT_SECONDS = 0.15
 
 _DURABILITIES: tuple[SandboxDurability, ...] = ("persistent", "ephemeral")
-
-type _Primitive = Callable[..., Awaitable[Any]]
 
 
 def _spec(key: str, durability: str = "persistent") -> SandboxSessionSpec:
@@ -539,13 +538,13 @@ async def test_an_environment_with_no_row_is_removed_once_whatever_objects_list_
     sandbox.prepared["env-key"] = "stray"
     removals: list[str] = []
 
-    def listed_twice(original: _Primitive) -> _Primitive:
+    def listed_twice(original: Primitive) -> Primitive:
         async def _list() -> list[ProviderObject]:
             return [*await original(), ListedEnvironment(cache_key="env-key")]
 
         return _list
 
-    def counted(original: _Primitive) -> _Primitive:
+    def counted(original: Primitive) -> Primitive:
         async def _remove(cache_key: str) -> None:
             removals.append(cache_key)
             await original(cache_key)

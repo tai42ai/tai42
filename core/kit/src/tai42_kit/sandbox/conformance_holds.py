@@ -31,6 +31,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
+    Primitive,
     SandboxConformanceConfig,
     conformance_spec,
     delayed,
@@ -110,7 +111,7 @@ async def _create_held_in_its_primitive(sandbox: ManagedSandbox, spec: SandboxSe
     entered: asyncio.Future[str] = asyncio.get_running_loop().create_future()
     go_on = asyncio.Event()
 
-    def _wait_inside(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    def _wait_inside(original: Primitive) -> Primitive:
         async def _wait(row: Any, *args: Any) -> Any:
             entered.set_result(row.id)
             await go_on.wait()
