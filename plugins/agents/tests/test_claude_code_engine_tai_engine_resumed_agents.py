@@ -80,6 +80,31 @@ async def test_an_agent_a_work_resumes_between_turns_is_that_works() -> None:
 
 
 @asynchronous
+async def test_a_later_message_of_two_agents_that_resumed_each_other_is_read() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn_frame(1))
+        uuid = await life.next_message()
+        life.claude.play(
+            frames.agent_call("ta"),
+            frames.task_started("a", run_id="a1", tool_use_id="ta"),
+            frames.agent_call("tb"),
+            frames.task_started("b", run_id="b1", tool_use_id="tb"),
+            frames.task_notification("b", run_id="b1", tool_use_id="tb"),
+            frames.agent_call("a-send", name="SendMessage", by="ta"),
+            frames.task_started("b", run_id="b2", tool_use_id="a-send"),
+            frames.task_notification("a", run_id="a1", tool_use_id="ta"),
+            frames.agent_call("b-send", name="SendMessage", by="tb"),
+            frames.task_started("a", run_id="a2", tool_use_id="b-send"),
+            frames.task_notification("b", run_id="b2", tool_use_id="a-send"),
+            frames.task_notification("a", run_id="a2", tool_use_id="b-send"),
+            frames.task_notification("a", run_id="a2", tool_use_id="b-send"),
+            frames.result(uuid),
+        )
+        async with asyncio.timeout(DEADLINE_SECONDS):
+            await holder.next(TurnDoneFrame)
+
+
+@asynchronous
 async def test_an_agent_the_main_thread_resumes_is_the_turns_though_its_launchers_work_is_open() -> None:
     async with a_life() as (life, holder):
         holder.send(turn_frame(1))

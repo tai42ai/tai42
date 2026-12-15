@@ -68,7 +68,7 @@ class WorkEvent:
 
 
 class ScriptedWork:
-    """The open works, by the task messages read: each backgrounded task is one until its notification."""
+    """The open works, by the task messages read: each backgrounded run is one until its notification."""
 
     def __init__(self, lineage: TaskLineage) -> None:
         self._lineage = lineage
@@ -77,8 +77,10 @@ class ScriptedWork:
         self.refusal_failure: Exception | None = None
         #: Where set, each message's reading waits for it.
         self.may_read: asyncio.Event | None = None
+        # By run: the open works, and the run whose call started each; by task, its current run.
         self._open: dict[str, Bound] = {}
-        self._parents: dict[str, str | None] = {}
+        self._callers: dict[str, str | None] = {}
+        self._current: dict[str, str] = {}
 
     async def read(
         self, message: TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage, turn_in_flight: int | None
@@ -89,17 +91,18 @@ class ScriptedWork:
         if isinstance(message, TaskUpdatedMessage):
             return []
         if isinstance(message, TaskNotificationMessage):
-            work = self._open.pop(message.task_id, None)
+            work = self._open.pop(message.data["run_id"], None)
             return [] if work is None else [self._event(work, "background.finished", work.work_id)]
-        caller = self._lineage.task_of(message)
-        above = self.open_work_of(caller)
-        self._parents[message.task_id] = caller
+        run_id = message.data["run_id"]
+        self._callers[run_id] = self._current_run_of(self._lineage.task_of(message))
+        above = self._open_from(self._callers[run_id])
+        self._current[message.task_id] = run_id
         turn = turn_in_flight if above is None else above.turn
         assert turn is not None, f"the task {message.task_id} started in no turn"
         if not message.data["is_backgrounded"]:
             return []
-        self._open[message.task_id] = Bound(turn, message.data["run_id"])
-        return [self._event(above or Bound(turn), "background.started", message.data["run_id"])]
+        self._open[run_id] = Bound(turn, run_id)
+        return [self._event(above or Bound(turn), "background.started", run_id)]
 
     async def refuse_start(self, message: TaskStartedMessage) -> None:
         if self.refusal_failure is not None:
@@ -107,10 +110,16 @@ class ScriptedWork:
         self.refused.append(message.task_id)
 
     def open_work_of(self, task_id: str | None) -> Bound | None:
-        while task_id is not None:
-            if task_id in self._open:
-                return self._open[task_id]
-            task_id = self._parents.get(task_id)
+        return self._open_from(self._current_run_of(task_id))
+
+    def _current_run_of(self, task_id: str | None) -> str | None:
+        return None if task_id is None else self._current.get(task_id)
+
+    def _open_from(self, run_id: str | None) -> Bound | None:
+        while run_id is not None:
+            if run_id in self._open:
+                return self._open[run_id]
+            run_id = self._callers.get(run_id)
         return None
 
     def _event(self, binding: Bound, name: str, work_id: str | Absent) -> WorkEvent:

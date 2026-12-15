@@ -44,8 +44,8 @@ class Task:
     task_id: str
     run_id: str
     description: str
-    #: The task whose call started the run, ``None`` the main thread's.
-    caller_task_id: str | None
+    #: The run whose call started this one, ``None`` the main thread's: one read before it, so no chain loops.
+    caller_run_id: str | None
     backgrounded: bool
     awaited: bool
     turn: int
@@ -104,13 +104,8 @@ class EngineTasks:
             self._changed.notify_all()
 
     def open_work_of(self, task_id: str | None) -> Binding | None:
-        """The nearest open work from the task up, ``None`` where there is none."""
-        while task_id is not None and task_id in self._current_runs:
-            task = self._runs[self._current_runs[task_id]]
-            if task.is_work and not task.finished:
-                return Binding(turn=task.turn, work_id=task.work_id)
-            task_id = task.caller_task_id
-        return None
+        """The nearest open work from the task's current run up the runs whose calls started each, ``None`` if none."""
+        return self._open_work_from(self._current_run_of(task_id))
 
     async def work_of(self, agent_id: str) -> Binding | None:
         """Whose an act of the agent is, once its newest start is refused or admitted: its open work's, else the turn's.
@@ -134,8 +129,8 @@ class EngineTasks:
         run_id = data.get("run_id")
         if run_id is None:
             raise ValueError(f"the engine started the task {message.task_id} with no run_id")
-        caller_task_id = self._lineage.task_of(message)
-        caller_work = self.open_work_of(caller_task_id)
+        caller_run_id = self._current_run_of(self._lineage.task_of(message))
+        caller_work = self._open_work_from(caller_run_id)
         turn = turn_in_flight if caller_work is None else caller_work.turn
         if turn is None:
             raise ValueError(f"the engine started the task {message.task_id} in no turn and under no open work")
@@ -143,7 +138,7 @@ class EngineTasks:
             task_id=message.task_id,
             run_id=run_id,
             description=message.description,
-            caller_task_id=caller_task_id,
+            caller_run_id=caller_run_id,
             backgrounded=data.get("is_backgrounded") is True,
             awaited=data.get("awaited") is True,
             turn=turn,
@@ -195,6 +190,17 @@ class EngineTasks:
             raise ValueError(f"the engine reported on a run it never started: task {message.task_id}, run_id {run_id}")
         return self._runs[run_id]
 
+    def _current_run_of(self, task_id: str | None) -> str | None:
+        return None if task_id is None else self._current_runs.get(task_id)
+
+    def _open_work_from(self, run_id: str | None) -> Binding | None:
+        while run_id is not None:
+            task = self._runs[run_id]
+            if task.is_work and not task.finished:
+                return Binding(turn=task.turn, work_id=task.work_id)
+            run_id = task.caller_run_id
+        return None
+
     def _is_settled(self, task_id: str) -> bool:
         if self._lineage.is_undecided(task_id):
             return False
@@ -205,7 +211,7 @@ class EngineTasks:
 
     def _started(self, task: Task) -> BoundEvent:
         return BoundEvent(
-            binding=self.open_work_of(task.caller_task_id) or Binding(turn=task.turn),
+            binding=self._open_work_from(task.caller_run_id) or Binding(turn=task.turn),
             event=EngineEvent(name="background.started", data={"work_id": task.work_id, "label": task.description}),
         )
 

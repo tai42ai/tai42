@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any, cast
@@ -40,14 +41,20 @@ def started(task_id: str, run_id: str | None = None, *, background: bool = True,
     )
 
 
-def launched(lineage: TaskLineage, task_id: str, *, by: str | None, background: bool = True) -> TaskMessage:
-    """The start of an agent whose call ``by``'s agent made, read as the drive reads it: the call, then the start."""
+def launched(
+    lineage: TaskLineage, task_id: str, *, by: str | None, background: bool = True, run_id: str | None = None
+) -> TaskMessage:
+    """A start of an agent whose call ``by``'s agent made, read as the drive reads it: the call, then the start.
+
+    A first run is called by ``<task>-call``, the id every message of its agent names; a resume by ``<run>-call``.
+    """
+    call_id = f"{task_id}-call" if run_id is None else f"{run_id}-call"
     call = {"type": "assistant", "message": {"role": "assistant", "model": "m", "content": [], "stop_reason": None}}
-    call["message"]["content"] = [{"type": "tool_use", "id": f"{task_id}-call", "name": "Agent", "input": {}}]
+    call["message"]["content"] = [{"type": "tool_use", "id": call_id, "name": "Agent", "input": {}}]
     lineage.read_calls(
         cast("Message", parse_message(call | {"parent_tool_use_id": None if by is None else f"{by}-call"}))
     )
-    start = started(task_id, background=background, tool_use_id=f"{task_id}-call")
+    start = started(task_id, run_id, background=background, tool_use_id=call_id)
     lineage.read_start(cast("TaskStartedMessage", start))
     lineage.admit(task_id)
     return start
@@ -333,6 +340,27 @@ def test_a_finished_work_owns_no_act(tasks: EngineTasks, lineage: TaskLineage) -
         assert await tasks.work_of("inner") == Binding(turn=IN_FLIGHT)
 
     asyncio.run(go())
+
+
+def test_two_agents_that_resumed_each_other_have_no_open_work_once_both_ended(
+    tasks: EngineTasks, lineage: TaskLineage
+) -> None:
+    async def go() -> None:
+        await tasks.read(launched(lineage, "a", by=None), 1)
+        await tasks.read(launched(lineage, "b", by=None), 1)
+        await tasks.read(notified("b"), 1)
+        await tasks.read(launched(lineage, "b", by="a", run_id="b2"), 1)
+        await tasks.read(notified("a"), 1)
+        await tasks.read(launched(lineage, "a", by="b", run_id="a2"), 1)
+        await tasks.read(notified("b", "b2"), 1)
+        await tasks.read(notified("a", "a2"), 1)
+
+    asyncio.run(go())
+    found: list[Binding | None] = []
+    walking = threading.Thread(target=lambda: found.extend(tasks.open_work_of(task) for task in "ab"), daemon=True)
+    walking.start()
+    walking.join(5)
+    assert found == [None, None]
 
 
 def test_the_open_work_of_a_task_is_the_nearest_from_it_up(tasks: EngineTasks, lineage: TaskLineage) -> None:
