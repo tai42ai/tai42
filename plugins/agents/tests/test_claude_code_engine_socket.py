@@ -31,6 +31,7 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, start_frame
+from ._engine_life import until
 
 ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
@@ -189,11 +190,9 @@ def test_a_relay_that_was_killed_is_a_connections_end() -> None:
     async def scenario(engine: Engine) -> None:
         # Ended with its hello unread, the connection is reset and not closed.
         with _join_and_read_nothing() as peer:
-            while not select.select([peer], [], [], 0)[0]:
-                await asyncio.sleep(0.01)
+            await until(lambda: select.select([peer], [], [], 0)[0])
         kept = [engine.send() for _ in range(3)]
-        while engine.socket._connection is not None:
-            await asyncio.sleep(0.01)
+        await until(lambda: engine.socket._connection is None)
 
         second = await Relay.join(ATTACH)
         assert [await second.read() for _ in range(4)] == [HELLO, *kept]

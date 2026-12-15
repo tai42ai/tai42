@@ -86,17 +86,22 @@ class Holder:
 
     async def next[F](self, kind: type[F], count: int = 1) -> F:
         """The ``count``-th frame of ``kind`` read on this connection."""
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while len(found := [frame for frame in self.read if isinstance(frame, kind)]) < count:
-                assert not self.reading.done(), f"the connection ended after {self.read}"
-                await asyncio.sleep(0.001)
-        return found[count - 1]
+        await self.until(lambda: len(sent(self, kind)) >= count)
+        return sent(self, kind)[count - 1]
 
     async def taken(self, *ids: str) -> None:
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while not set(ids) <= self.taken_ids():
-                assert not self.reading.done(), f"the connection ended after {self.read}"
-                await asyncio.sleep(0.001)
+        await self.until(lambda: set(ids) <= self.taken_ids())
+
+    async def until(self, is_so: Callable[[], object]) -> None:
+        """Wait until ``is_so``, the connection standing meanwhile."""
+
+        def is_so_or_connected() -> bool:
+            if is_so():
+                return True
+            assert not self.reading.done(), f"the connection ended after {self.read}"
+            return False
+
+        await until(is_so_or_connected)
 
     def taken_ids(self) -> set[str]:
         return {frame.id for frame in self.read if isinstance(frame, TakenFrame)}
@@ -156,15 +161,11 @@ class Life:
 
     async def requested(self, count: int = 1) -> None:
         """Wait until Claude Code was sent ``count`` control requests."""
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while len(self.claude.requests) < count:
-                await asyncio.sleep(0.001)
+        await until(lambda: len(self.claude.requests) >= count)
 
     async def acted(self) -> None:
         """Wait until nothing the engine runs on a frame goes on."""
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while self.engine._acts:
-                await asyncio.sleep(0.001)
+        await until(lambda: not self.engine._acts)
 
     def disconnects(self) -> int:
         return sum(isinstance(act, Disconnected) for act in self.claude.acts)

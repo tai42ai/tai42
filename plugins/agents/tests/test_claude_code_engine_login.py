@@ -28,6 +28,7 @@ from tai42_agents.claude_code.engine.protocol import AnswerFrame
 
 from ._claude_login_process import ADDRESS, FOREVER, read_record, write_claude
 from ._engine_home import runs
+from ._engine_life import until
 from ._session_home import enter_session_home
 
 QUESTION = (
@@ -76,8 +77,7 @@ class _Person:
 
     async def __call__(self, question: str, answer_format: str) -> AnswerFrame:
         self.asked.append((question, answer_format))
-        while not self._until():
-            await asyncio.sleep(0.01)
+        await until(self._until)
         # The loop's own turn to hear of what the test waited for.
         await asyncio.sleep(0.1)
         if isinstance(self._outcome, Exception):
@@ -357,8 +357,7 @@ def test_a_cancelled_sign_in_ends_the_process(engine_home: Path, tmp_path: Path)
 
     async def cancel_once_asked() -> None:
         task = asyncio.create_task(sign_in(engine_home, binary, person, AMPLE, 2))
-        while not person.asked:
-            await asyncio.sleep(0.01)
+        await until(lambda: person.asked)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

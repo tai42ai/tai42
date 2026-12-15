@@ -68,13 +68,11 @@ async def run_turn(life: Life, holder: Holder, number: int) -> None:
 
 
 async def result_of(holder: Holder, id_: str) -> RewindResultFrame:
-    async with asyncio.timeout(DEADLINE_SECONDS):
-        while True:
-            assert not holder.reading.done(), f"the connection ended after {holder.read}"
-            for frame in holder.read:
-                if isinstance(frame, RewindResultFrame) and frame.id == id_:
-                    return frame
-            await asyncio.sleep(0.001)
+    def results() -> list[RewindResultFrame]:
+        return [frame for frame in sent(holder, RewindResultFrame) if frame.id == id_]
+
+    await holder.until(results)
+    return results()[0]
 
 
 # --- What a connect goes on from ------------------------------------------------------------

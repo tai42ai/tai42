@@ -54,7 +54,7 @@ from ._engine_home import (
     start_frame,
     wait_until,
 )
-from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
+from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials, until
 from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
 
@@ -546,9 +546,7 @@ async def test_a_shutdown_waits_for_the_end_of_what_the_engine_ran() -> None:
         await a_first_turn(life, holder)
         life.engine._begin(act())
         holder.send(ShutdownFrame(id="end"))
-        async with asyncio.timeout(DEADLINE_SECONDS):
-            while not life.engine._is_ending:
-                await asyncio.sleep(0.001)
+        await until(lambda: life.engine._is_ending)
         for _ in range(20):
             await asyncio.sleep(0)
         assert life.disconnects() == 0

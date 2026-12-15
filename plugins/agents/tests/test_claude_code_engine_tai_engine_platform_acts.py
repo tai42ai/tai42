@@ -407,8 +407,7 @@ async def nothing_is_left(life: Life, holder: Holder) -> None:
     """Wait until the life is over, and with it every task but the test's."""
     async with asyncio.timeout(DEADLINE_SECONDS):
         await asyncio.wait({life.running, holder.reading})
-        while asyncio.all_tasks() != {asyncio.current_task()}:
-            await asyncio.sleep(0.001)
+        await until(lambda: asyncio.all_tasks() == {asyncio.current_task()})
 
 
 @pytest.mark.parametrize("is_received_before", [False, True])
