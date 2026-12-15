@@ -5,7 +5,8 @@ as it was, kept disks recorded, and no compute. Where the end of its compute fai
 raised carries both and the next recovery ends the compute. A creator that stops in the middle
 leaves its claim to lapse; the recovery then removes its row and the next create adopts the disks.
 A create whose claim another worker took ends what it made, and a compute an earlier creator left
-on the key is removed, never adopted; an end of it after that is reported as no act.
+on the key, holding no durable disk, is removed; an end of it after that is reported as no act. A
+creator whose own claim lapsed removes nothing standing on its key.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.base import ManagedSandbox
+from tai42_kit.sandbox.claims import ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_environment,
@@ -288,3 +290,36 @@ async def check_a_leftover_compute_is_removed(sandbox: ManagedSandbox, config: S
             await session.destroy()
     finally:
         await sandbox._destroy_compute(leftover)
+
+
+async def check_a_creator_whose_claim_lapsed_removes_nothing(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """A creator whose own claim lapsed stops at a compute standing on its key, before removing it.
+
+    The primitive raises its renewal's error as it is. Where the key's name meets no conflict, the
+    creator's own compute comes up beside the one standing.
+    """
+    key = "conf-lapsed-creator"
+    resolved = resolve_spec(conformance_spec(config, workspace_key=key), permissive_policy())
+    holder = creating_row(sandbox, resolved)
+    standing = await sandbox._create_compute(holder, resolved, (), no_claim_to_lose)
+    lost = ClaimLostError("the claim of a conformance create was lost at its renewal")
+
+    async def _lapsed() -> None:
+        raise lost
+
+    what = "a creator whose claim lapsed over a compute standing on its key"
+    try:
+        try:
+            made = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, (), _lapsed)
+        except Exception as stopped:
+            if stopped is not lost:
+                raise AssertionError(f"{what} did not raise its renewal's error: {stopped!r}") from stopped
+        else:
+            await sandbox._destroy_compute(made)
+        on_the_key = [listed.row_id for listed in await computes_on(sandbox, key)]
+        if holder.id not in on_the_key:
+            raise AssertionError(f"{what} removed the compute standing there: {on_the_key}")
+    finally:
+        await sandbox._destroy_compute(standing)

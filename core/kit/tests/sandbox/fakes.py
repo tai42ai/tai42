@@ -684,7 +684,10 @@ class FakeSandbox(ManagedSandbox):
         else:
             # A broken variant may share the map for an ephemeral session too, so the suite catches it.
             files = self._persistent.setdefault(key, {}) if self.ephemeral_persists else {}
-        for leftover in self.objects_of(key):
+        leftovers = self.objects_of(key)
+        if leftovers:
+            await renew()
+        for leftover in leftovers:
             await self._destroy_compute(leftover.provider_ref)
         compute_id = f"sess-{id(self)}-{self._counter}"
         self._counter += 1

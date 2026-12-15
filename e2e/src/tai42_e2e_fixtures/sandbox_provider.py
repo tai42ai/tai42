@@ -442,7 +442,7 @@ class FakeSandbox(ManagedSandbox):
                 raise SandboxDiskGoneError("workspace")
             if not os.path.isdir(self.home_disk(key)):
                 raise SandboxDiskGoneError("home")
-        await self._remove_leftovers(key)
+        await self._remove_leftovers(key, renew)
         made = await make_compute_directory(
             compute_parent(self._root),
             ComputeMarkers.of_session(workspace_key=key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)),
@@ -471,9 +471,15 @@ class FakeSandbox(ManagedSandbox):
             raise
         return made.provider_ref
 
-    async def _remove_leftovers(self, workspace_key: str) -> None:
-        """Remove every compute standing on ``workspace_key``: what a creator that stopped left behind."""
-        for directory in compute_directories(self._root, workspace_key):
+    async def _remove_leftovers(self, workspace_key: str, renew: ClaimRenewal) -> None:
+        """Remove every compute standing on ``workspace_key``: what a creator that stopped left behind.
+
+        The caller's claim is renewed first, so a creator whose claim lapsed removes nothing.
+        """
+        leftovers = compute_directories(self._root, workspace_key)
+        if leftovers:
+            await renew()
+        for directory in leftovers:
             if await remove_compute_directory(directory, end_holder=self._end_held_compute):
                 logger.warning("removed the compute %s left on workspace %s", directory, workspace_key)
 

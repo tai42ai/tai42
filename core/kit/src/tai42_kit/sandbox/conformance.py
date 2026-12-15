@@ -148,6 +148,7 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_create.check_a_wake_on_an_environment_not_ready, needs="persistent"),
     _Item(conformance_create.check_a_create_taken_over),
     _Item(conformance_create.check_a_leftover_compute_is_removed),
+    _Item(conformance_create.check_a_creator_whose_claim_lapsed_removes_nothing),
     _Item(conformance_prepared.check_prepared_environment),
     _Item(conformance_ledger.check_one_ledger_across_workers),
     _Item(conformance_ledger.check_creating_claim_renewed_through_a_slow_create),
