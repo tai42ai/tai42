@@ -428,11 +428,18 @@ the engine reads it as:
 [{"connection_id": "...", "env": "GITHUB_TOKEN"}]
 ```
 
-The platform checks the value when it is written, and again before every turn, when it resolves
-each listed connection. A write is refused when the value is not such a list, when it names one
-`env` twice, or when an `env` is a variable of a sign-in way of [Providers](#providers): a turn runs
-under one way. Before a turn, a value the platform refuses, or a listed connection that is not
-one the deployment shares, leaves the turn unrun with the error `credential_unresolved`.
+The variable receives the connection's one value: its access token or its one field. A connection
+holding no value or more than one fails the session with the error `placement_failed`.
+
+The platform checks the value when it is written. A write is refused when the value is not such a
+list, when it names one `env` twice, or when an `env` is a variable of a sign-in way of
+[Providers](#providers): a turn runs under one way. The platform resolves each listed connection
+before every turn, and again between turns, while the engine stays up, before the first
+connection's token expires. Before a turn, a value the platform refuses, a listed connection that
+is not one the deployment shares, or a shared connection that is revoked, expired past its refresh
+or in error, leaves the turn unrun with the error `credential_unresolved`. Between turns, the same
+refusal is written as the session's `credential_unresolved` error and the engine goes on with the
+values it has.
 
 The value of a shared connection is a secret, as the model credential is: when the platform
 `sandbox_scrub_transcript` flag is on, it is redacted from the kept transcript.
