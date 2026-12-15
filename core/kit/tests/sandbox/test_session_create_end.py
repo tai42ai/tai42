@@ -29,7 +29,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.ledger import ActOutcome, CreateOutcome, SessionRow
-from tai42_kit.time_testing import in_virtual_time, wait_reached
+from tai42_kit.time_testing import in_virtual_time, park_until, wait_reached
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .ledger_cases import stored_entries
@@ -263,7 +263,7 @@ async def test_a_create_cancelled_while_its_take_fails_raises_the_cancellation_n
 
     async def _take(*_args: object) -> None:
         reached.set()
-        await go_on.wait()
+        await park_until(go_on)
         raise OSError("no ledger")
 
     monkeypatch.setattr(sandbox.session_ledger, "take_for_create", _take)

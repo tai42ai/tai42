@@ -43,6 +43,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.ledger import CreateOutcome, LapsedTakeOutcome, SessionRow
+from tai42_kit.time_testing import park_until, wait_reached
 
 from .fakes import FakeSandbox
 from .ledger_cases import a_creating_row, stored_entries
@@ -459,7 +460,7 @@ async def test_a_destroy_whose_disks_went_under_a_wake_fails_and_can_be_run_agai
 
     async def _wake() -> None:
         waking.append(asyncio.create_task(peer.create_session(persistent_spec())))
-        await taken.wait()
+        await wait_reached(taken, "the wake's take of the asleep row")
 
     with (
         wrapped_primitive(peer, "_create_compute", held(taken, go_on)),
@@ -623,7 +624,7 @@ async def test_an_end_cancelled_once_its_compute_ended_leaves_the_session_to_a_r
         end = asyncio.create_task(
             sandbox.sleep_session(session.id) if verb == "sleep" else sandbox.destroy_session(session.id)
         )
-        await ended.wait()
+        await wait_reached(ended, "the end's stop of the compute")
         end.cancel()
         with pytest.raises(asyncio.CancelledError):
             await end
@@ -661,7 +662,7 @@ async def test_an_end_that_fails_leaves_the_entry_of_a_later_end_and_a_recovery_
     def _waits_for_the_first_to_fail(original: Primitive) -> Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             later_entered.set()
-            await first_failed.wait()
+            await park_until(first_failed)
             recovered.extend(await peer.recover_orphans())
             return await original(*args, **kwargs)
 
@@ -673,7 +674,7 @@ async def test_an_end_that_fails_leaves_the_entry_of_a_later_end_and_a_recovery_
         async def _run(*args: Any, **kwargs: Any) -> Any:
             await original(*args, **kwargs)
             destroys.append(asyncio.create_task(later.destroy_session(session.id, remove_workspace=False)))
-            await later_entered.wait()
+            await wait_reached(later_entered, "the later end's stop of the compute")
             raise SandboxError(_FAILED_ONCE_ENDED)
 
         return _run
@@ -717,13 +718,13 @@ async def test_a_later_end_that_fails_leaves_an_earlier_end_in_flight_to_finish_
         ),
     ):
         first = asyncio.create_task(_first_end())
-        await first_ended.wait()
+        await wait_reached(first_ended, "the first end's stop of the compute")
         destroy = asyncio.create_task(later.destroy_session(session.id, remove_workspace=False))
         if later_end == "raises":
             with pytest.raises(SandboxError, match=r"^the engine refused the delete$"):
                 await destroy
         else:
-            await later_in.wait()
+            await wait_reached(later_in, "the later end's stop of the compute")
             destroy.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await destroy
@@ -962,7 +963,7 @@ async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_r
 
     with wrapped_primitive(sandbox, primitive, unanswered(reached)):
         destroy = asyncio.create_task(sandbox.destroy_session(row.id))
-        await reached.wait()
+        await wait_reached(reached, f"the destroy's {primitive}")
         destroy.cancel()
         with pytest.raises(asyncio.CancelledError):
             await destroy
