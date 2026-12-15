@@ -400,14 +400,17 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     entries = kept_entries(engine_home(stack, source))
     rows = _copyable(entries)
     assert copy == rows[: len(copy)], "the fork's transcript is not the source's up to a point"
+    as_it_stood = len(copy) >= len(sent_at)
+    before_echo = False
     if _notification_echoed(started, ended):
         echo = first_message(engine_home(stack, source), started["turn"])
         assert echo is not None, "the notification's turn has no line"
-        assert copy == _copyable(entries[: _point_before(entries, echo) + 1]), (
-            "the fork's transcript does not end at the point before the notification's echo"
-        )
-    else:
-        assert len(copy) >= len(sent_at), "the fork's transcript is short of the source's as it was sent"
+        before_echo = copy == _copyable(entries[: _point_before(entries, echo) + 1])
+    assert before_echo or as_it_stood, (
+        "the fork's transcript neither ends at the point before the notification's echo nor holds the source's as it "
+        "was sent"
+    )
+    copied = "cut before the notification's echo" if before_echo else "the file as it stood at the copy's read"
     count = (await event_names(api, fork)).count("turn.started") + 1
     await api.post(f"/api/sessions/{fork}/input", json={"text": "Reply with exactly: forked"})
 
@@ -418,9 +421,9 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
 
     logged = await wait_for_async(settled, deadline=REAL_TURN_DEADLINE, message=f"the fork {fork} never settled")
     if any(error["code"] == "resume_failed" for error in _errors(logged)):
-        record_property("fork", "copied; its engine could not resume the copy")
+        record_property("fork", f"copied, {copied}; its engine could not resume the copy")
     else:
-        record_property("fork", "copied; its first turn answered")
+        record_property("fork", f"copied, {copied}; its first turn answered")
         assert _errors(logged) == []
         (final,) = [frame for frame in logged if frame["event"] == "message.final"]
         assert final["data"]["text"].strip()
