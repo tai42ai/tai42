@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,16 +11,10 @@ import pytest
 
 from tai42_kit.sandbox.conformance_harness import ledger_on
 
+from .host_tools import host_tool
+
 # Where a session image's commands come from: the host's own, or busybox's applets.
 _COMMAND_SOURCES = ("host-commands", "busybox-commands")
-
-
-def _busybox() -> str:
-    """The host's busybox; a host without it fails the busybox cases."""
-    busybox = shutil.which("busybox")
-    if busybox is None:
-        pytest.fail("busybox is not on this host: the busybox-commands cases need it")
-    return busybox
 
 
 # The ``ls`` on the host's PATH (coreutils on a Debian image), and busybox's applet, which a
@@ -33,7 +26,7 @@ def ls_command(
     """Run the test with the scripts' ``ls`` the one the param names, put first on PATH for the processes it starts."""
     if request.param == "host-commands":
         return
-    busybox = _busybox()
+    busybox = host_tool("busybox")
     bin_dir: Path = tmp_path_factory.mktemp("busybox-ls")
     (bin_dir / "ls").symlink_to(busybox)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -48,7 +41,7 @@ def image_path(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPath
     """The PATH of an image whose commands are the ones the param names."""
     if request.param == "host-commands":
         return "/usr/bin:/bin"
-    busybox = _busybox()
+    busybox = host_tool("busybox")
     bin_dir: Path = tmp_path_factory.mktemp("busybox-image")
     for command in _IMAGE_COMMANDS:
         (bin_dir / command).symlink_to(busybox)

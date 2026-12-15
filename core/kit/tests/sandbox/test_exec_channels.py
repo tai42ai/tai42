@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +23,8 @@ from tai42_kit.sandbox.exec_channels import (
     wrap_exec,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+
+from .host_tools import host_tool
 
 # Prints what the command was given: its pid, its arguments, its environment and its stdin.
 _REPORT = """
@@ -176,21 +177,13 @@ def test_a_missing_base_env_file_fails_the_exec_and_runs_nothing(tmp_path: Path,
 _SHELLS = {"bash": "bash", "dash": "dash", "busybox": "busybox"}
 
 
-def _host_tool(name: str) -> str:
-    """The host's ``name``; a host without it fails the cases that need it."""
-    found = shutil.which(name)
-    if found is None:
-        pytest.fail(f"{name} is not on this host: the {name}-sh cases need it")
-    return found
-
-
 @pytest.fixture(params=list(_SHELLS))
 def shell_path(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
     """The param's shell name and the PATH of an image whose ``sh`` is that shell, its other commands the host's."""
     bin_dir: Path = tmp_path_factory.mktemp(f"{request.param}-sh")
-    (bin_dir / "sh").symlink_to(_host_tool(_SHELLS[request.param]))
+    (bin_dir / "sh").symlink_to(host_tool(_SHELLS[request.param]))
     for command in ("dd", "cat", "echo"):
-        (bin_dir / command).symlink_to(_host_tool(command))
+        (bin_dir / command).symlink_to(host_tool(command))
     return request.param, str(bin_dir)
 
 

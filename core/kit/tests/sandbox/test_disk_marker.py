@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 from pathlib import Path
 
 import pytest
@@ -18,16 +17,20 @@ from tai42_kit.sandbox.disk_marker import (
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from .host_tools import host_tool
+
 _KEY = "the-key"
 _SESSION_ID = "sbx-1"
 
-# The shells a session image may carry: the host's own ``sh``, and busybox's with its own ``head`` where it is here.
-_SHELLS = {"sh": ["sh"]} | ({"busybox": ["busybox", "sh"]} if shutil.which("busybox") else {})
+# The shells a session image may carry: the host's own ``sh``, and busybox's with its own ``head``.
+_SHELLS = ("sh", "busybox")
 
 
-@pytest.fixture(params=list(_SHELLS.values()), ids=list(_SHELLS))
+@pytest.fixture(params=_SHELLS)
 def shell(request: pytest.FixtureRequest) -> list[str]:
-    return request.param
+    if request.param == "busybox":
+        return [host_tool("busybox"), "sh"]
+    return ["sh"]
 
 
 @pytest.fixture
