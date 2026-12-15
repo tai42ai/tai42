@@ -3,7 +3,8 @@
 A session's rule list is its loopback accept and its own way hosts' accepts, then the kit's
 :func:`~tai42_kit.sandbox.network.tier_rules` for its tier over the reach in force, as a rule-list
 provider writes them; a probe walks the list first match wins, as netfilter does. The platform's
-resolver answers an address as itself, the names :func:`resolving` holds, and nothing else.
+resolver answers an address as itself, :data:`SERVICE_NAME` always, the names :func:`resolving`
+holds, and nothing else.
 """
 
 from __future__ import annotations
@@ -60,7 +61,10 @@ def resolving(name: str, address: str) -> Iterator[None]:
 
 
 def getaddrinfo(host: str, *_args: Any, **_kwargs: Any) -> list[Any]:
-    """The platform's resolver in place of :func:`socket.getaddrinfo`: an address, or a name :func:`resolving` holds."""
+    """The platform's resolver in place of :func:`socket.getaddrinfo`.
+
+    It answers an address, :data:`SERVICE_NAME` always, or a name :func:`resolving` holds.
+    """
     try:
         answer = str(ip_address(host))
     except ValueError:
