@@ -148,11 +148,8 @@ async def test_an_ask_the_machinery_refuses_for_its_arguments_is_refused_with_th
     act_refusal = refused.value.__cause__
     assert type(act_refusal) is ActRefusedError
     assert str(act_refusal) == text
-    ask_refusal = act_refusal.__cause__
-    assert type(ask_refusal) is asks.AskRefusedError
-    assert str(ask_refusal) == text
-    assert type(ask_refusal.__cause__) is ValueError
-    assert str(ask_refusal.__cause__) == text
+    assert type(act_refusal.__cause__) is ValueError
+    assert str(act_refusal.__cause__) == text
 
 
 async def test_a_raise_of_the_session_s_ask_that_is_no_refusal_reaches_the_kind_as_it_is(
@@ -195,24 +192,6 @@ async def test_a_stored_row_the_raise_cannot_read_reaches_the_kind_as_it_is(
     assert raised.value is unreadable
 
 
-async def test_an_ask_refused_at_the_open_asks_cap_is_refused_with_the_machinery_s_text(
-    bound_holder: Holder, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    text = "ask refused: already at the max_concurrent limit (1000)"
-    at_cap = InteractionLimitError(text)
-
-    async def refused_at_cap(*args: Any, **kwargs: Any) -> Any:
-        raise at_cap
-
-    monkeypatch.setattr(holder_module, "raise_session_ask", refused_at_cap)
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
-        await bound_holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
-    assert str(refused.value) == text
-    act_refusal = refused.value.__cause__
-    assert type(act_refusal) is ActRefusedError
-    assert act_refusal.__cause__ is at_cap
-
-
 def _draft(persist: Any) -> Any:
     return SimpleNamespace(persist=persist)
 
@@ -220,16 +199,43 @@ def _draft(persist: Any) -> Any:
 _LOGGED: Any = SimpleNamespace()
 
 
-async def test_a_persist_the_machinery_refuses_is_raised_as_the_ask_s_refusal() -> None:
+async def test_a_kind_s_ask_refused_at_the_open_asks_cap_is_raised_as_the_act_s_refusal() -> None:
+    text = "ask refused: already at the max_concurrent limit (1000)"
+    at_cap = InteractionLimitError(text)
+
+    async def refused_at_cap() -> Any:
+        raise at_cap
+
+    with pytest.raises(ActRefusedError) as raised:
+        await asks._persist_and_deliver(
+            _draft(refused_at_cap), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1"
+        )
+    assert str(raised.value) == text
+    assert raised.value.__cause__ is at_cap
+
+
+async def test_a_persist_of_the_kind_s_ask_the_machinery_refuses_is_raised_as_the_act_s_refusal() -> None:
     invalid = _invalid_row()
 
     async def refused() -> Any:
         raise invalid
 
-    with pytest.raises(asks.AskRefusedError) as raised:
-        await asks._persist_and_deliver(_draft(refused), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+    with pytest.raises(ActRefusedError) as raised:
+        await asks._persist_and_deliver(_draft(refused), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
     assert str(raised.value) == str(invalid)
     assert raised.value.__cause__ is invalid
+
+
+async def test_a_persist_of_a_bridge_call_s_ask_the_machinery_refuses_raises_the_machinery_s_own() -> None:
+    invalid = _invalid_row()
+
+    async def refused() -> Any:
+        raise invalid
+
+    site = asks.AskSite(turn=1, call_id="c-1")
+    with pytest.raises(ValidationError) as raised:
+        await asks._persist_and_deliver(_draft(refused), site, DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+    assert raised.value is invalid
 
 
 async def test_a_delivery_s_value_error_escapes_the_raise_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -247,7 +253,7 @@ async def test_a_delivery_s_value_error_escapes_the_raise_as_it_is(monkeypatch: 
     monkeypatch.setattr(asks, "ask_ended", not_ended)
     monkeypatch.setattr(asks, "deliver_session_ask", delivery_broke)
     with pytest.raises(ValueError, match=r"^the channel broke$") as raised:
-        await asks._persist_and_deliver(_draft(persisted), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+        await asks._persist_and_deliver(_draft(persisted), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
     assert raised.value is broke
 
 
@@ -255,7 +261,7 @@ async def test_a_bridge_call_s_ask_the_machinery_refuses_raises_the_machinery_s_
     bound_holder: Holder,
 ) -> None:
     asker = asks.CallAsker(holder=bound_holder, turn=1, work_id=None, call_id="c-1")
-    with pytest.raises(ValueError, match=r"^options are not valid with answer_format 'free'$"):
+    with pytest.raises(ValueError, match=r"^options are not valid with answer_format 'free'$") as raised:
         await asker.ask(
             AskShape(question="which?", options=["a", "b"]),
             answer_format="free",
@@ -263,3 +269,4 @@ async def test_a_bridge_call_s_ask_the_machinery_refuses_raises_the_machinery_s_
             verifier=None,
             expiry_at=None,
         )
+    assert type(raised.value) is ValueError

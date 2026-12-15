@@ -28,7 +28,7 @@ from tai42_contract.states import StateContext
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.conversations.cache import get_conversations_manager
-from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError, no_answer_text
+from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError, no_answer_text
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import SessionAskPlace, deliver_session_ask, draft_session_ask
 from tai42_skeleton.interactions.store import AskWithdrawnError
@@ -49,22 +49,6 @@ if TYPE_CHECKING:
 OPEN_WORK_KILL_REFUSAL = "an ask of open work takes on_expiry resume: the platform ends no work"
 
 
-class AskRefusedError(ValueError):
-    """The interactions machinery's refusal of the ask, raised at the raise's draft and its persist.
-
-    Its text is the machinery's.
-    """
-
-
-@contextmanager
-def _refused_by_the_machinery() -> Iterator[None]:
-    """Raise the machinery's refusal of the ask, its ``ValueError``, as ``AskRefusedError``."""
-    try:
-        yield
-    except ValueError as refusal:
-        raise AskRefusedError(str(refusal)) from refusal
-
-
 @dataclass(frozen=True, slots=True)
 class AskSite:
     """What an ask waits on: its turn, the open work and the bridge call it was raised in, and the kind's own words.
@@ -77,6 +61,17 @@ class AskSite:
     call_id: str | None = None
     frame_id: str | None = None
     on_expiry: AskExpiryAction | None = None
+
+
+@contextmanager
+def _refused_by_the_machinery(site: AskSite) -> Iterator[None]:
+    """The machinery's refusal of the kind's ask raised as the act's; a bridge call's ask gets the machinery's own."""
+    try:
+        yield
+    except (ValueError, InteractionLimitError) as refusal:
+        if site.call_id is not None:
+            raise
+        raise ActRefusedError(str(refusal)) from refusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,13 +143,15 @@ async def _log_ask(held: HeldSession, site: AskSite, data: dict[str, Any]) -> Lo
     return logged
 
 
-async def _persist_and_deliver(draft: AskDraft, identity: Any, logged: LoggedEvent, session_id: str) -> None:
+async def _persist_and_deliver(
+    draft: AskDraft, site: AskSite, identity: Any, logged: LoggedEvent, session_id: str
+) -> None:
     """Persist the logged ask as ``identity``, then deliver it where the log holds no end of it by then.
 
     A persist the machinery refuses as withdrawn wrote nothing: the log holds the ask's end, nothing is delivered.
     """
     try:
-        with execution_identity_scope(identity), _refused_by_the_machinery():
+        with execution_identity_scope(identity), _refused_by_the_machinery(site):
             prepared = await draft.persist()
     except AskWithdrawnError:
         return
@@ -177,7 +174,8 @@ async def raise_session_ask(
     """Raise the ask as the session's: logged, persisted and delivered.
 
     A bridge call's ask has its waiter registered under its id before the log holds it. The machinery's refusal of the
-    ask, at its draft or its persist, is raised as ``AskRefusedError``.
+    kind's ask, at its draft or its persist, is raised as the act's refusal; a bridge call's ask raises the machinery's
+    own.
     """
     held = holder.held
     if site.work_id is not None and site.on_expiry == "kill":
@@ -198,7 +196,7 @@ async def raise_session_ask(
         channel=channel,
         recipient=recipient,
     )
-    with execution_identity_scope(bind.identity), _refused_by_the_machinery():
+    with execution_identity_scope(bind.identity), _refused_by_the_machinery(site):
         draft = await draft_session_ask(
             place, shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expires
         )
@@ -209,7 +207,7 @@ async def raise_session_ask(
     try:
         logged = await _log_ask(held, site, _ask_event(draft, site, expires))
         try:
-            await _persist_and_deliver(draft, bind.identity, logged, held.session_id)
+            await _persist_and_deliver(draft, site, bind.identity, logged, held.session_id)
         except Exception:
             async with held.fenced() as write:
                 await withdraw_failed_ask(held, write, logged)
@@ -279,7 +277,6 @@ class CallAsker:
 
 __all__ = [
     "OPEN_WORK_KILL_REFUSAL",
-    "AskRefusedError",
     "AskSite",
     "CallAsker",
     "RaisedAsk",
