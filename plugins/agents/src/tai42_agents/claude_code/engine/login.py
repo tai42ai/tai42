@@ -20,7 +20,7 @@ from typing import Final, cast
 from .asks import QUESTION_EXPIRED
 from .protocol import AnswerFrame
 
-#: The file of the engine's directory that stands while the stored login is known to have failed.
+#: The file of the engine's home that stands while the stored login is known to have failed.
 LOGIN_FAILED_FILE: Final = "login-failed"
 
 SIGNIN_QUESTION: Final = (
@@ -74,19 +74,19 @@ def failure_message(cause: str, stderr_tail: str) -> str:
     return f"{cause}: {stderr_tail}" if stderr_tail.strip() else cause
 
 
-def mark_login_failed(eng: Path) -> None:
+def mark_login_failed(engine_home: Path) -> None:
     """Record that the binary refused the stored login."""
-    (eng / LOGIN_FAILED_FILE).touch()
+    (engine_home / LOGIN_FAILED_FILE).touch()
 
 
-def clear_login_failed(eng: Path) -> None:
+def clear_login_failed(engine_home: Path) -> None:
     """Remove the record of a failed login, where one stands."""
-    (eng / LOGIN_FAILED_FILE).unlink(missing_ok=True)
+    (engine_home / LOGIN_FAILED_FILE).unlink(missing_ok=True)
 
 
-def login_failed_stands(eng: Path) -> bool:
+def login_failed_stands(engine_home: Path) -> bool:
     """Whether the stored login is recorded as failed."""
-    return (eng / LOGIN_FAILED_FILE).exists()
+    return (engine_home / LOGIN_FAILED_FILE).exists()
 
 
 def address_from_output(lines: Sequence[str]) -> str | None:
@@ -174,13 +174,13 @@ class _AuthProcess(asyncio.SubprocessProtocol):
         return failure_message(cause, self._stderr.decode(errors="replace").rstrip("\r\n"))
 
 
-async def read_login_state(eng: Path, binary: str, timeout_seconds: float, log_tail_lines: int) -> LoginState:
+async def read_login_state(engine_home: Path, binary: str, timeout_seconds: float, log_tail_lines: int) -> LoginState:
     """Read the stored login's state: the failure record first, then what the binary's status command prints.
 
     Raises:
         LoginReadError: The status command did not end in time, or printed no readable status.
     """
-    if login_failed_stands(eng):
+    if login_failed_stands(engine_home):
         return LoginState.FAILED
     status = await _AuthProcess.start(binary, "status", "--json", log_tail_lines=log_tail_lines)
     try:
@@ -216,7 +216,7 @@ def _state_from_status(printed: bytes) -> LoginState:
     return LoginState.EXPIRED if expiry < datetime.now(UTC) else LoginState.PRESENT
 
 
-async def sign_in(eng: Path, binary: str, ask: Ask, timeout_seconds: float, log_tail_lines: int) -> None:
+async def sign_in(engine_home: Path, binary: str, ask: Ask, timeout_seconds: float, log_tail_lines: int) -> None:
     """Sign in once: the address the binary prints is asked about, and the person's code is handed to it.
 
     The process is ended however this returns, a cancellation included. An exit ``0`` clears the failure record.
@@ -232,7 +232,7 @@ async def sign_in(eng: Path, binary: str, ask: Ask, timeout_seconds: float, log_
     finally:
         await login.end()
         if login.exit_code == 0:
-            clear_login_failed(eng)
+            clear_login_failed(engine_home)
 
 
 async def _read_address(login: _AuthProcess, timeout_seconds: float) -> str:
