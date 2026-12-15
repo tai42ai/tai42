@@ -339,10 +339,10 @@ async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_its
     sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
     first = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
     await applying.wait()
-    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
     second = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
     await asyncio.sleep(0)
     assert not second.done()
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
 
     release.set()
     await asyncio.gather(first, second)
