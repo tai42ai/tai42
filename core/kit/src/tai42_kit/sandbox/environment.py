@@ -27,17 +27,26 @@ def materialisation_commands(definition: PreparedEnvironment, mount: str) -> lis
     if packages.npm:
         # Without ``-g`` npm makes no ``bin`` directory under the prefix.
         commands.append(["npm", "install", "-g", "--prefix", _npm_prefix(mount), *packages.npm])
-    if commands and ":" in mount:
-        raise SandboxError(
-            f"a prepared environment cannot be mounted at {mount}: PATH separates its entries by ':', "
-            "so no command installed there would be found"
-        )
+    if commands:
+        _check_path_carries(mount)
     return commands
 
 
 def path_entries(mount: str) -> tuple[str, ...]:
-    """The directories under ``mount`` that hold the commands of the installed packages, in ``PATH``'s order."""
+    """The directories under ``mount`` that hold the commands of the installed packages, in ``PATH``'s order.
+
+    A ``mount`` that ``PATH`` cannot carry is refused.
+    """
+    _check_path_carries(mount)
     return (posixpath.join(_venv(mount), "bin"), posixpath.join(_npm_prefix(mount), "bin"))
+
+
+def _check_path_carries(mount: str) -> None:
+    if ":" in mount:
+        raise SandboxError(
+            f"a prepared environment cannot be mounted at {mount}: PATH separates its entries by ':', "
+            "so no command installed there would be found"
+        )
 
 
 def _venv(mount: str) -> str:

@@ -144,6 +144,7 @@ class _Create:
         """Make what the session needs up to its serving compute; return the ``running`` row to write."""
         sandbox, spec = self._sandbox, self._spec
         environment = await self._use_environment()
+        entries = () if environment is None or environment.mount is None else path_entries(environment.mount)
         persistent = spec.durability == "persistent"
         if persistent and self._outcome is CreateOutcome.FIRST:
             await sandbox._ensure_disks(self._row.workspace_key, spec)
@@ -153,7 +154,7 @@ class _Create:
         runtime = await sandbox._session(self._provider_ref, self._row)
         if persistent:
             await self._settle_disk_markers(runtime)
-        await self._write_base_env(runtime, environment)
+        await self._write_base_env(runtime, entries)
         await sandbox._materialise_environment(self._provider_ref, spec, environment, self._provider_renewal)
         ttl_seconds = spec.ttl_seconds
         return replace(
@@ -195,14 +196,13 @@ class _Create:
         else:
             check_markers_read(result, session_id=session_id, workspace_key=key)
 
-    async def _write_base_env(self, runtime: ManagedSandboxSession, environment: ReadyEnvironment | None) -> None:
+    async def _write_base_env(self, runtime: ManagedSandboxSession, entries: tuple[str, ...]) -> None:
         """Write the session's environment where every exec reads it.
 
-        Its ``HOME`` is the home the runtime declares; a mounted prepared environment's commands are ahead on ``PATH``.
+        Its ``HOME`` is the home the runtime declares; ``entries``, a mounted prepared environment's command
+        directories, are ahead on ``PATH``.
         """
         command = base_env_write_command(base_env_path(runtime.private_dir_path))
-        mount = None if environment is None else environment.mount
-        entries = () if mount is None else path_entries(mount)
         content = base_env_file(self._env, home_path=runtime.home_path, path_entries=entries)
         result = await self._run_own(runtime, command, stdin=content)
         if result.exit_code != 0:

@@ -58,3 +58,8 @@ def test_a_mount_path_cannot_carry_is_refused_by_name(definition: PreparedEnviro
 
 def test_the_path_entries_are_the_command_directories_of_both_layouts() -> None:
     assert path_entries(_MOUNT) == ("/opt/env/venv/bin", "/opt/env/node/bin")
+
+
+def test_path_entries_refuse_a_mount_path_cannot_carry() -> None:
+    with pytest.raises(SandboxError, match=r"/cache/sha256:ab.*PATH"):
+        path_entries("/cache/sha256:ab")

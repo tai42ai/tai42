@@ -442,6 +442,17 @@ async def test_an_environment_that_is_not_ready_refuses_the_create_at_once_and_n
     assert await row_of(sandbox) == found
 
 
+@pytest.mark.parametrize("way", [CreateOutcome.FIRST, *_OVER_KEPT_DISKS])
+async def test_a_mount_path_cannot_carry_refuses_the_create_before_anything_is_made(way: CreateOutcome) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way)
+    cache_key = await _ready_environment(sandbox, "sha256:ab")
+    with pytest.raises(SandboxError, match=r"/opt/sha256:ab.*PATH"):
+        await sandbox.create_session(_prepared_spec(cache_key))
+    assert sandbox.acts == []
+    assert await row_of(sandbox) == found
+
+
 async def test_a_create_moves_its_environment_s_last_use_and_its_row_names_it() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     cache_key = await _ready_environment(sandbox)
