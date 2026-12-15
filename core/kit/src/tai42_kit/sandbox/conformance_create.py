@@ -316,7 +316,7 @@ async def check_a_create_over_a_leftover_under_the_key_s_name(
     leftover = await sandbox._create_compute(leftover_row, resolved, (), no_claim_to_lose)
     what = "a create over a leftover under the key's name"
     try:
-        await _expect_a_lapsed_creator_stopped(sandbox, resolved, leftover_row, meets_its_name=True)
+        await _judge_a_lapsed_create_over(sandbox, resolved, leftover_row, meets_its_name=True)
         session = await sandbox.create_session(spec)
         standing = [listed.row_id for listed in await computes_on(sandbox, key)]
         if standing != [session.id]:
@@ -330,31 +330,25 @@ async def check_a_create_over_a_leftover_under_the_key_s_name(
 async def check_a_creator_whose_claim_lapsed_removes_nothing(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
-    """A creator whose own claim lapsed stops at a compute standing on its key, before removing it.
-
-    Every call of its renewal raises, and the primitive raises that error as it is: a primitive that
-    called its renewal and returned did not stop. A primitive that returns without calling its
-    renewal is one whose key's name meets no conflict: the creator's own compute comes up beside the
-    one standing.
-    """
+    """A creator whose own claim lapsed removes nothing standing on its key."""
     key = "conf-lapsed-creator"
     resolved = resolve_spec(conformance_spec(config, workspace_key=key), permissive_policy())
     holder = creating_row(sandbox, resolved)
     standing = await sandbox._create_compute(holder, resolved, (), no_claim_to_lose)
     try:
-        await _expect_a_lapsed_creator_stopped(sandbox, resolved, holder, meets_its_name=False)
+        await _judge_a_lapsed_create_over(sandbox, resolved, holder, meets_its_name=False)
     finally:
         await sandbox._destroy_compute(standing)
 
 
-async def _expect_a_lapsed_creator_stopped(
+async def _judge_a_lapsed_create_over(
     sandbox: ManagedSandbox, resolved: SandboxSessionSpec, holder: SessionRow, *, meets_its_name: bool
 ) -> None:
     """Run a create of ``resolved`` whose every renewal raises over the compute of ``holder``, and judge it.
 
     It must raise its renewal's error as it is and leave the compute of ``holder`` standing. A create
     that returns is ended; it passes only where it called no renewal and its name may meet no
-    conflict (``meets_its_name`` false).
+    conflict (``meets_its_name`` false), its own compute coming up beside the one standing.
     """
     lost = ClaimLostError("the claim of a conformance create was lost at its renewal")
     renewals = 0
