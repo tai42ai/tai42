@@ -15,7 +15,14 @@ import pytest
 from tai42_contract.sandbox import SandboxCreateTakenOverError, SandboxError, SandboxWorkspaceHeldError
 
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError
-from tai42_kit.sandbox.conformance_harness import overridden_settings, raising, recovered_beside, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import (
+    delayed,
+    followed_by,
+    overridden_settings,
+    raising,
+    recovered_beside,
+    with_permissive_policy,
+)
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.time_testing import in_virtual_time, wait_reached
 
@@ -550,6 +557,27 @@ async def test_a_create_whose_landed_running_write_fails_is_no_lost_compute_to_a
     monkeypatch.undo()
     if way != "ephemeral":
         assert (await (await sandbox.create_session(persistent_spec())).info()).state == "running"
+
+
+async def test_a_create_whose_compute_end_takes_a_while_is_no_lost_compute_to_a_recovery_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    peer = with_permissive_policy(sandbox.peer())
+    recovered: list[str] = []
+
+    async def _recover() -> None:
+        recovered.extend(await peer.recover_orphans())
+
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", _raising_once_done(SandboxError("no reply")))
+    _replace(monkeypatch, sandbox, "_destroy_compute", lambda original: followed_by(_recover)(delayed(0.5)(original)))
+
+    with pytest.raises(SandboxError):
+        await sandbox.create_session(persistent_spec())
+
+    assert recovered == []
+    assert await row_of(sandbox) is None
+    assert sandbox.objects_of(KEY) == []
 
 
 async def test_a_create_whose_mark_of_its_landed_row_fails_ends_its_compute_and_frees_the_key(

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any, cast
 
@@ -520,6 +521,25 @@ async def test_a_session_slept_beside_a_recovery_reads_slept_and_is_no_lost_comp
     assert recovered == []
 
 
+async def test_a_session_whose_end_takes_a_while_is_no_lost_compute_to_a_recovery_after_it() -> None:
+    sandbox, session = await _up()
+    peer = _peer(sandbox)
+    recovered: list[str] = []
+
+    async def _recover() -> None:
+        recovered.extend(await peer.recover_orphans())
+
+    def _slow_then_recovered(original: _Primitive) -> _Primitive:
+        return followed_by(_recover)(delayed(0.5)(original))
+
+    with wrapped_primitive(sandbox, "_destroy_compute", _slow_then_recovered):
+        await sandbox.sleep_session(session.id)
+
+    info = await session.info()
+    assert (info.state, info.state_cause) == ("asleep", "sleep")
+    assert recovered == []
+
+
 @pytest.mark.parametrize(
     ("durability", "verb"), [("ephemeral", "reap"), ("ephemeral", "destroy"), ("persistent", "destroy")]
 )
@@ -645,6 +665,26 @@ async def test_a_destroy_of_a_lapsed_create_that_failed_can_be_run_again_at_once
     assert await row_of(sandbox) is None
     assert sandbox.orphans == []
     assert not await kept_disks_recorded(sandbox)
+
+
+async def test_a_destroy_of_a_lapsed_create_that_comes_up_before_its_take_destroys_the_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    ledger, claim = sandbox.session_ledger, Claim.new(_SHORT_SECONDS)
+    assert (await ledger.take_for_create(a_creating_row(KEY, durability="ephemeral"), claim)).row is not None
+    await asyncio.sleep(_PAST_SHORT_SECONDS)
+    creating = await row_of(sandbox)
+    assert creating is not None
+
+    async def _comes_up() -> None:
+        assert await ledger.write_running(replace(creating, state="running", provider_ref={"id": "up"}), claim)
+
+    monkeypatch.setattr(ledger, "take_lapsed_create", _once_before(_comes_up)(ledger.take_lapsed_create))
+    await sandbox.destroy_session(creating.id)
+
+    assert await row_of(sandbox) is None
+    assert ("destroy compute", "up") in sandbox.acts
 
 
 async def test_a_destroy_of_a_lapsed_create_whose_compute_does_not_end_says_why() -> None:
