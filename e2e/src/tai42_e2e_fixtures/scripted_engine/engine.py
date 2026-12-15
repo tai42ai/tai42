@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.conversation_files import CONVERSATION_ID_FILE
+from engine.delivery import Delivery
 from engine.error_codes import ErrorCode
 from engine.protocol import (
     ABSENT,
@@ -25,7 +26,6 @@ from engine.protocol import (
     FailFrame,
     FiguresFrame,
     FrameError,
-    KeptDownFrame,
     RewindFrame,
     RewindResultFrame,
     ShutdownResultFrame,
@@ -35,8 +35,6 @@ from engine.protocol import (
     TurnOpenedFrame,
 )
 
-from tai42_e2e_fixtures.scripted_engine.connection import Connection
-from tai42_e2e_fixtures.scripted_engine.delivery import Delivery
 from tai42_e2e_fixtures.scripted_engine.received import ReceivedFrames
 
 
@@ -57,7 +55,6 @@ class ScriptedEngine:
         start: StartFrame,
         delivery: Delivery,
         received: ReceivedFrames,
-        connection: Connection,
     ) -> None:
         """Bind the script's acts to the daemon's parts."""
         #: The engine's home, the directory of its socket, its lock and its state.
@@ -68,7 +65,8 @@ class ScriptedEngine:
         self.start = start
         self._delivery = delivery
         self._received = received
-        self._connection = connection
+        # The turns whose ``turn_done`` was sent.
+        self._ended_turns: set[int] = set()
 
     # --- What the holder sends of itself ----------------------------------------------------
 
@@ -95,12 +93,12 @@ class ScriptedEngine:
 
     def finish_rewind(self, rewind: RewindFrame, *, files_restored: bool) -> None:
         """Answer the rewind as done."""
-        self._delivery.reply(rewind, RewindResultFrame(id=rewind.id, files_restored=files_restored))
+        self._delivery.reply(RewindResultFrame(id=rewind.id, files_restored=files_restored))
 
     def refuse_rewind(self, rewind: RewindFrame, message: str) -> None:
         """Answer the rewind as refused, ``message`` one of the texts the engine's own rewind refuses with."""
         error = FrameError(code=ErrorCode.REWIND_REFUSED, message=message)
-        self._delivery.reply(rewind, RewindResultFrame(id=rewind.id, error=error))
+        self._delivery.reply(RewindResultFrame(id=rewind.id, error=error))
 
     # --- A turn -----------------------------------------------------------------------------
 
@@ -122,7 +120,15 @@ class ScriptedEngine:
     async def end_turn(self, turn: int, *, origin_kind: str | Absent | None = ABSENT) -> None:
         """Send the turn's last frame, and return once the holder acknowledged it."""
         done = self._delivery.send(lambda seq: TurnDoneFrame(seq=seq, turn=turn, origin_kind=origin_kind))
+        self._ended_turns.add(turn)
         await self._received.answer_to(done.seq)
+
+    async def end_open_turn(self) -> None:
+        """Send the open turn's last frame where the script sent none: the shutdown's end of the turn."""
+        turn = self._received.open_turn_number
+        if turn is not None and turn not in self._ended_turns:
+            self._ended_turns.add(turn)
+            self._delivery.send(lambda seq: TurnDoneFrame(seq=seq, turn=turn))
 
     async def open_turn(self, kind: str | None) -> TurnOpenedFrame | None:
         """Ask for the number of a turn the engine originated.
@@ -130,7 +136,7 @@ class ScriptedEngine:
         ``None`` where a ``turn`` of the holder's crossed the request, which is then the next turn.
         """
         asked = self._delivery.send(lambda seq: EngineTurnFrame(seq=seq, kind=kind))
-        return await self._received.answer_to(asked.seq)
+        return await self._received.engine_turn_answer(asked.seq)
 
     # --- What the engine asks of the platform -----------------------------------------------
 
@@ -202,18 +208,4 @@ class ScriptedEngine:
     def answer_shutdown(self, errors: list[FrameError]) -> None:
         """Answer the shutdown asked for with the steps that failed, for a script that then keeps the daemon up."""
         for shutdown in self._received.shutdowns:
-            self._delivery.reply(shutdown, ShutdownResultFrame(id=shutdown.id, errors=errors))
-
-    # --- The connection, where a case breaks it ---------------------------------------------
-
-    def write_raw(self, data: bytes) -> None:
-        """Write bytes to the joined relay that need be no frame."""
-        self._connection.write_raw(data)
-
-    def end_connection(self) -> None:
-        """End the joined relay's connection."""
-        self._connection.end()
-
-    def lose_next(self, kind: type[KeptDownFrame]) -> None:
-        """End the connection as the next frame of ``kind`` arrives, the frame unread and not taken."""
-        self._connection.lose_next(kind)
+            self._delivery.reply(ShutdownResultFrame(id=shutdown.id, errors=errors))

@@ -1,7 +1,8 @@
 """A home for the scripted engine under a directory of the test's own, and a holder's relays over it.
 
-Each command is spawned as the fake sandbox spawns an exec of the engine's program: routed to the case's
-script, in the engine's home, under an environment of its own.
+Each command is spawned as the fake sandbox spawns an exec of the engine's program: the start routed to the
+case's script, every other command the engine's own code on the home, in the engine's home, under an
+environment of its own.
 """
 
 from __future__ import annotations
@@ -13,13 +14,15 @@ import os
 from pathlib import Path
 
 import pytest
+from tai42_contract.sandbox import SandboxExecHandle
+from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess
 
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_compute_processes import COMPUTE_VARIABLE, end_compute_processes
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING, resolve_launch
 from tai42_e2e_fixtures.scripted_engine.home_lock import engine_lives
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
-from tai42_e2e_fixtures.scripted_engine.wire import codec, protocol
+from tai42_e2e_fixtures.scripted_engine.wire import codec, commands, protocol
 
 #: The body bound and the relay's output bound, unless a test sets its own.
 FRAME_MAX_BYTES = 4096
@@ -151,6 +154,7 @@ class EngineHome:
         self._root = root
         self._monkeypatch = monkeypatch
         self._processes: list[asyncio.subprocess.Process] = []
+        self._handles: list[HostExecHandle] = []
         self.path = root / "home" / ".tai42"
         self.path.mkdir(parents=True)
         self.workspace = root / "workspace"
@@ -158,6 +162,7 @@ class EngineHome:
         self._site = root / "site"
         self._site.mkdir()
         (self._site / "sitecustomize.py").write_text(_REFUSE_THE_KIND, encoding="utf-8")
+        self._write_engine_code()
         self.play("")
 
     def play(self, case: str) -> None:
@@ -170,25 +175,28 @@ class EngineHome:
         """Play the case ``script`` starts, from the next command on."""
         self._monkeypatch.setenv(EXEC_ROUTES_SETTING, json.dumps(exec_routes(script)))
 
-    def write_engine_code(self) -> None:
+    def _write_engine_code(self) -> None:
         """Put the engine's modules on the home, as the kind does before a command that runs the engine's own code."""
         code = self.path / "engine"
         code.mkdir()
         for module in Path(protocol.__file__).parent.glob("*.py"):
             (code / module.name).write_bytes(module.read_bytes())
 
+    def _environment(self, **env: str) -> dict[str, str]:
+        return {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.path.parent),
+            "PYTHONPATH": str(self._site),
+            COMPUTE_VARIABLE: str(self._root),
+            **env,
+        }
+
     async def spawn(self, command: str, **env: str) -> asyncio.subprocess.Process:
         """Start one command of the engine."""
         process = await asyncio.create_subprocess_exec(
-            *resolve_launch(["python3", "-m", "engine.tai_engine", command]),
+            *resolve_launch([*commands.ENGINE_COMMAND, command]),
             cwd=self.path,
-            env={
-                "PATH": os.environ["PATH"],
-                "HOME": str(self.path.parent),
-                "PYTHONPATH": str(self._site),
-                COMPUTE_VARIABLE: str(self._root),
-                **env,
-            },
+            env=self._environment(**env),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -211,6 +219,15 @@ class EngineHome:
         """Start a relay, and send it nothing."""
         process = await self.spawn("attach", TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES=str(output_max_bytes))
         return Relay(process, self.workspace)
+
+    async def relay_exec(self, *, output_max_bytes: int = OUTPUT_MAX_BYTES) -> SandboxExecHandle:
+        """Start a relay as the fake sandbox starts the kind's: the handle the kind reads it through."""
+        argv = resolve_launch([*commands.ENGINE_COMMAND, commands.Command.ATTACH])
+        env = self._environment(TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES=str(output_max_bytes))
+        process = await HostProcess.spawn(argv, cwd=str(self.path), env=env, stdin=True)
+        handle = HostExecHandle(process, deadline=ExecDeadline.from_now(20))
+        self._handles.append(handle)
+        return handle
 
     async def attach(
         self,
@@ -266,6 +283,8 @@ class EngineHome:
     async def end(self) -> None:
         """End every process the test started, the daemons they left among them."""
         await end_compute_processes(self._root)
+        for handle in self._handles:
+            await handle.kill()
         for process in self._processes:
             # Reads what is left, so that no pipe outlives the test.
             await process.communicate()

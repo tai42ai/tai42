@@ -15,16 +15,12 @@ import tarfile
 import time
 from collections.abc import Mapping, Sequence
 from importlib.resources import files
-from typing import Final
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SessionSandbox
 
 from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
-from tai42_agents.claude_code.engine.commands import Command
-
-#: What every command of the engine's code starts with, run in ``ENGINE_HOME``, where ``write_engine_code`` puts it.
-ENGINE_COMMAND: Final = ("python3", "-m", "engine.tai_engine")
+from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, Command
 
 
 class SessionCommandError(Exception):

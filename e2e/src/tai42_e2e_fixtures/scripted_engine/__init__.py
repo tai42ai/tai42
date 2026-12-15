@@ -1,8 +1,8 @@
 """A scripted stand-in for the engine the ``claude_code`` kind runs inside its sandbox session.
 
-It stands in for the engine's daemon alone, with no vendor SDK and no network: the exec that starts it, its
-life behind a lock and a socket, and the relays that join it. The engine's one-shot commands need no
-vendor: they run the engine's own code. What the engine does in a case is the
+It stands in for the part of the engine that runs Claude Code alone, with no vendor SDK and no network:
+what the engine does of the holder's frames. The start, its lock, its socket, its delivery, its shutdown,
+the relay and the one-shot commands are the engine's own code. What the engine does in a case is the
 case's own script, a Python file that plays a ``ScriptedEngine``::
 
     from tai42_e2e_fixtures.scripted_engine.case import EngineCase

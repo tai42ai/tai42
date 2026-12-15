@@ -21,10 +21,9 @@ from tai42_contract.sandbox import (
 
 from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
 from tai42_agents.claude_code.engine.codec import read_up_frame
-from tai42_agents.claude_code.engine.commands import Command
+from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, Command
 from tai42_agents.claude_code.engine.protocol import RelayEndFrame, UpFrame
 from tai42_agents.claude_code.engine.relay import EXIT_NO_DAEMON, OUTPUT_BOUND_VARIABLE
-from tai42_agents.claude_code.kind.home import ENGINE_COMMAND
 
 logger = logging.getLogger(__name__)
 

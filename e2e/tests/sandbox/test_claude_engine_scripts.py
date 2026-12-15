@@ -130,7 +130,6 @@ async def test_the_engine_that_redacts_does_so_at_a_start_where_a_life_left_it_o
 
 
 async def test_settle_on_a_home_whose_credentials_cannot_be_removed_names_that_step(home: EngineHome) -> None:
-    home.write_engine_code()
     leave_irremovable_credentials(home.path)
     assert await home.run("settle") == (
         1,
@@ -139,7 +138,6 @@ async def test_settle_on_a_home_whose_credentials_cannot_be_removed_names_that_s
 
 
 async def test_settle_pays_an_owed_redaction_once_what_kept_it_from_its_end_is_gone(home: EngineHome) -> None:
-    home.write_engine_code()
     transcript, in_the_way = leave_unwritable_transcript(home.path)
     leave_irremovable_credentials(home.path)
     failed = (
@@ -156,7 +154,6 @@ async def test_settle_pays_an_owed_redaction_once_what_kept_it_from_its_end_is_g
 
 
 async def test_settle_on_a_home_whose_record_is_never_written_does_not_end(home: EngineHome) -> None:
-    home.write_engine_code()
     leave_endless_placed_values(home.path)
     settling = await home.spawn("settle")
     with pytest.raises(TimeoutError):

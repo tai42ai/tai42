@@ -1,4 +1,4 @@
-"""The exec that starts a case's engine."""
+"""The exec that starts a case's engine: the engine's own start, with the case's life as its daemon."""
 
 from __future__ import annotations
 
@@ -7,43 +7,26 @@ import sys
 from collections.abc import Callable
 from functools import partial
 
-from engine.codec import read_down_frame
+from engine.life import start
 from engine.protocol import StartFrame
 
 from tai42_e2e_fixtures.scripted_engine.case import EngineCase
-from tai42_e2e_fixtures.scripted_engine.daemon import Daemon
-from tai42_e2e_fixtures.scripted_engine.launch import start_daemon
-from tai42_e2e_fixtures.scripted_engine.owed_steps import pay_at_start, pay_owed_steps
+from tai42_e2e_fixtures.scripted_engine.daemon import CaseLife
+from tai42_e2e_fixtures.scripted_engine.owed_steps import redact_at_start, scripted_redaction
 from tai42_e2e_fixtures.scripted_engine.paths import ENGINE_HOME
 
 
 def start_engine(case: EngineCase) -> int:
-    """Start the engine that plays ``case``, or join the start another process is making; the exec's exit code."""
-    start = asyncio.run(_read_start(sys.stdin.buffer.read()))
-
-    def before_listen() -> None:
-        pay_at_start(ENGINE_HOME, case.rewrite_transcript)
-        case.before_listen(ENGINE_HOME)
-
-    return start_daemon(
-        ENGINE_HOME,
-        lock_wait_interval_seconds=start.lock_wait_interval_seconds,
-        before_listen=before_listen,
-        live=partial(_live, case, start),
-    )
+    """Start the engine that plays ``case``, or join the start another process is making; the process's exit code."""
+    return start(ENGINE_HOME, sys.stdin.buffer.read(), partial(_run_daemon, case))
 
 
-async def _read_start(data: bytes) -> StartFrame:
-    stream = asyncio.StreamReader()
-    stream.feed_data(data)
-    stream.feed_eof()
-    frame = await read_down_frame(stream)
-    if not isinstance(frame, StartFrame):
-        raise TypeError(f"a start reads a start frame, not {frame!r}")
-    return frame
+def _run_daemon(case: EngineCase, start_frame: StartFrame, listening: Callable[[], None]) -> None:
+    """The daemon's life: the steps before the listen, then the case played."""
+    redact_at_start(scripted_redaction(ENGINE_HOME, case.rewrite_transcript))
+    case.before_listen(ENGINE_HOME)
+    asyncio.run(_live(case, start_frame, listening))
 
 
-async def _live(case: EngineCase, start: StartFrame, listening: Callable[[], None]) -> int:
-    daemon = Daemon(home=ENGINE_HOME, start=start, sdk_version=case.sdk_version, workspace=case.workspace)
-    owed = partial(pay_owed_steps, ENGINE_HOME, case.rewrite_transcript)
-    return await daemon.live(case.play, listening=listening, owed=owed)
+async def _live(case: EngineCase, start_frame: StartFrame, listening: Callable[[], None]) -> None:
+    await CaseLife(case, start_frame).live(listening)

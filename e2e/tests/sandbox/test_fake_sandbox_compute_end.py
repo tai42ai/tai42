@@ -21,6 +21,7 @@ from tai42_kit.sandbox import LABEL_SESSION, ComputeHolder, permissive_policy, w
 from tai42_e2e_fixtures import sandbox_compute_processes
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
+from tai42_e2e_fixtures.scripted_engine.wire import commands
 
 from ._engine_home import start_input, write_case
 from .conftest import fixture_module
@@ -134,7 +135,7 @@ async def test_the_scripted_engines_daemon_goes_with_its_compute(
     engine_home = home / ".tai42"
     engine_home.mkdir()
     started = await runtime.exec(
-        ["python3", "-m", "engine.tai_engine", "start"],
+        [*commands.ENGINE_COMMAND, commands.Command.START],
         cwd=str(engine_home),
         env={"HOME": SecretStr(str(home))},
         stdin=start_input(),

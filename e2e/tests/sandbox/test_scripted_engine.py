@@ -1,20 +1,24 @@
-"""The scripted engine: its start, its relay, its frames in flight and its end, over real processes."""
+"""The scripted engine over the engine's own start, socket and relay: its life, its frames in flight and its end, over
+real processes."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import signal
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from tai42_contract.app import tai42_app
 
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING, resolve_launch
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
-from tai42_e2e_fixtures.scripted_engine.wire import codec, placed_values, protocol
+from tai42_e2e_fixtures.scripted_engine.wire import codec, commands, placed_values, protocol
 
-from ._engine_home import EngineHome, start_frame, turn_frame
+from ._engine_home import FRAME_MAX_BYTES, EngineHome, start_frame, turn_frame
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
@@ -110,7 +114,7 @@ def refuse(home):
 CASE["before_listen"] = refuse
 """)
     assert await home.start() == (1, "OSError: no room\n")
-    assert home.is_free()
+    await home.wait_until_free()
 
 
 async def test_an_engine_lives_on_a_home_deeper_than_a_sockets_path_may_be(home: EngineHome) -> None:
@@ -132,12 +136,6 @@ async def test_a_start_after_a_killed_daemon_is_a_new_life(home: EngineHome) -> 
     assert (home.path / "engine.sock").exists()
     assert await home.start() == (0, "")
     assert _engine_id((await home.attach()).hello) != _engine_id(first.hello)
-
-
-async def test_a_start_that_reads_no_start_frame_fails(home: EngineHome) -> None:
-    code, stderr = await home.run("start", codec.write_down_frame(protocol.ShutdownFrame(id="s")))
-    assert code == 1
-    assert "a start reads a start frame, not ShutdownFrame(id='s')" in stderr
 
 
 async def test_the_case_sets_the_sdk_version_and_reads_the_start_frame(home: EngineHome) -> None:
@@ -291,14 +289,12 @@ async def play(engine):
     assert await relay.read() == protocol.RewindResultFrame(id="two", error=refused)
 
 
-def test_only_the_daemons_two_commands_are_routed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    routes = exec_routes(tmp_path / "case.py")
-    monkeypatch.setenv(EXEC_ROUTES_SETTING, json.dumps(routes))
-    program = ["python3", "-m", "engine.tai_engine"]
-    assert resolve_launch([*program, "start"]) == [sys.executable, str(tmp_path / "case.py")]
-    assert Path(resolve_launch([*program, "attach"])[1]).is_file()
-    for command in ("settle", "fork", "fork-read", "rewind-state"):
-        assert resolve_launch([*program, command]) == [sys.executable, "-m", "engine.tai_engine", command]
+def test_only_the_daemons_start_is_routed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv(EXEC_ROUTES_SETTING, json.dumps(exec_routes(tmp_path / "case.py")))
+    program = list(commands.ENGINE_COMMAND)
+    assert resolve_launch([*program, commands.Command.START]) == [sys.executable, str(tmp_path / "case.py")]
+    for command in set(commands.Command) - {commands.Command.START}:
+        assert resolve_launch([*program, command]) == [sys.executable, *program[1:], command]
 
 
 async def test_a_conversations_id_is_stored_only_after_a_turn_was_taken(home: EngineHome) -> None:
@@ -421,38 +417,6 @@ async def play(engine):
     assert [frame.turn for frame in read if isinstance(frame, protocol.EventFrame)] == [1, 2]
 
 
-async def test_a_frame_lost_with_its_relay_is_taken_from_the_next(home: EngineHome) -> None:
-    relay = await home.started(
-        """
-async def play(engine):
-    engine.lose_next(protocol.TurnFrame)
-    turn = await engine.next_turn()
-    engine.send_event(turn.turn, "message.final", {})
-"""
-    )
-    await relay.send(turn_frame(1))
-    assert await relay.ended() == (0, "")
-    following = await home.attach()
-    assert following.hello is not None
-    assert following.hello.state == "idle"
-    await following.send(turn_frame(1))
-    assert await following.read() == protocol.TakenFrame(id="turn-1")
-    assert (await following.read_a(protocol.EventFrame)).seq == 1
-
-
-async def test_the_script_ends_a_connection_and_lives_on(home: EngineHome) -> None:
-    relay = await home.started("""
-async def play(engine):
-    await engine.next_turn()
-    engine.end_connection()
-    engine.send_event(1, "message.final", {})
-""")
-    await relay.send(turn_frame(1))
-    assert await relay.read() == protocol.TakenFrame(id="turn-1")
-    assert await relay.ended() == (0, "")
-    await (await home.attach()).read_a(protocol.EventFrame)
-
-
 async def test_a_killed_relay_loses_nothing(home: EngineHome) -> None:
     relay = await home.started(_ANSWER)
     await relay.send(turn_frame(1))
@@ -512,53 +476,36 @@ async def test_a_relays_whole_output_is_within_its_bound(home: EngineHome) -> No
     assert written.endswith(b'"type":"relay_end"}')
 
 
-async def test_a_join_no_daemon_answers_is_refused(home: EngineHome) -> None:
-    relay = await home.relay()
-    code, stderr = await relay.ended()
-    assert code == 1
-    assert stderr.startswith("no engine answers: FileNotFoundError: ")
+def _kind_relay() -> ModuleType:
+    """The kind's relay, its package's registration taken by a stub app."""
+    with tai42_app.bound(_KindRegistry()):
+        return importlib.import_module("tai42_agents.claude_code.kind.relay")
 
 
-async def test_a_join_to_a_dead_daemons_socket_is_refused(home: EngineHome) -> None:
-    await home.started("")
-    os.kill(home.daemons[0], signal.SIGKILL)
-    await home.wait_until_free()
-    code, stderr = await (await home.relay()).ended()
-    assert code == 1
-    assert stderr.startswith("no engine answers: ConnectionRefusedError: ")
+class _KindRegistry:
+    def __init__(self) -> None:
+        self.agent_kinds = self
+
+    def register(self, kind: object) -> None:
+        pass
 
 
-@pytest.mark.parametrize(
-    ("written", "fault"),
-    [
-        (rb'b"9\n{\"v\":1234}"[:-1]', "a frame's body is not JSON"),
-        (rb'b"7\n{\"v\":1}"', "a frame of version 1, not 2: "),
-        (rb'b"seven\n"', "a malformed length line: seven"),
-    ],
-)
-async def test_bytes_that_are_no_frame_reach_the_holder(home: EngineHome, written: bytes, fault: str) -> None:
-    relay = await home.started(f"""
-async def play(engine):
-    await engine.next_turn()
-    engine.write_raw({written.decode()})
-""")
-    await relay.send(turn_frame(1))
-    await relay.read_a(protocol.TakenFrame)
-    with pytest.raises(codec.ProtocolFault) as raised:
-        await relay.read()
-    assert str(raised.value).startswith(fault)
+async def _no_spill(path: str) -> bytes:
+    raise AssertionError(f"a relay no engine accepts spills nothing to {path}")
 
 
-async def test_raw_bytes_need_a_relay(home: EngineHome) -> None:
-    home.play("""
-async def play(engine):
-    try:
-        engine.write_raw(b"x")
-    except RuntimeError as refusal:
-        await engine.fail("refused", str(refusal))
-""")
-    assert await home.start() == (0, "")
-    assert (await (await home.attach()).read_a(protocol.FailFrame)).message == "no relay is joined to write to"
+@pytest.mark.parametrize("daemon", ["none", "killed"])
+async def test_the_kind_reads_a_join_no_daemon_accepts_as_refused(home: EngineHome, daemon: str) -> None:
+    if daemon == "killed":
+        await home.started("")
+        os.kill(home.daemons[0], signal.SIGKILL)
+        await home.wait_until_free()
+        assert (home.path / "engine.sock").is_socket()
+    kind = _kind_relay()
+    settings = kind.RelaySettings(frame_max_bytes=FRAME_MAX_BYTES, exec_output_bytes=65536, exec_timeout_seconds=20)
+    relay = kind.Relay(await home.relay_exec(), settings)
+    assert await relay.read(_no_spill) is None
+    assert (relay.end, relay.failure) == (kind.RelayEnd.REFUSED, None)
 
 
 # --- The life's end -------------------------------------------------------------------------
@@ -580,19 +527,12 @@ async def play(engine):
 @pytest.mark.parametrize(
     ("sent", "text"),
     [
-        (b'8\n{"v": 1}', 'a frame of version 1, not 2: {"v": 1}'),
+        (b'8\n{"v": 1}', 'ProtocolFault: a frame of version 1, not 2: {"v": 1}'),
         (
             codec.write_down_frame(protocol.AskRaisedFrame(seq=1, ask_id="a")),
-            "ValueError: ask_raised does not answer frame 1, a EventFrame",
+            "ProtocolFault: ask_raised does not answer frame 1, which is event: ",
         ),
-        (
-            codec.write_down_frame(protocol.TurnOpenedFrame(seq=2, turn=1)),
-            "ValueError: turn_opened answers frame 2, which was never sent",
-        ),
-        (
-            codec.write_down_frame(start_frame()),
-            "NotImplementedError: a scripted engine plays no start frame on a connection",
-        ),
+        (codec.write_down_frame(start_frame()), "ProtocolFault: start inside a connection: "),
     ],
 )
 async def test_what_the_holder_may_not_send_ends_the_engine(home: EngineHome, sent: bytes, text: str) -> None:
@@ -602,14 +542,15 @@ async def play(engine):
 """)
     await relay.read_a(protocol.EventFrame)
     relay.stdin.write(sent)
-    assert await relay.read() == protocol.FatalFrame(message=text)
+    assert (await relay.read_a(protocol.FatalFrame)).message.startswith(text)
 
 
 async def test_a_relay_that_does_not_attach_first_ends_the_engine(home: EngineHome) -> None:
     await home.started("")
     relay = await home.relay()
     await relay.send(turn_frame(1))
-    assert await relay.read() == protocol.FatalFrame(message="TypeError: a relay's first frame is attach, not turn")
+    fatal = await relay.read_a(protocol.FatalFrame)
+    assert fatal.message.startswith("ProtocolFault: a connection's first frame is turn, not attach: ")
 
 
 async def test_a_shutdown_ends_the_open_turn_and_waits_for_every_answer(home: EngineHome) -> None:

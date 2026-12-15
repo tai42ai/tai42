@@ -11,12 +11,13 @@ import pytest
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING, resolve_launch
 from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot, put_case
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
+from tai42_e2e_fixtures.scripted_engine.wire import commands
 
 pytestmark = pytest.mark.needs("no-stack", "process")
 
 
 def _started() -> str:
-    argv = resolve_launch(["python3", "-m", "engine.tai_engine", "start"])
+    argv = resolve_launch([*commands.ENGINE_COMMAND, commands.Command.START])
     return subprocess.run(argv, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
 
 
