@@ -32,6 +32,9 @@ print(json.dumps([os.getpid(), os.getpgid(0), sys.argv[1:], dict(os.environ), sy
 """
 _REPORTING = [sys.executable, "-I", "-c", _REPORT]
 
+# The wrapper's own line after the shell's, where the base-env file or the block cannot be set.
+_ENVIRONMENT_REFUSED = b"tai-exec: cannot set the environment\n"
+
 # A value with everything a shell reads: quotes, expansions, newlines, a trailing one among them.
 _HARD_VALUE = 'it\'s "$HOME" `id` \\ $(id)\n  ü;&|\n'
 
@@ -164,15 +167,13 @@ def test_an_image_with_no_dd_fails_the_exec_and_runs_nothing(tmp_path: Path) -> 
 def test_a_missing_base_env_file_fails_the_exec_and_runs_nothing(tmp_path: Path, image_path: str) -> None:
     missing = tmp_path / "gone"
     done = _run(wrap_exec(["echo", "ran"], env_file=str(missing), block_length=0), path=image_path)
-    assert done.returncode != 0
-    assert done.stdout == b""
+    assert (done.returncode, done.stdout) == (126, b"")
     assert str(missing).encode() in done.stderr
+    assert done.stderr.endswith(_ENVIRONMENT_REFUSED)
 
 
 # Each POSIX ``sh`` an image may carry: bash holds read-only variables, dash and busybox hold none.
 _SHELLS = {"bash": "bash", "dash": "dash", "busybox": "busybox"}
-# What a refused ``export`` leaves of the wrapper's stderr after the shell's own line.
-_ENVIRONMENT_REFUSED = b"tai-exec: cannot set the environment\n"
 
 
 def _host_tool(name: str) -> str:
