@@ -12,9 +12,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequ
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
-from tai42_contract.storage import Storage, StoragePathConflictError, directory_prefix
+from tai42_contract.storage import StoragePathConflictError, directory_prefix
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
+from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.ownership import check_act, owned_writes, owners_upsert, records_in_reach
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
 from tai42_skeleton.storage.ownership import (
@@ -99,17 +100,10 @@ async def store_refusal_as_bad_request() -> AsyncIterator[None]:
         raise BadRequestError(str(exc)) from exc
 
 
-def _provider() -> Storage:
-    # The provider's module reads the app instance, which imports this module.
-    from tai42_skeleton.operations.storage_provider import require_storage_provider
-
-    return require_storage_provider()
-
-
 async def _holds_object(resource_id: str) -> bool:
     try:
         async with store_refusal_as_bad_request():
-            await _provider().stat(resource_id)
+            await require_storage_provider().stat(resource_id)
     except FileNotFoundError:
         return False
     return True
@@ -145,7 +139,7 @@ async def _claimed_or_held(resource_id: str, ownership: StoredFileOwnership) -> 
             object_written = resource_id not in claim.records
     except StoredFileRecordHomeRefusalError:
         if object_written:
-            await _provider().delete_objects([resource_id])
+            await require_storage_provider().delete_objects([resource_id])
         raise
     except Exception as exc:
         if not object_written:

@@ -40,6 +40,7 @@ from tai42_skeleton.app.reload_gate import hold_recorded
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.storage_provider import storage_provider
 from tai42_skeleton.ownership import check_act, check_acts
 
 logger = logging.getLogger(__name__)
@@ -381,9 +382,6 @@ async def prove_stored_file_records_home() -> None:
     store = _chosen().store
     if store is None:
         return
-    # The provider's module reads the app instance, which imports this module.
-    from tai42_skeleton.operations.storage_provider import storage_provider
-
     if storage_provider() is None:
         return
     await store.prove_home()
