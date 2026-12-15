@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime, SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import Acknowledged, EngineState, HoldEnded, RuntimeRefused, SessionRuntime
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
@@ -195,7 +195,7 @@ async def test_an_engine_turn_whose_fenced_write_holds_the_row_as_the_release_ru
     assert refused.data == {"code": "engine_turn_refused", "message": "engine ended before the turn opened"}
     await world.released(session_id)
     (write,) = writing
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(RuntimeRefused, match=r"^engine ended before the turn opened$"):
         await write
     assert released[0] is False
     assert await commands_taken_by(session_id, "engine_turn") == tokens
@@ -709,7 +709,7 @@ async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_
         if written == "engine_turn"
         else world.runtime.fail(**LISTENER_LOST)
     )
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^the hold on session {session_id} has ended$") as refused:
+    with pytest.raises(HoldEnded, match=rf"^the hold on session {session_id} has ended$") as refused:
         await writing
     assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await hold_ended(task) is None
@@ -1090,7 +1090,7 @@ async def test_a_hold_whose_lease_was_taken_writes_one_line_though_its_open_engi
     caplog.set_level(logging.WARNING)
     await taken_by_another_worker(session_id)
     assert await hold_ended(task) is None
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
+    with pytest.raises(HoldEnded) as refused:
         await turn.end()
     assert isinstance(refused.value.__cause__, HoldEndedError)
     lines = tai42_log_lines(caplog)

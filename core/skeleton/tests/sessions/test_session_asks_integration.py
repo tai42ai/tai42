@@ -16,7 +16,7 @@ from tai42_contract.agent_kinds import (
     AskWithdrawn,
     BackgroundFinishedEvent,
     BridgeCallResult,
-    SessionRuntimeRefusedError,
+    RuntimeRefused,
     WorkFinished,
 )
 from tai42_contract.app import tai42_app
@@ -229,7 +229,7 @@ async def test_an_ask_of_open_work_with_kill_is_refused(asks_world: SessionWorld
     await world.until_event(session_id, "background.started")
     await world.idle(session_id)
 
-    with pytest.raises(SessionRuntimeRefusedError, match=OPEN_WORK_KILL_REFUSAL):
+    with pytest.raises(RuntimeRefused, match=OPEN_WORK_KILL_REFUSAL):
         await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="kill", frame_id="fw")
 
     ask_id = await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="fw")

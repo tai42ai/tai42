@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
-from tai42_contract.agent_kinds import SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import RuntimeRefused
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
@@ -43,7 +43,7 @@ def holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
 
 
 async def test_the_call_is_refused_with_the_bind_s_text_naming_its_cause(holder: Holder) -> None:
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_REFUSAL}$") as refused:
+    with pytest.raises(RuntimeRefused, match=rf"^{_REFUSAL}$") as refused:
         await holder.runtime.open_turn(ENGINE_ORIGIN, "f-1")
     act_refused = refused.value.__cause__
     assert isinstance(act_refused, ActRefusedError)

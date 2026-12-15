@@ -10,7 +10,7 @@ import asyncio
 import logging
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError, ShutdownResult, TurnRuntime
+from tai42_contract.agent_kinds import HoldEnded, SessionRuntime, ShutdownResult, TurnRuntime
 from tai42_contract.sessions import AgentTemplateBody
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
@@ -332,7 +332,7 @@ async def _lease_lost_before_the_turn_ends(
     assert holder is not None
     sender = asyncio.create_task(holder.until_answered(0, asyncio.get_running_loop().create_future()))
     await taken_by_another_worker(session_id)
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
+    with pytest.raises(HoldEnded) as refused:
         await turn.end()
     assert isinstance(refused.value.__cause__, LeaseLostError)
     await world.released(session_id)

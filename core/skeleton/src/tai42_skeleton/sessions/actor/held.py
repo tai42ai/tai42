@@ -20,7 +20,7 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
-from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import LeftToNextHolderError
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.writes import SessionWrite, fenced_write
 
@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 EngineCall = Literal["start", "shutdown", "attach"]
 
 
-class HoldEndedError(ActRefusedError):
+class HoldEndedError(LeftToNextHolderError):
     """A write or an act through a hold that has ended: the holder writes and acts on nothing more of the session."""
 
     def __init__(self, session_id: str) -> None:
@@ -356,10 +356,12 @@ class HeldSession:
     async def take_a_hold_of_its_own(self) -> None:
         """Make a fork-opened view's hold its own, under its token.
 
-        The hold changes in the writes lock of the hold it leaves, so no write of the view runs across the change.
+        The hold changes in the writes lock of the hold it leaves, so no write of the view runs across the change. A
+        hold that has ended is never left: the view stays on it and the change is refused (``HoldEndedError``).
         """
         hold = await self._writes_of_the_hold()
         try:
+            self.require_hold()
             self.hold = Hold(self.token)
             # The waits begun on the hold left wake; a wait begun from here waits on a fresh signal.
             moved, self._hold_moved = self._hold_moved, asyncio.Event()

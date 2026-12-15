@@ -17,7 +17,7 @@ from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import LeftToNextHolderError
 from tai42_skeleton.sessions.log import LoggedEvent, insert_event
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import lock_record_on, read_record_on
@@ -56,7 +56,7 @@ _NOW_SQL: Final = "SELECT now()"
 _TOOL_REACH_SQL: Final = "SELECT tool_reach FROM sessions WHERE id = %s"
 
 
-class LeaseLostError(ActRefusedError):
+class LeaseLostError(LeftToNextHolderError):
     """The holder's lease on a session is another's or lapsed: the holder stops and writes nothing more."""
 
     def __init__(self, session_id: str) -> None:

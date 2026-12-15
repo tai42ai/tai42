@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import HoldEnded
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -139,7 +139,7 @@ async def test_a_stop_told_before_an_engine_turn_starts_refuses_the_waiting_call
     session_id = await world.opened(keep_running=True)
     runtime = world.runtime
     _stopped_where_the_reach_is_computed(monkeypatch, engine_turns, session_id)
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine turn fe1 was lost with its worker$"):
+    with pytest.raises(HoldEnded, match=r"^engine turn fe1 was lost with its worker$"):
         await runtime.open_turn(ENGINE_ORIGIN, "fe1")
     assert worker_stop_lines(caplog, session_id) == [
         (logging.INFO, f"session {session_id}: its worker stops; the hold ends and its lease lapses")

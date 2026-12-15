@@ -7,4 +7,8 @@ class ActRefusedError(Exception):
     """The platform refuses a kind's act; its text is the refusal's, the text the kind reads."""
 
 
-__all__ = ["ActRefusedError"]
+class LeftToNextHolderError(ActRefusedError):
+    """The act came once its holder had ended, or was waiting when it ended: it is left to the next holder."""
+
+
+__all__ = ["ActRefusedError", "LeftToNextHolderError"]

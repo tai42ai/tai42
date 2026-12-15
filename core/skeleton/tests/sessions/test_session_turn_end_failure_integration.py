@@ -20,11 +20,12 @@ from tai42_contract.agent_kinds import (
     BackgroundFinishedEvent,
     EngineState,
     FinalMessage,
+    HoldEnded,
     KindEvent,
     MessageFinalEvent,
     ResolvedInput,
+    RuntimeRefused,
     SessionRuntime,
-    SessionRuntimeRefusedError,
     TurnRuntime,
     TurnUsage,
     UsageEvent,
@@ -346,7 +347,7 @@ async def test_an_engine_turn_whose_end_fails_ends_the_hold_and_the_next_holder_
     assert "shutdown" not in world.kind.calls
     assert holder.held.engine_up is True
     assert not holder.held.hold.ended
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^turn {number} ended$"):
+    with pytest.raises(RuntimeRefused, match=rf"^turn {number} ended$"):
         await holder.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
 
@@ -390,7 +391,7 @@ async def test_a_hold_stopped_on_its_turn_s_failure_refuses_its_open_work_s_writ
     stopped = world.runtime
     _, number = await _engine_turn_whose_end_fails(world, session_id)
     held_until = await lease_until(session_id)
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
+    with pytest.raises(HoldEnded) as refused:
         await stopped.work("w1").emit(_final("after the stop"))
     assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await lease_until(session_id) == held_until

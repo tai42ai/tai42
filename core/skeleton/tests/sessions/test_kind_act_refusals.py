@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ValidationError
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
-from tai42_contract.agent_kinds import BridgeCallResult, SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import BridgeCallResult, RuntimeRefused
 from tai42_contract.interactions.models.formats import AnswerFormat
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
@@ -66,14 +66,14 @@ def holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
 
 async def test_an_ask_whose_session_identity_cannot_be_bound_is_refused_with_the_bind_s_text(holder: Holder) -> None:
     holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[])
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_UNBOUND}$"):
+    with pytest.raises(RuntimeRefused, match=rf"^{_UNBOUND}$"):
         await holder.runtime.ask("which?", AnswerFormat.TEXT, on_expiry="resume", frame_id="f-1")
 
 
 async def test_a_bridge_list_through_a_turn_that_cannot_be_bound_is_refused_with_the_bind_s_text(
     holder: Holder,
 ) -> None:
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_UNBOUND}$"):
+    with pytest.raises(RuntimeRefused, match=rf"^{_UNBOUND}$"):
         await holder.runtime.bridge.list()
 
 
@@ -86,9 +86,7 @@ async def test_a_bridge_list_through_an_input_s_turn_whose_key_cannot_be_bound_i
         return row
 
     monkeypatch.setattr(turn_binds, "input_of_turn", the_input)
-    with pytest.raises(
-        SessionRuntimeRefusedError, match=r"^the api door's identity cannot be bound: its key is disabled$"
-    ):
+    with pytest.raises(RuntimeRefused, match=r"^the api door's identity cannot be bound: its key is disabled$"):
         await holder.runtime.bridge.list()
 
 
@@ -105,7 +103,7 @@ async def test_a_describe_of_a_tool_outside_the_reach_is_refused_naming_the_tool
 
     monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(get_tools=no_tools)))
     holder.held.turn_binds[1] = TurnBind(door="engine", identity=object(), reach=[])
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^tool notes is not in the session's reach$"):
+    with pytest.raises(RuntimeRefused, match=r"^tool notes is not in the session's reach$"):
         await holder.runtime.bridge.describe("notes")
 
 
@@ -142,7 +140,7 @@ def bound_holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
 async def test_an_ask_the_machinery_refuses_for_its_arguments_is_refused_with_the_machinery_s_text(
     bound_holder: Holder, answer_format: AnswerFormat, options: list[str] | None, text: str
 ) -> None:
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
+    with pytest.raises(RuntimeRefused) as refused:
         await bound_holder.runtime.ask("which?", answer_format, options=options, on_expiry="resume", frame_id="f-1")
     assert str(refused.value) == text
     act_refusal = refused.value.__cause__

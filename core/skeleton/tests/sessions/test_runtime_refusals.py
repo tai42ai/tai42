@@ -1,7 +1,8 @@
-"""Every refusal of a kind's call on its runtime raises the contract's ``SessionRuntimeRefusedError``.
+"""Every refusal of a kind's call on its runtime raises one of the contract's two: ``HoldEnded`` or ``RuntimeRefused``.
 
-The runtimes and the bridges they hand translate each ``ActRefusedError`` beneath any member into the contract's class,
-its text the refusal's and the refusal its cause; any other raise reaches the kind unchanged.
+The runtimes and the bridges they hand translate each ``ActRefusedError`` beneath any member into the contract's
+class, ``HoldEnded`` for an act left to the next holder and ``RuntimeRefused`` for any other, its text the refusal's
+and the refusal its cause; any other raise reaches the kind unchanged.
 """
 
 from __future__ import annotations
@@ -15,13 +16,14 @@ from tai42_contract.agent_kinds import (
     BridgeCallResult,
     BridgeTool,
     BridgeToolDefinition,
+    HoldEnded,
     KindEvent,
-    SessionRuntimeRefusedError,
+    RuntimeRefused,
     ToolBridge,
 )
 from tai42_contract.interactions.models.formats import AnswerFormat
 
-from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.engine_gone import REPORTED_DURING_START
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
@@ -69,14 +71,14 @@ async def _work_not_open() -> Any:
 async def test_an_act_the_unbound_runtime_refuses_raises_the_contract_s_refusal(
     act: Callable[[], Awaitable[Any]], text: str
 ) -> None:
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{text}$"):
+    with pytest.raises(RuntimeRefused, match=rf"^{text}$"):
         await act()
 
 
 async def test_an_engine_s_end_reported_during_its_start_raises_the_contract_s_refusal() -> None:
     held = held_session(Hold("t-1"))
     held.engine_call = "start"
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{REPORTED_DURING_START}$") as refused:
+    with pytest.raises(RuntimeRefused, match=rf"^{REPORTED_DURING_START}$") as refused:
         await Holder(held, continued=True).runtime.engine_gone("the engine broke")
     assert isinstance(refused.value.__cause__, ActRefusedError)
 
@@ -248,8 +250,8 @@ _DOORS: dict[str, Callable[[Exception], Awaitable[Any]]] = {
 
 
 @pytest.mark.parametrize("door", list(_DOORS))
-async def test_an_act_through_a_hold_that_has_ended_reaches_the_kind_as_the_contract_s_refusal(door: str) -> None:
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_ENDED}$") as refused:
+async def test_an_act_through_a_hold_that_has_ended_reaches_the_kind_as_the_contract_s_hold_end(door: str) -> None:
+    with pytest.raises(HoldEnded, match=rf"^{_ENDED}$") as refused:
         await _DOORS[door](_ENDED)
     assert refused.value.__cause__ is _ENDED
 
@@ -284,25 +286,31 @@ _MEMBERS: dict[str, Callable[[ToolBridge], Awaitable[Any]]] = {
 
 @pytest.mark.parametrize("member", list(_MEMBERS))
 @pytest.mark.parametrize("runtime", list(_BRIDGES))
-async def test_a_bridge_act_through_a_hold_that_has_ended_reaches_the_kind_as_the_contract_s_refusal(
+async def test_a_bridge_act_through_a_hold_that_has_ended_reaches_the_kind_as_the_contract_s_hold_end(
     runtime: str, member: str
 ) -> None:
     bridge = await _BRIDGES[runtime](_ENDED)
-    with pytest.raises(SessionRuntimeRefusedError, match=rf"^{_ENDED}$") as refused:
+    with pytest.raises(HoldEnded, match=rf"^{_ENDED}$") as refused:
         await _MEMBERS[member](bridge)
     assert refused.value.__cause__ is _ENDED
 
 
 @pytest.mark.parametrize(
-    "refusal",
-    [_ENDED, LeaseLostError("s-1"), ActRefusedError("the engine door's identity cannot be bound: its key is disabled")],
-    ids=["hold ended", "lease lost", "an act's own refusal"],
+    ("refusal", "contract_type"),
+    [
+        (_ENDED, HoldEnded),
+        (LeaseLostError("s-1"), HoldEnded),
+        (LeftToNextHolderError("engine turn fe1 was lost with its worker"), HoldEnded),
+        (ActRefusedError("the engine door's identity cannot be bound: its key is disabled"), RuntimeRefused),
+    ],
+    ids=["hold ended", "lease lost", "left to the next holder", "an act's own refusal"],
 )
-async def test_each_platform_refusal_reaches_the_kind_as_the_contract_s_refusal_with_its_text(
-    refusal: Exception,
+async def test_each_platform_refusal_reaches_the_kind_as_its_contract_type_with_its_text(
+    refusal: Exception, contract_type: type[Exception]
 ) -> None:
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
+    with pytest.raises(contract_type) as refused:
         await _fail(refusal)
+    assert type(refused.value) is contract_type
     assert str(refused.value) == str(refusal)
     assert refused.value.__cause__ is refusal
 

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import (
     BackgroundFinishedEvent,
-    SessionRuntimeRefusedError,
+    HoldEnded,
     TurnUsage,
     UsageEvent,
     WorkFinished,
@@ -114,7 +114,7 @@ async def test_a_holder_lost_while_an_engine_turn_opens_leaves_no_turn_without_i
     session_id = await world.opened(keep_running=True)
     opening: asyncio.Task[Any] = asyncio.create_task(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"))
     await _lost_inside_the_start_row(world, held_start_row, session_id)
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine turn fe1 was lost with its worker$"):
+    with pytest.raises(HoldEnded, match=r"^engine turn fe1 was lost with its worker$"):
         await opening
     assert await hold_and_serve(session_id) is not None
 

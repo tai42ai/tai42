@@ -14,7 +14,7 @@ import asyncio
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import RuntimeRefused, SessionRuntime
 from tai42_contract.sessions import SessionInput
 from tai42_kit.time_testing import poll_until
 from tai42_kit.utils.state_context import state_context
@@ -184,7 +184,7 @@ async def test_a_report_inside_an_engine_turn_s_step_leaves_its_command_unapplie
     _reporting_in_place_credentials(world)
     mark = len(world.kind.calls)
 
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(RuntimeRefused, match=r"^engine ended before the turn opened$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
     await _until_called_since(world, mark, "start")
@@ -213,7 +213,7 @@ async def test_a_report_while_the_engine_turn_s_step_reads_the_compute_leaves_it
     monkeypatch.setattr(engine_turns, "compute_state", reported_then_read)
     mark = len(world.kind.calls)
 
-    with pytest.raises(SessionRuntimeRefusedError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(RuntimeRefused, match=r"^engine ended before the turn opened$"):
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
     events = await world.events(session_id)

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, kind_event_refusal
 
 from tai42_skeleton.authz.execution import IdentityBindError
-from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
@@ -117,7 +117,7 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
             command_id = written
         holder.poke()
         if not await holder.until_done_or_lost(call.answer):
-            raise ActRefusedError(f"engine turn {frame_id} was lost with its worker")
+            raise LeftToNextHolderError(f"engine turn {frame_id} was lost with its worker")
         return call.answer.result()
     finally:
         if command_id is not None:

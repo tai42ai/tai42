@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import HoldEnded
 
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import compute
@@ -355,7 +355,7 @@ async def test_a_kind_s_failure_whose_write_fails_ends_the_hold_on_that_failure_
     assert met == [(gone, True, gone)]
     assert holder.held.hold.wake.is_set()
     assert session.pending() == []
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
+    with pytest.raises(HoldEnded) as refused:
         await holder.runtime.fail("engine_protocol", "again")
     assert isinstance(refused.value.__cause__, HoldEndedError)
 

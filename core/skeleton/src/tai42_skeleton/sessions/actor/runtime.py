@@ -6,8 +6,8 @@ and an act through one whose work or turn has ended is refused. Every ``ask`` is
 of the running turn, of the bound work (stamped with the turn that started it) or of the bound turn.
 
 The runtimes and the bridges they hand are the seam the kind calls the platform through: every member raises an
-``ActRefusedError`` beneath it as ``SessionRuntimeRefusedError``, its text the refusal's and the refusal its cause;
-any other raise reaches the kind unchanged.
+``ActRefusedError`` beneath it as the contract's ``HoldEnded`` where it is a ``LeftToNextHolderError``, else as
+``RuntimeRefused``, its text the refusal's and the refusal its cause; any other raise reaches the kind unchanged.
 """
 
 from __future__ import annotations
@@ -25,8 +25,9 @@ from tai42_contract.agent_kinds import (
     BridgeToolDefinition,
     ConnectionEntry,
     EngineOrigin,
+    HoldEnded,
     KindEvent,
-    SessionRuntimeRefusedError,
+    RuntimeRefused,
     ToolBridge,
     TurnRuntime,
     WorkRuntime,
@@ -36,7 +37,7 @@ from tai42_contract.interactions.models.formats import AnswerFormat
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
-from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.asks import AskSite
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -44,11 +45,13 @@ from tai42_skeleton.sessions.settings import sessions_settings
 
 @contextmanager
 def _refused_as_the_contract() -> Iterator[None]:
-    """An ``ActRefusedError`` of the body raised as the contract's ``SessionRuntimeRefusedError``, it the cause."""
+    """An ``ActRefusedError`` of the body raised as the contract's ``HoldEnded`` or ``RuntimeRefused``, it the cause."""
     try:
         yield
+    except LeftToNextHolderError as left:
+        raise HoldEnded(str(left)) from left
     except ActRefusedError as refusal:
-        raise SessionRuntimeRefusedError(str(refusal)) from refusal
+        raise RuntimeRefused(str(refusal)) from refusal
 
 
 class HolderActs(Protocol):
@@ -126,16 +129,16 @@ class _RefusingBridge:
         self._message = message
 
     async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
-        raise SessionRuntimeRefusedError(self._message)
+        raise RuntimeRefused(self._message)
 
     async def list(self) -> Sequence[BridgeTool]:
-        raise SessionRuntimeRefusedError(self._message)
+        raise RuntimeRefused(self._message)
 
     async def describe(self, name: str) -> BridgeToolDefinition:
-        raise SessionRuntimeRefusedError(self._message)
+        raise RuntimeRefused(self._message)
 
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
-        raise SessionRuntimeRefusedError(self._message)
+        raise RuntimeRefused(self._message)
 
 
 class _KindBridge:

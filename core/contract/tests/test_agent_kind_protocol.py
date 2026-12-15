@@ -12,7 +12,9 @@ from tai42_contract.agent_kinds import (
     AgentKind,
     ConnectionEntries,
     ConnectionsSetting,
+    HoldEnded,
     KindCapabilities,
+    RuntimeRefused,
     SessionRuntime,
     TurnRuntime,
     WorkRuntime,
@@ -95,6 +97,15 @@ def test_the_unbound_runtime_reads_its_hold_s_end_and_waits_for_it() -> None:
     assert isinstance(inspect.getattr_static(SessionRuntime, "hold_ended"), property)
     assert inspect.iscoroutinefunction(SessionRuntime.wait_hold_end)
     assert list(inspect.signature(SessionRuntime.wait_hold_end).parameters) == ["self"]
+
+
+def test_a_runtime_s_refusals_are_two_types_a_kind_tells_apart_by_type_alone() -> None:
+    assert issubclass(HoldEnded, Exception)
+    assert issubclass(RuntimeRefused, Exception)
+    assert not issubclass(HoldEnded, RuntimeRefused)
+    assert not issubclass(RuntimeRefused, HoldEnded)
+    assert str(HoldEnded("engine turn fe1 was lost with its worker")) == "engine turn fe1 was lost with its worker"
+    assert str(RuntimeRefused("a turn is running")) == "a turn is running"
 
 
 def test_the_bound_runtimes_emit_and_the_turn_one_ends() -> None:

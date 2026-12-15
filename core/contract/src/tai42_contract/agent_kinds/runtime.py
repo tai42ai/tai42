@@ -3,8 +3,8 @@
 The unbound runtime serves calls outside a turn; ``work(work_id)`` binds it to one open work and
 ``open_turn`` returns the runtime bound to an engine-originated turn. A bound runtime's acts are
 attributed to its turn; an act through one whose work or turn has ended is refused. Every refusal raised at a call of
-a runtime or of its bridge is a :class:`~tai42_contract.agent_kinds.errors.SessionRuntimeRefusedError` carrying the
-refusal's text.
+a runtime or of its bridge is a :class:`~tai42_contract.agent_kinds.errors.HoldEnded` or a
+:class:`~tai42_contract.agent_kinds.errors.RuntimeRefused`, carrying the refusal's text.
 """
 
 from __future__ import annotations
@@ -101,7 +101,11 @@ class Asker(Protocol):
         on_expiry: AskExpiryAction,
         frame_id: str,
     ) -> str:
-        """Raise an ask and return its id; ``frame_id`` is the engine frame that asks."""
+        """Raise an ask and return its id; ``frame_id`` is the engine frame that asks.
+
+        A kind's ``answer_format`` is ``text``, ``confirm``, ``select`` or ``form``; ``external`` and ``free`` are never
+        a kind's.
+        """
         ...
 
 

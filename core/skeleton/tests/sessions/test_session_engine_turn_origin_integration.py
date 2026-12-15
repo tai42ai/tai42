@@ -12,8 +12,9 @@ from tai42_contract.agent_kinds import (
     Acknowledged,
     EngineOrigin,
     EngineState,
+    HoldEnded,
+    RuntimeRefused,
     SessionRuntime,
-    SessionRuntimeRefusedError,
     TurnRuntime,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
@@ -64,7 +65,7 @@ async def test_an_engine_turn_taken_up_after_a_lost_holder_names_its_origin_kind
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         try:
             taken_up.set_result(await rt.open_turn(_NAMED, "fe1"))
-        except SessionRuntimeRefusedError as refused:
+        except (HoldEnded, RuntimeRefused) as refused:
             taken_up.set_exception(refused)
         return "mid_turn"
 

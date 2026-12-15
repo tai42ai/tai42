@@ -60,6 +60,7 @@ from tai42_contract.agent_kinds import (
     EngineToolCall,
     EngineToolResult,
     FinalMessage,
+    HoldEnded,
     KindCapabilities,
     KindEvent,
     MessageDeltaEvent,
@@ -67,8 +68,8 @@ from tai42_contract.agent_kinds import (
     MessageText,
     ResolvedInput,
     RewindResult,
+    RuntimeRefused,
     SessionRuntime,
-    SessionRuntimeRefusedError,
     ShutdownResult,
     ToolCallEvent,
     ToolResultEvent,
@@ -999,7 +1000,7 @@ async def _raised_by(acts: dict[str, Callable[[], Awaitable[object]]]) -> dict[s
     for name, act in acts.items():
         try:
             await act()
-        except SessionRuntimeRefusedError as refused:
+        except (HoldEnded, RuntimeRefused) as refused:
             raised[name] = str(refused)
         else:
             raised[name] = None

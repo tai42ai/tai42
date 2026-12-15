@@ -147,7 +147,7 @@ async def execute_fork(source: Holder, command: Command) -> None:
         source.held.partner_ids = ()
         forked.held.held_under = None
     # From the fork's end the new session's hold is its own: released as any, its lease lapsing on its own. A fork
-    # that raised leaves its view on the source's ended hold.
+    # that raised, or whose source's hold ended after its last write, leaves its view on the source's ended hold.
     await forked.held.take_a_hold_of_its_own()
     serve(forked)
 

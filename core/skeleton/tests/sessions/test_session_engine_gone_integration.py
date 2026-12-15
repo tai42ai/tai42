@@ -8,7 +8,7 @@ OPT-IN (the harness in ``conftest.py``).
 from __future__ import annotations
 
 import pytest
-from tai42_contract.agent_kinds import RewindResult, SessionRuntime, SessionRuntimeRefusedError, ShutdownResult
+from tai42_contract.agent_kinds import HoldEnded, RewindResult, RuntimeRefused, SessionRuntime, ShutdownResult
 from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.operations.sessions import rewind_session
@@ -57,7 +57,7 @@ async def test_a_report_through_an_ended_hold_is_refused_and_writes_nothing(worl
     session_id = await world.opened_with_a_turn()
     await world.released(session_id)
     before = await world.event_names(session_id)
-    with pytest.raises(SessionRuntimeRefusedError) as refused:
+    with pytest.raises(HoldEnded) as refused:
         await world.runtime.engine_gone("process exited")
     assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await world.event_names(session_id) == before
@@ -70,7 +70,7 @@ async def test_a_report_during_start_is_refused_with_the_start_s_text_and_writes
     async def reporting_start(rt: SessionRuntime) -> None:
         try:
             await rt.engine_gone("process exited")
-        except SessionRuntimeRefusedError as exc:
+        except RuntimeRefused as exc:
             refused.append(str(exc))
         await start(rt)
 

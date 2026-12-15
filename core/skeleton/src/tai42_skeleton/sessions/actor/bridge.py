@@ -38,10 +38,9 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
-from tai42_skeleton.sessions.act_refusals import ActRefusedError
-from tai42_skeleton.sessions.actor.held import HoldEndedError, TurnBind
+from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
+from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.settings import tool_search_settings
-from tai42_skeleton.sessions.writes import LeaseLostError
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts, nested_in_open_run
 
 #: Writes one bridge event of the acting turn: ``(event, data)``.
@@ -233,7 +232,7 @@ class SessionBridge:
             call = self._presented(call_id, tool, arguments)
         try:
             return await asyncio.shield(call.task)
-        except (LeaseLostError, HoldEndedError):
+        except LeftToNextHolderError:
             # The hold could not write the call's record: a refused ``bridge.call`` leaves nothing in the log and the
             # kind runs the call at its next holder; a refused end is written ``lost`` by the next holder's take-over.
             return lost_result(call_id)

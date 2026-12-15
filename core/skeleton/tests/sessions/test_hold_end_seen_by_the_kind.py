@@ -16,7 +16,7 @@ from tai42_contract.agent_kinds import SessionRuntime
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 from tai42_skeleton.sessions.actor import held as held_module
-from tai42_skeleton.sessions.actor.held import Hold, WorkerStoppedError
+from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, WorkerStoppedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.writes import LeaseLostError
 
@@ -178,7 +178,22 @@ async def test_a_fork_opened_view_reads_its_source_s_hold_while_it_shares_it() -
     assert view.runtime.hold_ended is True
 
 
-async def test_a_fork_opened_view_s_wait_follows_it_to_a_hold_of_its_own() -> None:
+async def test_a_fork_opened_view_s_wait_follows_it_to_a_hold_of_its_own_and_returns_at_that_hold_s_end() -> None:
+    source = Hold("t-1")
+    view = Holder(held_session(source, session_id="s-2", held_under="s-1"), continued=True)
+    waiter = asyncio.create_task(view.runtime.wait_hold_end())
+    await asyncio.sleep(0)
+    await view.held.take_a_hold_of_its_own()
+    await asyncio.sleep(0)
+    assert view.runtime.hold_ended is False
+    assert not waiter.done()
+    view.held.end_hold_on(RuntimeError("the view's own hold failed"))
+    await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)
+    assert view.runtime.hold_ended is True
+    assert source.ended is False
+
+
+async def test_a_fork_opened_view_s_own_hold_is_not_ended_by_its_source_s_end() -> None:
     source = Hold("t-1")
     view = Holder(held_session(source, session_id="s-2", held_under="s-1"), continued=True)
     waiter = asyncio.create_task(view.runtime.wait_hold_end())
@@ -188,6 +203,18 @@ async def test_a_fork_opened_view_s_wait_follows_it_to_a_hold_of_its_own() -> No
     await asyncio.sleep(0)
     assert view.runtime.hold_ended is False
     assert not waiter.done()
-    view.held.end_hold_on(RuntimeError("the view's own hold failed"))
+    waiter.cancel()
+
+
+async def test_a_fork_opened_view_whose_shared_hold_ended_takes_no_hold_of_its_own() -> None:
+    source = Hold("t-1")
+    view = Holder(held_session(source, session_id="s-2", held_under="s-1"), continued=True)
+    waiter = asyncio.create_task(view.runtime.wait_hold_end())
+    source.end()
     await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)
+    with pytest.raises(HoldEndedError, match=r"^the hold on session s-2 has ended$"):
+        await view.held.take_a_hold_of_its_own()
+    assert view.held.hold is source
     assert view.runtime.hold_ended is True
+    with pytest.raises(HoldEndedError):
+        view.held.require_hold()
