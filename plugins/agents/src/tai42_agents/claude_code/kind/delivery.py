@@ -444,7 +444,7 @@ class Delivery:
                 await self._acts.protocol_fault(runtime, str(error))
             # The kind was told of a killed relay where it chose the end.
         except SessionRuntimeRefusedError:
-            # The platform refuses a report once the hold ended; the next holder finds the engine's state itself.
+            # The platform refuses a report once the hold ended, and an engine's end reported during ``start``.
             logger.exception("session %s: the end of the engine's relay was not reported", runtime.session.id)
 
     def _hold_end(self, error: Exception) -> Exception:
