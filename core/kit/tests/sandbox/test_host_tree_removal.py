@@ -5,11 +5,14 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
 
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
+
+from .closed_directories import make_unwritable_directory
 
 
 def _closed_to_its_owner(tree: Path) -> None:
@@ -45,6 +48,19 @@ def test_a_tree_named_from_a_directory_descriptor_is_removed(tmp_path: Path) -> 
         remove_host_tree("tree", dir_fd=parent)
     finally:
         os.close(parent)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_tree_closed_to_its_owner_deeper_than_the_recursion_limit_is_removed(tmp_path: Path) -> None:
+    deepest = tmp_path / "tree"
+    deepest.mkdir()
+    for _ in range(sys.getrecursionlimit() + 1):
+        deepest /= "d"
+        deepest.mkdir()
+    make_unwritable_directory(deepest / "closed")
+
+    remove_host_tree(tmp_path / "tree")
 
     assert list(tmp_path.iterdir()) == []
 
