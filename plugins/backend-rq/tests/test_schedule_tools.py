@@ -82,16 +82,18 @@ async def test_list_schedules_reports_next_run(monkeypatch):
 
         def get_jobs(self, with_times=False):
             assert with_times is True
-            return [
-                (
-                    FakeScheduledJob(
-                        "sched-1",
-                        meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON},
-                        kwargs={rq_settings().tool_name_arg: "echo", "x": 1},
-                    ),
-                    next_run,
-                )
-            ]
+            return iter(
+                [
+                    (
+                        FakeScheduledJob(
+                            "sched-1",
+                            meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON},
+                            kwargs={rq_settings().tool_name_arg: "echo", "x": 1},
+                        ),
+                        next_run,
+                    )
+                ]
+            )
 
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(FakeScheduler))
     _patch_redis(monkeypatch, FakeSyncRedis())

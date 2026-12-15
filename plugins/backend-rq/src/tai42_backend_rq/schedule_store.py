@@ -148,7 +148,7 @@ class RqScheduleStore:
 
             def _read() -> list[StoredSchedule]:
                 settings = rq_settings()
-                pairs = cast("list[tuple[Any, datetime]]", scheduler.get_jobs(with_times=True))
+                pairs = cast("list[tuple[Any, datetime]]", list(scheduler.get_jobs(with_times=True)))
                 pipe = r.pipeline(transaction=False)
                 for job, _ in pairs:
                     pipe.hget(settings.rq_job_key(job.id), _FIRE_ERROR_FIELD)
