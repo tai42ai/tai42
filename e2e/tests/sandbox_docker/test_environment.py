@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 
 import pytest
 from tai42_kit.sandbox import EnvironmentMarkers
+from tai42_kit.sandbox.conformance_harness import free_environment_key
 
 from ._support import CONFORMANCE_ENVIRONMENT_TEMPLATE, DockerSandbox, environment_tag, open_sandbox
 
@@ -34,4 +35,4 @@ async def test_a_prepared_environment_is_an_image_tagged_by_its_key(sandbox: Doc
             EnvironmentMarkers(cache_key=ref.cache_key).as_text().items() <= (built["Config"]["Labels"] or {}).items()
         )
     finally:
-        await sandbox._remove_environment(ref.cache_key)
+        await free_environment_key(sandbox, CONFORMANCE_ENVIRONMENT_TEMPLATE.definition)

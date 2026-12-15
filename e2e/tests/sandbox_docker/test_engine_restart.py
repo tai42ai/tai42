@@ -16,8 +16,9 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 import pytest
-from tai42_contract.sandbox import PreparedEnvironment, SandboxSessionNotFoundError
+from tai42_contract.sandbox import SandboxSessionNotFoundError
 from tai42_kit.sandbox import MARKER_WORKSPACE
+from tai42_kit.sandbox.conformance_harness import free_environment_key
 
 from ._support import (
     CONFORMANCE_ENVIRONMENT_TEMPLATE,
@@ -73,15 +74,15 @@ async def test_a_restart_is_met_by_the_recovery_and_the_next_create_installs_the
 
 
 async def test_a_prepare_after_a_restart_installs_the_filter(sandbox: DockerSandbox) -> None:
-    # A home of its own gives the definition a key no prepare has built.
-    definition = CONFORMANCE_ENVIRONMENT_TEMPLATE.definition.model_copy(update={"home_path": "/root/restart"})
-    assert isinstance(definition, PreparedEnvironment)
+    definition = CONFORMANCE_ENVIRONMENT_TEMPLATE.definition
+    # A key no prepare holds, so the prepare builds.
+    await free_environment_key(sandbox, definition)
 
     await restart_engine()
     assert not await filter_stands(sandbox), "the engine's filter outlived its restart"
 
-    ref = await sandbox.prepare_environment(definition)
+    await sandbox.prepare_environment(definition)
     try:
         assert await filter_stands(sandbox), "the prepare after the restart did not install the filter"
     finally:
-        await sandbox._remove_environment(ref.cache_key)
+        await free_environment_key(sandbox, definition)
