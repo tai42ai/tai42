@@ -191,7 +191,10 @@ class TurnDrive:
 
     @property
     def is_idle(self) -> bool:
-        """Whether the subprocess's newest word of its state is that no turn of its own runs; so until its first."""
+        """Whether no turn of the subprocess's own runs, by its newest word of its state.
+
+        True until its first word, and where no subprocess is connected.
+        """
         return self._is_idle
 
     @property
@@ -257,7 +260,11 @@ class TurnDrive:
             receiving.cancel()
 
     def release_subprocess(self) -> None:
-        """Let the client go, to be disconnected; what it was asked and has not answered is asked no more."""
+        """Let the client go, to be disconnected.
+
+        Its word of its state ends with it, so the engine reads as idle; what it was asked and has not answered is
+        asked no more.
+        """
         self._client = None
         self._is_idle = True
         for request in self._requests:

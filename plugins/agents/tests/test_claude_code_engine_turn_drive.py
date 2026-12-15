@@ -340,7 +340,7 @@ async def test_a_turns_end_the_idle_state_and_a_works_end_are_told(tmp_path: Pat
 
 
 @asynchronous
-async def test_a_subprocess_is_idle_until_its_first_word(tmp_path: Path) -> None:
+async def test_a_subprocesss_word_of_its_state_ends_with_it(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
         await engine.read(frames.state_changed("running"))
         assert not engine.drive.is_idle

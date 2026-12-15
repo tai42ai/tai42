@@ -1,7 +1,8 @@
 """The engine's process: one daemon on an engine home, from its start to its end.
 
 The home's lock, ``engine.lock``, is the one fact that an engine lives there. The daemon and its guard hold it
-on a descriptor they keep open, so the kernel frees it with the two of them, however they end.
+on a descriptor they keep open, so the kernel frees it with the two of them, however they end. ``settle`` waits
+for it and holds it while it pays what a life left owed: no process of that life runs then, and no daemon starts.
 
 The guard is the daemon's parent. It waits for the daemon's end, however that comes, and then ends what is
 left of the daemon's process group, its Claude Code among it: the home is free once that has ended too.
@@ -19,7 +20,8 @@ import signal
 import sys
 import time
 import traceback
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final
 
@@ -78,9 +80,24 @@ async def _read_start_frame(data: bytes) -> StartFrame:
     return frame
 
 
+@contextmanager
+def no_engine_on(engine_home: Path) -> Iterator[None]:
+    """Wait until no process of an engine's life runs on the home, and let none start there until the block ends."""
+    lock = _open_lock(engine_home)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock)
+
+
+def _open_lock(engine_home: Path) -> int:
+    return os.open(engine_home / _LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
+
+
 def _take_lock(engine_home: Path, frame: StartFrame) -> int | None:
     """The descriptor that holds the home's lock, or ``None`` where another daemon answers."""
-    lock = os.open(engine_home / _LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o644)
+    lock = _open_lock(engine_home)
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

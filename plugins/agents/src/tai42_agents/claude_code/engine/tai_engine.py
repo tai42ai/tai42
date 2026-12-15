@@ -16,8 +16,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
-from .delivery import remove_left_spills
-from .life import start
+from .delivery import SpillRemovalError, remove_left_spills
+from .life import StartRefused, start
 from .protocol import FrameError, StartFrame
 from .relay import relay
 from .shutdown import settle
@@ -38,7 +38,13 @@ def _run_daemon(start_frame: StartFrame, listening: Callable[[], None]) -> None:
     from .composition import run_engine
 
     # Here alone: an engine that failed may leave a holder still reading its last frames.
-    remove_left_spills(_WORKSPACE)
+    try:
+        remove_left_spills(_WORKSPACE)
+    except SpillRemovalError as failure:
+        raise StartRefused(
+            f"the engine cannot start until what an ended engine spilled is removed: {failure}; "
+            "removing that path from the workspace lets it start"
+        ) from failure
     asyncio.run(
         run_engine(start_frame, listening, engine_home=_ENGINE_HOME, workspace=_WORKSPACE, redact_owed=_redact_owed)
     )

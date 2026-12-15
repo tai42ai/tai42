@@ -20,6 +20,7 @@ from tai42_agents.claude_code.engine.delivery import (
     Delivery,
     NumberedFrame,
     Reply,
+    SpillRemovalError,
     remove_left_spills,
 )
 from tai42_agents.claude_code.engine.protocol import (
@@ -495,8 +496,54 @@ def test_what_cannot_be_removed_of_an_ended_engines_spills_raises(
         raise PermissionError(errno.EACCES, "Permission denied")
 
     monkeypatch.setattr(os, "unlink", refuse)
-    with pytest.raises(PermissionError):
+    with pytest.raises(SpillRemovalError) as raised:
         remove_left_spills(tmp_path)
+    assert str(raised.value) == f"PermissionError: [Errno 13] Permission denied at {tmp_path}/.outbox/1/frames/1"
+
+
+def test_what_stops_the_ended_engines_spills_being_read_raises_with_its_path(tmp_path: Path) -> None:
+    outbox = tmp_path / ".outbox"
+    outbox.mkdir()
+
+    def refuse(path: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(os, "scandir", refuse)
+        with pytest.raises(SpillRemovalError) as raised:
+            remove_left_spills(tmp_path)
+    assert str(raised.value) == f"PermissionError: [Errno 13] Permission denied: '{outbox}' at {outbox}"
+
+
+@pytest.mark.parametrize("link", [".outbox", ".outbox/7", ".outbox/7/frames"])
+def test_a_link_on_the_way_to_the_spills_is_the_workspaces_and_stays_with_what_it_leads_to(
+    tmp_path: Path, link: str
+) -> None:
+    persons = tmp_path / "the persons"
+    notes = persons / Path(".outbox/7/frames/notes.txt").relative_to(link)
+    notes.parent.mkdir(parents=True)
+    notes.write_text("mine")
+    (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / link).symlink_to(persons)
+
+    remove_left_spills(tmp_path)
+
+    assert (tmp_path / link).is_symlink()
+    assert notes.read_text() == "mine"
+
+
+def test_the_spills_beside_a_link_are_removed(delivery: Delivery, tmp_path: Path) -> None:
+    delivery.send(event("x" * BOUND))
+    (tmp_path / ".outbox/7").mkdir()
+    (tmp_path / ".outbox/7/frames").symlink_to(tmp_path)
+
+    remove_left_spills(tmp_path)
+
+    assert sorted((tmp_path / ".outbox").rglob("*")) == [
+        tmp_path / ".outbox/1",
+        tmp_path / ".outbox/7",
+        tmp_path / ".outbox/7/frames",
+    ]
 
 
 def test_a_spilled_file_stands_until_its_frames_acknowledgement(

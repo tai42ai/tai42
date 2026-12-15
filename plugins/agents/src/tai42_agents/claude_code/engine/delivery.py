@@ -11,9 +11,9 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, NoReturn
 
-from .codec import SPILL_DIRECTORIES, ProtocolFault, spill_path, split_frame_id, write_down_frame, write_up_frame
+from .codec import SPILL_FRAMES, SPILL_ROOT, ProtocolFault, spill_path, split_frame_id, write_down_frame, write_up_frame
 from .protocol import (
     AckFrame,
     AskFrame,
@@ -59,10 +59,38 @@ class Acknowledged:
     by: Acknowledgement
 
 
+class SpillRemovalError(Exception):
+    """A file an engine life that ended spilled cannot be removed; the text names the cause and the path."""
+
+
 def remove_left_spills(workspace: Path) -> None:
-    """Remove every file an engine life that ended left for the frames it kept, which no holder reads any more."""
-    for directory in list(workspace.glob(SPILL_DIRECTORIES)):
-        shutil.rmtree(directory)
+    """Remove every file an engine life that ended left for the frames it kept, which no holder reads any more.
+
+    Only directories of the engine's own are removed: a link or another file on their way is the workspace's,
+    and stays as it is.
+    """
+    try:
+        for frames in _left_spill_directories(workspace / SPILL_ROOT):
+            shutil.rmtree(frames, onexc=_refuse_removal)
+    except OSError as error:
+        _refuse_removal(None, error.filename, error)
+
+
+def _left_spill_directories(outbox: Path) -> list[Path]:
+    if not _is_directory(outbox):
+        return []
+    return [
+        turn / SPILL_FRAMES for turn in outbox.iterdir() if _is_directory(turn) and _is_directory(turn / SPILL_FRAMES)
+    ]
+
+
+def _is_directory(path: Path) -> bool:
+    """Whether ``path`` is a directory itself, not a link to one."""
+    return not path.is_symlink() and path.is_dir()
+
+
+def _refuse_removal(_: object, path: object, error: BaseException) -> NoReturn:
+    raise SpillRemovalError(f"{type(error).__name__}: {error} at {path}") from error
 
 
 class Delivery:

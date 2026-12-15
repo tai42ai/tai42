@@ -1,8 +1,8 @@
 """The end of an engine's life: the engine ended at a ``shutdown`` frame, and what a life owes its home.
 
 A life owes the redaction of the kept store, where its values were recorded for it, and the removal of the
-credential files. Claude Code must have ended before either. One that fails stays owed, and the next
-shutdown pays it: a daemon's, or ``settle``'s where no engine is up.
+credential files. Claude Code must have ended before either: ``settle`` waits for the home's lock for that. One
+that fails stays owed, and the next shutdown pays it: a daemon's, or ``settle``'s where no engine is up.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from pathlib import Path
 from .credentials import CREDENTIALS_DIRECTORY
 from .delivery import Delivery
 from .error_codes import ErrorCode
+from .life import no_engine_on
 from .protocol import FrameError, ShutdownFrame, ShutdownResultFrame
 
 #: Redacts the kept store where that is owed, and returns why it stays owed, or ``None``.
@@ -85,10 +86,12 @@ class Shutdown:
 def settle(engine_home: Path, redact_owed: RedactOwed) -> int:
     """Pay what the last engine life left owed on a home no engine is up on, and return the process's exit status.
 
+    It pays once no process of that life runs, and no daemon starts on the home meanwhile.
     The status is ``0`` where nothing stays owed, and ``1`` with a line on stderr, ``<code> <message>``, for
     each step that failed.
     """
-    errors = _pay_owed_steps(engine_home, redact_owed)
+    with no_engine_on(engine_home):
+        errors = _pay_owed_steps(engine_home, redact_owed)
     for error in errors:
         sys.stderr.write(f"{error.code} {error.message}\n")
     return 1 if errors else 0

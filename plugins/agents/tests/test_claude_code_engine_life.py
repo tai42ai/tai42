@@ -26,6 +26,7 @@ from tai42_agents.claude_code.engine.protocol import (
     ShutdownResultFrame,
     UpFrame,
 )
+from tai42_agents.claude_code.engine.shutdown import settle
 
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, kill, start_frame, wait_until
 from ._fetch_nothing import fetch_nothing
@@ -200,6 +201,22 @@ def test_a_killed_daemons_processes_end_before_its_home_is_free(home: EngineHome
     assert not _runs(left)
     assert (home.path / "told").exists()
     assert home.log() == ""
+
+
+def test_settle_after_a_daemon_was_killed_pays_once_its_processes_have_ended(home: EngineHome) -> None:
+    home.start(child="stays")
+    daemon, left = home.pids()
+    kill(daemon)
+    wait_until(lambda: not _runs(daemon))
+    assert _runs(left)
+    left_running_at_the_pay: list[bool] = []
+
+    def redact_owed() -> None:
+        left_running_at_the_pay.append(_runs(left))
+
+    assert settle(home.path, redact_owed) == 0
+
+    assert left_running_at_the_pay == [False]
 
 
 def test_a_start_after_a_daemon_was_killed_starts_another_over_its_socket_file(home: EngineHome) -> None:

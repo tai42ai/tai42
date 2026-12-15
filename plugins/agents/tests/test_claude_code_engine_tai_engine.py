@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
+import os
 import socket
 import struct
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -17,7 +19,7 @@ from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, __version__
 from tai42_agents.claude_code.engine import composition, tai_engine
 from tai42_agents.claude_code.engine.codec import read_up_frame, write_down_frame
 from tai42_agents.claude_code.engine.engine_socket import EngineSocket
-from tai42_agents.claude_code.engine.life import live
+from tai42_agents.claude_code.engine.life import StartRefused, live
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
     AnswerFrame,
@@ -841,6 +843,30 @@ def test_a_daemon_begins_on_a_workspace_with_none_of_an_ended_ones_spills(
     monkeypatch.setattr(composition, "run_engine", run_engine)
     tai_engine._run_daemon(start_frame(), lambda: None)
     assert left_at_the_start == [False]
+
+
+def test_a_spill_an_ended_engine_left_that_cannot_be_removed_refuses_the_start_with_the_way_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = tmp_path / ".outbox/1/frames/7"
+    left.parent.mkdir(parents=True)
+    left.write_text("{}")
+
+    def refuse(path: object, **_: object) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
+        raise AssertionError("the engine ran")
+
+    monkeypatch.setattr(tai_engine, "_WORKSPACE", tmp_path)
+    monkeypatch.setattr(composition, "run_engine", run_engine)
+    monkeypatch.setattr(os, "unlink", refuse)
+    with pytest.raises(StartRefused) as raised:
+        tai_engine._run_daemon(start_frame(), lambda: None)
+    assert str(raised.value) == (
+        "the engine cannot start until what an ended engine spilled is removed: "
+        f"PermissionError: [Errno 13] Permission denied at {left}; removing that path from the workspace lets it start"
+    )
 
 
 def _withhold_the_sdk(home: EngineHome) -> None:
