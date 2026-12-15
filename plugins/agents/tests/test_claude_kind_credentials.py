@@ -31,7 +31,7 @@ from tai42_agents.claude_code.settings import claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 from ._kind_engine import REFUSED, read, send
-from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime
+from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, exited
 from ._waits import DEADLINE_SECONDS
 
 DEPLOYMENT = "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL"
@@ -378,7 +378,7 @@ def test_the_files_are_one_exec_that_removes_the_others_before_the_engine_is_tol
 
         def _writes(call: ExecCall) -> ExecResult:
             assert handle.written.empty()
-            return ExecResult(exit_code=0, stdout="", stderr="")
+            return exited(0)
 
         hold.runtime.sandbox.on_exec = _writes
         placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery))
@@ -452,7 +452,7 @@ def test_relays_that_fail_before_the_files_are_read_raise() -> None:
 def test_files_that_cannot_be_written_are_not_told_of() -> None:
     async def scenario(hold: Hold) -> None:
         handle = await hold.opened()
-        hold.runtime.sandbox.on_exec = lambda call: ExecResult(exit_code=2, stdout="", stderr="no space")
+        hold.runtime.sandbox.on_exec = lambda call: exited(2, "no space")
         with pytest.raises(SessionCommandError, match=r"failed \(2\): no space$"):
             await place_credentials(hold.runtime, hold.delivery)
         assert handle.written.empty()

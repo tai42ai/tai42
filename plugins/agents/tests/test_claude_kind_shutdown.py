@@ -351,7 +351,7 @@ def playing(
         elif call.argv == SETTLE:
             end = settle
         elif call.stdin is not None:
-            end = write or ExecResult(exit_code=0, stdout="", stderr="")
+            end = write or exited(0)
         else:
             assert owed is not None, "the home is read"
             end = owed if isinstance(owed, SandboxError) else owed(call)

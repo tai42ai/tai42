@@ -26,7 +26,7 @@ from tai42_agents.claude_code.kind.credentials import CredentialPlacementError
 from tai42_agents.claude_code.kind.delivery import RELAY_KILLED, DeliveryEndedError
 
 from ._kind_engine import HELLO, REFUSED, read, send
-from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, agent_template
+from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, agent_template, exited
 from ._waits import DEADLINE_SECONDS, until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
@@ -157,7 +157,7 @@ def test_an_attach_no_engine_accepts_is_gone() -> None:
 @pytest.mark.parametrize(
     ("end", "message"),
     [
-        (ExecResult(exit_code=2, stdout="", stderr="no space\n"), "failed (2): no space"),
+        (exited(2, "no space\n"), "failed (2): no space"),
         (SandboxExecTimeoutError(timeout_seconds=60, stdout_len=0, stderr_len=0), None),
     ],
 )

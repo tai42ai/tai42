@@ -21,7 +21,7 @@ from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
 from tai42_agents.claude_code.kind.build import build_session
 from tai42_agents.claude_code.kind.home import SessionCommandError
 
-from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template
+from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template, exited
 
 
 class StoredFiles:
@@ -158,7 +158,7 @@ def test_the_removal_runs_before_any_write() -> None:
 
     def _look(call: ExecCall) -> ExecResult:
         files_at_removal.append(dict(sandbox.files))
-        return ExecResult(exit_code=0, stdout="", stderr="")
+        return exited(0)
 
     sandbox.on_exec = _look
     _build(sandbox, agent_template(version=2), agent_template(kind_settings=_commands(review="Review it.")))
@@ -320,7 +320,7 @@ def test_a_removal_that_fails_fails_the_build_before_any_write(disk: DiskSandbox
 
 def test_a_plugins_write_that_fails_raises_its_commands_text(stored: StoredFiles) -> None:
     sandbox = FakeSessionSandbox()
-    sandbox.on_exec = lambda call: ExecResult(exit_code=2, stdout="", stderr="No space left on device\n")
+    sandbox.on_exec = lambda call: exited(2, "No space left on device\n")
     template = agent_template(kind_folders=[stored.folder("notes", "p/notes", {"README.md": b""})])
     with pytest.raises(SessionCommandError) as raised:
         _build(sandbox, template)

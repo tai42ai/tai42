@@ -28,7 +28,7 @@ from tai42_agents.claude_code.kind.home import (
     write_home_tree,
 )
 
-from ._session_runtime_fake import ExecCall, FakeSessionSandbox
+from ._session_runtime_fake import ExecCall, FakeSessionSandbox, exited
 from ._waits import DEADLINE_SECONDS, wait_until
 
 ENGINE_DIRECTORY = Path(home.__file__).parents[1] / "engine"
@@ -230,7 +230,7 @@ def test_a_command_that_fails_raises_its_exit_and_its_stderr(
     write: Callable[[FakeSessionSandbox], Coroutine[Any, Any, None]], command: str
 ) -> None:
     sandbox = FakeSessionSandbox()
-    sandbox.on_exec = lambda call: ExecResult(exit_code=2, stdout="", stderr="No space left on device\n")
+    sandbox.on_exec = lambda call: exited(2, "No space left on device\n")
     with pytest.raises(SessionCommandError) as raised:
         asyncio.run(write(sandbox))
     assert str(raised.value) == f"{command} failed (2): No space left on device"
