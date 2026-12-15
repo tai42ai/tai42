@@ -35,7 +35,7 @@ from tai42_sandbox_local import provider
 from tai42_sandbox_local.computes import HostComputes
 from tai42_sandbox_local.holder import HolderPlan, RuleLists
 from tai42_sandbox_local.host_tools import find_host_tools
-from tai42_sandbox_local.network import rule_lists
+from tai42_sandbox_local.network import rule_lists, write_rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount
 
@@ -78,7 +78,7 @@ def _plans(fake_host: FakeHost) -> list[HolderPlan]:
 def written_rules(monkeypatch: pytest.MonkeyPatch) -> list[RuleLists]:
     """Every rule list a holder's door is given, in order."""
     written: list[RuleLists] = []
-    write = provider.write_rule_lists
+    write = write_rule_lists
 
     async def recording(directory: Path, lists: RuleLists) -> None:
         written.append(lists)
