@@ -10,6 +10,9 @@ from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SH
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.stack import TaiStack
 
+#: How long an ask whose raiser names no expiry waits on ``short_ask_stack``.
+ASK_EXPIRY_SECONDS = 2
+
 
 @pytest.fixture
 def takeover_stack(claude_agent_stack: TaiStack) -> Iterator[TaiStack]:
@@ -19,4 +22,11 @@ def takeover_stack(claude_agent_stack: TaiStack) -> Iterator[TaiStack]:
         "TAI_SESSIONS_REAP_INTERVAL_SECONDS": str(SESSIONS_FAST_WALK_SECONDS),
     }
     with deployment_settings(claude_agent_stack, settings):
+        yield claude_agent_stack
+
+
+@pytest.fixture
+def short_ask_stack(claude_agent_stack: TaiStack) -> Iterator[TaiStack]:
+    """The set's stack whose asks expire ``ASK_EXPIRY_SECONDS`` after their raise."""
+    with deployment_settings(claude_agent_stack, {"TAI_SESSIONS_ASK_EXPIRY_SECONDS": str(ASK_EXPIRY_SECONDS)}):
         yield claude_agent_stack

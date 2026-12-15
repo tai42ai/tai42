@@ -43,6 +43,7 @@ async def test_the_engine_that_stays_up_writes_each_start_and_removes_its_creden
         assert not (home.path / "creds").exists()
     first, second = [json.loads(line) for line in (home.path / "starts").read_text().splitlines()]
     assert first["options"] == second["options"] == {"model": "acme"}
+    assert first["remote_control"] is second["remote_control"] is None
     assert first["engine_id"] != second["engine_id"]
 
 
