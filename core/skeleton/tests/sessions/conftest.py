@@ -201,7 +201,8 @@ class RecordedRouteTurns:
 
     Each opened turn gives ``injected`` (else the input as written) and ``lines``; ``open_raises``, ``hand_raises``,
     ``resume_raises`` and ``close_raises`` have the step raise. An opening sets ``opening_reached``, then waits for
-    ``hold_open``. A resumed turn gives the input as written and no line.
+    ``hold_open``; a resume sets ``resuming_reached``, then waits for ``hold_resume``. A resumed turn gives the input
+    as written and no line.
     """
 
     opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
@@ -215,6 +216,8 @@ class RecordedRouteTurns:
     close_raises: BaseException | None = None
     opening_reached: asyncio.Event = field(default_factory=asyncio.Event)
     hold_open: asyncio.Event = field(default_factory=_set_event)
+    resuming_reached: asyncio.Event = field(default_factory=asyncio.Event)
+    hold_resume: asyncio.Event = field(default_factory=_set_event)
 
     async def open(self, opening: RouteTurnOpening) -> RecordedRouteTurn:
         self.opening_reached.set()
@@ -228,6 +231,8 @@ class RecordedRouteTurns:
         return opened
 
     async def resume(self, resuming: RouteTurnResuming) -> RecordedRouteTurn:
+        self.resuming_reached.set()
+        await park_until(self.hold_resume)
         if self.resume_raises is not None:
             raise self.resume_raises
         resumed = RecordedRouteTurn(opening=resuming, turns=self, input=SessionInput(text=None), unseen=[])

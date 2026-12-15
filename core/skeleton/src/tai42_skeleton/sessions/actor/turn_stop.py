@@ -46,6 +46,11 @@ def stop_due_at_engine_end(turn: RunningTurn) -> bool:
     return turn.engine_gone_message is not None and not turn.stopped and not turn.events_ended
 
 
+def stopped_or_due_at_engine_end(turn: RunningTurn) -> bool:
+    """Whether ``turn`` is stopped, by a door or for the engine's end the kind reported, or is due that stop."""
+    return turn.stopped or stop_due_at_engine_end(turn)
+
+
 async def stop_turn_at_engine_end(holder: Holder, turn: RunningTurn) -> None:
     """Stop ``turn`` as ``stop`` does for the engine's end the kind reported during it, unless a door stopped it."""
     if stopped_at_engine_end(turn):
@@ -73,4 +78,5 @@ __all__ = [
     "stop_turn",
     "stop_turn_at_engine_end",
     "stopped_at_engine_end",
+    "stopped_or_due_at_engine_end",
 ]

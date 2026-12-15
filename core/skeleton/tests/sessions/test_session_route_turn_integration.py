@@ -12,7 +12,7 @@ OPT-IN (the harness in ``conftest.py``).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -302,6 +302,73 @@ async def test_a_turn_taken_up_mid_turn_whose_route_turn_cannot_resume_reads_its
     assert [(reply.text, reply.line) for reply in replies.sent] == [("the answer", None)]
     assert (await turn_row(session_id, 1)).outcome == "error"
     assert (world.route_turns.resumed, world.route_turns.taken_back) == ([], [])
+
+
+async def _engine_ended(runtime: SessionRuntime, session_id: str) -> None:
+    await runtime.engine_gone("process exited")
+
+
+async def _stopped(runtime: SessionRuntime, session_id: str) -> None:
+    await stop_session(session_id)
+
+
+@pytest.mark.parametrize("resume_fails", [False, True], ids=["resumed", "resume-failed"])
+@pytest.mark.parametrize(
+    ("end", "cause"), [(_engine_ended, "engine gone"), (_stopped, None)], ids=["engine-end", "stop"]
+)
+async def test_a_turn_taken_up_mid_turn_stopped_while_its_route_turn_resumes_never_reopens_the_kind_s_turn(
+    world: SessionWorld,
+    replies: SentReplies,
+    end: Callable[[SessionRuntime, str], Awaitable[None]],
+    cause: str | None,
+    resume_fails: bool,
+) -> None:
+    async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        world.kind.inputs.append(turn_input)
+        await park_until(world.kind.hold_turn)
+        yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="the answer"))
+
+    runtimes: list[SessionRuntime] = []
+
+    async def attached(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
+        runtimes.append(rt)
+        return "mid_turn"
+
+    world.kind.turn = turn  # type: ignore[method-assign]
+    if resume_fails:
+        world.route_turns.resume_raises = LookupError("route 'line' of the session's input no longer exists")
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    await _delivered(session_id, "hi")
+    await world.until_event(session_id, "turn.started")
+    await poll_until(lambda: len(world.kind.inputs) == 1)
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    await hold_ended(task)
+
+    world.kind.attach = attached  # type: ignore[method-assign]
+    world.route_turns.hold_resume.clear()
+    await taken_by_the_next_holder(session_id)
+    await wait_reached(world.route_turns.resuming_reached, "the route turn's resume")
+    interrupts = world.kind.calls.count("interrupt")
+    await end(runtimes[0], session_id)
+    await poll_until(lambda: world.kind.calls.count("interrupt") > interrupts)
+    world.route_turns.hold_resume.set()
+    await _turn_ended(world, session_id)
+
+    assert len(world.kind.inputs) == 1
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert (ended.data["stopped"], ended.data.get("cause")) == (True, cause)
+    assert await world.events_named(session_id, "message.final") == []
+    assert world.route_turns.taken_back == []
+    codes = [error.data["code"] for error in await world.events_named(session_id, "error")]
+    assert codes.count("turn_failed") == (1 if resume_fails else 0)
+    if resume_fails:
+        assert world.route_turns.resumed == []
+    else:
+        (resumed,) = world.route_turns.resumed
+        assert resumed.closed == [(None, [])]
 
 
 async def test_a_turn_whose_hold_ends_mid_turn_closes_its_route_turn_with_no_value(
