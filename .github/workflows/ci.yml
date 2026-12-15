@@ -1002,8 +1002,9 @@ jobs:
       - name: Run the real Claude Code legs (default leg)
         # The tests marked claude_code_real, which the suite's step deselects: turns on
         # the real engine, on a vendor credential only this step holds. The script runs
-        # the legs whose credential is present and warns for each absent one, so a run
-        # that sees neither secret (a fork's pull request) is green without them.
+        # the legs whose credential is present, the others skipping with their reason in
+        # pytest's summary; a run that sees neither secret (a fork's pull request) runs
+        # none, warns for both and is green without them.
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
         env:
           ANTHROPIC_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL }}

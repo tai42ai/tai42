@@ -3,9 +3,9 @@
 
 The credential of the harness's ``claude_agent`` seam runs the legs that call Anthropic, that of
 ``claude_gateway`` the leg that goes through a gateway, each read from the variable the harness
-reads it from. Each absent key is a warning naming the legs that did not run; with
-neither, nothing runs, the warnings say no real leg ran, and the exit code is 0. Only a key's
-presence is read here.
+reads it from. With neither key, nothing runs, one warning per key names the legs that did
+not run, and the exit code is 0; with one, the other's legs skip at collection with their own
+reason, which pytest's ``-rs`` prints in its summary. Only a key's presence is read here.
 
 The legs on the docker provider need the published engine image by digest, so where the
 Anthropic key is present the reference in ``TAI_E2E_CLAUDE_BASE_IMAGE_REF`` is resolved to
@@ -53,7 +53,7 @@ class Seam:
 
 ANTHROPIC = Seam(
     name="claude_agent",
-    legs="the Claude Code real legs on the Anthropic key",
+    legs="the Claude Code real legs",
     held_in="TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)",
 )
 GATEWAY = Seam(
@@ -62,9 +62,6 @@ GATEWAY = Seam(
     held_in="TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret (the platform's OpenRouter key)",
 )
 SEAMS = (ANTHROPIC, GATEWAY)
-
-#: The legs the Anthropic credential's warning names where neither credential is present: then no leg runs.
-EVERY_LEG = "the Claude Code real legs"
 
 # No ``-x``: one leg's failure leaves the others to run. The files are named because
 # collecting the whole suite imports sets that need their own setup.
@@ -79,6 +76,7 @@ PYTEST_COMMAND = [
     "-o",
     "log_cli=true",
     "--junitxml=junit-claude-code-real.xml",
+    "-rs",
     "-m",
     "claude_code_real",
     "tests/agents_claude/test_claude_agent_real_smoke.py",
@@ -126,23 +124,12 @@ def legs_environment(environ: Mapping[str, str], seams: list[Seam]) -> dict[str,
     return env
 
 
-def absent_warnings(present: list[Seam]) -> list[str]:
-    """The warnings of a run that holds the credentials of ``present``: one per absent credential."""
-    warnings = []
-    for seam in SEAMS:
-        if seam in present:
-            continue
-        legs = EVERY_LEG if not present and seam is ANTHROPIC else seam.legs
-        warnings.append(f"{legs} did not run: this run sees no {seam.held_in}")
-    return warnings
-
-
 def main() -> int:
-    """Warn for each absent credential, then run the legs of those present."""
+    """Run the legs of the credentials present; with none, warn for each and run nothing."""
     present = [seam for seam in SEAMS if os.environ.get(seam.key_variable)]
-    for warning in absent_warnings(present):
-        print(f"::warning::{warning}", flush=True)
     if not present:
+        for seam in SEAMS:
+            print(f"::warning::{seam.legs} did not run: this run sees no {seam.held_in}", flush=True)
         return 0
     env = legs_environment(os.environ, present)
     return subprocess.run(PYTEST_COMMAND, cwd=E2E_DIR, env=env, check=False).returncode  # noqa: S603 fixed argv

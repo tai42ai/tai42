@@ -21,13 +21,9 @@ DIGEST = "sha256:" + "a" * 64
 ANTHROPIC_VALUE = "made-up-anthropic-value"
 GATEWAY_VALUE = "made-up-gateway-value"
 
-NO_LEG_RAN_WARNING = (
+ANTHROPIC_WARNING = (
     "::warning::the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret "
     "(the platform's Anthropic API key)\n"
-)
-ANTHROPIC_LEGS_WARNING = (
-    "::warning::the Claude Code real legs on the Anthropic key did not run: this run sees no "
-    "TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)\n"
 )
 GATEWAY_WARNING = (
     "::warning::the Claude Code gateway leg did not run: this run sees no "
@@ -74,30 +70,30 @@ def test_with_neither_credential_nothing_runs_and_both_warnings_are_written(
         monkeypatch.setenv("ANTHROPIC_API_KEY", absent)
         monkeypatch.setenv("OPENROUTER_API_KEY", absent)
     assert legs.main() == 0
-    assert capsys.readouterr().out == NO_LEG_RAN_WARNING + GATEWAY_WARNING
+    assert capsys.readouterr().out == ANTHROPIC_WARNING + GATEWAY_WARNING
     assert commands.lookups == []
     assert commands.pytest_runs == []
 
 
-def test_the_anthropic_credential_alone_runs_its_legs_on_the_resolved_image(
+def test_the_anthropic_credential_alone_runs_its_legs_on_the_resolved_image_with_no_warning(
     commands: Commands, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_VALUE)
     assert legs.main() == 0
-    assert capsys.readouterr().out == GATEWAY_WARNING
+    assert capsys.readouterr().out == ""
     [(_, kwargs)] = commands.pytest_runs
     assert kwargs["env"]["TAI_E2E_REAL"] == "claude_agent"
     assert kwargs["env"]["TAI_E2E_CLAUDE_BASE_IMAGE"] == f"registry.example/acme/engine@{DIGEST}"
     assert kwargs["env"]["ANTHROPIC_API_KEY"] == ANTHROPIC_VALUE
 
 
-def test_the_gateway_credential_alone_runs_its_leg_and_resolves_no_image(
+def test_the_gateway_credential_alone_runs_its_leg_with_no_warning_and_resolves_no_image(
     commands: Commands, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", GATEWAY_VALUE)
     monkeypatch.delenv("TAI_E2E_CLAUDE_BASE_IMAGE_REF")
     assert legs.main() == 0
-    assert capsys.readouterr().out == ANTHROPIC_LEGS_WARNING
+    assert capsys.readouterr().out == ""
     [(_, kwargs)] = commands.pytest_runs
     assert kwargs["env"]["TAI_E2E_REAL"] == "claude_gateway"
     assert "TAI_E2E_CLAUDE_BASE_IMAGE" not in kwargs["env"]
@@ -126,6 +122,7 @@ def test_both_credentials_run_every_leg_with_no_warning_and_no_value_printed(
         "-o",
         "log_cli=true",
         "--junitxml=junit-claude-code-real.xml",
+        "-rs",
         "-m",
         "claude_code_real",
         "tests/agents_claude/test_claude_agent_real_smoke.py",
@@ -140,7 +137,7 @@ def test_a_credential_is_read_from_the_variable_the_harness_names(
     monkeypatch.setitem(legs.REAL_SERVICES, "claude_gateway", RealService(required_env=("RENAMED_KEY",), inbound=False))
     monkeypatch.setenv("RENAMED_KEY", GATEWAY_VALUE)
     assert legs.main() == 0
-    assert capsys.readouterr().out == ANTHROPIC_LEGS_WARNING
+    assert capsys.readouterr().out == ""
     [(_, kwargs)] = commands.pytest_runs
     assert kwargs["env"]["TAI_E2E_REAL"] == "claude_gateway"
 
