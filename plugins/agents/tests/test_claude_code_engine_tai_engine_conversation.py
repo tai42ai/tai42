@@ -623,6 +623,103 @@ async def test_a_new_conversation_after_a_refused_resume_has_its_turns_tools() -
         assert len(sent(holder, DescribeFrame)) == 1
 
 
+@pytest.mark.parametrize("is_restart_first", [True, False])
+@asynchronous
+async def test_a_rewind_beside_a_restart_is_made_and_so_is_the_next(is_restart_first: bool) -> None:
+    Session(Path.cwd())
+    async with an_attached_life() as (life, holder):
+        holder.send(credentials("c-1"))
+        await run_turn(life, holder, 3)
+        await life.acted()
+        restart, rewind = credentials("c-2", model="two"), RewindFrame(id="r-1", turn=2)
+        holder.send(*((restart, rewind) if is_restart_first else (rewind, restart)), RewindFrame(id="r-2", turn=1))
+        for id_ in ("r-1", "r-2"):
+            assert await result_of(holder, id_) == RewindResultFrame(id=id_, files_restored=False)
+        await life.acted()
+        assert life.disconnects() == len(life.clients) == (2 if is_restart_first else 1)
+
+
+class _SlowClient:
+    """A client that connects once the test lets it, to a Claude Code that begins a turn of its own at once."""
+
+    def __init__(self, client: ClaudeSDKClient, claude: ScriptedClaude) -> None:
+        self._client = client
+        self._claude = claude
+        self.is_starting = asyncio.Event()
+        self.may_start = asyncio.Event()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    async def connect(self) -> None:
+        self.is_starting.set()
+        await self.may_start.wait()
+        await self._client.connect()
+        self._claude.play(frames.state_changed("running"), frames.echo("own-1", "a prompt of its own"))
+
+
+@asynchronous
+async def test_a_rewind_taken_as_claude_code_restarts_is_checked_on_the_one_that_started() -> None:
+    Session(Path.cwd())
+    slow: list[_SlowClient] = []
+
+    def make_client(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
+        if options.model != "two":
+            return claude.client(options)
+        slow.append(_SlowClient(claude.client(options), claude))
+        return slow[-1]
+
+    async with an_attached_life(make_client) as (life, holder):
+        holder.send(credentials("c-1"))
+        await run_turn(life, holder, 3)
+        holder.send(credentials("c-2", model="two"))
+        await until(lambda: slow)
+        await slow[0].is_starting.wait()
+        holder.send(RewindFrame(id="r-1", turn=2))
+        await until(lambda: len(life.engine._acts) == 2)
+        await _pass_steps()
+        assert not Path("last-rewind").exists()
+        slow[0].may_start.set()
+        assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", error=ENGINE_IN_TURN)
+        await holder.next(EngineTurnFrame)
+        assert life.disconnects() == 1
+
+
+@pytest.mark.parametrize("agent_id", [None, "k"])
+@pytest.mark.parametrize("is_call", [True, False])
+@pytest.mark.parametrize("is_shutdown", [True, False])
+@asynchronous
+async def test_what_claude_code_asks_past_its_unread_messages_ends_with_it(
+    agent_id: str | None, is_call: bool, is_shutdown: bool
+) -> None:
+    Session(Path.cwd())
+    async with an_attached_life() as (life, holder):
+        holder.send(credentials("c-1"))
+        uuid = await a_turn_with_a_tool(life, holder, 3)
+        if not is_shutdown:
+            life.claude.play(frames.result(uuid))
+            await holder.next(TurnDoneFrame)
+            await life.acted()
+        # The drive is busy, as while a frame's write waits: what Claude Code sends meanwhile stays unread.
+        async with life.engine._drive._one_at_a_time:
+            life.claude.play(frames.state_changed("idle"))
+            asked = asyncio.create_task(
+                life.claude.call_tool("tai42", "status", {}, tool_use_id="u", agent_id=agent_id)
+                if is_call
+                else life.claude.ask_permission("Bash", {}, tool_use_id="u", agent_id=agent_id)
+            )
+            await _pass_steps()
+            holder.send(ShutdownFrame(id="end") if is_shutdown else credentials("c-2", model="two"))
+            with pytest.raises(ConnectionError):
+                await end_of(asked)
+        if is_shutdown:
+            assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
+        else:
+            await run_turn(life, holder, 4)
+        assert sent(holder, CallFrame) == []
+        assert sent(holder, AskFrame) == []
+
+
 # --- The redaction --------------------------------------------------------------------------
 
 

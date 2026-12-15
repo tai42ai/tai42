@@ -332,6 +332,21 @@ def test_a_disconnect_ends_the_subprocess_once_and_the_next_turn_connects_anothe
     _run(body)
 
 
+def test_the_subprocess_held_is_ended_by_its_holder_alone() -> None:
+    async def body(daemon: _Daemon) -> None:
+        await daemon.start()
+        daemon.subprocess.place(REFRESHED)
+        async with daemon.subprocess.held() as end_subprocess:
+            restarting = asyncio.create_task(daemon.subprocess.restart_between_turns())
+            assert await _is_waiting(restarting)
+            assert daemon.acts == STARTED
+            await end_subprocess()
+        await restarting
+        assert daemon.acts == ["Connected", "Disconnected"]
+
+    _run(body)
+
+
 # --- A restart that fails -------------------------------------------------------------------
 
 

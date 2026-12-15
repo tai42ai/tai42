@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -121,6 +122,15 @@ class ClaudeCodeSubprocess:
         """End the subprocess, where there is one; the next turn connects another."""
         async with self._one_at_a_time:
             await self._end()
+
+    @asynccontextmanager
+    async def held(self) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        """Keep every other call waiting until the block ends; what it is given ends the subprocess, as ``disconnect``.
+
+        Until the block calls that, the subprocess it began with is not disconnected.
+        """
+        async with self._one_at_a_time:
+            yield self._end
 
     def _is_outdated(self, started: SubprocessStart) -> bool:
         return started.placement != self._placement or (started.placement.runs_on_login and self._login_failed())

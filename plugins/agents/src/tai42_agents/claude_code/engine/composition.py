@@ -90,7 +90,6 @@ class Engine:
             engine_home=engine_home, workspace=workspace, turns=turns, rewind_record=rewind_record
         )
         self._rewinder = Rewinder(conversation=self._conversation, turns=turns, record=rewind_record)
-        self._one_rewind_at_a_time = asyncio.Lock()
         self.delivery = Delivery(engine_id=engine_id, max_body_bytes=start_frame.frame_max_bytes, workspace=workspace)
         lineage = TaskLineage()
         self._tasks = EngineTasks(
@@ -290,7 +289,8 @@ class Engine:
 
     async def _rewind(self, frame: RewindFrame) -> None:
         """Rewind to before the frame's turn, and answer it; one a lost holder left running is waited for."""
-        async with self._one_rewind_at_a_time:
+        # A restart that ended Claude Code in the act would leave the read below waiting for ever.
+        async with self._subprocess.held() as end_subprocess:
             # What Claude Code sent before the frame is read first: a turn of its own may begin in it.
             await self._drive.read_received()
             placement = self._subprocess.placement
@@ -302,7 +302,7 @@ class Engine:
                     frame.turn,
                     files_checkpointed=composed.get("enable_file_checkpointing", False),
                     engine_in_turn=self._drive.holds_engine_turn or not self._drive.is_idle,
-                    disconnect=self._subprocess.disconnect,
+                    disconnect=end_subprocess,
                     make_client=self._client_factory(composed, environment, reach=None),
                 )
             except RewindRefused as refused:

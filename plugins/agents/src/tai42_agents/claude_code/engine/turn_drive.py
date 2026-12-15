@@ -226,7 +226,8 @@ class TurnDrive:
         """Wait until every message received so far is read.
 
         The SDK hands on a request of Claude Code's at once, past the messages written before it. Where the
-        reading ended first, this waits until the request is cancelled with its subprocess.
+        reading ends first, this waits until it is cancelled: a request of Claude Code's is, with its subprocess,
+        and any other caller keeps the subprocess from being disconnected meanwhile.
         """
         if self._unread is None:
             return
