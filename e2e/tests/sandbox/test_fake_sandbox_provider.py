@@ -11,10 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import io
 import os
 import subprocess
-import tarfile
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -40,7 +38,7 @@ from tai42_kit.sandbox import (
     run_sandbox_conformance,
     write_compute_record,
 )
-from tai42_kit.sandbox.conformance_harness import conformance_spec, moved_clock, overridden_settings, runtime_of
+from tai42_kit.sandbox.conformance_harness import conformance_spec, moved_clock, overridden_settings, runtime_of, tar_of
 from tai42_kit.sandbox.host_files import stat_host_path
 from tai42_kit.sandbox.tar_members import check_tar_members
 from tai42_kit.sandbox.tar_stream import tar_members
@@ -502,26 +500,16 @@ def _runtime_over(tmp_path: Path) -> FakeSandboxSession:
     )
 
 
-def _one_member_tar(name: str, kind: bytes, data: bytes) -> bytes:
-    stream = io.BytesIO()
-    with tarfile.open(fileobj=stream, mode="w") as archive:
-        member = tarfile.TarInfo(name)
-        member.type = kind
-        member.size = len(data)
-        archive.addfile(member, io.BytesIO(data))
-    return stream.getvalue()
-
-
-@pytest.mark.parametrize(("kind", "data"), [(tarfile.REGTYPE, b"mine"), (tarfile.FIFOTYPE, b"")], ids=["file", "fifo"])
+@pytest.mark.parametrize(("kind", "data"), [("file", b"mine"), ("fifo", None)], ids=["file", "fifo"])
 async def test_a_directory_put_lays_a_member_that_is_no_directory_in_place_of_the_link_at_its_name(
-    tmp_path: Path, kind: bytes, data: bytes
+    tmp_path: Path, kind: str, data: bytes | None
 ) -> None:
     runtime = _runtime_over(tmp_path)
     workspace = Path(runtime.workspace_path)
     beside = tmp_path / "beside"
     beside.mkdir()
     (workspace / "out").symlink_to(beside / "secret")
-    stream = _one_member_tar("out", kind, data)
+    stream = tar_of((kind, "out", data))
 
     async def _stat(path: str) -> Any:
         return stat_host_path(path)
@@ -530,7 +518,7 @@ async def test_a_directory_put_lays_a_member_that_is_no_directory_in_place_of_th
     await runtime._put_directory(str(workspace), stream)
     landed = workspace / "out"
     assert not landed.is_symlink()
-    if kind == tarfile.REGTYPE:
+    if kind == "file":
         assert landed.read_bytes() == b"mine"
     else:
         assert landed.is_fifo()
