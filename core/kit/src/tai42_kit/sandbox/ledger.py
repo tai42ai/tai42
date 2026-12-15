@@ -10,10 +10,11 @@ One namespace holds, on one Redis:
 Every change is one server-side script conditional on the facts it names. A ``creating`` row is
 its claimant's (:mod:`~tai42_kit.sandbox.claims`): each write of the claimant compares the claim's
 token, and only a lapsed claim is taken from it. A row with no claim is written on the row as read:
-its state unwritten since, or its TTL for a touch. ``ending_until`` on a ``running`` row says that a
-verb is ending its compute, until that instant of the Redis server's clock; it refuses no verb, and
-only a write asked to heed it does. A row and its index entry come and go in one script, and the
-kept-disks entry changes in the script that makes it true or false. The prepared environments' rows are
+its state unwritten since, or its TTL for a touch. ``ending_until`` on a ``running`` row says that its
+compute is being ended, by a verb or by the create that wrote the row, until that instant of the
+Redis server's clock; it refuses no verb, and only a write asked to heed it does. A row and its
+index entry come and go in one script, and the kept-disks entry changes in the script that makes it
+true or false. The prepared environments' rows are
 :mod:`~tai42_kit.sandbox.environment_ledger`'s, over the same :class:`LedgerStore`.
 
 The module imports no Redis client at import time: the client is reached lazily, so a consumer

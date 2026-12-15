@@ -186,33 +186,46 @@ class _Create:
     async def _end(self) -> None:
         """End the compute this create made, its disks kept, and leave the key as the take found it.
 
-        An end of the compute that raises leaves it to the recovery: the key is freed all the same.
+        A ``running`` row this create wrote is first marked as ending, as a verb marks it. Each act
+        runs whatever the one before raised: an end of the compute that raises leaves it to the recovery.
         """
         errors: list[Exception] = []
-        if self._provider_ref is not None:
+        for act in (self._mark_ending, self._end_compute, self._free_key):
             try:
-                await self._sandbox._destroy_compute(self._provider_ref)
+                await act()
             except Exception as error:
                 errors.append(error)
-        try:
-            await self._free_key()
-        except Exception as error:
-            errors.append(error)
         if len(errors) == 1:
             raise errors[0]
         if errors:
             raise SandboxActsFailedError(f"the end of {self._what} failed: {errors!r}", errors)
+
+    async def _landed(self) -> SessionRow | None:
+        """The ``running`` row this create wrote, where it landed and is still as written."""
+        if self._running is None:
+            return None
+        row = await self._ledger.read_row(self._row.id)
+        return row if row is not None and replace(row, updated_at=None) == self._running else None
+
+    async def _mark_ending(self) -> None:
+        landed = await self._landed()
+        if landed is not None:
+            await self._ledger.begin_end(landed, timeout_seconds=self._claim.timeout_seconds)
+
+    async def _end_compute(self) -> None:
+        if self._provider_ref is not None:
+            await self._sandbox._destroy_compute(self._provider_ref)
 
     async def _free_key(self) -> None:
         if self._outcome is CreateOutcome.WAKE:
             freed = await self._ledger.put_back_asleep(self._found, self._claim)
         else:
             freed = await self._ledger.remove_claimed(self._row, self._claim, disks_removed=False)
-        if freed or self._running is None:
+        if freed:
             return
         # The claim is gone: the running write landed unanswered, or the row is another worker's.
-        row = await self._ledger.read_row(self._row.id)
-        if row is None or replace(row, updated_at=None) != self._running:
+        row = await self._landed()
+        if row is None:
             return
         if self._outcome is CreateOutcome.WAKE:
             cause = cast("SandboxSleepCause", self._found.state_cause)

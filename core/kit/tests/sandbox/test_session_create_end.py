@@ -15,7 +15,7 @@ import pytest
 from tai42_contract.sandbox import SandboxCreateTakenOverError, SandboxError, SandboxWorkspaceHeldError
 
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError
-from tai42_kit.sandbox.conformance_harness import overridden_settings, raising, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import overridden_settings, raising, recovered_beside, with_permissive_policy
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.time_testing import in_virtual_time, wait_reached
 
@@ -500,6 +500,74 @@ async def test_an_ephemeral_create_whose_landed_running_write_gives_no_answer_le
     assert await row_of(sandbox) is None
     assert sandbox.objects_of(KEY) == []
     assert not await kept_disks_recorded(sandbox)
+
+
+def _landed_then(ending: str, create: Callable[[], asyncio.Task[Any]]) -> Callable[[_Act], _Act]:
+    """A running write that lands, then is cancelled or loses its answer."""
+
+    def _wrap(original: _Act) -> _Act:
+        async def _write(*args: object) -> object:
+            written = await original(*args)
+            if ending == "lost-answer":
+                raise SandboxError("no reply")
+            create().cancel()
+            await asyncio.sleep(0)
+            return written
+
+        return _write
+
+    return _wrap
+
+
+@pytest.mark.parametrize("way", [*_EVERY_WAY, "ephemeral"])
+@pytest.mark.parametrize("ending", ["lost-answer", "cancelled"])
+async def test_a_create_whose_landed_running_write_fails_is_no_lost_compute_to_a_peer_s_recovery(
+    ending: str, way: CreateOutcome | str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    found = await arrange(sandbox, way) if isinstance(way, CreateOutcome) else None
+    spec = session_spec(workspace_key=KEY) if way == "ephemeral" else persistent_spec(image="img:2")
+    tasks: list[asyncio.Task[Any]] = []
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", _landed_then(ending, lambda: tasks[0]))
+
+    async def _create() -> None:
+        tasks.append(asyncio.create_task(sandbox.create_session(spec)))
+        with pytest.raises(SandboxError if ending == "lost-answer" else asyncio.CancelledError):
+            await tasks[0]
+
+    recovered = await recovered_beside(sandbox, with_permissive_policy(sandbox.peer()), _create)
+
+    assert recovered == []
+    assert sandbox.objects_of(KEY) == []
+    row = await row_of(sandbox)
+    if way is CreateOutcome.WAKE:
+        assert found is not None
+        assert row is not None
+        assert (row.id, row.state, row.claim) == (found.id, "asleep", None)
+        assert (row.state_cause, row.state_detail) == (found.state_cause, found.state_detail)
+    else:
+        assert row is None
+    monkeypatch.undo()
+    if way != "ephemeral":
+        assert (await (await sandbox.create_session(persistent_spec())).info()).state == "running"
+
+
+async def test_a_create_whose_mark_of_its_landed_row_fails_ends_its_compute_and_frees_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", _raising_once_done(SandboxError("no reply")))
+    _replace(monkeypatch, sandbox.session_ledger, "begin_end", raising(OSError("no mark")))
+
+    with pytest.raises(SandboxError) as raised:
+        await sandbox.create_session(persistent_spec())
+
+    assert str(raised.value) == "no reply"
+    [note] = raised.value.__notes__
+    assert note.endswith(" failed: OSError('no mark')")
+    assert sandbox.objects_of(KEY) == []
+    assert await row_of(sandbox) is None
+    assert await kept_disks_recorded(sandbox)
 
 
 @pytest.mark.parametrize("way", [CreateOutcome.FIRST, CreateOutcome.WAKE])
