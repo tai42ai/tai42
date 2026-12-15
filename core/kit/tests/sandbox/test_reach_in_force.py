@@ -351,6 +351,30 @@ async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_its
     assert reach_in_force() is sandbox.applied_reaches[-1]
 
 
+async def test_an_earlier_build_is_never_applied_after_a_later_one() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    applying = asyncio.Event()
+    apply = sandbox._apply_reach_policy
+
+    async def _slow_first(reach: ReachPolicy) -> list[str]:
+        if not reach.public_reach.is_list:
+            applying.set()
+            for _ in range(20):
+                await asyncio.sleep(0)
+        return await apply(reach)
+
+    sandbox._apply_reach_policy = _slow_first  # type: ignore[method-assign]
+    earlier = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    await applying.wait()
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
+    later = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    await asyncio.gather(earlier, later)
+
+    assert [reach.public_reach.is_list for reach in sandbox.applied_reaches] == [False, True]
+    assert reach_in_force() is sandbox.applied_reaches[-1]
+
+
 async def test_an_apply_that_raises_leaves_the_new_reach_in_force() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
