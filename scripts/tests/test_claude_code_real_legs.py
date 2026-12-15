@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tai42_e2e.settings import RealService
 
 import claude_code_real_legs as legs  # importable via the pytest pythonpath setting
 
@@ -127,6 +128,17 @@ def test_both_credentials_run_every_leg_with_no_warning_and_no_value_printed(
         "tests/sandbox_local/test_claude_agent_local.py",
         "tests/sessions/test_session_claude_code_skill.py",
     ]
+
+
+def test_a_credential_is_read_from_the_variable_the_harness_names(
+    commands: Commands, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(legs.REAL_SERVICES, "claude_gateway", RealService(required_env=("RENAMED_KEY",), inbound=False))
+    monkeypatch.setenv("RENAMED_KEY", GATEWAY_VALUE)
+    assert legs.main() == 0
+    assert capsys.readouterr().out == ANTHROPIC_WARNING
+    [(_, kwargs)] = commands.pytest_runs
+    assert kwargs["env"]["TAI_E2E_REAL"] == "claude_gateway"
 
 
 def test_the_exit_code_is_pytests(commands: Commands, monkeypatch: pytest.MonkeyPatch) -> None:

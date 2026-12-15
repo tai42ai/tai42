@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the e2e tests that drive the real Claude Code engine, for the credentials this run holds.
 
-``ANTHROPIC_API_KEY`` runs the legs that call Anthropic, ``OPENROUTER_API_KEY`` the leg that
-goes through a gateway. Each absent key is a warning naming the legs that did not run; with
+The credential of the harness's ``claude_agent`` seam runs the legs that call Anthropic, that of
+``claude_gateway`` the leg that goes through a gateway, each read from the variable the harness
+reads it from. Each absent key is a warning naming the legs that did not run; with
 neither, nothing runs and the exit code is 0. Only a key's presence is read here.
 
 The legs on the docker provider need the published engine image by digest, so where the
@@ -23,6 +24,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from tai42_e2e.settings import REAL_SERVICES
+
 E2E_DIR = Path(__file__).resolve().parents[1] / "e2e"
 IMAGE_REF_VARIABLE = "TAI_E2E_CLAUDE_BASE_IMAGE_REF"
 
@@ -34,16 +37,20 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 @dataclass(frozen=True)
 class Seam:
-    """One credential, the ``TAI_E2E_REAL`` name it turns on, and the warning where it is absent."""
+    """One ``TAI_E2E_REAL`` seam of the legs, and the warning where its credential is absent."""
 
     name: str
-    key_variable: str
     absent_warning: str
+
+    @property
+    def key_variable(self) -> str:
+        """The variable the harness reads the seam's credential from."""
+        (variable,) = REAL_SERVICES[self.name].required_env
+        return variable
 
 
 ANTHROPIC = Seam(
     name="claude_agent",
-    key_variable="ANTHROPIC_API_KEY",
     absent_warning=(
         "the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret "
         "(the platform's Anthropic API key)"
@@ -51,7 +58,6 @@ ANTHROPIC = Seam(
 )
 GATEWAY = Seam(
     name="claude_gateway",
-    key_variable="OPENROUTER_API_KEY",
     absent_warning=(
         "the Claude Code gateway leg did not run: this run sees no TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret "
         "(the platform's OpenRouter key)"
