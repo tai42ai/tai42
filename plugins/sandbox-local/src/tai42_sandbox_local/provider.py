@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -66,6 +65,7 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.create_checks import check_prepare_reach, check_reach
 from tai42_kit.sandbox.environment import materialisation_commands
+from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.network import ReachPolicy
 
@@ -474,7 +474,7 @@ def _environment_mount(environment: ReadyEnvironment | None) -> DiskMount | None
 def _remove_tree(path: Path) -> None:
     """Remove ``path`` whole; one already gone is the removal done."""
     try:
-        shutil.rmtree(path)
+        remove_host_tree(path)
     except FileNotFoundError:
         return
     except OSError as exc:

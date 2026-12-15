@@ -479,6 +479,41 @@ async def test_two_readings_over_one_dead_holder_remove_it_once(
     assert "no longer runs" in message
 
 
+def _unwritable_in_scratch(directory: Path) -> None:
+    """Leave in the session's scratch home what a module cache leaves: a directory its owner cannot write, a file in
+    it."""
+    unwritable = directory / "scratch" / "home" / "go" / "pkg" / "mod" / "m@v1"
+    unwritable.mkdir(parents=True)
+    (unwritable / "go.mod").write_text("module m\n")
+    unwritable.chmod(0o555)
+
+
+async def test_a_dead_compute_whose_scratch_holds_a_directory_its_owner_cannot_write_is_removed_by_the_reading(
+    computes: HostComputes, spawn_holder: SpawnHolder
+) -> None:
+    process = spawn_holder()
+    directory, _ = await _held(computes, process)
+    _unwritable_in_scratch(directory)
+    _end(process)
+
+    assert await computes.sessions() == []
+
+    assert not directory.exists()
+
+
+async def test_an_end_removes_a_compute_whose_scratch_holds_a_directory_its_owner_cannot_write(
+    computes: HostComputes, spawn_holder: SpawnHolder
+) -> None:
+    process = spawn_holder()
+    directory, ref = await _held(computes, process)
+    _unwritable_in_scratch(directory)
+
+    assert await end_compute(ref) is True
+
+    assert _ended(process)
+    assert not directory.exists()
+
+
 @pytest.mark.parametrize("held", [False, True], ids=["not-yet-held", "held"])
 async def test_a_compute_of_another_boot_is_removed_and_signals_nothing(
     computes: HostComputes, spawn_holder: SpawnHolder, held: bool

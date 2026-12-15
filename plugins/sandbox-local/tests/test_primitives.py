@@ -128,6 +128,21 @@ async def test_a_disk_that_cannot_be_removed_is_named_and_the_other_removed(
     assert [path.name for path in local_root.iterdir()] == ["tai-sbx.ws.workspace"]
 
 
+@pytest.mark.parametrize("disk", ["workspace", "home"])
+async def test_a_disk_holding_a_directory_its_owner_cannot_write_is_removed(
+    sandbox: LocalSandbox, local_root: Path, disk: str
+) -> None:
+    await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
+    unwritable = local_root / f"tai-sbx.ws.{disk}" / "go" / "pkg" / "mod" / "m@v1"
+    unwritable.mkdir(parents=True)
+    (unwritable / "go.mod").write_text("module m\n")
+    unwritable.chmod(0o555)
+
+    await sandbox._remove_disks("ws")
+
+    assert list(local_root.iterdir()) == []
+
+
 # -- the host's tools --------------------------------------------------------------
 
 

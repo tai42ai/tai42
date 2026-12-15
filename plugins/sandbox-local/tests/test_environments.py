@@ -308,6 +308,19 @@ async def test_the_removal_ends_every_preparation_of_the_key_and_its_tree_and_ke
     await sandbox._remove_environment(K1)
 
 
+async def test_the_removal_of_a_tree_holding_a_directory_its_owner_cannot_write_removes_it(
+    sandbox: LocalSandbox, local_root: Path
+) -> None:
+    unwritable = _environment(local_root) / "lib" / "pkg"
+    unwritable.mkdir(parents=True)
+    (unwritable / "module.py").write_text("")
+    unwritable.chmod(0o555)
+
+    await sandbox._remove_environment(K1)
+
+    assert not _environment(local_root).exists()
+
+
 async def test_the_listing_names_each_preparation_and_each_environment_beside_the_computes(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:

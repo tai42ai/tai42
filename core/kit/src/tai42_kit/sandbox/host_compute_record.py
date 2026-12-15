@@ -31,6 +31,7 @@ from tai42_contract.sandbox import SandboxError
 
 from tai42_kit.sandbox.claims import ClaimRenewal
 from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
+from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 from tai42_kit.sandbox.markers import ComputeMarkers, EnvironmentMarkers
 from tai42_kit.sandbox.provider_seam import ListedCompute, ListedEnvironment, ProviderObject, ProviderRef
 
@@ -334,7 +335,7 @@ def _remove_entries_but_the_record(directory_fd: int) -> None:
     for name, is_directory in found:
         try:
             if is_directory:
-                shutil.rmtree(name, dir_fd=directory_fd)
+                remove_host_tree(name, dir_fd=directory_fd)
             else:
                 os.unlink(name, dir_fd=directory_fd)
         except FileNotFoundError:

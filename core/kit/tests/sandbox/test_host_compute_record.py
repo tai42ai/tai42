@@ -586,6 +586,20 @@ def _busy_at(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "rmdir", busy_rmdir)
 
 
+async def test_a_dead_compute_whose_scratch_holds_a_directory_its_owner_cannot_write_is_removed(
+    tmp_path: Path, ends: _Ends
+) -> None:
+    directory = await _dead_compute(tmp_path)
+    unwritable = directory / "scratch" / "home" / "go" / "pkg" / "mod" / "m@v1"
+    unwritable.mkdir(parents=True)
+    (unwritable / "go.mod").write_text("module m\n")
+    unwritable.chmod(0o555)
+
+    assert await read_standing_computes([directory], end_holder=ends) == []
+
+    assert not directory.exists()
+
+
 async def test_a_removal_failing_in_the_entries_leaves_the_record_standing_for_the_next_reading(
     tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
 ) -> None:

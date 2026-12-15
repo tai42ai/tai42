@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import ClaimRenewal, EnvironmentMarkers, ListedEnvironment
+from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 
 from tai42_sandbox_local.computes import HostComputes
 from tai42_sandbox_local.namespace_entry import NamespaceEntry
@@ -65,7 +65,7 @@ class HostEnvironments:
         removed = await self._computes.end_on(_markers(cache_key))
         directory = self.directory(cache_key)
         try:
-            shutil.rmtree(directory)
+            remove_host_tree(directory)
         except FileNotFoundError:
             return removed
         except OSError as exc:
