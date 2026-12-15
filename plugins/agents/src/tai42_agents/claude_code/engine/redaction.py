@@ -17,7 +17,7 @@ from typing import Final
 
 from .conversation_files import CLAUDE_CODE_DIRECTORY
 from .error_codes import ErrorCode
-from .file_replacement import discard_sibling, replace_file
+from .file_replacement import discard_sibling, replace_file, sibling_path
 from .placed_values import PLACED_VALUES_FILE
 
 _MARKER: Final = "[REDACTED]"
@@ -81,6 +81,7 @@ def redact_owed(engine_home: Path, home: Path) -> None:
     record = engine_home / PLACED_VALUES_FILE
     with _failing_at(record):
         record.unlink(missing_ok=True)
+    with _failing_at(sibling_path(record, sibling_suffix=_RECORD_SIBLING_SUFFIX)):
         discard_sibling(record, sibling_suffix=_RECORD_SIBLING_SUFFIX)
 
 

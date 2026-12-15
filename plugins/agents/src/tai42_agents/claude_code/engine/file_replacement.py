@@ -18,7 +18,7 @@ def replace_file(path: Path, content: bytes, *, sibling_suffix: str, mode: int) 
     """
     # One left there may have a mode that refuses this write.
     discard_sibling(path, sibling_suffix=sibling_suffix)
-    sibling = _sibling(path, sibling_suffix)
+    sibling = sibling_path(path, sibling_suffix=sibling_suffix)
     with open(os.open(sibling, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
         file.write(content)
         file.flush()
@@ -39,8 +39,9 @@ def discard_sibling(path: Path, *, sibling_suffix: str) -> None:
     Raises:
         OSError: the sibling is there and could not be removed.
     """
-    _sibling(path, sibling_suffix).unlink(missing_ok=True)
+    sibling_path(path, sibling_suffix=sibling_suffix).unlink(missing_ok=True)
 
 
-def _sibling(path: Path, sibling_suffix: str) -> Path:
+def sibling_path(path: Path, *, sibling_suffix: str) -> Path:
+    """The sibling a replacement of ``path`` writes first."""
     return path.with_name(f"{path.name}{sibling_suffix}")

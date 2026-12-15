@@ -9,7 +9,7 @@ from typing import NoReturn
 
 import pytest
 
-from tai42_agents.claude_code.engine.file_replacement import replace_file
+from tai42_agents.claude_code.engine.file_replacement import discard_sibling, replace_file
 
 
 @pytest.fixture
@@ -44,6 +44,14 @@ def test_a_sibling_a_killed_write_left_is_discarded(path: Path) -> None:
     _replace(path)
     assert path.read_bytes() == b"new\r\n\xff"
     assert list(path.parent.iterdir()) == [path]
+
+
+def test_a_sibling_that_cannot_be_removed_raises_and_stays(path: Path) -> None:
+    sibling = path.with_name("file.new")
+    sibling.mkdir()
+    with pytest.raises(IsADirectoryError):
+        discard_sibling(path, sibling_suffix=".new")
+    assert sibling.is_dir()
 
 
 def test_a_directory_that_is_not_there_raises(tmp_path: Path) -> None:

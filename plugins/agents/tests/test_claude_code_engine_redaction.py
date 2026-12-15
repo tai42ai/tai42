@@ -351,3 +351,14 @@ def test_a_record_that_cannot_be_removed_fails_naming_it(
         redact_owed(engine_home, home)
     assert str(failure.value) == f"OSError: the removal was refused at {record}"
     assert record.exists()
+
+
+def test_a_record_sibling_that_cannot_be_removed_fails_naming_it(engine_home: Path, home: Path, record: Path) -> None:
+    record_placed_values(engine_home, {"A_TOKEN": SECRET})
+    sibling = record.with_name("placed-values.new")
+    sibling.mkdir()
+
+    with pytest.raises(RedactionFailed, match=rf"^IsADirectoryError: .* at {sibling}$"):
+        redact_owed(engine_home, home)
+    assert not record.exists()
+    assert sibling.is_dir()
