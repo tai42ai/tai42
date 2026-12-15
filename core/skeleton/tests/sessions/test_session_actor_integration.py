@@ -23,6 +23,7 @@ from tai42_contract.sessions import SessionRecord
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.db import locks as db_locks
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError
@@ -811,6 +812,57 @@ async def test_a_version_move_rebuilds_on_the_new_version(world: SessionWorld) -
     assert "build 2 after 1" in world.kind.calls
 
 
+async def test_a_version_move_whose_holder_read_cannot_bind_the_session_s_identity_is_refused_unapplied(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_contract.sessions import AgentTemplateBody
+
+    from tai42_skeleton.operations.sessions import move_session_version
+    from tai42_skeleton.sessions.store import read_record
+    from tai42_skeleton.sessions.template_store import agent_template_store
+
+    session_id = await world.opened()
+    await agent_template_store().save_version(world.agent, AgentTemplateBody(kind=world.kind.name, instructions="v2"))
+    await world.idle(session_id)
+    own_key_unbound(monkeypatch)
+    await move_session_version(session_id)
+    (refused,) = await world.until_event(session_id, "error")
+    assert refused.data == {"code": "agent_version_refused", "message": OWN_KEY_UNBOUND}
+    assert "session.agent_version" not in await world.event_names(session_id)
+    record = await read_record(session_id)
+    assert record is not None
+    assert (record.agent_version, record.built_version) == (1, 1)
+
+
+async def test_a_wake_whose_due_build_cannot_bind_the_session_s_identity_fails_build_refused(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_contract.sessions import AgentTemplateBody
+
+    from tai42_skeleton.operations.sessions import move_session_version
+    from tai42_skeleton.sessions.actor import build_sources
+    from tai42_skeleton.sessions.template_store import agent_template_store
+
+    session_id = await world.opened()
+    await agent_template_store().save_version(world.agent, AgentTemplateBody(kind=world.kind.name, instructions="v2"))
+    await world.idle(session_id)
+    world.kind.build_raises = "no disk"
+    await move_session_version(session_id)
+    await world.until_event(session_id, "session.failed")
+    world.kind.build_raises = None
+
+    async def unbound(record: SessionRecord) -> Any:
+        raise IdentityBindError(door="engine", cause="its key is disabled")
+
+    monkeypatch.setattr(build_sources, "bound_session_identity", unbound)
+    await world.send(session_id, "hi")
+    _, refused = await world.until_event(session_id, "session.failed", count=2)
+    assert refused.data == {"code": "build_refused", "message": OWN_KEY_UNBOUND}
+    (dropped,) = await world.until_event(session_id, "input.dropped")
+    assert dropped.data["cause"] == "failed"
+    assert [call for call in world.kind.calls if call.startswith("build")] == ["build 1 after None", "build 2 after 1"]
+
+
 async def test_a_failing_build_fails_the_open_under_its_code(world: SessionWorld) -> None:
     world.kind.build_raises = "no disk"
     view = await open_session(agent=world.agent)
@@ -819,14 +871,15 @@ async def test_a_failing_build_fails_the_open_under_its_code(world: SessionWorld
     assert await world.state(view["id"]) == "failed"
 
 
-async def test_an_open_whose_own_identity_cannot_be_bound_fails_with_the_engine_door_s_bind_text(
+async def test_an_open_whose_own_identity_cannot_be_bound_refuses_its_build_with_the_engine_door_s_bind_text(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     own_key_unbound(monkeypatch)
     view = await open_session(agent=world.agent)
     (failed,) = await world.until_event(view["id"], "session.failed")
-    assert failed.data == {"code": "open_failed", "message": OWN_KEY_UNBOUND}
+    assert failed.data == {"code": "build_refused", "message": OWN_KEY_UNBOUND}
     assert "session.opened" not in await world.event_names(view["id"])
+    assert not any(call.startswith("build") for call in world.kind.calls)
 
 
 async def test_a_failing_start_drops_the_input_and_fails_the_session(world: SessionWorld) -> None:

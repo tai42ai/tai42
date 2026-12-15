@@ -120,15 +120,18 @@ async def test_a_failing_kind_fork_fails_the_new_session_with_the_source_error_u
     assert await _commands_done(source)
 
 
-async def test_a_fork_whose_own_identity_cannot_be_bound_fails_with_the_engine_door_s_bind_text(
+async def test_a_fork_whose_own_identity_cannot_be_bound_refuses_its_build_on_both_logs_with_the_engine_door_s_text(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = await world.opened_with_a_turn()
     own_key_unbound(monkeypatch)
     forked = str((await fork_session(source))["id"])
     (failed,) = await world.until_event(forked, "session.failed")
-    assert failed.data == {"code": "fork_failed", "message": OWN_KEY_UNBOUND}
+    (error,) = await world.until_event(source, "error")
+    assert failed.data == {"code": "build_refused", "message": OWN_KEY_UNBOUND}
+    assert error.data == failed.data
     assert "session.opened" not in await world.event_names(forked)
+    assert "session.forked" not in await world.event_names(source)
 
 
 async def test_a_keep_running_fork_whose_start_raises_fails_both_logs_under_start_failed(world: SessionWorld) -> None:

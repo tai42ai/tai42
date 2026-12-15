@@ -452,8 +452,8 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
     """Hold the input's turn a lost holder left open, before the compute is read: the input its launch runs.
 
     Each final the turn wrote is sent again at the hold, whether the turn then goes on or ends. A turn gone on with is
-    handed the turn's number alone: the engine has the input from the turn's first run, so nothing is resolved or
-    placed in the inbox.
+    handed the input's text as recorded and no attachment: its files were placed at the turn's start, so nothing is
+    resolved or placed in the inbox.
     """
     held = holder.held
     row = await input_of_turn(held.session_id, number)
@@ -473,7 +473,7 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
-    return ResolvedInput(turn=number)
+    return ResolvedInput(turn=number, text=row.text)
 
 
 async def _taken_command_of(session_id: str, input_id: str) -> int:

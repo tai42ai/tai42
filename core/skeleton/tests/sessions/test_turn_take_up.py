@@ -1,7 +1,7 @@
-"""An input's turn taken up after a lost holder: the kind is handed the turn's number alone and its events are read on.
+"""An input's turn taken up after a lost holder: the kind is handed the input's text as recorded and no attachment.
 
-Nothing of the input is resolved or placed in the sandbox, and nothing is written: the engine has the input from the
-turn's first run.
+Nothing of the input is resolved or placed in the sandbox, its media are not read, and nothing is written: its files
+were placed at the turn's start.
 """
 
 from __future__ import annotations
@@ -121,14 +121,14 @@ async def _removed(media_id: str) -> ServedMediaRecord:
 
 
 @pytest.mark.parametrize("text", [None, "look"], ids=["files only", "text and files"])
-async def test_the_taken_up_turn_is_handed_its_number_alone_and_nothing_is_resolved_or_placed(
+async def test_the_taken_up_turn_is_handed_the_input_s_recorded_text_and_nothing_is_resolved_or_placed(
     monkeypatch: pytest.MonkeyPatch, text: str | None
 ) -> None:
     take_up = _TakeUp(monkeypatch, text, _stored)
 
     await take_up.taken_up()
 
-    assert take_up.handed() == [(3, None, [])]
+    assert take_up.handed() == [(3, text, [])]
     assert take_up.loaded == []
     assert take_up.sandbox.files == {}
     assert take_up.written == []
@@ -141,5 +141,5 @@ async def test_a_take_up_whose_media_was_removed_since_the_turn_s_start_reads_th
 
     await take_up.taken_up()
 
-    assert take_up.handed() == [(3, None, [])]
+    assert take_up.handed() == [(3, "look", [])]
     assert take_up.written == []
