@@ -4,10 +4,10 @@ A create over a ``running`` or a ``creating`` key is refused, on any worker and 
 and an ephemeral create never comes up on a key with durable disks, asleep or kept. A session still
 being created is neither slept nor destroyed. Creates racing on one key, new or ``asleep``, make one
 session, and an ``asleep`` row wakes on any worker. A touch that races an act never brings the row
-it ended back. A session slept or reaped while another worker recovers is not recovered as lost,
-and a destroy that removed the disks leaves none recorded kept, though another destroy removed the
-row keeping them. An act whose primitive raises leaves the row and the record of the disks as they
-were, and can be run again.
+it ended back. A session slept or reaped while another worker recovers is not recovered as lost
+while its end runs within ``create_timeout_seconds``, and a destroy that removed the disks leaves
+none recorded kept, though another destroy removed the row keeping them. An act whose primitive
+raises leaves the row and the record of the disks as they were, and can be run again.
 """
 
 from __future__ import annotations
