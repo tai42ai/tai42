@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import errno
 import os
 import shutil
 import stat
@@ -121,21 +120,22 @@ def _remove_frames(workspace: Path, turn: str) -> None:
 # it, and a link is never followed.
 
 _LEVEL: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-_SPILL: Final = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+_SPILL: Final = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def _create_spill(workspace: Path, path: str) -> int:
-    """The descriptor of the spill at ``path``, made empty for writing, its directories made where missing."""
+    """The descriptor of the spill at ``path``, a new file for writing, its directories made where missing.
+
+    Any entry already at ``path`` is the workspace's own, and raises ``SpillBlockedError``.
+    """
     *levels, name = path.split("/")
     directory = _open_spill_directory(workspace, levels, make=True)
     try:
         with _naming(workspace / path):
             try:
                 return os.open(name, _SPILL, 0o666, dir_fd=directory)
-            except OSError as error:
-                if error.errno == errno.ELOOP:
-                    raise SpillBlockedError(workspace / path) from error
-                raise
+            except FileExistsError as error:
+                raise SpillBlockedError(workspace / path) from error
     finally:
         os.close(directory)
 

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import json
 import os
 import re
 import shutil
-from collections.abc import Callable
+import signal
+import stat
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -663,10 +666,10 @@ def test_a_file_in_place_of_a_spills_directory_is_the_workspaces_and_stays_at_th
 def test_a_directory_in_place_of_a_spill_raises_naming_it(delivery: Delivery, tmp_path: Path) -> None:
     (tmp_path / ".outbox/1/frames/1").mkdir(parents=True)
 
-    with pytest.raises(IsADirectoryError) as raised:
+    with pytest.raises(SpillBlockedError, match=r"^" + re.escape(blocked(tmp_path / SPILLED_FILE)) + "$"):
         delivery.send(event("x" * BOUND))
 
-    assert raised.value.filename == str(tmp_path / ".outbox/1/frames/1")
+    assert (tmp_path / ".outbox/1/frames/1").is_dir()
 
 
 def test_a_workspace_that_is_not_there_takes_no_spill_and_has_none_to_sweep(tmp_path: Path) -> None:
@@ -742,6 +745,57 @@ def test_a_spilled_file_whose_place_a_link_took_is_never_written_through_when_pr
         delivery.present(HELLO, Connection(tmp_path).write)
 
     assert target.read_text() == "mine"
+
+
+def test_a_spill_writes_nothing_into_a_hard_link_in_its_place(delivery: Delivery, tmp_path: Path) -> None:
+    notes = tmp_path / "notes.txt"
+    notes.write_text("mine")
+    (tmp_path / ".outbox/1/frames").mkdir(parents=True)
+    (tmp_path / SPILLED_FILE).hardlink_to(notes)
+
+    with pytest.raises(SpillBlockedError, match=r"^" + re.escape(blocked(tmp_path / SPILLED_FILE)) + "$"):
+        delivery.send(event("x" * BOUND))
+    assert delivery.acknowledge(AckFrame(seq=1)) is None
+
+    assert notes.read_text() == "mine"
+    assert (tmp_path / SPILLED_FILE).read_text() == "mine"
+
+
+@contextlib.contextmanager
+def within_a_second() -> Iterator[None]:
+    """Raise ``TimeoutError`` in the block where it has not returned within a second."""
+
+    def hung(*_: object) -> NoReturn:
+        raise TimeoutError
+
+    before = signal.signal(signal.SIGALRM, hung)
+    signal.setitimer(signal.ITIMER_REAL, 1)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def test_a_spill_refuses_a_fifo_in_its_place_at_once(delivery: Delivery, tmp_path: Path) -> None:
+    (tmp_path / ".outbox/1/frames").mkdir(parents=True)
+    os.mkfifo(tmp_path / SPILLED_FILE)
+
+    with within_a_second(), pytest.raises(SpillBlockedError, match=re.escape(blocked(tmp_path / SPILLED_FILE))):
+        delivery.send(event("x" * BOUND))
+
+    assert stat.S_ISFIFO((tmp_path / SPILLED_FILE).lstat().st_mode)
+
+
+def test_a_spilled_file_whose_place_a_fifo_took_is_refused_at_once_when_presented(
+    delivery: Delivery, tmp_path: Path
+) -> None:
+    delivery.send(event("x" * BOUND))
+    (tmp_path / SPILLED_FILE).unlink()
+    os.mkfifo(tmp_path / SPILLED_FILE)
+
+    with within_a_second(), pytest.raises(SpillBlockedError, match=re.escape(blocked(tmp_path / SPILLED_FILE))):
+        delivery.present(HELLO, Connection(tmp_path).write)
 
 
 # --- Down frames ----------------------------------------------------------------------------

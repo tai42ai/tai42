@@ -7,7 +7,8 @@ while it pays what a life left owed, and no daemon starts meanwhile.
 The guard is the daemon's parent. It waits for the daemon's end, by whatever signal or crash, and then ends what
 is left of the daemon's process group, its Claude Code among it. A signal that would end the guard itself is
 passed on to that group, and the guard goes on as at the daemon's end. So the home is free only once the group
-has ended, except where the guard is ended by SIGKILL or by a fault of its own code: the home is then free at once.
+has ended, except where the guard is ended by SIGKILL or by a fault it does not catch: the daemon keeps the lock
+until it ends, and the lock is then free while a process of its group may still run.
 
 A start is a process of its own: it forks the guard, which forks the daemon, and waits for the daemon's one
 word, ``listening``, on a pipe, or joins the daemon another start is bringing up.
