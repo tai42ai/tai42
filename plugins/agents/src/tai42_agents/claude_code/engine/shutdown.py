@@ -1,11 +1,8 @@
 """The end of an engine's life: the engine ended at a ``shutdown`` frame, and what a life owes its home.
 
 A life owes the redaction of the kept store, where its values were recorded for it, and the removal of the
-credential files. Claude Code must have ended before either: ``settle`` waits for the home's lock for that, which
-is held until the daemon's process group has ended, unless the daemon's guard is ended by SIGKILL or a fault it does
-not catch: the daemon then keeps the lock until it ends, and the lock is free from there while a process of its
-group may still run. A step of the two that fails stays owed, and the next shutdown pays it: a daemon's, or
-``settle``'s where no engine is up.
+credential files. Claude Code must have ended before either: ``settle`` waits for the home's lock for that. A step
+of the two that fails stays owed, and the next shutdown pays it: a daemon's, or ``settle``'s where no engine is up.
 """
 
 from __future__ import annotations
@@ -90,9 +87,7 @@ class Shutdown:
 def settle(engine_home: Path, redact_owed: RedactOwed) -> int:
     """Pay what the last engine life left owed on a home no engine is up on, and return the process's exit status.
 
-    It pays once the home's lock is free, so once no process of that life runs, unless its guard was ended by
-    SIGKILL or a fault it does not catch: the lock is then free at the daemon's end, while a process of its group
-    may still run. No daemon starts on the home meanwhile.
+    It pays once the home's lock is free, and holds it, so no daemon starts on the home meanwhile.
     The status is ``0`` where nothing stays owed, and ``1`` with a line on stderr, ``<code> <message>``, for
     each step that failed.
     """
