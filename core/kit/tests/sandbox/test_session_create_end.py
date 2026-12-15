@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -468,6 +468,16 @@ def _landed_then(ending: str, create: Callable[[], asyncio.Task[Any]]) -> Callab
     return _wrap
 
 
+def _moving_at_each_read(sandbox: FakeSandbox) -> Callable[[], datetime]:
+    """``sandbox``'s clock, a microsecond on at each read, so no two stamps are equal."""
+
+    def _now() -> datetime:
+        sandbox.clock += timedelta(microseconds=1)
+        return sandbox.clock
+
+    return _now
+
+
 @pytest.mark.parametrize("way", [*_EVERY_WAY, "ephemeral"])
 @pytest.mark.parametrize("ending", ["lost-answer", "cancelled"])
 async def test_a_create_whose_landed_running_write_fails_is_no_lost_compute_to_a_peer_s_recovery(
@@ -475,6 +485,7 @@ async def test_a_create_whose_landed_running_write_fails_is_no_lost_compute_to_a
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way) if isinstance(way, CreateOutcome) else None
+    monkeypatch.setattr(sandbox, "_now", _moving_at_each_read(sandbox))
     spec = session_spec(workspace_key=KEY) if way == "ephemeral" else persistent_spec(image="img:2")
     tasks: list[asyncio.Task[Any]] = []
     replace_method(monkeypatch, sandbox.session_ledger, "write_running", _landed_then(ending, lambda: tasks[0]))
