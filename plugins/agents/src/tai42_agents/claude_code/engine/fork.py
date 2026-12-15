@@ -19,7 +19,7 @@ from typing import Final
 from claude_agent_sdk import fork_session
 
 from .copy_store import projects_path, store_path
-from .cut_point import find_cut_point
+from .cut_point import Cleared, EndsAt, read_conversation_end
 from .redaction import read_placed_values, redact_file
 from .transcript import Transcript, point_before, read_transcript, transcript_path
 from .turn_point import find_turn_point
@@ -38,9 +38,7 @@ class _Extent(Enum):
     NOTHING = auto()
 
 
-def copy_conversation(
-    *, home: Path, engine_home: Path, workspace: Path, conversation_id: str | None, turn: int | None
-) -> str:
+def copy_conversation(*, engine_home: Path, workspace: Path, conversation_id: str | None, turn: int | None) -> str:
     """Copy the conversation as it stood before ``turn``, or as it stands where that is ``None``.
 
     As it stands, it holds nothing of a turn the engine began by itself and the session has not opened.
@@ -66,7 +64,7 @@ def copy_conversation(
         last_entry = find_turn_point(turn, recorded.first_message(turn), transcript) or _Extent.NOTHING
     if conversation_id is None or last_entry is _Extent.NOTHING:
         return ""
-    values = read_placed_values(home)
+    values = read_placed_values(engine_home)
     kept = transcript_path(workspace, conversation_id)
     project = projects_path(engine_home) / kept.parent.name
     _read_into_store(project, kept, values)
@@ -80,18 +78,14 @@ def copy_conversation(
 
 
 def _last_entry_as_it_stands(recorded: RecordedTurns, transcript: Transcript) -> str | _Extent:
-    cut = recorded.cut
-    if not transcript.entries or (cut is not None and cut.dropped_message is None):
+    end = read_conversation_end(recorded.cut, transcript)
+    if not transcript.entries or isinstance(end, Cleared):
         return _Extent.NOTHING
     for message in recorded.unopened:
         # Without an entry Claude Code has written nothing of that turn.
         if (entry := transcript.turn_entry(message)) is not None:
             return point_before(entry) or _Extent.NOTHING
-    if cut is not None and cut.dropped_message is not None:
-        cut_point = find_cut_point(cut.dropped_message, transcript)
-        if cut_point is not None and not cut_point.is_spent:
-            return cut_point.entry or _Extent.NOTHING
-    return _Extent.WHOLE
+    return end.entry if isinstance(end, EndsAt) else _Extent.WHOLE
 
 
 def _read_into_store(project: Path, transcript: Path, values: Collection[str]) -> None:

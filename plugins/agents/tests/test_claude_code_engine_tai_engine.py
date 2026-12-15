@@ -41,6 +41,7 @@ from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
+from ._engine_conversation import SECRET
 from ._engine_home import (
     DEADLINE_SECONDS,
     ENGINE_ID,
@@ -677,9 +678,8 @@ def test_a_daemon_begins_with_none_of_an_ended_ones_spills_and_the_redaction_it_
     left.write_text("{}")
     kept = tmp_path / ".claude/kept.jsonl"
     kept.parent.mkdir()
-    kept.write_text("it is s3cr3t-value")
-    (tmp_path / ".tai42").mkdir()
-    (tmp_path / ".tai42/placed-values").write_text('"s3cr3t-value"\n')
+    kept.write_text(f"it is {SECRET}")
+    Path("placed-values").write_text(f'"{SECRET}"\n')
     # A work's whole result is the person's, beside the spills.
     (tmp_path / ".outbox/1/a-work").write_text("its result")
     at_the_start: list[tuple[bool, str]] = []

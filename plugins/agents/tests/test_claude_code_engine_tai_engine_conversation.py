@@ -36,10 +36,11 @@ from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected, Requested, ScriptedClaude
 from ._claude_transcript_fake import ScriptedTranscript
 from ._claude_turn_engine import turn_frame
-from ._engine_conversation import SECRET, Session, enter_home, lines, owe_what_cannot_be_redacted
+from ._engine_conversation import SECRET, Session, lines, owe_what_cannot_be_redacted
 from ._engine_home import DEADLINE_SECONDS, start_frame
 from ._engine_life import CANCELLED, Holder, Life, an_attached_life, credentials, end_of, sent, until
 from ._engine_tools import a_turn_with_a_tool, call_result, listed, tool_text
+from ._session_home import enter_session_home
 
 NO_CONVERSATION = "No conversation found with session ID: an-id"
 CHECKPOINTS = start_frame(enable_file_checkpointing=True)
@@ -51,7 +52,8 @@ ENGINE_IN_TURN = FrameError(
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    return enter_home(tmp_path, monkeypatch)
+    enter_session_home(tmp_path, monkeypatch)
+    return tmp_path
 
 
 def resumed(options: ClaudeAgentOptions) -> tuple[str | None, str | None]:
@@ -224,6 +226,26 @@ async def test_a_rewind_while_claude_code_runs_is_refused() -> None:
         holder.send(RewindFrame(id="r-1", turn=2))
         assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", error=ENGINE_IN_TURN)
         assert life.disconnects() == 0
+
+
+@asynchronous
+async def test_a_rewind_after_claude_code_began_a_turn_of_its_own_not_yet_read_is_refused() -> None:
+    Session(Path.cwd())
+    async with an_attached_life() as (life, holder):
+        holder.send(credentials("c-1"))
+        await run_turn(life, holder, 3)
+        drive = life.engine._drive
+        # The drive is busy, as while a frame's write waits: what Claude Code sends meanwhile stays unread.
+        await drive._one_at_a_time.acquire()
+        life.claude.play(frames.state_changed("running"), frames.echo("own-1", "a prompt of its own"))
+        holder.send(RewindFrame(id="r-1", turn=2))
+        # Time for the rewind to come to its check while the drive is still busy.
+        await asyncio.sleep(0.05)
+        drive._one_at_a_time.release()
+        assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", error=ENGINE_IN_TURN)
+        await holder.next(EngineTurnFrame)
+        assert life.disconnects() == 0
+        assert not Path("last-rewind").exists()
 
 
 @asynchronous

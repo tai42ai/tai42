@@ -11,6 +11,7 @@ from tai42_agents.claude_code.engine import transcript as transcript_module
 from tai42_agents.claude_code.engine.transcript import Transcript, point_before, read_transcript, transcript_path
 
 from ._claude_transcript_fake import ScriptedTranscript
+from ._session_home import enter_session_home
 
 MESSAGE = "11111111-1111-4111-8111-111111111111"
 
@@ -18,8 +19,7 @@ MESSAGE = "11111111-1111-4111-8111-111111111111"
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A workspace beside the process's own home, where the SDK's reader looks."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    enter_session_home(tmp_path / "home", monkeypatch)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     return workspace

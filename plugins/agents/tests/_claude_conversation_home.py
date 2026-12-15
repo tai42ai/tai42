@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
 from tai42_agents.claude_code.engine.conversation import Connected, ConnectPoint, Conversation
@@ -18,6 +19,7 @@ from . import _claude_sdk_fake
 from ._claude_sdk_fake import ScriptedClaude
 from ._claude_sdk_frames import Frame
 from ._claude_transcript_fake import ScriptedTranscript
+from ._session_home import enter_session_home
 
 #: The lines of each file of an engine home, by its name.
 Files = dict[str, list[str]]
@@ -26,10 +28,9 @@ Files = dict[str, list[str]]
 class ConversationHome:
     """The owners of an engine home's files, made anew by ``next_life`` as an engine's start makes them."""
 
-    def __init__(self, root: Path) -> None:
-        self.engine_home = root / "home" / ".tai42"
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.engine_home = enter_session_home(root / "home", monkeypatch)
         self.workspace = root / "workspace"
-        self.engine_home.mkdir(parents=True)
         self.workspace.mkdir()
         self.claude = ScriptedClaude()
         self.script = ScriptedTranscript(self.workspace)

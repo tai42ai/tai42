@@ -13,7 +13,7 @@ from pathlib import Path
 from claude_agent_sdk import ClaudeSDKClient, ConversationResetMessage, Message, ResultError, SystemMessage
 
 from .conversation_files import CONVERSATION_ID_FILE
-from .cut_point import find_cut_point
+from .cut_point import AsItStands, Cleared, EndsAt, read_conversation_end
 from .error_codes import ErrorCode
 from .file_replacement import replace_file
 from .protocol import FrameError
@@ -101,7 +101,8 @@ class Conversation:
         """Connect a client where the conversation stands, or on a new one where none is stored.
 
         Raises:
-            ResumeRefused: Claude Code refused the resume; the conversation's files are as they were.
+            ResumeRefused: Claude Code refused the resume; the conversation's files are as they were, but for
+                the line of a cut the conversation had gone on from, which leaves before the connect.
         """
         point = self._connect_point()
         client = make_client(point)
@@ -124,22 +125,20 @@ class Conversation:
         return await self.connect(make_client)
 
     def _connect_point(self) -> ConnectPoint:
-        cut = self._turns.read().cut
-        if cut is not None and cut.dropped_message is None:
-            # The id first: an end of the engine in between must not leave it without its cut.
-            self._path.unlink(missing_ok=True)
-            self._turns.drop_cut()
         stored = self.stored_id()
         transcript = read_transcript(self._workspace, stored)
-        if stored is None or cut is None or cut.dropped_message is None:
-            return ConnectPoint(stored, None, transcript)
-        cut_point = find_cut_point(cut.dropped_message, transcript)
-        if cut_point is None:
-            return ConnectPoint(stored, None, transcript)
-        if cut_point.is_spent:
-            self._turns.drop_cut()
-            return ConnectPoint(stored, None, transcript)
-        return ConnectPoint(stored, cut_point.entry, transcript)
+        match read_conversation_end(self._turns.read().cut, transcript):
+            case Cleared():
+                # The id first: an end of the engine in between must not leave it without its cut.
+                self._path.unlink(missing_ok=True)
+                self._turns.drop_cut()
+                return ConnectPoint(None, None, read_transcript(self._workspace, None))
+            case EndsAt(entry=entry):
+                return ConnectPoint(stored, entry, transcript)
+            case AsItStands(is_cut_spent=is_cut_spent):
+                if is_cut_spent:
+                    self._turns.drop_cut()
+                return ConnectPoint(stored, None, transcript)
 
     def _end(self) -> None:
         self._path.unlink(missing_ok=True)

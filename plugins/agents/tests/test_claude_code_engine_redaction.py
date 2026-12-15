@@ -21,23 +21,25 @@ from tai42_agents.claude_code.engine.redaction import (
 )
 
 from ._claude_transcript_fake import ScriptedTranscript
+from ._engine_conversation import SECRET
+from ._session_home import enter_session_home
 
-SECRET = "s3cr3t-value"
 KEY = '{\n  "private_key": "-----BEGIN-----\\nab\\\\cd\\n-----END-----",\n  "owner": "é"\n}'
 
 
 @pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    home = tmp_path / "home"
-    (home / ".tai42").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    return home
+def engine_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    return enter_session_home(tmp_path / "home", monkeypatch)
 
 
 @pytest.fixture
-def record(home: Path) -> Path:
-    return home / ".tai42" / "placed-values"
+def home(engine_home: Path) -> Path:
+    return engine_home.parent
+
+
+@pytest.fixture
+def record(engine_home: Path) -> Path:
+    return engine_home / "placed-values"
 
 
 def stored(home: Path, name: str, content: str | bytes) -> Path:
@@ -50,36 +52,36 @@ def stored(home: Path, name: str, content: str | bytes) -> Path:
 # --- The record -----------------------------------------------------------------------------
 
 
-def test_the_record_holds_each_value_once_and_no_name(home: Path, record: Path) -> None:
-    record_placed_values(home, {"A_TOKEN": SECRET})
-    record_placed_values(home, {"A_TOKEN": SECRET, "ANOTHER": SECRET})
+def test_the_record_holds_each_value_once_and_no_name(engine_home: Path, record: Path) -> None:
+    record_placed_values(engine_home, {"A_TOKEN": SECRET})
+    record_placed_values(engine_home, {"A_TOKEN": SECRET, "ANOTHER": SECRET})
     assert record.read_text() == f'"{SECRET}"\n'
-    assert read_placed_values(home) == {SECRET}
+    assert read_placed_values(engine_home) == {SECRET}
 
 
-def test_the_record_keeps_a_value_a_later_one_replaced(home: Path) -> None:
-    record_placed_values(home, {"A_TOKEN": "first"})
-    record_placed_values(home, {"A_TOKEN": "second"})
-    assert read_placed_values(home) == {"first", "second"}
+def test_the_record_keeps_a_value_a_later_one_replaced(engine_home: Path) -> None:
+    record_placed_values(engine_home, {"A_TOKEN": "first"})
+    record_placed_values(engine_home, {"A_TOKEN": "second"})
+    assert read_placed_values(engine_home) == {"first", "second"}
 
 
-def test_a_value_of_several_lines_is_one_line_of_the_record(home: Path, record: Path) -> None:
-    record_placed_values(home, {"A_KEY": KEY})
+def test_a_value_of_several_lines_is_one_line_of_the_record(engine_home: Path, record: Path) -> None:
+    record_placed_values(engine_home, {"A_KEY": KEY})
     assert record.read_text() == f"{json.dumps(KEY)}\n"
-    assert read_placed_values(home) == {KEY}
+    assert read_placed_values(engine_home) == {KEY}
 
 
-def test_the_record_is_its_owners_alone(home: Path, record: Path) -> None:
-    record_placed_values(home, {"A_TOKEN": SECRET})
+def test_the_record_is_its_owners_alone(engine_home: Path, record: Path) -> None:
+    record_placed_values(engine_home, {"A_TOKEN": SECRET})
     assert stat.S_IMODE(record.stat().st_mode) == 0o600
     assert [path.name for path in record.parent.iterdir()] == ["placed-values"]
 
 
 @pytest.mark.parametrize("values", [{}, {"A_TOKEN": ""}])
-def test_no_value_writes_no_record(home: Path, record: Path, values: dict[str, str]) -> None:
-    record_placed_values(home, values)
+def test_no_value_writes_no_record(engine_home: Path, record: Path, values: dict[str, str]) -> None:
+    record_placed_values(engine_home, values)
     assert not record.exists()
-    assert read_placed_values(home) == frozenset()
+    assert read_placed_values(engine_home) == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -89,27 +91,34 @@ def test_no_value_writes_no_record(home: Path, record: Path, values: dict[str, s
         ("1", "ValueError: a line is no JSON string"),
     ],
 )
-def test_a_record_that_does_not_parse_fails_naming_it(home: Path, record: Path, line: str, cause: str) -> None:
+def test_a_record_that_does_not_parse_fails_naming_it(
+    engine_home: Path, home: Path, record: Path, line: str, cause: str
+) -> None:
     record.write_text(f'"{SECRET}"\n{line}\n')
-    for act in (read_placed_values, redact_owed, lambda home: record_placed_values(home, {"A_TOKEN": "new"})):
+    acts = (
+        lambda: read_placed_values(engine_home),
+        lambda: redact_owed(engine_home, home),
+        lambda: record_placed_values(engine_home, {"A_TOKEN": "new"}),
+    )
+    for act in acts:
         with pytest.raises(RedactionFailed) as failure:
-            act(home)
+            act()
         assert failure.value.code == "transcript_redaction_failed"
         assert failure.value.message == str(failure.value) == f"{cause} at {record}"
     assert record.read_text() == f'"{SECRET}"\n{line}\n'
 
 
-def test_a_record_that_cannot_be_read_fails_naming_it(home: Path, record: Path) -> None:
+def test_a_record_that_cannot_be_read_fails_naming_it(engine_home: Path, record: Path) -> None:
     record.mkdir()
     with pytest.raises(RedactionFailed) as failure:
-        read_placed_values(home)
+        read_placed_values(engine_home)
     assert str(failure.value) == f"IsADirectoryError: [Errno 21] Is a directory: '{record}' at {record}"
 
 
 def test_a_record_that_cannot_be_written_fails_naming_it(tmp_path: Path) -> None:
-    record = tmp_path / ".tai42" / "placed-values"
+    record = tmp_path / "no-home" / "placed-values"
     with pytest.raises(RedactionFailed) as failure:
-        record_placed_values(tmp_path, {"A_TOKEN": SECRET})
+        record_placed_values(tmp_path / "no-home", {"A_TOKEN": SECRET})
     assert str(failure.value) == (f"FileNotFoundError: [Errno 2] No such file or directory: '{record}.new' at {record}")
 
 
@@ -137,12 +146,14 @@ def test_a_json_line_is_redacted_and_still_parses(tmp_path: Path, ensure_ascii: 
 
 
 @pytest.mark.parametrize("ensure_ascii", [False, True])
-def test_a_value_holding_the_line_ends_json_leaves_raw_is_found(home: Path, ensure_ascii: bool) -> None:
+def test_a_value_holding_the_line_ends_json_leaves_raw_is_found(
+    engine_home: Path, home: Path, ensure_ascii: bool
+) -> None:
     value = "é\x85b\N{LINE SEPARATOR}c\N{PARAGRAPH SEPARATOR}d"
     path = stored(home, "projects/1.jsonl", f"{json.dumps({'content': value}, ensure_ascii=ensure_ascii)}\n")
-    record_placed_values(home, {"A_KEY": value})
+    record_placed_values(engine_home, {"A_KEY": value})
 
-    redact_owed(home)
+    redact_owed(engine_home, home)
 
     assert path.read_text(encoding="utf-8") == '{"content": "[REDACTED]"}\n'
 
@@ -275,48 +286,48 @@ def test_a_file_whose_sibling_cannot_be_written_fails_naming_it(home: Path, monk
 # --- The rewrite owed -----------------------------------------------------------------------
 
 
-def test_an_owed_rewrite_is_paid_once(home: Path, record: Path) -> None:
+def test_an_owed_rewrite_is_paid_once(engine_home: Path, home: Path, record: Path) -> None:
     path = stored(home, "projects/1.jsonl", SECRET)
-    record_placed_values(home, {"A_TOKEN": SECRET})
+    record_placed_values(engine_home, {"A_TOKEN": SECRET})
 
-    redact_owed(home)
+    redact_owed(engine_home, home)
 
     assert path.read_text() == "[REDACTED]"
     assert not record.exists()
 
 
-def test_nothing_is_rewritten_where_nothing_is_owed(home: Path) -> None:
+def test_nothing_is_rewritten_where_nothing_is_owed(engine_home: Path, home: Path) -> None:
     path = stored(home, "projects/1.jsonl", SECRET)
-    redact_owed(home)
+    redact_owed(engine_home, home)
     assert path.read_text() == SECRET
 
 
-def test_a_rewrite_that_failed_stays_owed(home: Path, record: Path) -> None:
+def test_a_rewrite_that_failed_stays_owed(engine_home: Path, home: Path, record: Path) -> None:
     blocked = stored(home, "projects/1.jsonl", SECRET)
     sibling = blocked.with_name("1.jsonl.redacting")
     sibling.mkdir()
-    record_placed_values(home, {"A_TOKEN": SECRET})
+    record_placed_values(engine_home, {"A_TOKEN": SECRET})
 
     with pytest.raises(RedactionFailed, match=rf" at {blocked}$"):
-        redact_owed(home)
-    assert read_placed_values(home) == {SECRET}
+        redact_owed(engine_home, home)
+    assert read_placed_values(engine_home) == {SECRET}
 
     sibling.rmdir()
-    redact_owed(home)
+    redact_owed(engine_home, home)
     assert blocked.read_text() == "[REDACTED]"
     assert not record.exists()
 
 
 def test_a_record_that_cannot_be_removed_fails_naming_it(
-    home: Path, record: Path, monkeypatch: pytest.MonkeyPatch
+    engine_home: Path, home: Path, record: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record_placed_values(home, {"A_TOKEN": SECRET})
+    record_placed_values(engine_home, {"A_TOKEN": SECRET})
 
     def refuse(self: Path, missing_ok: bool = False) -> NoReturn:
         raise OSError("the removal was refused")
 
     monkeypatch.setattr(Path, "unlink", refuse)
     with pytest.raises(RedactionFailed) as failure:
-        redact_owed(home)
+        redact_owed(engine_home, home)
     assert str(failure.value) == f"OSError: the removal was refused at {record}"
     assert record.exists()

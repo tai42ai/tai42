@@ -1,7 +1,7 @@
 """The transcript Claude Code keeps of a conversation: its entries, a turn's entry and what precedes it.
 
-The file is Claude Code's own, one JSON entry per line, and is only ever read here. Claude Code may be
-writing it meanwhile.
+The file is Claude Code's own, one JSON entry per line; this module only reads it. Claude Code may be writing
+it meanwhile.
 """
 
 from __future__ import annotations

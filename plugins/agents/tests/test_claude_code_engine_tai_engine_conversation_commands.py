@@ -11,18 +11,20 @@ import pytest
 
 from tai42_agents.claude_code.engine.codec import write_down_frame
 
-from ._engine_conversation import SECRET, Session, enter_home, lines, owe_what_cannot_be_redacted, write
+from ._engine_conversation import SECRET, Session, lines, owe_what_cannot_be_redacted, write
 from ._engine_home import DEADLINE_SECONDS, EngineHome, ended, start_daemon, start_frame
+from ._session_home import enter_session_home
 
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    return enter_home(tmp_path, monkeypatch)
+    enter_session_home(tmp_path, monkeypatch)
+    return tmp_path
 
 
 @pytest.fixture
 def engine(home: Path) -> Iterator[EngineHome]:
-    engine = EngineHome(home / ".tai42", entry="engine.tai_engine")
+    engine = EngineHome(Path.cwd(), entry="engine.tai_engine")
     yield engine
     engine.end()
 
@@ -107,10 +109,9 @@ def test_a_fork_before_a_turn_with_no_message_says_so_alone(engine: EngineHome) 
     assert printed(engine, "fork", "1") == (1, "", "the transcript holds no message of turn 1\n")
 
 
-def test_a_fork_whose_placed_values_do_not_read_says_so(engine: EngineHome, session: Session, home: Path) -> None:
+def test_a_fork_whose_placed_values_do_not_read_says_so(engine: EngineHome, session: Session) -> None:
     write("placed-values", "1")
-    record = home / ".tai42" / "placed-values"
-    assert printed(engine, "fork", "all") == (1, "", f"ValueError: a line is no JSON string at {record}\n")
+    assert printed(engine, "fork", "all") == (1, "", "ValueError: a line is no JSON string at placed-values\n")
 
 
 @pytest.mark.parametrize(

@@ -18,8 +18,9 @@ from tai42_agents.claude_code.engine.turn_point import NoTurnPointError
 from tai42_agents.claude_code.engine.turns_ledger import TurnsLedger
 
 from ._claude_transcript_fake import ScriptedTranscript
+from ._engine_conversation import SECRET
+from ._session_home import enter_session_home
 
-SECRET = "s3cr3t-value"
 TURN_2 = "22222222-2222-4222-8222-222222222222"
 TURN_3 = "33333333-3333-4333-8333-333333333333"
 OWN_TURN = "44444444-4444-4444-8444-444444444444"
@@ -31,14 +32,14 @@ NO_CONVERSATION = "66666666-6666-4666-8666-666666666666"
 class Session:
     """A session whose engine has a home, a workspace and a conversation."""
 
-    home: Path
+    engine_home: Path
     workspace: Path
     script: ScriptedTranscript
     turns: TurnsLedger
 
     @property
-    def engine_home(self) -> Path:
-        return self.home / ".tai42"
+    def home(self) -> Path:
+        return self.engine_home.parent
 
     @property
     def store(self) -> Path:
@@ -49,7 +50,6 @@ class Session:
 
     def fork_of(self, conversation_id: str | None, turn: int | None = None) -> str:
         return copy_conversation(
-            home=self.home,
             engine_home=self.engine_home,
             workspace=self.workspace,
             conversation_id=conversation_id,
@@ -86,13 +86,10 @@ def read_entries(path: Path) -> list[dict[str, Any]]:
 
 @pytest.fixture
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
-    home = tmp_path / "home"
+    engine_home = enter_session_home(tmp_path / "home", monkeypatch)
     workspace = tmp_path / "workspace"
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    (home / ".tai42").mkdir(parents=True)
     workspace.mkdir()
-    return Session(home, workspace, ScriptedTranscript(workspace), TurnsLedger(home / ".tai42"))
+    return Session(engine_home, workspace, ScriptedTranscript(workspace), TurnsLedger(engine_home))
 
 
 # --- Before a turn --------------------------------------------------------------------------
@@ -400,7 +397,7 @@ def test_a_transcript_that_cannot_be_read_fails_the_fork(session: Session) -> No
 
 def test_the_placed_values_are_redacted_in_the_copy_alone(session: Session) -> None:
     quoted = 'a "quoted"\nkey é'
-    record_placed_values(session.home, {"A_TOKEN": SECRET, "A_KEY": quoted})
+    record_placed_values(session.engine_home, {"A_TOKEN": SECRET, "A_KEY": quoted})
     session.script.user(f"it is {SECRET}, then {quoted}.")
     before = session.script.path.read_bytes()
     line = session.fork()
@@ -413,7 +410,7 @@ def test_the_placed_values_are_redacted_in_the_copy_alone(session: Session) -> N
 
 
 def test_a_value_the_copys_title_would_cut_short_is_redacted_there(session: Session) -> None:
-    record_placed_values(session.home, {"A_TOKEN": SECRET})
+    record_placed_values(session.engine_home, {"A_TOKEN": SECRET})
     session.script.user(f"{'x' * 190} {SECRET}")
     copy = session.copy_of(session.fork()).read_text()
     assert SECRET[:6] not in copy
@@ -421,7 +418,7 @@ def test_a_value_the_copys_title_would_cut_short_is_redacted_there(session: Sess
 
 def test_a_value_with_a_line_separator_is_redacted(session: Session) -> None:
     value = "first é\N{LINE SEPARATOR}second"
-    record_placed_values(session.home, {"A_KEY": value})
+    record_placed_values(session.engine_home, {"A_KEY": value})
     session.script.user(f"it is {value}.")
     entry, _ = read_entries(session.copy_of(session.fork()))
     assert entry["message"]["content"] == "it is [REDACTED]."

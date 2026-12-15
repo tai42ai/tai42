@@ -46,7 +46,7 @@ class _ForkRefused(Exception):  # noqa: N818 - the word of what the command did
 def _redact_owed() -> FrameError | None:
     """Redact the kept store where that is owed, and say why where it stays owed."""
     try:
-        redact_owed(Path.home())
+        redact_owed(_ENGINE_HOME, Path.home())
     except RedactionFailed as failure:
         return FrameError(code=failure.code, message=failure.message)
     return None
@@ -89,7 +89,6 @@ def _copy_conversation(turn: int | None) -> str:
     )
     try:
         return copy_conversation(
-            home=Path.home(),
             engine_home=_ENGINE_HOME,
             workspace=_WORKSPACE,
             conversation_id=conversation.stored_id(),

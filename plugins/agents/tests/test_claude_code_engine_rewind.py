@@ -59,9 +59,7 @@ class RewindHome(ConversationHome):
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RewindHome:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    home = RewindHome(tmp_path)
+    home = RewindHome(tmp_path, monkeypatch)
     home.store_scripted_id()
     home.claude.answer("rewind_files", {})
     return home

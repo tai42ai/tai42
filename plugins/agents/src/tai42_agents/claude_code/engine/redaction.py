@@ -19,7 +19,6 @@ from .error_codes import ErrorCode
 from .file_replacement import replace_file
 from .placed_values import PLACED_VALUES_FILE
 
-_RECORD: Final = Path(".tai42", PLACED_VALUES_FILE)
 _STORE: Final = Path(".claude")
 _MARKER: Final = "[REDACTED]"
 _REDACTING_SUFFIX: Final = ".redacting"
@@ -35,29 +34,29 @@ class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carrie
         super().__init__(self.message)
 
 
-def record_placed_values(home: Path, names_to_values: Mapping[str, str]) -> None:
-    """Add the secret values the engine places to the record under ``home``; an empty one is none.
+def record_placed_values(engine_home: Path, names_to_values: Mapping[str, str]) -> None:
+    """Add the secret values the engine places to the record of ``engine_home``; an empty one is none.
 
     Raises:
         RedactionFailed: the record could not be read or written.
     """
-    recorded = read_placed_values(home)
+    recorded = read_placed_values(engine_home)
     values = recorded | {value for value in names_to_values.values() if value}
     if values == recorded:
         return
-    record = home / _RECORD
+    record = engine_home / PLACED_VALUES_FILE
     lines = "".join(f"{json.dumps(value)}\n" for value in sorted(values))
     with _failing_at(record):
         replace_file(record, lines.encode(), sibling_suffix=".new", mode=0o600)
 
 
-def read_placed_values(home: Path) -> frozenset[str]:
-    """The values the record under ``home`` holds; none where no rewrite is owed.
+def read_placed_values(engine_home: Path) -> frozenset[str]:
+    """The values the record of ``engine_home`` holds; none where no rewrite is owed.
 
     Raises:
         RedactionFailed: the record could not be read, or holds what is no JSON string.
     """
-    record = home / _RECORD
+    record = engine_home / PLACED_VALUES_FILE
     with _failing_at(record):
         try:
             lines = record.read_text(encoding="utf-8").splitlines()
@@ -66,17 +65,17 @@ def read_placed_values(home: Path) -> frozenset[str]:
         return frozenset(_read_value(line) for line in lines)
 
 
-def redact_owed(home: Path) -> None:
-    """Rewrite the store where the record says a rewrite is owed, then remove the record.
+def redact_owed(engine_home: Path, home: Path) -> None:
+    """Rewrite the store under ``home`` where the record of ``engine_home`` owes it, then remove the record.
 
     Raises:
         RedactionFailed: the store was not redacted whole, or the record not removed; the record stands.
     """
-    values = read_placed_values(home)
+    values = read_placed_values(engine_home)
     if not values:
         return
     redact_store(home, values)
-    record = home / _RECORD
+    record = engine_home / PLACED_VALUES_FILE
     with _failing_at(record):
         record.unlink()
 
@@ -126,7 +125,7 @@ def redact_file(path: Path, values: Collection[str]) -> None:
 
 
 def redaction_forms(value: str) -> frozenset[str]:
-    """Every form a text file holds the value in: as it is, and inside a JSON string, its non-ASCII raw or escaped."""
+    """The forms the value is found in: as it is, and as a JSON string's body with its non-ASCII raw or escaped."""
     return frozenset({value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]})
 
 

@@ -20,9 +20,7 @@ REFUSED = FrameError(code="resume_failed", message=f"Claude Code returned an err
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ConversationHome:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    return ConversationHome(tmp_path)
+    return ConversationHome(tmp_path, monkeypatch)
 
 
 def never_reported(error: FrameError) -> NoReturn:

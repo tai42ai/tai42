@@ -4,22 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from ._claude_transcript_fake import ScriptedTranscript
 
 #: A secret value that was placed.
 SECRET = "s3cr3t-value"
-
-
-def enter_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Make ``home`` the session's home, the working directory its engine's home as in a session."""
-    engine_home = home / ".tai42"
-    engine_home.mkdir()
-    monkeypatch.chdir(engine_home)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    return home
 
 
 class Session:

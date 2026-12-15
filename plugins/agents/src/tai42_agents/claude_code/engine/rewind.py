@@ -12,10 +12,12 @@ from typing import cast
 
 from claude_agent_sdk import ClaudeSDKClient
 
+from .commands import RewindState
 from .conversation import ClientFactory, Conversation, ResumeRefused
 from .error_codes import ErrorCode
 from .protocol import FrameError
 from .rewind_record import RewindRecord
+from .rewind_state import read_rewind_progress
 from .turn_point import NoTurnPointError, find_turn_point
 from .turns_ledger import TurnsLedger
 
@@ -63,12 +65,13 @@ class Rewinder:
             RewindRefused: Nothing moved, unless an earlier act on the same turn had moved it.
             Exception: The SDK gave up on the restore, so the files may have moved; the record stands.
         """
-        recorded = self._record.read()
-        if recorded is not None and recorded.turn != turn:
-            recorded = None
-        message = self._turns.read().first_message(turn)
-        if recorded is not None and message is None:
-            return recorded.files_restored
+        progress = read_rewind_progress(self._record, self._turns, turn)
+        match progress.state:
+            case RewindState.DONE_WITH_FILES:
+                return True
+            case RewindState.DONE_WITHOUT_FILES:
+                return False
+        recorded, message = progress.recorded, progress.message
         try:
             # Nothing is awaited from here to the disconnect, so no turn of the engine's begins unseen.
             message, point = self._find_point(turn, message, engine_in_turn=engine_in_turn)
