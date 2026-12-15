@@ -17,6 +17,7 @@ from tai42_agents.claude_code.engine.protocol import ConnectionSignin, ReachTool
 from tai42_agents.claude_code.engine.restart import ClaudeCodeSubprocess, EngineActivity, SubprocessStart
 
 from ._claude_sdk_fake import Connected, ScriptedClaude
+from ._waits import let_run, until
 
 CONVERSATION = "c0000000-0000-4000-8000-000000000001"
 IDLE = EngineActivity(is_idle=True, work_open=False, turn_open=False)
@@ -479,8 +480,7 @@ async def _stop_a_connecting_turn(daemon: _Daemon) -> asyncio.Event:
     daemon.may_connect = asyncio.Event()
     may_leave = daemon.may_leave_connect = asyncio.Event()
     stopped = asyncio.create_task(daemon.subprocess.connect_for_turn([]))
-    while not daemon.starts:
-        await asyncio.sleep(0)
+    await until(lambda: daemon.starts)
     await asyncio.sleep(0)
     stopped.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -491,8 +491,7 @@ async def _stop_a_connecting_turn(daemon: _Daemon) -> asyncio.Event:
 
 
 async def _is_waiting(call: asyncio.Task[Any]) -> bool:
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await let_run(5)
     return not call.done()
 
 

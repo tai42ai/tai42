@@ -16,6 +16,7 @@ from tai42_agents.claude_code.engine.rewind_state import rewind_state
 
 from ._claude_conversation_home import ConversationHome, Files
 from ._claude_sdk_fake import Connected, Disconnected, Requested
+from ._waits import let_run
 
 ENGINE_IN_TURN = "the engine is running a turn of its own: rewind once it ends"
 NO_POINT = (
@@ -414,8 +415,7 @@ def test_a_rewind_cancelled_as_its_claude_code_ends_waits_for_that_end(
         )
         await is_ending.wait()
         rewinding.cancel()
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await let_run(5)
         assert not rewinding.done()
         may_end.set()
         with pytest.raises(asyncio.CancelledError if failure is None else OSError):

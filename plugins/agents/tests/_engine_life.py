@@ -36,6 +36,7 @@ from . import _claude_sdk_frames as frames
 from ._claude_sdk_fake import Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, start_frame
+from ._waits import until
 
 ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
 #: Claude Code's answer to an interrupt that found no message waiting.
@@ -209,12 +210,6 @@ async def a_first_turn(life: Life, holder: Holder) -> None:
 
 def sent[F](holder: Holder, kind: type[F]) -> list[F]:
     return [frame for frame in holder.read if isinstance(frame, kind)]
-
-
-async def until(is_so: Callable[[], object]) -> None:
-    async with asyncio.timeout(DEADLINE_SECONDS):
-        while not is_so():
-            await asyncio.sleep(0.001)
 
 
 async def end_of[T](task: asyncio.Task[T]) -> T:

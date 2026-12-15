@@ -28,8 +28,8 @@ from tai42_agents.claude_code.engine.protocol import AnswerFrame
 
 from ._claude_login_process import ADDRESS, FOREVER, read_record, write_claude
 from ._engine_home import runs
-from ._engine_life import until
 from ._session_home import enter_session_home
+from ._waits import until
 
 QUESTION = (
     "Sign in to Claude for this session. Open https://claude.ai/oauth/authorize?code=true&state=abc in your browser, "

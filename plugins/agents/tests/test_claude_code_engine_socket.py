@@ -31,7 +31,7 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, start_frame
-from ._engine_life import until
+from ._waits import until
 
 ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")

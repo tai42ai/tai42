@@ -21,6 +21,8 @@ from tai42_agents.claude_code.engine.background_work import (
 from tai42_agents.claude_code.engine.protocol import EngineEvent
 from tai42_agents.claude_code.engine.task_lineage import TaskLineage
 
+from ._waits import let_run
+
 BOUND = 64
 IN_FLIGHT = 9
 
@@ -399,8 +401,7 @@ async def _admit_read(tasks: EngineTasks, lineage: TaskLineage, start: TaskStart
 async def _settled(act: Coroutine[Any, Any, Binding | None]) -> asyncio.Task[Binding | None]:
     """The act as far as it goes by itself."""
     waiting = asyncio.create_task(act)
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await let_run(5)
     return waiting
 
 
@@ -440,8 +441,7 @@ def test_an_agent_resumed_in_two_held_turns_waits_for_the_second(tasks: EngineTa
         lineage.read_start(second)
         waiting = await _settled(tasks.work_of("t"))
         await _refuse_read(tasks, lineage, first)
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await let_run(5)
         assert not waiting.done()
         await _admit_read(tasks, lineage, second, 3)
         async with asyncio.timeout(5):

@@ -38,9 +38,10 @@ from ._claude_transcript_fake import ScriptedTranscript
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import SECRET, Session, lines, owe_what_cannot_be_redacted
 from ._engine_home import DEADLINE_SECONDS, start_frame
-from ._engine_life import CANCELLED, Holder, Life, an_attached_life, credentials, end_of, sent, until
+from ._engine_life import CANCELLED, Holder, Life, an_attached_life, credentials, end_of, sent
 from ._engine_tools import a_turn_with_a_tool, call_result, listed, tool_text
 from ._session_home import enter_session_home
+from ._waits import let_run, until
 
 NO_CONVERSATION = "No conversation found with session ID: an-id"
 CHECKPOINTS = start_frame(enable_file_checkpointing=True)
@@ -425,11 +426,6 @@ class _HeldClient:
             raise
 
 
-async def _pass_steps() -> None:
-    for _ in range(20):
-        await asyncio.sleep(0)
-
-
 @pytest.mark.parametrize("holds_connect", [True, False])
 @asynchronous
 async def test_a_shutdown_waits_for_the_end_of_the_claude_code_a_rewind_started(holds_connect: bool) -> None:
@@ -448,7 +444,7 @@ async def test_a_shutdown_waits_for_the_end_of_the_claude_code_a_rewind_started(
         await (client.is_starting if holds_connect else client.is_ending).wait()
         holder.send(ShutdownFrame(id="end"))
         await until(lambda: life.engine._is_ending)
-        await _pass_steps()
+        await let_run(20)
         assert not client.is_cut
         assert sent(holder, ShutdownResultFrame) == []
         client.may_end.set()
@@ -477,7 +473,7 @@ async def test_a_turn_stopped_as_its_conversation_is_resumed_leaves_it_to_the_ne
         holder.send(InterruptFrame(id="stop", turn=3))
         await holder.next(TurnDoneFrame)
         holder.send(turn_frame(4))
-        await _pass_steps()
+        await let_run(20)
         assert len(life.clients) == 1
         clients[0].may_end.set()
         await life.next_message()
@@ -545,7 +541,7 @@ async def test_what_a_rewinds_claude_code_asks_ends_with_it() -> None:
             asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="v", agent_id="k")),
             asyncio.create_task(life.claude.ask_permission("Bash", {}, tool_use_id="w")),
         ]
-        await _pass_steps()
+        await let_run(20)
         assert not any(question.done() for question in asked)
         life.claude.answer("rewind_files", {})
         assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", files_restored=True)
@@ -675,7 +671,7 @@ async def test_a_rewind_taken_as_claude_code_restarts_is_checked_on_the_one_that
         await slow[0].is_starting.wait()
         holder.send(RewindFrame(id="r-1", turn=2))
         await until(lambda: len(life.engine._acts) == 2)
-        await _pass_steps()
+        await let_run(20)
         assert not Path("last-rewind").exists()
         slow[0].may_start.set()
         assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", error=ENGINE_IN_TURN)
@@ -706,7 +702,7 @@ async def test_what_claude_code_asks_past_its_unread_messages_ends_with_it(
                 if is_call
                 else life.claude.ask_permission("Bash", {}, tool_use_id="u", agent_id=agent_id)
             )
-            await _pass_steps()
+            await let_run(20)
             holder.send(ShutdownFrame(id="end") if is_shutdown else credentials("c-2", model="two"))
             with pytest.raises(ConnectionError):
                 await end_of(asked)

@@ -7,6 +7,7 @@ import asyncio
 from tai42_agents.claude_code.engine.turn_clock import TurnClock
 
 from ._asynchronous import asynchronous, let_pass
+from ._waits import let_run
 
 SECONDS = 60
 
@@ -16,8 +17,7 @@ def _running_out(clock: TurnClock) -> asyncio.Task[bool]:
 
 
 async def _is_running(ending: asyncio.Task[bool]) -> bool:
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await let_run(5)
     return not ending.done()
 
 

@@ -38,6 +38,7 @@ from mcp.server import Server
 from . import _claude_sdk_fake
 from . import _claude_sdk_frames as frames
 from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested, ScriptedClaude
+from ._waits import until
 
 
 def _connected(
@@ -425,18 +426,14 @@ def test_a_question_withdrawn_and_one_whose_process_dies():
         async def ask() -> asyncio.Task[dict[str, Any]]:
             count = len(events)
             asking = asyncio.create_task(claude.ask_permission("Bash", {}, tool_use_id="t1"))
-            async with asyncio.timeout(5):
-                while len(events) == count:
-                    await asyncio.sleep(0)
+            await until(lambda: len(events) != count)
             return asking
 
         withdrawn = await ask()
         withdrawn.cancel()
         with pytest.raises(asyncio.CancelledError):
             await withdrawn
-        async with asyncio.timeout(5):
-            while events[-1] != "withdrawn":
-                await asyncio.sleep(0)
+        await until(lambda: events[-1] == "withdrawn")
         abandoned = await ask()
         claude.die()
         with pytest.raises(ConnectionError, match=r"^the Claude Code process ended before the answer$"):

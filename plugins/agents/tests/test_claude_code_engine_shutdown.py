@@ -28,6 +28,7 @@ from tai42_agents.claude_code.engine.shutdown import Shutdown, settle
 
 from ._fetch_nothing import fetch_nothing
 from ._refused_removal import refuse_to_remove
+from ._waits import let_run
 
 HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle")
 NOT_REDACTED = FrameError(
@@ -115,11 +116,6 @@ class _Engine:
         return self.redaction
 
 
-async def _let_run() -> None:
-    for _ in range(10):
-        await asyncio.sleep(0)
-
-
 def _run(engine_home: Path, scenario: Callable[[_Engine, asyncio.Task[None]], Awaitable[None]]) -> None:
     """Play ``scenario`` against an engine whose shutdown waits for its frame."""
 
@@ -138,7 +134,7 @@ def _run(engine_home: Path, scenario: Callable[[_Engine, asyncio.Task[None]], Aw
 
 def test_a_shutdown_ends_the_engine_in_order_and_leaves_no_credential_file(engine_home: Path) -> None:
     async def scenario(engine: _Engine, running: asyncio.Task[None]) -> None:
-        await _let_run()
+        await let_run(10)
         assert engine.steps == []
 
         engine.take("d-1")
@@ -162,13 +158,13 @@ def test_the_open_turns_last_frames_are_acknowledged_before_the_answer(engine_ho
 
         engine.turn_ends = end_turn
         engine.take("d-1")
-        await _let_run()
+        await let_run(10)
         assert await engine.read() == [figures, done]
 
         # The relay ends unread, and the next one is presented both again.
         engine.attach()
         engine.take("d-1")
-        await _let_run()
+        await let_run(10)
         assert await engine.read() == [figures, done]
         assert not running.done()
 
@@ -196,7 +192,7 @@ def test_a_next_holders_shutdown_is_answered_by_the_one_that_runs(engine_home: P
     async def scenario(engine: _Engine, running: asyncio.Task[None]) -> None:
         engine.turn_ends = lambda: engine.delivery.send(lambda seq: TurnDoneFrame(seq=seq, turn=4))
         engine.take("lost")
-        await _let_run()
+        await let_run(10)
         engine.attach()
         engine.take("next")
         engine.delivery.acknowledge(AckFrame(seq=1))

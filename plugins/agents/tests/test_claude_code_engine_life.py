@@ -38,9 +38,9 @@ from ._engine_home import (
     kill,
     runs,
     start_frame,
-    wait_until,
 )
 from ._fetch_nothing import fetch_nothing
+from ._waits import wait_until
 
 ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[]))
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")

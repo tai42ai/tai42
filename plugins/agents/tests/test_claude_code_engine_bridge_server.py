@@ -26,6 +26,8 @@ from tai42_agents.claude_code.engine.protocol import (
     ReachTool,
 )
 
+from ._waits import until
+
 SCHEMA = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
 STATUS = ReachTool(name="status", description="Read a status")
 EVENTS = ReachTool(name="events", description="List the events")
@@ -79,9 +81,7 @@ class Daemon:
         return self.agents.setdefault(agent_id, asyncio.get_running_loop().create_future())
 
     async def sent(self, count: int) -> list[BridgeFrame]:
-        async with asyncio.timeout(5):
-            while len(self.frames) < count:
-                await asyncio.sleep(0)
+        await until(lambda: len(self.frames) >= count)
         return self.frames
 
     async def announce(self, tool_use_id: str, agent_id: str | None = None) -> object:

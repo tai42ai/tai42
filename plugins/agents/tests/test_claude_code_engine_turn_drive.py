@@ -15,6 +15,7 @@ from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Queried
 from ._claude_turn_engine import TurnEngine, cost_states, turn_frame
+from ._waits import let_run
 
 STOP = {"subtype": "interrupt", "cancel_queued": True}
 TIMED_OUT = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS ({}); it was stopped"
@@ -178,8 +179,7 @@ async def test_what_was_received_is_read_once_every_message_before_is(tmp_path: 
         await engine.until(lambda: engine.work.read_in != [])
         received = asyncio.create_task(engine.drive.read_received())
         acting = asyncio.create_task(engine.drive.turn_in_flight())
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await let_run(5)
         assert not received.done()
         assert not acting.done()
         may_read.set()
@@ -207,8 +207,7 @@ async def test_what_comes_once_the_reading_ended_is_read_no_more(tmp_path: Path)
         engine.claude.die(exit_code=0)
         await engine.until(reading.done)
         acting = asyncio.create_task(engine.drive.turn_in_flight())
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await let_run(5)
         assert not acting.done()
         acting.cancel()
 
@@ -541,8 +540,7 @@ async def test_a_stop_behind_a_turns_frame_stops_it_though_a_message_is_still_re
         await engine.until(lambda: engine.work.read_in != [])
         engine.turn(1)
         engine.interrupt(1)
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await let_run(5)
         may_read.set()
         await engine.until(lambda: engine.is_done(1))
         assert engine.log() == ["1 done"]

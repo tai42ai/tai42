@@ -14,7 +14,6 @@ import socket
 import struct
 import subprocess
 import sys
-import time
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
@@ -23,6 +22,8 @@ from typing import Any
 from tai42_agents.claude_code.engine.codec import write_down_frame
 from tai42_agents.claude_code.engine.life import LOCK_NAME
 from tai42_agents.claude_code.engine.protocol import StartFrame
+
+from ._waits import wait_until
 
 ENGINE_ID = "life-1"
 SDK_VERSION = "0.2.187"
@@ -243,10 +244,3 @@ def runs(pid: int) -> bool:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
     except FileNotFoundError:
         return False
-
-
-def wait_until(condition: Any) -> None:
-    deadline = time.monotonic() + DEADLINE_SECONDS
-    while not condition():
-        assert time.monotonic() < deadline, "the condition did not come"
-        time.sleep(0.01)

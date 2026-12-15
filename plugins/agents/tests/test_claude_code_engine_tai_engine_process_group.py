@@ -15,9 +15,10 @@ from tai42_agents.claude_code.engine.protocol import AskFrame
 from ._asynchronous import asynchronous
 from ._claude_login_process import FOREVER, PRINTS_ADDRESS, SIGNED_IN, SIGNED_OUT, read_record, write_claude_commands
 from ._claude_turn_engine import turn_frame
-from ._engine_home import EngineHome, kill, runs, start_daemon, start_of, wait_until
-from ._engine_life import ATTACH, Holder, on_login, until
+from ._engine_home import EngineHome, kill, runs, start_daemon, start_of
+from ._engine_life import ATTACH, Holder, on_login
 from ._session_home import enter_session_home
+from ._waits import until, wait_until
 
 #: The engine's own commands, the Claude Code they run a test's.
 _ENTRY = """

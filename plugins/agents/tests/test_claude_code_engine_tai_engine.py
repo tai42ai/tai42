@@ -52,11 +52,11 @@ from ._engine_home import (
     ended,
     start_daemon,
     start_frame,
-    wait_until,
 )
-from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials, until
+from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
 from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
+from ._waits import let_run, until, wait_until
 
 IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 PEER = {"kind": "peer", "name": "main"}
@@ -524,8 +524,7 @@ async def test_a_shutdown_waits_for_the_claude_code_a_stopped_turn_was_starting(
         await holder.next(TurnDoneFrame)
         holder.send(ShutdownFrame(id="end"), credentials("c-2", model="one"))
         await holder.taken("c-2")
-        for _ in range(20):
-            await asyncio.sleep(0)
+        await let_run(20)
         assert not any(isinstance(frame, ShutdownResultFrame) for frame in holder.read)
         client.may_leave.set()
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
@@ -547,8 +546,7 @@ async def test_a_shutdown_waits_for_the_end_of_what_the_engine_ran() -> None:
         life.engine._begin(act())
         holder.send(ShutdownFrame(id="end"))
         await until(lambda: life.engine._is_ending)
-        for _ in range(20):
-            await asyncio.sleep(0)
+        await let_run(20)
         assert life.disconnects() == 0
         may_end.set()
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
