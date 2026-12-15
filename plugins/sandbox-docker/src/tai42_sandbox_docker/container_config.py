@@ -90,6 +90,15 @@ def refuse_unenforceable(
     _host_config(spec, workspace_key_of(spec), TIER_NETWORKS[spec.network].name, default_cpu, default_memory_mb)
 
 
+def reported_caps(host_config: dict[str, Any]) -> tuple[float | None, float | None]:
+    """The cpu, in cores, and the memory, in megabytes, a container's inspected ``HostConfig`` caps it at.
+
+    The engine reports an absent cap as ``0``, read here as ``None``.
+    """
+    nanocpus, memory_bytes = host_config.get("NanoCpus") or 0, host_config.get("Memory") or 0
+    return (nanocpus / _NANO if nanocpus else None, memory_bytes / _MEBI if memory_bytes else None)
+
+
 def label_filter(label: str) -> str:
     """The engine list filter selecting resources carrying ``label`` (``name`` or ``name=value``)."""
     return json.dumps({"label": [label]})

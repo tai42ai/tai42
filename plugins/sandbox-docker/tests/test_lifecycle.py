@@ -19,6 +19,7 @@ from tai42_contract.sandbox import (
     ProviderCapabilities,
     SandboxError,
     SandboxNetwork,
+    SandboxResourceReading,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
     SandboxVerbNotSupportedError,
@@ -630,3 +631,29 @@ async def test_a_compute_over_a_disk_that_does_not_stand_raises_the_disk_gone_an
     assert raised.value.disk == disk
     assert len(fake_docker.store_containers) == made
     assert gone not in fake_docker.store_volumes
+
+
+# -- what the compute reports ------------------------------------------------------
+
+
+async def test_a_session_reports_the_caps_its_container_runs_with(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(cpu=1.5, memory_mb=512))
+
+    info = await sandbox.session_info(session.id)
+
+    assert (info.cpu, info.memory) == (SandboxResourceReading(value=1.5), SandboxResourceReading(value=512))
+
+
+async def test_a_session_with_no_cap_reports_why_it_reports_no_value(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec())
+
+    info = await sandbox.session_info(session.id)
+
+    assert (info.cpu, info.memory) == (
+        SandboxResourceReading(reason="the container runs with no cpu cap"),
+        SandboxResourceReading(reason="the container runs with no memory cap"),
+    )

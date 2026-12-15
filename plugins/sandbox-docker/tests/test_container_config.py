@@ -16,6 +16,7 @@ from tai42_sandbox_docker.container_config import (
     container_name,
     home_volume_name,
     random_mac_address,
+    reported_caps,
     workspace_volume_name,
 )
 
@@ -160,3 +161,18 @@ def test_a_spec_with_no_image_is_refused() -> None:
     markers = ComputeMarkers.of_session(workspace_key="ws9", row_id="row1", spec=spec)
     with pytest.raises(SandboxError, match="no image"):
         build_container_config(spec, markers=markers, mac_address=_MAC)
+
+
+@pytest.mark.parametrize(
+    ("host_config", "caps"),
+    [
+        ({"NanoCpus": 1_500_000_000, "Memory": 512 * 1024 * 1024}, (1.5, 512)),
+        ({"NanoCpus": 0, "Memory": 0}, (None, None)),
+        ({}, (None, None)),
+    ],
+    ids=["capped", "reported-as-zero", "absent"],
+)
+def test_the_caps_a_container_reports_read_in_cores_and_megabytes(
+    host_config: dict[str, int], caps: tuple[float | None, float | None]
+) -> None:
+    assert reported_caps(host_config) == caps

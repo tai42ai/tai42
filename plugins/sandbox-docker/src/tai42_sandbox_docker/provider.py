@@ -28,6 +28,7 @@ from tai42_contract.sandbox import (
     SandboxDurability,
     SandboxError,
     SandboxNetwork,
+    SandboxResourceReading,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
 )
@@ -63,6 +64,7 @@ from tai42_sandbox_docker.container_config import (
     label_filter,
     random_mac_address,
     refuse_unenforceable,
+    reported_caps,
     workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection
@@ -281,6 +283,23 @@ class DockerSandbox(ManagedSandbox):
                 raise SandboxDiskGoneError("workspace")
             if not await self._volume_stands(docker, home_volume_name(workspace_key)):
                 raise SandboxDiskGoneError("home")
+
+    async def _describe_compute(
+        self, provider_ref: ProviderRef
+    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        """The cpu, in cores, and the memory, in megabytes, the engine reports the container capped at."""
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            shown = await docker.containers.container(str(provider_ref["container"])).show()
+        cpu, memory_mb = reported_caps(shown["HostConfig"])
+        return (
+            SandboxResourceReading(reason="the container runs with no cpu cap")
+            if cpu is None
+            else SandboxResourceReading(value=cpu),
+            SandboxResourceReading(reason="the container runs with no memory cap")
+            if memory_mb is None
+            else SandboxResourceReading(value=memory_mb),
+        )
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         container_id = str(provider_ref["container"])
