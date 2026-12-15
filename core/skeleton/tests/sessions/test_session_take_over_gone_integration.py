@@ -14,7 +14,7 @@ from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.sessions.store import read_record
 
-from .conftest import SessionWorld, holder_lost, taken_by_the_next_holder
+from .conftest import SessionWorld, hold_ended, holder_lost, taken_by_the_next_holder, turn_held_open
 
 pytestmark = pytest.mark.integration
 
@@ -94,6 +94,26 @@ async def test_attach_s_own_gone_with_nothing_open_writes_nothing(world: Session
     assert await _engine_gone_errors(world, session_id) == []
     assert await _losses(world, session_id) == []
     assert _after_attach(world, "shutdown") == 0
+
+
+async def test_attach_s_own_gone_over_the_open_turn_ends_it_worker_lost_and_brings_the_engine_down(
+    world: SessionWorld,
+) -> None:
+    session_id, _, task = await turn_held_open(world, "hello")
+    await holder_lost(session_id)
+    world.kind.hold_turn.set()
+    await hold_ended(task)
+    _attach_answering(world, "gone")
+    taken = await taken_by_the_next_holder(session_id)
+    (ended,) = await world.until_event(session_id, "turn.ended")
+    assert (ended.data["stopped"], ended.data["cause"]) == (True, "worker lost")
+    await world.released(session_id)
+    assert await world.state(session_id) == "idle"
+    assert await _engine_gone_errors(world, session_id) == []
+    assert await _losses(world, session_id) == []
+    assert taken.held.engine_up is False
+    assert _after_attach(world, "start") == 0
+    assert _after_attach(world, "shutdown") == 1
 
 
 async def test_a_report_during_attach_over_the_open_turn_is_read_as_gone_with_the_kind_s_message(

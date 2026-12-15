@@ -169,10 +169,10 @@ async def take_over(holder: Holder) -> None:
     open_turn = acknowledged.turn if record.state in {"running", "waiting"} else None
     engine_state, reported = await _reattach(holder, acknowledged, open_turn)
     await held.reread()
-    if open_turn is not None:
-        await _finish_open_turn(holder, open_turn, engine_state)
+    turn_ended = open_turn is not None and await _finish_open_turn(holder, open_turn, engine_state)
     if engine_state == "gone":
-        await _write_engine_found_gone(held, reported)
+        loss_written = await _write_engine_found_gone(held, reported)
+        held.engine_found_gone = turn_ended or loss_written
     await held.reread()
     if (
         engine_state == "gone"
@@ -209,32 +209,34 @@ async def _reattach(
     return engine_state, reported
 
 
-async def _write_engine_found_gone(held: HeldSession, reported: str | None) -> None:
+async def _write_engine_found_gone(held: HeldSession, reported: str | None) -> bool:
     """The loss of an engine the take-over found gone, in one fenced write, with the session's one ``error``.
 
     Its message is the kind's ``reported`` one; with none, the platform's own text where work is open, and nothing
-    written where none is: no end read, only an engine down. An end written is the one rule's to decide, as a
-    report's is.
+    written where none is: no end read, only an engine down. Whether the loss was written.
     """
     async with held.fenced() as write:
         record = await held.reread(write)
         if reported is None and not record.open_work:
-            return
+            return False
         await write_engine_loss(held, write, GONE_AT_TAKE_OVER if reported is None else reported)
-    held.engine_found_gone = True
+    return True
 
 
-async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_state: EngineState) -> None:
-    """Go on with the turn the lost holder left open where the engine still runs it; else end it ``worker lost``."""
+async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_state: EngineState) -> bool:
+    """Go on with the turn the lost holder left open where the engine still runs it; else end it ``worker lost``.
+
+    Whether its ``worker lost`` end was written.
+    """
     held = holder.held
     still_open = held.record.state in {"running", "waiting"}
     if still_open and engine_state == "mid_turn":
         if open_turn.frame_id is None:
             await resume_turn(holder, open_turn.turn)
-        return
+        return False
     held.turn = None
     if not still_open:
-        return
+        return False
     number = open_turn.turn
 
     async def worker_lost(write: SessionWrite) -> None:
@@ -253,6 +255,7 @@ async def _finish_open_turn(holder: Holder, open_turn: AcknowledgedTurn, engine_
         done=False,
     )
     await write_turn_end(held, lambda: end, also=worker_lost)
+    return True
 
 
 async def _taken_turn_command(held: HeldSession, open_turn: AcknowledgedTurn) -> int:
