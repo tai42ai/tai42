@@ -4,10 +4,10 @@ directory property it certifies.
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_directories` against deliberately
 non-conformant fakes: one that lists nothing, lists a link to a directory as a directory or miscounts a
 file's bytes, answers a listing of nothing or of a file otherwise than refused by its class; one whose
-directory get carries nothing, loses the modes or names its members otherwise than from inside, whose
-put back loses a fifo, or that cannot make a fifo; one that takes a tar member landing outside the
-workspace, a device or a hard link, refuses it by another class or text, or leaves the member before it;
-and one that offers a verb its config names refused.
+directory get carries nothing, loses the modes or a hard link or names its members otherwise than from
+inside, whose put back loses a fifo, or that cannot make a fifo; one that takes a tar member landing
+outside the workspace, a device or a hard link, refuses it by another class or text, or leaves the member
+before it; and one that offers a verb its config names refused.
 """
 
 from __future__ import annotations
@@ -136,16 +136,17 @@ async def test_a_listing_of_no_directory_not_refused_by_its_class_is_caught(
 
 
 def _retarred(tar_stream: bytes, change: Callable[[tarfile.TarInfo], None]) -> bytes:
-    """``tar_stream`` with each member's header changed by ``change``."""
+    """``tar_stream`` with each member's header changed by ``change``, a hard link's body the file it links."""
     out = io.BytesIO()
     with (
         tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as source,
         tarfile.open(fileobj=out, mode="w") as archive,
     ):
         for member in source.getmembers():
-            body = source.extractfile(member) if member.isfile() else None
-            change(member)
-            archive.addfile(member, body)
+            body = source.extractfile(member) if member.isfile() or member.islnk() else None
+            header = member.replace()
+            change(header)
+            archive.addfile(header, body)
     return out.getvalue()
 
 
@@ -167,6 +168,21 @@ class _NamedFromOutsideSession(FakeSandboxSession):
         return _retarred(await super()._get_directory(path), outside)
 
 
+class _HardLinkLostOnGetSession(FakeSandboxSession):
+    async def _get_directory(self, path: str) -> bytes:
+        stream = await super()._get_directory(path)
+        with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as archive:
+            files = {member.name: member for member in archive.getmembers() if member.isfile()}
+
+        def apart(member: tarfile.TarInfo) -> None:
+            if member.islnk():
+                # The second name carried as a file of its own, with the first name's mode and bytes.
+                target = files[member.linkname]
+                member.type, member.linkname, member.size, member.mode = tarfile.REGTYPE, "", target.size, target.mode
+
+        return _retarred(stream, apart)
+
+
 class _FifoLostOnPutSession(FakeSandboxSession):
     async def _put_directory(self, path: str, tar_stream: bytes) -> None:
         await super()._put_directory(path, tar_stream)
@@ -179,6 +195,7 @@ class _FifoLostOnPutSession(FakeSandboxSession):
     [
         (_ModesLostSession, r"^a directory get does not carry the directory as it was: \. as "),
         (_NamedFromOutsideSession, r"^a directory get does not carry the directory as it was: \. as None"),
+        (_HardLinkLostOnGetSession, r"^a directory get does not carry the directory as it was: \./note\.txt as "),
         (
             _FifoLostOnPutSession,
             r"^a directory got and put back at its path does not carry the directory as it was: \./pipe as None",
