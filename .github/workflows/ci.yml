@@ -878,13 +878,26 @@ jobs:
         # The local sandbox provider runs each session in user, network, mount and pid
         # namespaces of its own, given a network by pasta. Ubuntu-24.04 runners ship
         # kernel.apparmor_restrict_unprivileged_userns=1, which refuses the user
-        # namespace's id map, and no pasta. The sandbox_local set is backendless, so it
-        # runs on this leg alone.
+        # namespace's id map, and no pasta; the distribution's passt (2024-02-20) answers
+        # no DNS query over TCP, so pasta is built from a pinned release. The set's probes
+        # dial listeners on host addresses: the documentation addresses 198.51.100.9-13
+        # (public) and a private one the host's resolver names sandbox-local-listener, on a
+        # dummy link. The sandbox_local set is backendless, so it runs on this leg alone.
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq'
+        env:
+          PASST_RELEASE: 2026_12_04.a39d958
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends passt
+          git clone -q --depth 1 --branch "$PASST_RELEASE" https://passt.top/passt "$RUNNER_TEMP/passt"
+          make -C "$RUNNER_TEMP/passt" passt
+          sudo install -m 0755 "$RUNNER_TEMP/passt/passt" /usr/local/bin/passt
+          sudo ln -sf passt /usr/local/bin/pasta
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo ip link add sandbox-local type dummy
+          for address in 10.112.0.9 198.51.100.9 198.51.100.10 198.51.100.11 198.51.100.12 198.51.100.13; do
+            sudo ip address add "$address/32" dev sandbox-local
+          done
+          sudo ip link set sandbox-local up
+          echo "10.112.0.9 sandbox-local-listener" | sudo tee -a /etc/hosts
       - name: Run the suite
         working-directory: e2e
         run: >-
