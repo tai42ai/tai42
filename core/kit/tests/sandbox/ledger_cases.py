@@ -566,15 +566,22 @@ async def an_end_begun_holds_its_entry_against_the_writes_that_heed_it_alone(sto
     assert await ledger.remove_ended(removed, disks_removed=False) is ActOutcome.WRITTEN
 
 
+async def _server_ms(store: LedgerStore) -> int:
+    async with store.client() as redis:
+        seconds, microseconds = await cast("Any", redis.time())
+    return seconds * 1000 + microseconds // 1000
+
+
 async def an_end_begun_writes_its_own_entry_to_its_instant(store: LedgerStore) -> None:
     ledger = _ledger(store)
     row = await _running(ledger, "entered")
     token = _token()
-    before_ms = int(_now().timestamp() * 1000)
+    before_ms = await _server_ms(store)
     assert await ledger.begin_end(row, token=token, timeout_seconds=60) is ActOutcome.WRITTEN
+    after_ms = await _server_ms(store)
     entries = await stored_entries(store, row.id)
     assert list(entries) == [token]
-    assert before_ms + 59_000 < entries[token] < before_ms + 61_000
+    assert before_ms + 60_000 <= entries[token] <= after_ms + 60_000
 
 
 async def the_entries_of_an_end_pass_by_themselves(store: LedgerStore) -> None:
