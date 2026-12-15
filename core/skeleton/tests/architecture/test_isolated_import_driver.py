@@ -205,6 +205,52 @@ def test_a_module_a_dependency_makes_at_runtime_is_not_warmed_by_name(tmp_path: 
     assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
 
 
+def test_a_submodule_of_a_package_a_dependency_makes_at_runtime_is_warmed_after_its_maker(tmp_path: Path) -> None:
+    # The made package sorts before its maker, so only the order its maker's body ran in finds its submodule.
+    (tmp_path / "isolation_anc_sources").mkdir()
+    (tmp_path / "isolation_anc_sources" / "sub.py").write_text("VALUE = 1\n")
+    (tmp_path / "isolation_anc_maker.py").write_text(
+        "import importlib.util\nimport os\nimport sys\n\n"
+        "spec = importlib.util.spec_from_loader('isolation_anc_built', loader=None, is_package=True)\n"
+        "spec.submodule_search_locations = [os.path.join(os.path.dirname(__file__), 'isolation_anc_sources')]\n"
+        "sys.modules[spec.name] = importlib.util.module_from_spec(spec)\n\n"
+        "import isolation_anc_built.sub\n"
+    )
+    package = tmp_path / "isolation_anc_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("import isolation_anc_maker\n")
+
+    result = _run(tmp_path, "isolation_anc_pkg")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
+
+
+def test_a_module_a_finder_a_dependency_installs_at_import_serves_is_warmed_after_its_installer(tmp_path: Path) -> None:
+    # The served module sorts before its installer, so only the order the installer's body ran in finds it.
+    (tmp_path / "isolation_fin_installer.py").write_text(
+        "import importlib.abc\nimport importlib.util\nimport sys\n\n\n"
+        "class _Loader(importlib.abc.Loader):\n"
+        "    def create_module(self, spec):\n        return None\n\n"
+        "    def exec_module(self, module):\n        module.VALUE = 1\n\n\n"
+        "class _Finder(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, name, path, target=None):\n"
+        "        if name == 'isolation_fin_found':\n"
+        "            return importlib.util.spec_from_loader(name, _Loader())\n"
+        "        return None\n\n\n"
+        "sys.meta_path.append(_Finder())\n\n"
+        "import isolation_fin_found\n"
+    )
+    package = tmp_path / "isolation_fin_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("import isolation_fin_installer\n")
+
+    result = _run(tmp_path, "isolation_fin_pkg")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
+
+
 def test_a_dependency_whose_module_class_refuses_attribute_writes_is_warmed(tmp_path: Path) -> None:
     (tmp_path / "isolation_guard_maker.py").write_text(
         "import sys\nimport types\n\n\nclass _Guarded(types.ModuleType):\n"
