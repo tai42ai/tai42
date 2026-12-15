@@ -351,6 +351,41 @@ async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_its
     assert reach_in_force() is sandbox.applied_reaches[-1]
 
 
+async def test_a_trigger_that_finds_a_build_in_flight_reads_the_kinds_declarations_after_it(
+    names: dict[str, list[str]],
+) -> None:
+    put_reach_in_force(None)
+    names["engine.example.com"] = ["192.0.2.10"]
+    declared: list[str] = []
+    sandbox = _sandbox()
+    applying = asyncio.Event()
+    release = asyncio.Event()
+    apply = sandbox._apply_reach_policy
+
+    async def _slow_apply(reach: ReachPolicy) -> list[str]:
+        applying.set()
+        await release.wait()
+        return await apply(reach)
+
+    sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
+    kinds = _kinds(moving=lambda: list(declared))
+    first = asyncio.create_task(apply_reach(sandbox, kinds, tick=False))
+    await applying.wait()
+    second = asyncio.create_task(apply_reach(sandbox, kinds, tick=False))
+    await asyncio.sleep(0)
+    assert not second.done()
+    declared.append("engine.example.com")
+
+    release.set()
+    await asyncio.gather(first, second)
+
+    assert [[entry.name for entry in reach.engine_hosts] for reach in sandbox.applied_reaches] == [
+        [],
+        ["engine.example.com"],
+    ]
+    assert reach_in_force() is sandbox.applied_reaches[-1]
+
+
 async def test_an_earlier_build_is_never_applied_after_a_later_one() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()
