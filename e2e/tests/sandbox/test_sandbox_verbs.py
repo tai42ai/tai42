@@ -143,12 +143,13 @@ async def test_a_put_and_a_get_at_the_marker_s_path_are_refused_with_the_one_tex
         await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
-async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
+async def test_a_session_on_a_prepared_environment_finds_its_packages_on_path_and_its_home_is_a_second_disk(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     async with sandbox_stack.mcp() as mcp:
-        prepared = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
-        again = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
+        definition = {"base_image": _IMAGE, "packages": {"pip": ["probe-pip-tool"], "npm": ["probe-npm-tool"]}}
+        prepared = await sandbox_probe_on(mcp, "prepare", home_path=_HOME, **definition)
+        again = await sandbox_probe_on(mcp, "prepare", home_path=_HOME, **definition)
         assert again == prepared, again
 
         created = await sandbox_probe_on(
@@ -160,10 +161,9 @@ async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
             prepared_environment={"cache_key": prepared["cache_key"]},
         )
         session_id = created["session_id"]
-        shown = await sandbox_probe_on(
-            mcp, "exec", session_id=session_id, argv=["sh", "-c", 'cat "$HOME/.prepared-environment"']
-        )
-        assert shown["stdout"] == prepared["cache_key"], shown
+        for command in ("probe-pip-tool", "probe-npm-tool"):
+            found = await sandbox_probe_on(mcp, "exec", session_id=session_id, argv=[command])
+            assert found["exit_code"] == 0, (command, found)
         # The home is no part of the workspace the file verbs serve.
         home = await sandbox_probe_on(mcp, "exec", session_id=session_id, argv=["sh", "-c", 'printf %s "$HOME"'])
         assert not PurePosixPath(home["stdout"]).is_relative_to(created["workspace_path"]), (home, created)

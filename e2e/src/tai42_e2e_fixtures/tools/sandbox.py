@@ -9,6 +9,7 @@ import os
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     PreparedEnvironment,
+    PreparedEnvironmentPackages,
     PreparedEnvironmentRef,
     Sandbox,
     SandboxSession,
@@ -37,6 +38,8 @@ async def e2e_sandbox_probe(
     durability: str = "ephemeral",
     network: str = "egress",
     image: str = _PROBE_IMAGE,
+    base_image: str | None = None,
+    packages: dict[str, list[str]] | None = None,
     home_path: str = _PROBE_HOME,
     prepared_environment: dict[str, str] | None = None,
     argv: list[str] | None = None,
@@ -53,7 +56,8 @@ async def e2e_sandbox_probe(
     stack surfaces the typed loud ``SandboxUnavailableError`` through this tool's OWN
     error path — never a 501 route) and performs ``op``: on the provider ``create`` (with
     ``image`` or ``prepared_environment``, the ``{"cache_key"}`` a ``prepare`` returned) /
-    ``prepare`` (an environment of ``image`` whose home is ``home_path``) / ``list`` / ``reap`` /
+    ``prepare`` (an environment of ``image``, or of ``base_image`` and its ``packages`` in its place, whose home
+    is ``home_path``) / ``list`` / ``reap`` /
     ``recover`` / ``sleep`` / ``remove_workspace`` / ``end_compute`` (the compute of the session
     ``session_id`` ended behind the ledger's back, its row left ``running``, through the
     conformance suite's seam); on the session ``session_id`` names ``exec`` /
@@ -76,7 +80,12 @@ async def e2e_sandbox_probe(
             ttl_seconds=ttl_seconds,
         )
     elif op == "prepare":
-        environment = PreparedEnvironment(image=image, home_path=home_path)
+        environment = PreparedEnvironment(
+            image=None if base_image is not None else image,
+            base_image=base_image,
+            packages=PreparedEnvironmentPackages.model_validate(packages or {}),
+            home_path=home_path,
+        )
         ref = await sandbox.prepare_environment(environment)
         outcome = {"cache_key": ref.cache_key}
     elif op == "list":

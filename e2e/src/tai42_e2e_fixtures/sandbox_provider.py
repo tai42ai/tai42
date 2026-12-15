@@ -20,8 +20,8 @@ stack share as they share the ledger:
   fields, from which any worker builds the runtime session, and its ``private`` directory, where the
   kit writes the session's base-env file; an ephemeral session's workspace is a fresh directory made
   inside it and its home ``home`` inside it, both dying with the compute;
-* a prepared environment is a directory of its own (:mod:`~tai42_e2e_fixtures.sandbox_environments`),
-  whose home seeds a new home.
+* a prepared environment is a directory of its own (:mod:`~tai42_e2e_fixtures.sandbox_environments`);
+  a new home is made empty.
 
 A host process mounts nothing, so the home is a directory of the host, which the kit gives every
 exec as its ``HOME``. A host process is uncapped and unconfined, so the capabilities offer no cap
@@ -113,7 +113,6 @@ from tai42_kit.sandbox.session import PathEntry
 from tai42_e2e_fixtures.sandbox_computes import compute_parent
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, make_dir, remove_tree, workspace_disk
 from tai42_e2e_fixtures.sandbox_environments import (
-    make_home,
     make_prepared,
     prepared_cache_keys,
     prepared_dir,
@@ -412,7 +411,7 @@ class FakeSandbox(ManagedSandbox):
         missing = [disk for disk in (workspace, home) if not os.path.isdir(disk)]
         try:
             make_dir(workspace)
-            make_home(self._root, home, spec.prepared_environment)
+            make_dir(home)
         except Exception as failed:
             for disk in missing:
                 try:
@@ -476,7 +475,7 @@ class FakeSandbox(ManagedSandbox):
                 workspace, home = self.workspace_disk(key), self.home_disk(key)
             else:
                 workspace, home = str(made.scratch), str(made.directory / _EPHEMERAL_HOME)
-                make_home(self._root, home, spec.prepared_environment)
+                make_dir(home)
             make_dir(str(made.directory / _PRIVATE_DIR))
             facts = SessionFacts(
                 workspace_path=os.path.realpath(workspace),

@@ -20,8 +20,11 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
     PreparedEnvironment,
+    PreparedEnvironmentPackages,
     ProviderCapabilities,
+    SandboxDurability,
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxRefusedError,
@@ -42,7 +45,15 @@ from tai42_kit.sandbox import (
     run_sandbox_conformance,
     write_compute_record,
 )
-from tai42_kit.sandbox.conformance_harness import conformance_spec, moved_clock, overridden_settings, runtime_of, tar_of
+from tai42_kit.sandbox.conformance_harness import (
+    EnvironmentTemplate,
+    conformance_spec,
+    moved_clock,
+    overridden_settings,
+    runtime_of,
+    tar_of,
+)
+from tai42_kit.sandbox.environment import path_entries
 from tai42_kit.sandbox.host_files import stat_host_path
 from tai42_kit.sandbox.tar_members import check_tar_members
 from tai42_kit.sandbox.tar_stream import tar_members
@@ -69,6 +80,13 @@ pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
 _IMAGE = "host"
 _HOME = "/home/agent"
+
+# An environment naming one package per list the directory form installs, each run by the name of its command.
+_PACKAGES = PreparedEnvironmentPackages(pip=["conf-pip-tool"], npm=["conf-npm-tool"])
+_ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
+    definition=PreparedEnvironment(base_image=_IMAGE, packages=_PACKAGES, home_path=_HOME),
+    probes=(("conf-pip-tool",), ("conf-npm-tool",)),
+)
 
 # What the fake's capabilities offer: the three tiers as rule lists, the allow-list, the internal tier as the
 # setting's, a session's env, and an environment as a directory.
@@ -142,6 +160,7 @@ def _config(sandbox: Any) -> SandboxConformanceConfig:
         supports=_SUPPORTS,
         network_probe=_network_probe(sandbox.root),
         check_home_path=False,
+        environment_template=_ENVIRONMENT_TEMPLATE,
     )
     cap = conformance_spec(base, workspace_key="conf-cap").model_copy(update={"cpu": 1.0})
     return dataclasses.replace(base, reject_specs=(cap,))
@@ -311,7 +330,7 @@ async def test_remove_workspace_removes_both_disks_of_a_key_no_row_holds(fake_sa
 # ---- the prepared environment ------------------------------------------------
 
 
-async def test_a_prepare_materialises_its_directory_seeds_the_home_and_the_retention_removes_it(
+async def test_a_prepare_of_an_image_materialises_its_directory_with_no_mount_and_the_retention_removes_it(
     fake_sandbox: Any,
 ) -> None:
     environment = PreparedEnvironment(image=_IMAGE, home_path=_HOME)
@@ -322,17 +341,41 @@ async def test_a_prepare_materialises_its_directory_seeds_the_home_and_the_reten
     [row] = await fake_sandbox.environment_ledger.list_rows()
     assert row.environment == ReadyEnvironment(mount=None, provider_ref={"directory": prepared})
     assert await fake_sandbox._list_objects() == [ListedEnvironment(cache_key=environment.cache_key)]
-    spec = fake_spec("prepared-home", "persistent", prepared=ref)
-    session = await fake_sandbox.create_session(spec)
-    try:
-        shown = await session.exec(["sh", "-c", 'cat "$HOME/.prepared-environment"'], timeout_seconds=30)
-        assert shown.stdout == environment.cache_key, shown
-    finally:
-        await session.destroy()
     retention = fake_sandbox.sandbox_settings().prepared_environment_retention_seconds
     with moved_clock(fake_sandbox, fake_sandbox._now() + timedelta(seconds=retention + 60)):
         assert await fake_sandbox.remove_expired_prepared_environments() == [environment.cache_key]
     assert not os.path.exists(prepared)
+
+
+async def test_a_prepare_of_packages_mounts_its_directory_with_one_command_per_package_in_the_kit_s_layout(
+    fake_sandbox: Any,
+) -> None:
+    environment = _ENVIRONMENT_TEMPLATE.definition
+    await fake_sandbox.prepare_environment(environment)
+    prepared = fake_sandbox.prepared_dir(environment.cache_key)
+    [row] = await fake_sandbox.environment_ledger.list_rows()
+    assert row.environment == ReadyEnvironment(mount=prepared, provider_ref={"directory": prepared})
+    venv_bin, node_bin = path_entries(prepared)
+    for command in (os.path.join(venv_bin, "conf-pip-tool"), os.path.join(node_bin, "conf-npm-tool")):
+        assert subprocess.run([command], check=False).returncode == 0, command
+    assert sorted(os.listdir(venv_bin)) == ["conf-pip-tool"]
+    assert sorted(os.listdir(node_bin)) == ["conf-npm-tool"]
+
+
+@pytest.mark.parametrize(
+    ("durability", "listed"), [("persistent", f"{SESSION_MARKER_NAME}\n"), ("ephemeral", "")], ids=["disk", "compute"]
+)
+async def test_a_new_home_on_a_prepared_environment_holds_only_what_the_manager_writes(
+    fake_sandbox: Any, durability: SandboxDurability, listed: str
+) -> None:
+    ref = await fake_sandbox.prepare_environment(_ENVIRONMENT_TEMPLATE.definition)
+    session = await fake_sandbox.create_session(fake_spec(f"home-{durability}", durability, prepared=ref))
+    try:
+        shown = await session.exec(["sh", "-c", 'ls -A "$HOME"'], timeout_seconds=30)
+        assert shown.exit_code == 0, shown
+        assert shown.stdout == listed, shown
+    finally:
+        await session.destroy()
 
 
 async def test_an_image_switch_refuses_or_fails_the_prepare_by_its_name(fake_sandbox: Any) -> None:

@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     PreparedEnvironment,
+    PreparedEnvironmentPackages,
     SandboxDiskLostError,
     SandboxError,
     SandboxRefusedError,
@@ -34,6 +35,7 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import overridden_settings, raising, runtime_of, wrapped_primitive
+from tai42_kit.sandbox.environment import path_entries
 from tai42_kit.sandbox.host_session_facts import FACTS_NAME
 
 from tai42_e2e import wait_for_async
@@ -140,12 +142,20 @@ async def test_a_create_over_kept_disks_adopts_them_under_a_new_row(fake_sandbox
 # ---- a create that fails ---------------------------------------------------------
 
 
-async def test_a_first_create_that_could_not_make_its_home_leaves_neither_disk(fake_sandbox: Any) -> None:
+async def test_a_first_create_that_could_not_make_its_home_leaves_neither_disk(
+    fake_sandbox: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     key = "half-made"
-    ref = await fake_sandbox.prepare_environment(PreparedEnvironment(image=FAKE_IMAGE, home_path=FAKE_HOME))
-    shutil.rmtree(Path(fake_sandbox.prepared_dir(ref.cache_key), "home"))
-    with pytest.raises(SandboxError, match="has no home at"):
-        await fake_sandbox.create_session(fake_spec(key, "persistent", prepared=ref))
+    made = fixture_module().make_dir
+
+    def _home_refused(path: str) -> None:
+        if path == fake_sandbox.home_disk(key):
+            raise SandboxError("the host refused the home")
+        made(path)
+
+    monkeypatch.setattr(fixture_module(), "make_dir", _home_refused)
+    with pytest.raises(SandboxError, match="the host refused the home"):
+        await fake_sandbox.create_session(fake_spec(key, "persistent"))
     assert [_disk(fake_sandbox, disk, key).exists() for disk in _DISKS] == [False, False]
     assert await fake_sandbox.list_sessions() == []
 
@@ -325,14 +335,16 @@ async def test_the_recovery_removes_an_environment_a_stopped_preparer_left(fake_
 
 
 async def test_a_prepare_replaces_what_stands_under_its_key(fake_sandbox: Any) -> None:
-    environment = PreparedEnvironment(image=FAKE_IMAGE, home_path=FAKE_HOME)
-    leftover = Path(fake_sandbox.prepared_dir(environment.cache_key), "home", "leftover")
-    leftover.mkdir(parents=True)
-    ref = await fake_sandbox.prepare_environment(environment)
-    assert not leftover.exists()
-    assert Path(fake_sandbox.prepared_dir(ref.cache_key), "home", ".prepared-environment").read_text() == (
-        environment.cache_key
+    environment = PreparedEnvironment(
+        base_image=FAKE_IMAGE, packages=PreparedEnvironmentPackages(pip=["kept-tool"]), home_path=FAKE_HOME
     )
+    prepared = Path(fake_sandbox.prepared_dir(environment.cache_key))
+    leftover = prepared / "leftover"
+    leftover.mkdir(parents=True)
+    await fake_sandbox.prepare_environment(environment)
+    venv_bin, _ = path_entries(str(prepared))
+    written = sorted(str(path.relative_to(prepared)) for path in prepared.rglob("*") if path.is_file())
+    assert written == sorted(["definition.json", str(Path(venv_bin, "kept-tool").relative_to(prepared))]), written
 
 
 # ---- where a session's env is never found -----------------------------------------
