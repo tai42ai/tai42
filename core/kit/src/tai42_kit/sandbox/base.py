@@ -36,7 +36,13 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import recovery, session_create, session_lifecycle
-from tai42_kit.sandbox.create_checks import check_offered, check_reach, resolve_spec, resolve_way_host_addresses
+from tai42_kit.sandbox.create_checks import (
+    check_environment_offered,
+    check_offered,
+    check_reach,
+    resolve_spec,
+    resolve_way_host_addresses,
+)
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import LedgerClientFactory, LedgerStore, SessionLedger, SessionRow
@@ -240,7 +246,13 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
 
     @failing_as_sandbox_error
     async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Prepare ``environment`` once under its ``preparing`` claim and return its ref."""
+        """Prepare ``environment`` once under its ``preparing`` claim and return its ref.
+
+        A definition the provider's environment form does not honour is refused before anything is written.
+        """
+        offered = (await self.capabilities()).environment
+        if offered is not None:
+            check_environment_offered(environment, offered)
         return await self.prepared_environments.prepare(self, environment)
 
     @failing_as_sandbox_error

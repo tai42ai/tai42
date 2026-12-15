@@ -810,7 +810,7 @@ class FakeSandbox(ManagedSandbox):
             isolation=frozenset({"none", "container", "vm"}),
             caps=not self.reject_caps,
             create_env=True,
-            environment=SandboxEnvironmentCapability(form="directory"),
+            environment=SandboxEnvironmentCapability(form="directory", custom_image=True),
         )
 
     async def capabilities(self) -> ProviderCapabilities:

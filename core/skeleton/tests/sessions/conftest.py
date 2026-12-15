@@ -136,7 +136,7 @@ class PreparingSandbox(InMemorySandbox):
         self.failing_destroys = 0
 
     async def capabilities(self) -> ProviderCapabilities:
-        environment = SandboxEnvironmentCapability(form="directory")
+        environment = SandboxEnvironmentCapability(form="directory", custom_image=True)
         return (await super().capabilities()).model_copy(update={"environment": environment})
 
     async def _prepare_environment(

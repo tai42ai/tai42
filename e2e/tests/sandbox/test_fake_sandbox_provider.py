@@ -78,7 +78,7 @@ _SUPPORTS = ProviderCapabilities(
     internal_cidrs=True,
     isolation=frozenset({"none"}),
     create_env=True,
-    environment=SandboxEnvironmentCapability(form="directory"),
+    environment=SandboxEnvironmentCapability(form="directory", custom_image=True),
 )
 
 

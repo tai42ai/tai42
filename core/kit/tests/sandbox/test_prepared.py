@@ -10,9 +10,14 @@ from typing import cast
 import pytest
 from tai42_contract.sandbox import (
     PreparedEnvironment,
+    PreparedEnvironmentPackages,
     PreparedEnvironmentRef,
+    ProviderCapabilities,
     SandboxActsFailedError,
+    SandboxEnvironmentCapability,
     SandboxError,
+    SandboxRefusedError,
+    SandboxSpecRejectedError,
 )
 
 from tai42_kit.sandbox import ManagedSandbox, ReadyEnvironment
@@ -20,6 +25,7 @@ from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
     followed_by,
+    held,
     overridden_settings,
     preceded_by,
     raising,
@@ -30,6 +36,8 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.environment_ledger import EnvironmentRow
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.time_testing import wait_reached
 
 from .fakes import FakeSandbox, session_spec
@@ -205,6 +213,119 @@ async def test_a_prepare_whose_claim_another_took_stops_at_its_primitive_s_renew
     [row] = await _rows(sandbox)
     assert (row.state, row.claim) == ("preparing", takers[0].token)
     assert sandbox.prepared == {}
+
+
+def _packaged(tag: str, **packages: list[str]) -> PreparedEnvironment:
+    return PreparedEnvironment(
+        base_image=f"base:{tag}", packages=PreparedEnvironmentPackages(**packages), home_path="/home/user"
+    )
+
+
+class _VolumeSandbox(FakeSandbox):
+    """A provider of the volume form, honouring neither apt packages nor a custom image."""
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"environment": SandboxEnvironmentCapability(form="volume")})
+
+
+@pytest.mark.parametrize(
+    ("definition", "refusal"),
+    [
+        (
+            _packaged("apt", apt=["git"]),
+            "this provider materialises a cached volume and cannot install apt packages; the base image carries them",
+        ),
+        (
+            PreparedEnvironment(image="img:own", home_path="/home/user"),
+            "this provider runs the platform's images; a custom image is not a facet it can honour",
+        ),
+    ],
+    ids=["apt", "custom-image"],
+)
+async def test_a_definition_the_provider_s_form_does_not_honour_is_refused_before_anything_is_written(
+    definition: PreparedEnvironment, refusal: str
+) -> None:
+    sandbox = with_permissive_policy(_VolumeSandbox())
+    with pytest.raises(SandboxSpecRejectedError) as refused:
+        await sandbox.prepare_environment(definition)
+    assert str(refused.value) == refusal
+    assert (await _rows(sandbox), sandbox.prepare_calls) == ([], 0)
+
+
+async def test_a_form_that_honours_a_definition_prepares_it() -> None:
+    sandbox = with_permissive_policy(_VolumeSandbox())
+    definition = _packaged("pip", pip=["httpx"], npm=["left-pad"])
+    assert (await sandbox.prepare_environment(definition)).cache_key == definition.cache_key
+    assert sandbox.prepare_calls == 1
+
+
+def _reach_with_an_unbuilt_entry() -> None:
+    unbuilt = ReachEntry("index.example.test", error="index.example.test did not resolve")
+    put_reach_in_force(ReachPolicy(allow_list=(unbuilt,), engine_hosts=(), unread_kinds=()))
+
+
+@pytest.mark.parametrize("packages", [{"pip": ["httpx"]}, {"npm": ["left-pad"]}])
+async def test_a_prepare_fetching_packages_is_refused_before_any_write_while_an_entry_of_the_list_did_not_build(
+    packages: dict[str, list[str]],
+) -> None:
+    sandbox = _sandbox()
+    _reach_with_an_unbuilt_entry()
+    with pytest.raises(SandboxRefusedError) as refused:
+        await sandbox.prepare_environment(_packaged("refused", **packages))
+    assert str(refused.value) == "the network is not available: index.example.test did not resolve"
+    assert (await _rows(sandbox), sandbox.prepare_calls) == ([], 0)
+
+
+async def test_a_prepare_after_a_lapsed_claim_is_refused_while_an_entry_did_not_build_and_writes_nothing() -> None:
+    sandbox = _sandbox()
+    definition = _packaged("lapsed", pip=["httpx"])
+    stopped = Claim.new(0.05)
+    assert await sandbox.environment_ledger.take_free(definition.cache_key, stopped)
+    await asyncio.sleep(0.15)
+    [before] = await _rows(sandbox)
+    _reach_with_an_unbuilt_entry()
+    with pytest.raises(SandboxRefusedError, match="the network is not available"):
+        await sandbox.prepare_environment(definition)
+    assert await _rows(sandbox) == [before]
+
+
+async def test_a_prepare_fetching_nothing_goes_on_under_a_list_with_an_unbuilt_entry() -> None:
+    sandbox = _sandbox()
+    _reach_with_an_unbuilt_entry()
+    for definition in (_env("image"), _packaged("bare")):
+        assert (await sandbox.prepare_environment(definition)).cache_key == definition.cache_key
+    assert sandbox.prepare_calls == 2
+
+
+async def test_a_ready_environment_is_a_hit_under_a_list_with_an_unbuilt_entry() -> None:
+    sandbox = _sandbox()
+    definition = _packaged("ready", pip=["httpx"])
+    ready = await sandbox.prepare_environment(definition)
+    _reach_with_an_unbuilt_entry()
+    assert await sandbox.prepare_environment(definition) == ready
+    assert sandbox.prepare_calls == 1
+
+
+async def test_a_prepare_that_meets_a_removal_waits_and_then_prepares_the_key_anew() -> None:
+    sandbox = _sandbox()
+    ref = await sandbox.prepare_environment(_env("removed"))
+    _past_the_retention(sandbox)
+    reached, released = asyncio.Event(), asyncio.Event()
+    with (
+        overridden_settings(sandbox, prepare_poll_seconds=0.01),
+        wrapped_primitive(sandbox, "_remove_environment", held(reached, released, done=True)),
+    ):
+        removal = asyncio.ensure_future(sandbox.remove_expired_prepared_environments())
+        await wait_reached(reached, "the removal of the environment")
+        opener = asyncio.ensure_future(sandbox.prepare_environment(_env("removed")))
+        await asyncio.sleep(0.05)
+        assert not opener.done()
+        released.set()
+        assert await removal == [ref.cache_key]
+        assert await opener == ref
+    assert sandbox.prepare_calls == 2
+    assert list(sandbox.prepared) == [ref.cache_key]
 
 
 # -- the retention -----------------------------------------------------------

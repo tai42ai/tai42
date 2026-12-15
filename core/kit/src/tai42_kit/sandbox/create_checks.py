@@ -1,11 +1,13 @@
-"""What a create refuses of its spec before anything is written: the policy, the provider's facets and the reach."""
+"""What a create or a prepare refuses before anything is written: the policy, the provider's facets and the reach."""
 
 from __future__ import annotations
 
 import uuid
 
 from tai42_contract.sandbox import (
+    PreparedEnvironment,
     ProviderCapabilities,
+    SandboxEnvironmentCapability,
     SandboxPolicy,
     SandboxRefusedError,
     SandboxSessionSpec,
@@ -91,6 +93,30 @@ def check_reach(spec: SandboxSessionSpec, reach: ReachPolicy) -> None:
             raise SandboxRefusedError(f"{_NETWORK_UNAVAILABLE}: engine hosts: {host} is not in the reach in force")
         _refuse_unbuilt(entry)
     if spec.network == "egress":
+        for entry in reach.allow_list:
+            _refuse_unbuilt(entry)
+
+
+def check_environment_offered(definition: PreparedEnvironment, offered: SandboxEnvironmentCapability) -> None:
+    """Refuse a definition that asks the provider's environment form for what it does not honour."""
+    if definition.packages.apt and not offered.apt:
+        raise SandboxSpecRejectedError(
+            f"this provider materialises a cached {offered.form} and cannot install apt packages; "
+            "the base image carries them"
+        )
+    if definition.image is not None and not offered.custom_image:
+        raise SandboxSpecRejectedError(
+            "this provider runs the platform's images; a custom image is not a facet it can honour"
+        )
+
+
+def check_prepare_reach(definition: PreparedEnvironment, reach: ReachPolicy) -> None:
+    """Refuse the prepare of a definition that fetches packages while an entry of the allow-list did not build.
+
+    Packages are fetched on the ``egress`` tier, so such a prepare needs the list as an ``egress`` create does.
+    """
+    packages = definition.packages
+    if packages.apt or packages.pip or packages.npm:
         for entry in reach.allow_list:
             _refuse_unbuilt(entry)
 

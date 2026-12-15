@@ -2,8 +2,9 @@
 
 Their rows and the claim on a key are :mod:`~tai42_kit.sandbox.environment_ledger`'s. A prepare of a
 ``ready`` key returns its name without work and moves its last use; one that meets a live claim waits
-and reads again; a key with no row, or whose claim lapsed, is prepared. A prepare that fails removes
-its row and raises.
+and reads again; a key with no row, or whose claim lapsed, is prepared, unless its definition fetches
+packages while an entry of the reach in force's allow-list did not build: that is refused before any
+write. A prepare that fails removes its row and raises.
 
 Every provider names a key's object from the key alone, so only the holder of the key's claim
 removes it: the retention, of an environment past it that no session row names, and the recovery, of
@@ -22,9 +23,11 @@ from typing import TYPE_CHECKING
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef
 
 from tai42_kit.sandbox.claims import Claim, raising_renewal, run_under_claim
-from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentRow
+from tai42_kit.sandbox.create_checks import check_prepare_reach
+from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentRow, EnvironmentUseOutcome
 from tai42_kit.sandbox.interval_acts import act_on_each
 from tai42_kit.sandbox.ledger import SessionLedger
+from tai42_kit.sandbox.reach_in_force import reach_in_force
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
@@ -51,6 +54,8 @@ class PreparedEnvironments:
             used = await self._ledger.use(cache_key)
             if used.environment is not None:
                 return PreparedEnvironmentRef(cache_key=cache_key)
+            if used.outcome is EnvironmentUseOutcome.FREE:
+                check_prepare_reach(environment, reach_in_force())
             claim = Claim.new(settings.prepare_timeout_seconds)
             if await self._ledger.take_free(cache_key, claim):
                 await self._build(sandbox, environment, claim)
