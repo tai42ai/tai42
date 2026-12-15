@@ -11,20 +11,22 @@ stand-in app bound, and must then import completely.
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
-from pathlib import Path
 
-_DRIVER = Path(__file__).with_name("isolated_import_driver.py")
+import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
+
+from ._isolated_import_run import run_isolated_import_driver
+from .isolated_import_driver import DEFAULT_BIND_TIMEOUT_SECONDS, DEFAULT_IMPORT_TIMEOUT_SECONDS
+
+# Above every bound of the driver's own, so the driver names a module whose import never ends: one such
+# module costs two import bounds and a child's start one bind bound, and the run's own work, 138 s at
+# most on a 20-core host beside 40 busy loops, one import bound more.
+_DRIVER_BOUND_S = 3 * DEFAULT_IMPORT_TIMEOUT_SECONDS + DEFAULT_BIND_TIMEOUT_SECONDS
 
 
+@pytest.mark.timeout(_DRIVER_BOUND_S + WAIT_TIMEOUT_S)
 def test_every_skeleton_module_imports_on_its_own_in_a_fresh_interpreter() -> None:
-    result = subprocess.run(
-        [sys.executable, "-I", str(_DRIVER)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = run_isolated_import_driver([], bound_s=_DRIVER_BOUND_S)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["checked"] > 0
