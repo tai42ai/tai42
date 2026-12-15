@@ -183,11 +183,16 @@ def fails_under(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
     return reading
 
 
-def refuses_as(held: HeldSession, command: Command, code: str) -> RaiseReading:
-    """A kind call's raise read as the kind's refusal: ``command`` left unapplied with its ``error`` under ``code``."""
+def refuses_as(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
+    """A kind call's raise read as the kind's refusal: its ``error`` under ``code`` at turn ``0``, and ``ending``.
+
+    One fenced write; the ``error`` is written even where ``ending`` writes nothing, its step taken already.
+    """
 
     async def reading(exc: Exception) -> bool:
-        await leave_unapplied(held, command, code, _raise_text(exc))
+        async with held.fenced() as write:
+            await write.append(held.session_id, 0, "error", {"code": code, "message": _raise_text(exc)})
+            await ending(write)
         return True
 
     return reading
@@ -233,14 +238,14 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
             logger.warning(
                 "session %s: the kind raised on a session that has ended; nothing written: %r", held.session_id, raised
             )
-    if await _step_ended_at_engine_end(held):
+    if await _step_ended(held):
         call.ended = True
 
 
-async def _step_ended_at_engine_end(held: HeldSession) -> bool:
-    """Whether the step needing the engine ended at the kind's report of its engine's end.
+async def _step_ended(held: HeldSession) -> bool:
+    """Whether the step needing the engine has ended, however its command was taken.
 
-    Read behind the writes in flight, the report's own among them, which ended the step.
+    Read behind the writes in flight where the kind reported its engine's end, the report's own among them.
     """
     step = held.engine_step
     if step is None:
@@ -260,7 +265,7 @@ async def kind_step(
     flight. Every exit closes the member where it did not run.
     """
     try:
-        if await _step_ended_at_engine_end(held):
+        if await _step_ended(held):
             return False
         async with kind_call(held, ending, on_raise) as call:
             await member

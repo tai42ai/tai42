@@ -755,13 +755,13 @@ async def test_a_kind_call_whose_raise_is_a_refusal_leaves_the_command_unapplied
     session = _Session(monkeypatch)
     held = held_session(Hold("t-1"))
     done = command_done(_COMMAND, "t-1")
-    async with kind_call(held, done, refuses_as(held, _COMMAND, "rewind_refused")) as call:
+    async with kind_call(held, done, refuses_as(held, "rewind_refused", done)) as call:
         raise RuntimeError("no such point")
     assert call.ended is True
     assert session.acts == [
         "write opened",
-        "take 7",
         "append error {'code': 'rewind_refused', 'message': 'no such point'}",
+        "take 7",
         "done 7",
         "write committed",
     ]
@@ -775,7 +775,7 @@ async def test_a_kind_call_that_fails_and_then_raises_a_refusal_writes_no_refusa
     held = held_session(Hold("t-1"))
     holder = Holder(held)
     done = command_done(_COMMAND, "t-1")
-    async with kind_call(held, done, refuses_as(held, _COMMAND, "rewind_refused")) as call:
+    async with kind_call(held, done, refuses_as(held, "rewind_refused", done)) as call:
         await holder.fail_from_kind("engine_state_lost", "x")
         raise RuntimeError("after its failure")
     assert call.ended is True

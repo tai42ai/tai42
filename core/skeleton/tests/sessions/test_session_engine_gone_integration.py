@@ -353,3 +353,39 @@ async def test_a_rewind_whose_engine_ends_as_its_start_returns_is_not_applied_an
     await _starts(world, starts + 2)
     assert "rewind 1" not in world.kind.calls
     assert await world.state(session_id) == "idle"
+
+
+def _rewind_returning_after_a_report(world: SessionWorld, *, beside: bool) -> list[asyncio.Task[None]]:
+    """Have the kind's ``rewind`` report its engine's end, from a task beside it or inside it, and then return."""
+    reports: list[asyncio.Task[None]] = []
+
+    async def rewind(rt: SessionRuntime, turn: int) -> RewindResult:
+        world.kind.calls.append(f"rewind {turn}")
+        if beside:
+            reports.append(asyncio.create_task(rt.engine_gone("process exited")))
+            await asyncio.sleep(0)
+        else:
+            await rt.engine_gone("process exited")
+        return RewindResult(files_restored=True)
+
+    world.kind.rewind = rewind  # type: ignore[method-assign]
+    return reports
+
+
+@pytest.mark.parametrize("beside", [True, False], ids=["beside", "inside"])
+async def test_a_rewind_returning_after_a_report_of_its_engine_s_end_is_not_applied_and_its_command_done(
+    world: SessionWorld, beside: bool
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+    await world.idle(session_id)
+    reports = _rewind_returning_after_a_report(world, beside=beside)
+    await rewind_session(session_id, turn=1)
+    await until_commands_done(world, session_id, "rewind")
+    await asyncio.gather(*reports)
+    assert "rewind 1" in world.kind.calls
+    assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": "process exited"}]
+    assert [event.data["code"] for event in await _errors(world, session_id)] == ["engine_gone"]
+    assert "session.rewound" not in await world.event_names(session_id)
+    assert await commands_taken_and_done(session_id, "rewind") == [(True, True)]

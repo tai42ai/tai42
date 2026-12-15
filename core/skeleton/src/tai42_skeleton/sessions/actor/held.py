@@ -202,8 +202,8 @@ class HeldSession:
     cleared once the one rule decided the engine after it; any start or end of the engine clears it.
     ``engine_gone_at_attach`` is the message of the kind's first report of its engine's end during ``attach``, read by
     the take-over at the member's return.
-    ``engine_step`` is the step whose next kind call needs the engine up, from its command's execution to that call,
-    while it runs.
+    ``engine_step`` is the step of a command needing the engine up, from its command's execution to the write that
+    takes it, while it runs.
     """
 
     session_id: str
