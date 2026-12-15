@@ -103,6 +103,15 @@ return 'taken'
 """
 )
 
+# ``1`` where the row is ``creating`` under a claim that has not lapsed.
+_CREATE_IN_FLIGHT_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+if redis.call('hget', KEYS[1], 'state') ~= 'creating' or lapsed(KEYS[1]) then return 0 end
+return 1
+"""
+)
+
 _RECORD_KEPT_DISKS_SCRIPT: Final[str] = (
     CLAIM_LUA
     + """
@@ -479,6 +488,10 @@ class SessionLedger:
         async with self._store.client() as redis:
             row_id = await cast("Any", redis.get(self._index_key(workspace_key)))
         return None if row_id is None else await self.read_row(row_id)
+
+    async def create_in_flight(self, row_id: str) -> bool:
+        """Whether the row ``row_id`` is ``creating`` under a claim that has not lapsed."""
+        return int(await self._store.eval(_CREATE_IN_FLIGHT_SCRIPT, [self._row_key(row_id)], [])) == 1
 
     async def list_rows(self) -> list[SessionRow]:
         """Every row of the ledger."""

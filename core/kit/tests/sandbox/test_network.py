@@ -14,7 +14,9 @@ from tai42_kit.sandbox.network import (
     PRIVATE_RANGES,
     NetfilterRule,
     PublicReach,
+    ReachPolicy,
     build_reach_policy,
+    read_engine_hosts,
     resolve_way_hosts,
     tier_rules,
 )
@@ -30,22 +32,12 @@ def _lines(rules: list[NetfilterRule], version: int) -> list[str]:
     return [" ".join(rule.arguments) for rule in rules if rule.ip_version == version]
 
 
-@pytest.fixture
-def names(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
-    """The resolver's answers by name; a name that is not here does not resolve."""
-    answers: dict[str, list[str]] = {}
-
-    def getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        if host not in answers:
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-        return [(socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (text, 0)) for text in answers[host]]
-
-    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
-    return answers
-
-
 def _kind(hosts: list[str]) -> Callable[[], list[str]]:
     return lambda: hosts
+
+
+async def _build(allow: list[str], kinds: dict[str, Callable[[], object]]) -> ReachPolicy:
+    return await build_reach_policy(allow, read_engine_hosts(kinds))
 
 
 # --- the tiers' rule bodies -------------------------------------------------
@@ -177,7 +169,7 @@ def test_a_malformed_resolver_or_cidr_is_an_error() -> None:
 
 
 async def test_an_empty_allow_list_is_everything_public() -> None:
-    policy = await build_reach_policy([], {})
+    policy = await _build([], {})
     assert policy.public_reach == _EVERYTHING
     assert policy.engine_host_addresses == ()
     assert policy.entries == ()
@@ -187,7 +179,7 @@ async def test_the_allow_lists_cidrs_and_every_address_of_its_names_are_the_publ
     names: dict[str, list[str]],
 ) -> None:
     names["api.example.com"] = ["93.184.216.34", "2606:2800::1", "93.184.216.34"]
-    policy = await build_reach_policy(["1.1.1.0/24", "api.example.com", "9.9.9.9"], {})
+    policy = await _build(["1.1.1.0/24", "api.example.com", "9.9.9.9"], {})
     assert policy.public_reach == PublicReach(
         is_list=True, addresses=_networks("1.1.1.0/24", "93.184.216.34/32", "2606:2800::1/128", "9.9.9.9/32")
     )
@@ -200,7 +192,7 @@ async def test_the_allow_lists_cidrs_and_every_address_of_its_names_are_the_publ
 
 async def test_an_allow_list_name_that_does_not_resolve_is_left_out_with_its_error(names: dict[str, list[str]]) -> None:
     names["api.example.com"] = ["93.184.216.34"]
-    policy = await build_reach_policy(["gone.example.com", "api.example.com"], {})
+    policy = await _build(["gone.example.com", "api.example.com"], {})
     gone = policy.allow_list[0]
     assert gone.error == "TAI_SANDBOX_EGRESS_ALLOW: gone.example.com does not resolve"
     assert gone.addresses == ()
@@ -208,7 +200,7 @@ async def test_an_allow_list_name_that_does_not_resolve_is_left_out_with_its_err
 
 
 async def test_a_list_none_of_whose_entries_built_is_never_everything_public(names: dict[str, list[str]]) -> None:
-    policy = await build_reach_policy(["gone.example.com"], {})
+    policy = await _build(["gone.example.com"], {})
     assert policy.public_reach == PublicReach(is_list=True, addresses=())
 
 
@@ -217,7 +209,7 @@ async def test_a_list_none_of_whose_entries_built_is_never_everything_public(nam
     ["10.1.0.0/16", "10.0.0.0/8", "0.0.0.0/0", "::/0", "fd00::/8", "169.254.169.254", "::ffff:10.0.0.1"],
 )
 async def test_an_allow_list_cidr_that_overlaps_a_private_range_is_left_out(entry: str) -> None:
-    policy = await build_reach_policy([entry], {})
+    policy = await _build([entry], {})
     assert policy.allow_list[0].error == (
         f"TAI_SANDBOX_EGRESS_ALLOW: {entry} overlaps a private range; the egress tier never reaches one"
     )
@@ -226,7 +218,7 @@ async def test_an_allow_list_cidr_that_overlaps_a_private_range_is_left_out(entr
 
 async def test_a_name_with_one_private_address_is_left_out_whole(names: dict[str, list[str]]) -> None:
     names["mixed.example.com"] = ["93.184.216.34", "10.0.0.7"]
-    policy = await build_reach_policy(["mixed.example.com"], {"one": _kind(["mixed.example.com"])})
+    policy = await _build(["mixed.example.com"], {"one": _kind(["mixed.example.com"])})
     assert [entry.error for entry in policy.entries] == [
         "TAI_SANDBOX_EGRESS_ALLOW: mixed.example.com resolves to 10.0.0.7, a private address",
         "engine hosts: mixed.example.com resolves to 10.0.0.7, a private address",
@@ -241,7 +233,7 @@ async def test_a_name_with_one_private_address_is_left_out_whole(names: dict[str
 async def test_the_engine_hosts_are_the_kinds_distinct_names_in_a_set_of_their_own(names: dict[str, list[str]]) -> None:
     names["engine.example.com"] = ["93.184.216.34"]
     names["other.example.com"] = ["2606:2800::1"]
-    policy = await build_reach_policy(
+    policy = await _build(
         [],
         {
             "one": _kind(["engine.example.com"]),
@@ -256,14 +248,14 @@ async def test_the_engine_hosts_are_the_kinds_distinct_names_in_a_set_of_their_o
 
 async def test_an_engine_host_that_does_not_resolve_leaves_the_others_built(names: dict[str, list[str]]) -> None:
     names["engine.example.com"] = ["93.184.216.34"]
-    policy = await build_reach_policy([], {"one": _kind(["gone.example.com", "engine.example.com"])})
+    policy = await _build([], {"one": _kind(["gone.example.com", "engine.example.com"])})
     assert [entry.error for entry in policy.engine_hosts] == ["engine hosts: gone.example.com does not resolve", None]
     assert policy.engine_host_addresses == _networks("93.184.216.34/32")
 
 
 @pytest.mark.parametrize("host", ["", "a..b", "x" * 64 + ".example.com", "not a host"])
 async def test_a_string_that_is_no_host_name_is_a_name_that_does_not_resolve(host: str) -> None:
-    policy = await build_reach_policy([host], {"one": _kind([host])})
+    policy = await _build([host], {"one": _kind([host])})
     assert [entry.error for entry in policy.entries] == [
         f"TAI_SANDBOX_EGRESS_ALLOW: {host} does not resolve",
         f"engine hosts: {host} does not resolve",
@@ -274,7 +266,7 @@ async def test_a_string_that_is_no_host_name_is_a_name_that_does_not_resolve(hos
 
 async def test_a_lookup_that_answers_no_address_is_a_name_that_does_not_resolve(names: dict[str, list[str]]) -> None:
     names["empty.example.com"] = []
-    policy = await build_reach_policy([], {"one": _kind(["empty.example.com"])})
+    policy = await _build([], {"one": _kind(["empty.example.com"])})
     assert policy.engine_hosts[0].error == "engine hosts: empty.example.com does not resolve"
 
 
@@ -291,7 +283,7 @@ async def test_a_kind_that_answers_no_list_of_strings_is_one_entry_of_its_own(
     names: dict[str, list[str]], answer: Any, shown: str
 ) -> None:
     names["other.example.com"] = ["93.184.216.34"]
-    policy = await build_reach_policy([], {"broken": lambda: answer, "other": _kind(["other.example.com"])})
+    policy = await _build([], {"broken": lambda: answer, "other": _kind(["other.example.com"])})
     (unread,) = policy.unread_kinds
     assert unread.name == "agent kind broken"
     assert unread.error == f"agent kind broken declares no valid engine hosts: {shown}"
@@ -304,30 +296,29 @@ async def test_a_kind_whose_declaration_raises_is_one_entry_with_the_raises_text
     def declaration() -> list[str]:
         raise RuntimeError("no region is set")
 
-    policy = await build_reach_policy([], {"broken": declaration})
+    policy = await _build([], {"broken": declaration})
     assert [entry.error for entry in policy.unread_kinds] == [
         "agent kind broken declares no valid engine hosts: no region is set"
     ]
 
 
-async def test_a_cancellation_out_of_a_declaration_ends_the_build() -> None:
+def test_a_cancellation_out_of_a_declaration_ends_the_read() -> None:
     def declaration() -> list[str]:
         raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
-        await build_reach_policy([], {"broken": declaration})
+        read_engine_hosts({"broken": declaration})
 
 
-async def test_every_declaration_is_called_once_a_build() -> None:
+def test_every_declaration_is_called_once_a_read() -> None:
     calls: list[str] = []
 
     def declaration() -> list[str]:
         calls.append("read")
-        return []
+        return ["engine.example.com"]
 
-    await build_reach_policy([], {"one": declaration})
-    await build_reach_policy([], {"one": declaration})
-    assert calls == ["read", "read"]
+    assert read_engine_hosts({"one": declaration}) == {"one": ("engine.example.com",)}
+    assert calls == ["read"]
 
 
 async def test_a_lookup_failure_that_is_no_answer_about_the_name_ends_the_build(
@@ -338,7 +329,7 @@ async def test_a_lookup_failure_that_is_no_answer_about_the_name_ends_the_build(
 
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     with pytest.raises(MemoryError):
-        await build_reach_policy(["api.example.com"], {})
+        await _build(["api.example.com"], {})
 
 
 # --- the addresses a name is judged on --------------------------------------
@@ -347,7 +338,7 @@ async def test_a_lookup_failure_that_is_no_answer_about_the_name_ends_the_build(
 async def test_a_mapped_address_is_its_ipv4_address(names: dict[str, list[str]]) -> None:
     names["mapped.example.com"] = ["::ffff:93.184.216.34"]
     names["hidden.example.com"] = ["::ffff:10.0.0.7"]
-    policy = await build_reach_policy([], {"one": _kind(["mapped.example.com", "hidden.example.com"])})
+    policy = await _build([], {"one": _kind(["mapped.example.com", "hidden.example.com"])})
     assert policy.engine_host_addresses == _networks("93.184.216.34/32")
     assert policy.engine_hosts[1].error == (
         "engine hosts: hidden.example.com resolves to ::ffff:10.0.0.7, a private address"
@@ -356,7 +347,7 @@ async def test_a_mapped_address_is_its_ipv4_address(names: dict[str, list[str]])
 
 async def test_a_scoped_link_local_address_is_private(names: dict[str, list[str]]) -> None:
     names["near.example.com"] = ["fe80::1%eth0"]
-    policy = await build_reach_policy([], {"one": _kind(["near.example.com"])})
+    policy = await _build([], {"one": _kind(["near.example.com"])})
     assert policy.engine_hosts[0].error == (
         "engine hosts: near.example.com resolves to fe80::1%eth0, a private address"
     )

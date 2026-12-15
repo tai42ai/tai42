@@ -57,6 +57,7 @@ from tai42_kit.sandbox.base import ManagedSandbox, image_of, workspace_key_of
 from tai42_kit.sandbox.claims import ClaimLostError, ClaimRenewal
 from tai42_kit.sandbox.conformance import run_sandbox_conformance
 from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, TierProbe, permissive_policy
+from tai42_kit.sandbox.create_checks import check_reach
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
 from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
 from tai42_kit.sandbox.host_compute_record import (
@@ -91,6 +92,7 @@ from tai42_kit.sandbox.markers import (
     ComputeMarkers,
     EnvironmentMarkers,
 )
+from tai42_kit.sandbox.network import PRIVATE_RANGES, NetfilterRule, PublicReach, ReachEntry, ReachPolicy, tier_rules
 from tai42_kit.sandbox.provider_seam import (
     ListedCompute,
     ListedEnvironment,
@@ -99,6 +101,7 @@ from tai42_kit.sandbox.provider_seam import (
     ProviderRef,
     SandboxDiskGoneError,
 )
+from tai42_kit.sandbox.reach_in_force import EngineHostsReader, apply_reach, put_reach_in_force, reach_in_force
 from tai42_kit.sandbox.session import ManagedSandboxSession
 from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
 from tai42_kit.sandbox.stdin_feed import read_while_feeding
@@ -111,12 +114,14 @@ __all__ = [
     "MARKER_SANDBOX",
     "MARKER_WAY_HOSTS",
     "MARKER_WORKSPACE",
+    "PRIVATE_RANGES",
     "ClaimLostError",
     "ClaimRenewal",
     "ComputeHolder",
     "ComputeMarkers",
     "ComputeRecord",
     "ComputeState",
+    "EngineHostsReader",
     "EnvironmentMarkers",
     "ExecDeadline",
     "HostExecHandle",
@@ -127,9 +132,13 @@ __all__ = [
     "MadeCompute",
     "ManagedSandbox",
     "ManagedSandboxSession",
+    "NetfilterRule",
     "ProviderObject",
     "ProviderPrimitives",
     "ProviderRef",
+    "PublicReach",
+    "ReachEntry",
+    "ReachPolicy",
     "SandboxConformanceConfig",
     "SandboxDiskGoneError",
     "SandboxDispatchSettings",
@@ -137,6 +146,8 @@ __all__ = [
     "SessionFacts",
     "StandingCompute",
     "TierProbe",
+    "apply_reach",
+    "check_reach",
     "compute_directory_of",
     "destroy_recorded_compute",
     "image_of",
@@ -145,6 +156,8 @@ __all__ = [
     "list_compute_objects",
     "make_compute_directory",
     "permissive_policy",
+    "put_reach_in_force",
+    "reach_in_force",
     "read_session_facts",
     "read_standing_computes",
     "read_while_feeding",
@@ -154,6 +167,7 @@ __all__ = [
     "run_host_process",
     "run_sandbox_conformance",
     "sandbox_settings",
+    "tier_rules",
     "workspace_key_of",
     "write_compute_record",
     "write_session_facts",

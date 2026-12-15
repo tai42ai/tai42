@@ -421,6 +421,18 @@ async def a_claim_its_holder_lapses_is_taken_at_once_and_a_stranger_s_lapse_chan
     assert await ledger.take_lapsed_create(row.id, _claim()) is LapsedTakeOutcome.LIVE
 
 
+async def a_create_is_in_flight_while_its_row_is_creating_under_a_live_claim(store: LedgerStore) -> None:
+    ledger = _ledger(store)
+    live = await _creating(ledger, "in-flight", _claim())
+    lapsed = await _creating(ledger, "lapsed", _short_claim())
+    running = await _running(ledger, "up")
+    await asyncio.sleep(_PAST_SHORT_SECONDS)
+    assert await ledger.create_in_flight(live.id)
+    assert not await ledger.create_in_flight(lapsed.id)
+    assert not await ledger.create_in_flight(running.id)
+    assert not await ledger.create_in_flight("sbx-gone")
+
+
 async def a_row_that_is_gone_or_no_longer_creating_has_no_claim_to_take(store: LedgerStore) -> None:
     ledger = _ledger(store)
     running = await _running(ledger, "not-creating")
@@ -700,6 +712,7 @@ LEDGER_CASES: tuple[Callable[[LedgerStore], Awaitable[None]], ...] = (
     a_create_on_a_free_key_writes_its_creating_row_its_index_entry_and_its_claim,
     two_creates_on_one_free_key_leave_one_row,
     a_create_over_a_creating_row_is_held_whether_its_claim_is_live_or_lapsed,
+    a_create_is_in_flight_while_its_row_is_creating_under_a_live_claim,
     a_create_over_a_running_row_is_held_and_changes_nothing,
     a_persistent_create_over_kept_disks_adopts_them_and_leaves_their_entry,
     an_ephemeral_create_over_kept_disks_is_refused_and_writes_nothing,

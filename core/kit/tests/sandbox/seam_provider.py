@@ -16,6 +16,7 @@ from tai42_kit.sandbox import (
     SandboxDispatchSettings,
 )
 from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachPolicy
 
 
 class BareSandbox(ManagedSandbox):
@@ -48,6 +49,10 @@ class BareSandbox(ManagedSandbox):
 
     async def _list_objects(self) -> list[ProviderObject]:
         return list(self.objects)
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        self.acts.append(("apply reach", reach))
+        return []
 
 
 class DeclaringSandbox(BareSandbox):

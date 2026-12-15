@@ -1,0 +1,482 @@
+"""The reach in force: the create's network refusals at step 2, and the one act that builds and applies the reach."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from ipaddress import ip_network
+from typing import Any
+
+import pytest
+from tai42_contract.sandbox import (
+    ProviderCapabilities,
+    SandboxActsFailedError,
+    SandboxError,
+    SandboxRefusedError,
+    SandboxSessionSpec,
+    SandboxSpecRejectedError,
+)
+
+from tai42_kit.sandbox import ClaimRenewal, SandboxSettings
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.reach_in_force import apply_reach, put_reach_in_force, reach_in_force
+
+from .fakes import FakeSandbox, session_spec
+
+_NO_KINDS: Callable[[], Mapping[str, Callable[[], object]]] = dict
+
+
+def _reach(
+    *, allow: tuple[ReachEntry, ...] = (), engine: tuple[ReachEntry, ...] = (), kinds: tuple[ReachEntry, ...] = ()
+) -> ReachPolicy:
+    return ReachPolicy(allow_list=allow, engine_hosts=engine, unread_kinds=kinds)
+
+
+def _built(name: str, cidr: str) -> ReachEntry:
+    return ReachEntry(name, (ip_network(cidr),))
+
+
+def _kinds(**declarations: Callable[[], object]) -> Callable[[], Mapping[str, Callable[[], object]]]:
+    return lambda: declarations
+
+
+class _NetworkSandbox(FakeSandbox):
+    """A fake that enforces the allow-list, and whose ``internal`` tier reaches the network the setting states."""
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"egress_allow_list": True, "internal_cidrs": True})
+
+
+def _sandbox(sandbox: FakeSandbox | None = None) -> FakeSandbox:
+    return with_permissive_policy(sandbox or FakeSandbox())
+
+
+async def _refusal(sandbox: FakeSandbox, spec: SandboxSessionSpec) -> str:
+    """The text ``spec``'s create is refused with; nothing of the session written or made."""
+    rows_before = await sandbox.session_ledger.list_rows()
+    acts_before = list(sandbox.acts)
+    with pytest.raises(SandboxRefusedError) as refused:
+        await sandbox.create_session(spec)
+    assert await sandbox.session_ledger.list_rows() == rows_before
+    assert sandbox.acts == acts_before
+    return str(refused.value)
+
+
+# --- the create's refusals ---------------------------------------------------
+
+
+async def test_a_create_with_no_reach_in_force_is_a_wiring_fault() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+
+    with pytest.raises(SandboxError, match="no sandbox reach is in force") as raised:
+        await sandbox.create_session(session_spec())
+
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert await sandbox.session_ledger.list_rows() == []
+
+
+async def test_an_internal_create_is_refused_while_the_deployment_states_no_cidrs() -> None:
+    sandbox = _sandbox(_NetworkSandbox())
+
+    with pytest.raises(SandboxSpecRejectedError):
+        await sandbox.create_session(session_spec(network="internal"))
+    assert await _refusal(sandbox, session_spec(network="internal", durability="persistent")) == (
+        "the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated"
+    )
+
+
+async def test_an_internal_create_goes_on_once_the_cidrs_are_stated() -> None:
+    sandbox = _sandbox(_NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
+
+    await sandbox.create_session(session_spec(network="internal"))
+
+
+async def test_a_provider_that_does_not_read_the_cidrs_takes_an_internal_create_without_them() -> None:
+    await _sandbox().create_session(session_spec(network="internal"))
+
+
+async def test_an_engine_host_that_did_not_build_refuses_the_create_with_its_error() -> None:
+    error = "engine hosts: gone.example.com does not resolve"
+    put_reach_in_force(_reach(engine=(ReachEntry("gone.example.com", error=error),)))
+
+    for network in ("none", "internal", "egress"):
+        assert await _refusal(_sandbox(), session_spec(network=network, engine_hosts=["gone.example.com"])) == (
+            f"the network is not available: {error}"
+        )
+
+
+async def test_an_engine_host_no_entry_holds_is_refused_as_not_in_the_reach() -> None:
+    put_reach_in_force(_reach(kinds=(ReachEntry("agent kind broken", error="agent kind broken declares no ..."),)))
+
+    assert await _refusal(_sandbox(), session_spec(network="none", engine_hosts=["engine.example.com"])) == (
+        "the network is not available: engine hosts: engine.example.com is not in the reach in force"
+    )
+
+
+async def test_an_allow_list_entry_that_did_not_build_refuses_an_egress_create_alone() -> None:
+    error = "TAI_SANDBOX_EGRESS_ALLOW: gone.example.com does not resolve"
+    put_reach_in_force(
+        _reach(allow=(_built("192.0.2.0/24", "192.0.2.0/24"), ReachEntry("gone.example.com", error=error)))
+    )
+    sandbox = _sandbox(_NetworkSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
+
+    assert await _refusal(sandbox, session_spec(network="egress")) == f"the network is not available: {error}"
+    await sandbox.create_session(session_spec(network="none", workspace_key="ws-none"))
+    await sandbox.create_session(session_spec(network="internal", workspace_key="ws-internal"))
+
+
+async def test_a_session_whose_engine_hosts_built_goes_on_whatever_another_hosts_entry() -> None:
+    put_reach_in_force(
+        _reach(
+            engine=(
+                _built("engine.example.com", "93.184.216.34/32"),
+                ReachEntry("gone.example.com", error="engine hosts: gone.example.com does not resolve"),
+            )
+        )
+    )
+
+    await _sandbox().create_session(session_spec(network="none", engine_hosts=["engine.example.com"]))
+
+
+async def test_the_way_hosts_addresses_reach_the_providers_write(names: dict[str, list[str]]) -> None:
+    names["way.example.com"] = ["93.184.216.34", "2606:2800:220:1::1"]
+    names["other.example.com"] = ["93.184.216.35"]
+    sandbox = _sandbox()
+    seen: list[tuple[str, ...]] = []
+    create_compute = sandbox._create_compute
+
+    async def _recording(row: SessionRow, spec: SandboxSessionSpec, addresses: Any, renew: ClaimRenewal) -> Any:
+        seen.append(tuple(addresses))
+        return await create_compute(row, spec, addresses, renew)
+
+    sandbox._create_compute = _recording  # type: ignore[method-assign]
+    await sandbox.create_session(session_spec(way_hosts=["way.example.com", "other.example.com"]))
+    await sandbox.create_session(session_spec(workspace_key="ws-2"))
+
+    assert seen == [("93.184.216.34", "2606:2800:220:1::1", "93.184.216.35"), ()]
+
+
+@pytest.mark.parametrize(
+    ("answers", "text"),
+    [
+        ([], "the network is not available: way hosts: way.example.com does not resolve"),
+        (
+            ["10.1.2.3"],
+            "the network is not available: way hosts: way.example.com resolves to 10.1.2.3, a private address",
+        ),
+    ],
+)
+async def test_a_way_host_that_does_not_build_refuses_that_create(
+    names: dict[str, list[str]], answers: list[str], text: str
+) -> None:
+    if answers:
+        names["way.example.com"] = answers
+    sandbox = _sandbox()
+
+    assert await _refusal(sandbox, session_spec(network="none", way_hosts=["way.example.com"])) == text
+    await sandbox.create_session(session_spec(network="none", workspace_key="ws-2"))
+
+
+async def test_a_wake_is_refused_at_the_same_step_its_row_left_asleep() -> None:
+    sandbox = _sandbox()
+    session = await sandbox.create_session(session_spec(durability="persistent"))
+    await sandbox.sleep_session(session.id)
+    asleep = await sandbox.read_session(session.id)
+
+    spec = session_spec(durability="persistent", engine_hosts=["engine.example.com"])
+    assert await _refusal(sandbox, spec) == (
+        "the network is not available: engine hosts: engine.example.com is not in the reach in force"
+    )
+    assert await sandbox.read_session(session.id) == asleep
+
+
+# --- the act that builds and applies the reach ------------------------------
+
+
+async def test_the_act_builds_the_reach_holds_it_in_force_and_applies_it(names: dict[str, list[str]]) -> None:
+    names["engine.example.com"] = ["93.184.216.34"]
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
+
+    assert await apply_reach(sandbox, _kinds(one=lambda: ["engine.example.com"]), tick=False) == []
+
+    reach = reach_in_force()
+    assert sandbox.applied_reaches == [reach]
+    assert reach.public_reach.addresses == (ip_network("192.0.2.0/24"),)
+    assert reach.engine_host_addresses == (ip_network("93.184.216.34/32"),)
+
+
+async def test_the_reach_in_force_outlives_the_provider_instance_that_applied_it() -> None:
+    await apply_reach(_sandbox(), _NO_KINDS, tick=False)
+    reach = reach_in_force()
+
+    await _sandbox().create_session(session_spec())
+
+    assert reach_in_force() is reach
+
+
+async def test_an_act_on_inputs_equal_to_the_reachs_with_every_entry_built_does_nothing() -> None:
+    put_reach_in_force(None)
+    reads: list[str] = []
+
+    def declaration() -> list[str]:
+        reads.append("read")
+        return []
+
+    sandbox = _sandbox()
+    await apply_reach(sandbox, _kinds(one=declaration), tick=False)
+    reach = reach_in_force()
+    await apply_reach(sandbox, _kinds(one=declaration), tick=False)
+
+    assert reach_in_force() is reach
+    assert sandbox.applied_reaches == [reach]
+    assert reads == ["read", "read"]
+
+
+async def test_a_changed_input_builds_and_applies_again() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
+
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    assert [reach.public_reach.is_list for reach in sandbox.applied_reaches] == [False, True]
+
+
+async def test_a_tick_does_nothing_while_every_entry_of_the_reach_built() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
+
+    await apply_reach(sandbox, _NO_KINDS, tick=True)
+
+    assert len(sandbox.applied_reaches) == 1
+    assert not reach_in_force().public_reach.is_list
+
+
+async def test_a_tick_builds_while_an_entry_stands_unbuilt_and_applies_the_build_that_changed_it(
+    names: dict[str, list[str]],
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    kinds = _kinds(one=lambda: ["engine.example.com"])
+    await apply_reach(sandbox, kinds, tick=False)
+    assert reach_in_force().unbuilt
+
+    await apply_reach(sandbox, kinds, tick=True)
+    assert len(sandbox.applied_reaches) == 1
+
+    names["engine.example.com"] = ["93.184.216.34"]
+    await apply_reach(sandbox, kinds, tick=True)
+
+    assert len(sandbox.applied_reaches) == 2
+    assert not reach_in_force().unbuilt
+    await sandbox.create_session(session_spec(network="none", engine_hosts=["engine.example.com"]))
+
+
+async def test_a_kind_whose_declaration_raised_is_read_again_at_the_next_tick() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    answers: list[object] = [RuntimeError("no region is set"), []]
+
+    def declaration() -> list[str]:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return []
+
+    await apply_reach(sandbox, _kinds(broken=declaration), tick=False)
+    assert [entry.name for entry in reach_in_force().unbuilt] == ["agent kind broken"]
+
+    await apply_reach(sandbox, _kinds(broken=declaration), tick=True)
+
+    assert reach_in_force().unbuilt == ()
+
+
+async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_its_inputs_after(
+    names: dict[str, list[str]],
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    applying = asyncio.Event()
+    release = asyncio.Event()
+    apply = sandbox._apply_reach_policy
+
+    async def _slow_apply(reach: ReachPolicy) -> list[str]:
+        applying.set()
+        await release.wait()
+        return await apply(reach)
+
+    sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
+    first = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    await applying.wait()
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
+    second = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
+    await asyncio.sleep(0)
+    assert not second.done()
+
+    release.set()
+    await asyncio.gather(first, second)
+
+    assert [reach.public_reach.is_list for reach in sandbox.applied_reaches] == [False, True]
+    assert reach_in_force() is sandbox.applied_reaches[-1]
+
+
+async def test_an_apply_that_raises_leaves_the_new_reach_in_force() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["192.0.2.0/24"])))
+
+    async def _unreadable(reach: ReachPolicy) -> list[str]:
+        raise SandboxError("a record could not be read")
+
+    sandbox._apply_reach_policy = _unreadable  # type: ignore[method-assign]
+    with pytest.raises(SandboxError, match="a record could not be read"):
+        await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    assert reach_in_force().public_reach.is_list
+
+
+# --- the sessions whose compute did not take the reach -----------------------
+
+
+async def test_each_running_session_the_apply_returns_is_ended_by_its_durability(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sandbox = _sandbox()
+    kept = await sandbox.create_session(session_spec(durability="persistent", workspace_key="ws-kept"))
+    gone = await sandbox.create_session(session_spec(workspace_key="ws-gone"))
+    untouched = await sandbox.create_session(session_spec(workspace_key="ws-untouched"))
+    sandbox.untaken_rows = [kept.id, gone.id]
+
+    with caplog.at_level(logging.ERROR):
+        ended = await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    assert (await sandbox.read_session(kept.id)).state == "asleep"
+    assert await sandbox.session_ledger.read_row(gone.id) is None
+    assert (await sandbox.read_session(untouched.id)).state == "running"
+    assert ended == [
+        f"ended the session {row_id}: its compute did not take the reach in force" for row_id in (kept.id, gone.id)
+    ]
+    assert [record.getMessage() for record in caplog.records] == [f"sandbox reach: {text}" for text in ended]
+
+
+async def test_an_asleep_row_or_one_gone_the_apply_returns_is_left() -> None:
+    sandbox = _sandbox()
+    asleep = await sandbox.create_session(session_spec(durability="persistent"))
+    await sandbox.sleep_session(asleep.id)
+    acts = list(sandbox.acts)
+    sandbox.untaken_rows = [asleep.id, "sbx-gone"]
+
+    assert await apply_reach(sandbox, _NO_KINDS, tick=False) == []
+
+    assert sandbox.acts == acts
+    assert (await sandbox.read_session(asleep.id)).state == "asleep"
+
+
+async def test_a_create_in_flight_is_waited_on_and_its_running_session_ended() -> None:
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(prepare_poll_seconds=0.01)))
+    running = await sandbox.create_session(session_spec())
+    row = await sandbox.read_session(running.id)
+    creating = replace(row, state="creating")
+    reads = [creating, creating, row]
+
+    async def _read_row(row_id: str) -> SessionRow | None:
+        return reads.pop(0) if reads else await read_row(row_id)
+
+    async def _in_flight(row_id: str) -> bool:
+        return True
+
+    read_row = sandbox.session_ledger.read_row
+    sandbox.session_ledger.read_row = _read_row  # type: ignore[method-assign]
+    sandbox.session_ledger.create_in_flight = _in_flight  # type: ignore[method-assign]
+    sandbox.untaken_rows = [running.id]
+
+    assert len(await apply_reach(sandbox, _NO_KINDS, tick=False)) == 1
+    assert await read_row(running.id) is None
+
+
+async def test_a_create_whose_claim_lapsed_is_left_to_the_recovery() -> None:
+    sandbox = _sandbox()
+    running = await sandbox.create_session(session_spec())
+    creating = replace(await sandbox.read_session(running.id), state="creating")
+
+    async def _read_row(row_id: str) -> SessionRow | None:
+        return creating
+
+    async def _in_flight(row_id: str) -> bool:
+        return False
+
+    sandbox.session_ledger.read_row = _read_row  # type: ignore[method-assign]
+    sandbox.session_ledger.create_in_flight = _in_flight  # type: ignore[method-assign]
+    sandbox.untaken_rows = [running.id]
+
+    assert await apply_reach(sandbox, _NO_KINDS, tick=False) == []
+    assert sandbox.objects_of("ws")
+
+
+async def test_every_returned_session_is_acted_on_and_the_failed_ends_raised_together() -> None:
+    sandbox = _sandbox()
+    first = await sandbox.create_session(session_spec(workspace_key="ws-1"))
+    second = await sandbox.create_session(session_spec(workspace_key="ws-2"))
+    destroy = sandbox._destroy_compute
+
+    async def _failing_first(provider_ref: Any) -> bool:
+        if provider_ref == (await sandbox.read_session(first.id)).provider_ref:
+            raise OSError("the runtime does not answer")
+        return await destroy(provider_ref)
+
+    sandbox._destroy_compute = _failing_first  # type: ignore[method-assign]
+    sandbox.untaken_rows = [first.id, second.id]
+
+    with pytest.raises(SandboxActsFailedError, match="the reach's apply: 1 act"):
+        await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    assert await sandbox.session_ledger.read_row(second.id) is None
+
+
+# --- the log of an entry -----------------------------------------------------
+
+
+async def test_an_entry_is_logged_once_when_it_stops_building_and_once_when_it_builds(
+    names: dict[str, list[str]], caplog: pytest.LogCaptureFixture
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox()
+    kinds = _kinds(one=lambda: ["engine.example.com"])
+
+    with caplog.at_level(logging.INFO, logger="tai42_kit.sandbox.reach_in_force"):
+        await apply_reach(sandbox, kinds, tick=False)
+        await apply_reach(sandbox, kinds, tick=True)
+        names["engine.example.com"] = ["93.184.216.34"]
+        await apply_reach(sandbox, kinds, tick=True)
+        await apply_reach(sandbox, kinds, tick=True)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "sandbox reach: an entry did not build: engine hosts: engine.example.com does not resolve",
+        "sandbox reach: the engine-host entry engine.example.com builds now",
+    ]
+
+
+async def test_an_entry_no_build_holds_any_more_is_logged_once_as_gone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(egress_allow=["10.0.0.0/8"])))
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=[])
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="tai42_kit.sandbox.reach_in_force"):
+        await apply_reach(sandbox, _NO_KINDS, tick=False)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "sandbox reach: the allow-list entry 10.0.0.0/8 is no longer an entry"
+    ]

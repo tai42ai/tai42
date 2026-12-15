@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from datetime import timedelta
+from ipaddress import ip_network
 from typing import cast
 
 import pytest
@@ -29,7 +30,6 @@ from tai42_kit.sandbox import SandboxDiskGoneError
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     followed_by,
-    overridden_settings,
     permissive_policy,
     raising,
     renewed_after,
@@ -39,6 +39,8 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command, marker_write_command
 from tai42_kit.sandbox.exec_channels import base_env_write_command
 from tai42_kit.sandbox.ledger import CreateOutcome
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
@@ -66,6 +68,11 @@ class _OfferingSandbox(FakeSandbox):
 
 
 # -- the facets ---------------------------------------------------------------------------------
+
+
+def _put_a_list_in_force() -> None:
+    allowed = ReachEntry("192.0.2.0/24", (ip_network("192.0.2.0/24"),))
+    put_reach_in_force(ReachPolicy(allow_list=(allowed,), engine_hosts=(), unread_kinds=()))
 
 
 @pytest.mark.parametrize(
@@ -102,7 +109,8 @@ async def test_a_facet_the_provider_does_not_offer_is_refused_before_anything_is
 ) -> None:
     sandbox = with_permissive_policy(_OfferingSandbox())
     sandbox.offered = _EVERY_FACET.model_copy(update=lacking)
-    with overridden_settings(sandbox, egress_allow=["example.com"]), pytest.raises(SandboxSpecRejectedError) as refused:
+    _put_a_list_in_force()
+    with pytest.raises(SandboxSpecRejectedError) as refused:
         await sandbox.create_session(persistent_spec(**facet))
     assert str(refused.value) == refusal
     assert sandbox.acts == []
@@ -120,8 +128,8 @@ async def test_an_egress_session_needs_no_allow_list_offered_where_none_is_set()
 async def test_a_session_off_the_egress_tier_needs_no_allow_list_offered_where_one_is_set(network: str) -> None:
     sandbox = with_permissive_policy(_OfferingSandbox())
     sandbox.offered = _EVERY_FACET.model_copy(update={"egress_allow_list": False})
-    with overridden_settings(sandbox, egress_allow=["example.com"]):
-        session = await sandbox.create_session(persistent_spec(network=network))
+    _put_a_list_in_force()
+    session = await sandbox.create_session(persistent_spec(network=network))
     assert (await session.info()).state == "running"
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from ipaddress import ip_network
 
 import pytest
 from tai42_contract import ErrorKind, error_kind
@@ -15,9 +16,11 @@ from tai42_contract.sandbox import (
     SandboxVerbNotSupportedError,
 )
 
-from tai42_kit.sandbox import ManagedSandbox, SandboxDiskGoneError, SandboxSettings, permissive_policy
+from tai42_kit.sandbox import ManagedSandbox, SandboxDiskGoneError, permissive_policy
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.create_checks import check_offered, resolve_spec
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 
 from .seam_provider import BareSandbox, DeclaringSandbox, prepared_spec, seam_spec
 
@@ -27,7 +30,8 @@ _DEFINITION = PreparedEnvironment(image="img:1", home_path="/home/user")
 
 
 @pytest.mark.parametrize(
-    "act", ["_create_compute", "_session", "_destroy_compute", "_list_objects", "dispatch_settings"]
+    "act",
+    ["_create_compute", "_session", "_destroy_compute", "_list_objects", "_apply_reach_policy", "dispatch_settings"],
 )
 def test_a_provider_without_an_act_every_provider_has_cannot_be_built(act: str) -> None:
     incomplete = type("Incomplete", (BareSandbox,), {act: getattr(ManagedSandbox, act)})
@@ -107,7 +111,8 @@ async def test_a_prepared_environment_is_refused_where_the_provider_declares_non
 async def test_an_egress_session_is_refused_under_an_allow_list_the_provider_does_not_declare() -> None:
     sandbox = DeclaringSandbox()
     sandbox.declared = _SERVING
-    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["example.com"])
+    allowed = ReachEntry("192.0.2.0/24", (ip_network("192.0.2.0/24"),))
+    put_reach_in_force(ReachPolicy(allow_list=(allowed,), engine_hosts=(), unread_kinds=()))
 
     assert (
         await _refusal_of(sandbox, seam_spec(network="egress")) == "this provider cannot enforce an egress allow-list"
@@ -121,7 +126,7 @@ def test_the_facets_a_provider_declares_pass_its_create_s_checks() -> None:
     spec = prepared_spec()
 
     resolved = resolve_spec(spec, permissive_policy())
-    check_offered(resolved, declared, egress_allow_list=True)
+    check_offered(resolved, declared, egress_allow_list=True, internal_cidrs=False)
 
     assert (resolved.prepared_environment, resolved.network) == (spec.prepared_environment, "egress")
 

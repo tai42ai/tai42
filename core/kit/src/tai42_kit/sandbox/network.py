@@ -73,6 +73,11 @@ class ReachPolicy:
         return (*self.allow_list, *self.engine_hosts, *self.unread_kinds)
 
     @property
+    def unbuilt(self) -> tuple[ReachEntry, ...]:
+        """The entries that did not build."""
+        return tuple(entry for entry in self.entries if entry.error is not None)
+
+    @property
     def public_reach(self) -> PublicReach:
         """The egress tier's public reach; a list none of whose entries built reaches nothing public."""
         return PublicReach(is_list=bool(self.allow_list), addresses=_addresses(self.allow_list))
@@ -127,15 +132,27 @@ def _to_anywhere(verdict: str) -> list[NetfilterRule]:
     return [NetfilterRule(4, ("-j", verdict)), NetfilterRule(6, ("-j", verdict))]
 
 
-async def build_reach_policy(allow: Sequence[str], engine_hosts: Mapping[str, Callable[[], list[str]]]) -> ReachPolicy:
-    """Build the reach of the allow-list and of each agent kind's engine-hosts declaration, by the kind's name.
+# What a kind's engine-hosts declaration answered: its host names, or the kind's one entry that did not build.
+type KindHosts = tuple[str, ...] | ReachEntry
 
-    Each declaration is called once, here. An entry that cannot be built never stops the others.
+
+def read_engine_hosts(declarations: Mapping[str, Callable[[], object]]) -> dict[str, KindHosts]:
+    """Call each agent kind's engine-hosts declaration once, by the kind's name.
+
+    A declaration that raises or answers anything but a list of strings is the kind's one entry,
+    its error naming the value or the raise.
+    """
+    return {kind: read_kind_engine_hosts(kind, declaration) for kind, declaration in declarations.items()}
+
+
+async def build_reach_policy(allow: Sequence[str], engine_hosts: Mapping[str, KindHosts]) -> ReachPolicy:
+    """Build the reach of the allow-list and of the engine hosts each kind's declaration answered.
+
+    An entry that cannot be built never stops the others.
     """
     hosts: list[str] = []
     unread_kinds: list[ReachEntry] = []
-    for kind, declaration in engine_hosts.items():
-        declared = _read_declaration(kind, declaration)
+    for declared in engine_hosts.values():
         if isinstance(declared, ReachEntry):
             unread_kinds.append(declared)
         else:
@@ -152,8 +169,8 @@ async def resolve_way_hosts(hosts: Sequence[str]) -> tuple[ReachEntry, ...]:
     return await _host_entries(_WAY_HOSTS, hosts)
 
 
-def _read_declaration(kind: str, declaration: Callable[[], list[str]]) -> list[str] | ReachEntry:
-    """The host names the kind declares now, or the kind's one entry where it raises or answers anything else."""
+def read_kind_engine_hosts(kind: str, declaration: Callable[[], object]) -> KindHosts:
+    """Call the engine-hosts ``declaration`` of the agent kind ``kind`` once; a bad answer is the kind's entry."""
     name = f"agent kind {kind}"
     try:
         hosts: object = declaration()
@@ -161,7 +178,7 @@ def _read_declaration(kind: str, declaration: Callable[[], list[str]]) -> list[s
         return ReachEntry(name, error=f"{name} declares no valid engine hosts: {exc}")
     if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
         return ReachEntry(name, error=f"{name} declares no valid engine hosts: {hosts!r}")
-    return hosts
+    return tuple(hosts)
 
 
 async def _allow_entry(entry: str) -> ReachEntry:

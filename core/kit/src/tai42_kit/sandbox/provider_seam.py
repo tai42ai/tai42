@@ -28,6 +28,7 @@ from tai42_kit.sandbox.claims import ClaimRenewal
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.ledger import SessionRow
+    from tai42_kit.sandbox.network import ReachPolicy
     from tai42_kit.sandbox.session import ManagedSandboxSession
 
 type ProviderRef = dict[str, JsonValue]
@@ -142,6 +143,14 @@ class ProviderPrimitives(ABC):
 
         Never a kept disk. A compute that no longer stands is the provider's own leftover: removed
         as the listing reads it, logged at warning where this call removed it, and not listed.
+        """
+
+    @abstractmethod
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        """Write ``reach`` to every running session's compute, each with its own way-host addresses kept.
+
+        Returns the row id each compute that did not take it carries; raises only where it wrote
+        nothing, having found an object it would write to unreadable.
         """
 
     async def _prepare_environment(

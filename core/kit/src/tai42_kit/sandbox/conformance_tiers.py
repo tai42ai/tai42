@@ -18,6 +18,10 @@ from tai42_kit.sandbox.conformance_harness import (
     conformance_spec,
     overridden_settings,
 )
+from tai42_kit.sandbox.reach_in_force import apply_reach
+
+# A public range, so the list's one entry builds with no name to resolve.
+_ALLOWED = "192.0.2.0/24"
 
 # Per tier, each probe target (a ``TierProbe`` field) and whether the tier reaches it; a target a
 # tier's row leaves out has no reach the tier's meaning fixes, and is not dialed.
@@ -54,17 +58,25 @@ async def expect_reach(session: SandboxSession, config: SandboxConformanceConfig
 
 
 async def check_egress_allow_list(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """While the allow-list is set, an ``egress`` spec is enforced or refused with the contract's text."""
-    with overridden_settings(sandbox, egress_allow=["allowed.example.com"]):
-        spec = conformance_spec(config, workspace_key="conf-allow")
-        if config.supports.egress_allow_list:
-            session = await sandbox.create_session(spec)
-            await session.destroy()
-            return
-        try:
-            await sandbox.create_session(spec)
-        except SandboxSpecRejectedError as refused:
-            if str(refused) != "this provider cannot enforce an egress allow-list":
-                raise AssertionError(f"the allow-list refusal is not the contract's text: {refused}") from refused
-            return
+    """While the reach in force is a list's, an ``egress`` spec is enforced or refused with the contract's text."""
+    try:
+        with overridden_settings(sandbox, egress_allow=[_ALLOWED]):
+            await apply_reach(sandbox, dict, tick=False)
+            await _create_under_the_list(sandbox, config)
+    finally:
+        await apply_reach(sandbox, dict, tick=False)
+
+
+async def _create_under_the_list(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    spec = conformance_spec(config, workspace_key="conf-allow")
+    if config.supports.egress_allow_list:
+        session = await sandbox.create_session(spec)
+        await session.destroy()
+        return
+    try:
+        await sandbox.create_session(spec)
+    except SandboxSpecRejectedError as refused:
+        if str(refused) != "this provider cannot enforce an egress allow-list":
+            raise AssertionError(f"the allow-list refusal is not the contract's text: {refused}") from refused
+        return
     raise AssertionError("an egress spec was created while the allow-list is set on a provider that cannot enforce it")

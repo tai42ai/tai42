@@ -1,4 +1,4 @@
-"""What a create refuses of its spec before anything is written: the operator's policy, then the provider's facets."""
+"""What a create refuses of its spec before anything is written: the policy, the provider's facets and the reach."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import uuid
 from tai42_contract.sandbox import (
     ProviderCapabilities,
     SandboxPolicy,
+    SandboxRefusedError,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
     isolation_strength,
@@ -14,6 +15,9 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox.markers import MARKER_SANDBOX
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy, resolve_way_hosts
+
+_NETWORK_UNAVAILABLE = "the network is not available"
 
 
 def resolve_spec(spec: SandboxSessionSpec, policy: SandboxPolicy) -> SandboxSessionSpec:
@@ -48,15 +52,22 @@ def resolve_spec(spec: SandboxSessionSpec, policy: SandboxPolicy) -> SandboxSess
     return spec.model_copy(update={"workspace_key": workspace_key, "isolation": effective_isolation})
 
 
-def check_offered(spec: SandboxSessionSpec, capabilities: ProviderCapabilities, *, egress_allow_list: bool) -> None:
+def check_offered(
+    spec: SandboxSessionSpec, capabilities: ProviderCapabilities, *, egress_allow_list: bool, internal_cidrs: bool
+) -> None:
     """Refuse a policy-resolved ``spec`` that needs a facet ``capabilities`` does not offer.
 
-    ``egress_allow_list`` is whether the deployment sets one.
+    ``egress_allow_list`` is whether the public reach in force is a list's; ``internal_cidrs`` whether
+    the deployment states its own private network.
     """
     if spec.network not in capabilities.tiers:
         raise SandboxSpecRejectedError(f"this provider does not enforce the network tier {spec.network}")
     if spec.network == "egress" and egress_allow_list and not capabilities.egress_allow_list:
         raise SandboxSpecRejectedError("this provider cannot enforce an egress allow-list")
+    if spec.network == "internal" and capabilities.internal_cidrs and not internal_cidrs:
+        raise SandboxSpecRejectedError(
+            "the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated"
+        )
     if spec.isolation not in capabilities.isolation:
         raise SandboxSpecRejectedError(f"this provider does not reach the isolation {spec.isolation}")
     caps = [name for name in ("cpu", "memory_mb") if getattr(spec, name) is not None]
@@ -66,3 +77,33 @@ def check_offered(spec: SandboxSessionSpec, capabilities: ProviderCapabilities, 
         raise SandboxSpecRejectedError("this provider does not carry a session's env")
     if spec.prepared_environment is not None and capabilities.environment is None:
         raise SandboxSpecRejectedError("provider cannot honor prepared_environment: it prepares no environment")
+
+
+def check_reach(spec: SandboxSessionSpec, reach: ReachPolicy) -> None:
+    """Refuse a ``spec`` that needs an entry of ``reach`` that did not build, or an engine host ``reach`` holds not.
+
+    A spec needs each of its engine hosts and, on the ``egress`` tier, every entry of the allow-list.
+    """
+    engine_hosts = {entry.name: entry for entry in reach.engine_hosts}
+    for host in spec.engine_hosts:
+        entry = engine_hosts.get(host)
+        if entry is None:
+            raise SandboxRefusedError(f"{_NETWORK_UNAVAILABLE}: engine hosts: {host} is not in the reach in force")
+        _refuse_unbuilt(entry)
+    if spec.network == "egress":
+        for entry in reach.allow_list:
+            _refuse_unbuilt(entry)
+
+
+async def resolve_way_host_addresses(spec: SandboxSessionSpec) -> tuple[str, ...]:
+    """Every address of ``spec``'s way hosts, or the refusal naming the first host that did not build."""
+    addresses: list[str] = []
+    for entry in await resolve_way_hosts(spec.way_hosts):
+        _refuse_unbuilt(entry)
+        addresses += (str(network.network_address) for network in entry.addresses)
+    return tuple(dict.fromkeys(addresses))
+
+
+def _refuse_unbuilt(entry: ReachEntry) -> None:
+    if entry.error is not None:
+        raise SandboxRefusedError(f"{_NETWORK_UNAVAILABLE}: {entry.error}")

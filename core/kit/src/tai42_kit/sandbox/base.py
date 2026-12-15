@@ -4,7 +4,8 @@ A provider implements only its runtime I/O primitives (:mod:`~tai42_kit.sandbox.
 everything around them — the durable ledger and its claims (:mod:`~tai42_kit.sandbox.ledger`,
 :mod:`~tai42_kit.sandbox.claims`), the verbs at the chokepoint and the session-create policy, the
 kit session every consumer receives (:mod:`~tai42_kit.sandbox.kit_session`), the create's refusals
-(:mod:`~tai42_kit.sandbox.create_checks`) and the create
+(:mod:`~tai42_kit.sandbox.create_checks`) against the reach in force
+(:mod:`~tai42_kit.sandbox.reach_in_force`) and the create
 (:mod:`~tai42_kit.sandbox.session_create`), the verbs on a created row
 (:mod:`~tai42_kit.sandbox.session_lifecycle`), the prepared environments
 (:mod:`~tai42_kit.sandbox.prepared`) and the recovery (:mod:`~tai42_kit.sandbox.recovery`) — lives
@@ -35,12 +36,13 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import recovery, session_create, session_lifecycle
-from tai42_kit.sandbox.create_checks import check_offered, resolve_spec
+from tai42_kit.sandbox.create_checks import check_offered, check_reach, resolve_spec, resolve_way_host_addresses
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import LedgerClientFactory, LedgerStore, SessionLedger, SessionRow
 from tai42_kit.sandbox.prepared import PreparedEnvironments
 from tai42_kit.sandbox.provider_seam import ProviderPrimitives
+from tai42_kit.sandbox.reach_in_force import reach_in_force
 from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
 from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
 
@@ -133,8 +135,17 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
         """
         policy = self._require_policy()
         resolved = resolve_spec(spec, policy)
-        check_offered(resolved, await self.capabilities(), egress_allow_list=bool(self.sandbox_settings().egress_allow))
-        return KitSandboxSession(sandbox=self, row=await session_create.create_session(self, resolved), policy=policy)
+        reach = reach_in_force()
+        check_offered(
+            resolved,
+            await self.capabilities(),
+            egress_allow_list=reach.public_reach.is_list,
+            internal_cidrs=bool(self.sandbox_settings().internal_cidrs),
+        )
+        check_reach(resolved, reach)
+        way_host_addresses = await resolve_way_host_addresses(resolved)
+        row = await session_create.create_session(self, resolved, way_host_addresses)
+        return KitSandboxSession(sandbox=self, row=row, policy=policy)
 
     # -- reads ---------------------------------------------------------------
 

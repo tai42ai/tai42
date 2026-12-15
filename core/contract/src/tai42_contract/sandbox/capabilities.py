@@ -37,6 +37,9 @@ class ProviderCapabilities(BaseModel):
     tiers: frozenset[SandboxNetwork] = frozenset()
     # Whether it enforces the deployment's egress allow-list on an ``egress`` session.
     egress_allow_list: bool = False
+    # Whether its ``internal`` tier reaches the deployment's own network as ``TAI_SANDBOX_INTERNAL_CIDRS``
+    # states it, so an ``internal`` session needs the setting.
+    internal_cidrs: bool = False
     # The isolation levels its sessions reach.
     isolation: frozenset[SandboxIsolation] = frozenset()
     # Whether it holds a session to its spec's ``cpu`` and ``memory_mb``.

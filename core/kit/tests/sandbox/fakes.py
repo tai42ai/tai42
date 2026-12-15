@@ -67,6 +67,7 @@ from tai42_kit.sandbox.disk_marker import disk_marker_paths, marker_read_command
 from tai42_kit.sandbox.exec_channels import ENV_BLOCK_END, base_env_path, base_env_write_command, unwrap_exec
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.time_testing import park_until
@@ -758,6 +759,9 @@ class FakeSandbox(ManagedSandbox):
         self.created_specs: list[SandboxSessionSpec] = []
         self.created_rows: list[SessionRow] = []
         self.prepare_calls = 0
+        # Every reach applied, and the rows each apply answers did not take it.
+        self.applied_reaches: list[ReachPolicy] = []
+        self.untaken_rows: list[str] = []
         self._counter = 0
         if hosting is None:
             self.orphans = list(orphans)
@@ -918,6 +922,10 @@ class FakeSandbox(ManagedSandbox):
 
     async def _remove_environment(self, cache_key: str) -> None:
         self.prepared.pop(cache_key, None)
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        self.applied_reaches.append(reach)
+        return list(self.untaken_rows)
 
 
 class VerbLackingSession(FakeSandboxSession):

@@ -51,9 +51,12 @@ if TYPE_CHECKING:
     from tai42_kit.sandbox.session import ManagedSandboxSession
 
 
-async def create_session(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> SessionRow:
+async def create_session(
+    sandbox: ManagedSandbox, spec: SandboxSessionSpec, way_host_addresses: tuple[str, ...]
+) -> SessionRow:
     """Create or wake a session of the policy-resolved ``spec``; return its ``running`` row.
 
+    ``way_host_addresses`` are the addresses the session's way hosts resolved to, its reach alone.
     An env its base-env file cannot carry is refused before anything is written.
     """
     check_spec_env(spec.env)
@@ -66,7 +69,7 @@ async def create_session(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> S
         if taken.outcome is CreateOutcome.HELD:
             raise SandboxWorkspaceHeldError(row.workspace_key)
         raise SandboxDurabilityChangeError(row.workspace_key)
-    create = _Create(sandbox, spec, row, claim, taken.outcome, taken.row)
+    create = _Create(sandbox, spec, way_host_addresses, row, claim, taken.outcome, taken.row)
     if cancelled is not None:
         await create.end_after(cancelled)
     try:
@@ -98,6 +101,7 @@ class _Create:
         self,
         sandbox: ManagedSandbox,
         spec: SandboxSessionSpec,
+        way_host_addresses: tuple[str, ...],
         row: SessionRow,
         claim: Claim,
         outcome: CreateOutcome,
@@ -108,6 +112,7 @@ class _Create:
         self._ledger = sandbox.session_ledger
         self._spec = spec.model_copy(update={"env": {}})
         self._env = spec.env
+        self._way_host_addresses = way_host_addresses
         # A wake brings the row it found up with the new spec.
         self._row = replace(row, id=found.id, created_at=found.created_at)
         self._claim = claim
@@ -165,7 +170,9 @@ class _Create:
 
     async def _create_compute(self) -> ProviderRef:
         try:
-            return await self._sandbox._create_compute(self._row, self._spec, (), self._provider_renewal)
+            return await self._sandbox._create_compute(
+                self._row, self._spec, self._way_host_addresses, self._provider_renewal
+            )
         except SandboxDiskGoneError as gone:
             if self._outcome is CreateOutcome.FIRST:
                 raise
