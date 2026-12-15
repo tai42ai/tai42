@@ -31,7 +31,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxPolicy
 from tai42_contract.template import TemplatedText
-from tai42_kit.interactions.park_index import superstep_id as compute_superstep_id
+from tai42_kit.interactions.park_index import step_id as compute_step_id
 
 import tai42_agents._internal.park.lease as lease_mod
 import tai42_agents.claude_code.agent as agent_module
@@ -451,7 +451,7 @@ def test_async_reacting_form_ask_forwards_schema_data_pages_and_reaction(monkeyp
     assert captured["answer_format"] == "form"
     assert captured["schema"] == {"type": "object", "properties": {"color": {"type": "string"}}}
     assert captured["data"] == {"values": {}}
-    assert captured["pages"] == [{"title": "p1", "fields": ["color"]}]
+    assert captured["pages"] == [{"title": "p1", "elements": [{"kind": "field", "name": "color"}]}]
     assert captured["reaction_tool"] == "recolor"
     assert captured["reactions"] == {"field_changed": ["color"], "submitted": True}
     suspended = [e for e in events if isinstance(e, SuspendedFinal)]
@@ -641,7 +641,7 @@ def test_resume_terminal_record_dedups_a_redelivery(monkeypatch: pytest.MonkeyPa
     assert second == "done-once"
     # The durable record sits at the super-step path derived from the resumed interaction ids.
     session = live_sessions_module.LIVE_SESSIONS[workspace_key_for("claude_code", "tr")]
-    superstep_id = compute_superstep_id(["int-1"])
+    superstep_id = compute_step_id(["int-1"])
     raw = asyncio.run(session.get_file(f".runner/terminal/{superstep_id}.json"))
     assert b"done-once" in raw
 
@@ -750,7 +750,7 @@ def test_forged_terminal_record_is_ignored_and_redrives(monkeypatch: pytest.Monk
     app = build_local_app(ask=_parking_ask)
     rebuild = {"thread_id": "tf", "options_snapshot": _RESUME_SNAPSHOT}
     resume_map = {"int-1": {"int-1": "yes"}}
-    superstep_id = compute_superstep_id(["int-1"])
+    superstep_id = compute_step_id(["int-1"])
     key = workspace_key_for("claude_code", "tf")
 
     async def _drive() -> tuple[Any, Any]:

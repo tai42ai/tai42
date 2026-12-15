@@ -244,7 +244,7 @@ def test_an_input_field_of_a_kind_the_platform_does_not_read_is_refused_before_a
 def test_a_base_declaring_a_template_extractor_has_its_annotations_unread() -> None:
     async def body() -> None:
         refs = await kwargs_references("jq_refs_tool", {"prompt": {"id": "t/one"}}, "fixed_kwargs", body_root=True)
-        assert [(ref.name, ref.registry, ref.site) for ref in refs] == [("jq/missing", "template", "node 'fetch' expr")]
+        assert [(ref.name, ref.registry, ref.site) for ref in refs] == [("jq/missing", "template", "item 'fetch' expr")]
 
     run_in_app_context(_MANIFEST, body)
 

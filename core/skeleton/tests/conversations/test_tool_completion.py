@@ -42,6 +42,7 @@ async def _fire_tool(**kw):
     guard refuses it.
     """
     kw.setdefault("inbound_kind", "message")
+    kw.setdefault("target_name", "echo-tool")
     cid = kw.get("completion_id")
     if not isinstance(cid, str) or not cid:
         return await turn_module.deliver_tool_completion(**kw)
@@ -95,8 +96,14 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conv
     assert thread_id == "bridge:tool-line:+15550002222"
     # The ORIGINATING route is pinned into the completion context so the resumed outcome maps
     # through THIS route's reply_expr, not the route a linked person last wrote from; who sent the
-    # turn rides beside it, so a failed resume knows whether a line is owed.
-    assert address.context == {"route_name": "tool-line", "message_id": message_id, "inbound_kind": "message"}
+    # turn rides beside it, so a failed resume knows whether a line is owed, and the tool it ran, the
+    # target the minted outcome carries.
+    assert address.context == {
+        "route_name": "tool-line",
+        "message_id": message_id,
+        "inbound_kind": "message",
+        "target_name": "echo-tool",
+    }
 
     # The resumer drives to a clean terminal out of band and fires the completion; reply_expr
     # maps the terminal outcome and it is delivered back into the thread.
@@ -188,7 +195,7 @@ async def test_deliver_tool_completion_unmappable_success_delivers_error_notice(
 
 async def test_deliver_tool_completion_silent_reply_delivers_nothing(conversations_env, monkeypatch):
     # A success whose reply_expr maps to null is a designed silent outcome: nothing delivered,
-    # and — naturally idempotent — no record anchors it.
+    # and a terminal silent record anchors it — the landing the turn's held outcome writes settle on.
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.reply // null")
     _wire(monkeypatch, FakeManager(route), channel)
@@ -200,8 +207,11 @@ async def test_deliver_tool_completion_silent_reply_delivers_nothing(conversatio
         status=PARK_COMPLETION_SUCCEEDED,
     )
     await _settle()
-    assert out == {"message_id": None}
-    assert await _store().get_record("s1") is None
+    assert out == {"message_id": "s1"}
+    record = await _store().get_record("s1")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.SILENT
+    assert record.reply_pending is False
     assert channel.sends == []
 
 
@@ -435,6 +445,7 @@ async def test_completion_tools_refuse_outside_the_delivery_fire(conversations_e
             result={"result": {"reply": "hi"}},
             status=PARK_COMPLETION_SUCCEEDED,
             inbound_kind="message",
+            target_name="echo-tool",
         )
     assert channel.sends == []
 
@@ -465,6 +476,10 @@ async def test_deliver_tool_completion_reply_reads_turn_rebuilt_from_the_intake_
         provider_message_id="PID1",
         inbound_text="hi",
         delivery_status=DeliveryStatus.SILENT,
+        # The parked turn ran against the route's target.
+        target_action="started",
+        target_kind=route.target_kind,
+        target_name=route.target_name,
     )
     await create_record(_store(), intake)
 
@@ -542,6 +557,7 @@ async def test_deliver_completion_withdrawn_is_refused_outside_the_delivery_fire
             completion_id="wd-unauth",
             status=PARK_COMPLETION_WITHDRAWN,
             inbound_kind="message",
+            target_name="echo-tool",
         )
     assert channel.sends == []
 
@@ -658,3 +674,25 @@ async def test_tool_completion_unresolvable_thread_raises(conversations_env, mon
             thread_id="bridge:tool-line:", completion_id="cmpl-bad-3", result=outcome, status=PARK_COMPLETION_SUCCEEDED
         )
     assert channel.sends == []
+
+
+async def test_a_tool_completion_whose_parked_record_expired_still_carries_its_target(conversations_env, monkeypatch):
+    channel = FakeChannel()
+    route = _tool_channel_route(reply_expr=".result.reply // null")
+    _wire(monkeypatch, FakeManager(route), channel)
+
+    # The parked turn's own record aged out of retention: nothing is stored under its id.
+    await _fire_tool(
+        thread_id="bridge:tool-line:+15550002222",
+        completion_id="c-expired",
+        result={"result": {"reply": "the deferred answer"}},
+        status=PARK_COMPLETION_SUCCEEDED,
+        route_name="tool-line",
+        message_id="expired",
+    )
+    await _settle()
+
+    record = await _store().get_record("c-expired")
+    assert record is not None
+    assert record.answer == "the deferred answer"
+    assert (record.target_kind, record.target_name) == ("tool", "echo-tool")

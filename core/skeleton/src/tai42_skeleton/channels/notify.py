@@ -58,6 +58,7 @@ from tai42_skeleton.channels.notifications_sink import record_notification
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.channels.send_receipts import index_send
 from tai42_skeleton.channels.send_span import active_trace_id, send_span
+from tai42_skeleton.conversations.run_identity import conversation_sender_identity
 from tai42_skeleton.conversations.sends import notification_part, recorded_send
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.media import substitute_media
@@ -71,9 +72,9 @@ logger = logging.getLogger(__name__)
 class SenderIdentityNotAllowedError(Exception):
     """A caller supplied ``sender_identity`` on the ``notify_user`` door.
 
-    ``sender_identity`` belongs to the conversation bridge alone; a caller-supplied value
-    is rejected, never honored — it would let a caller pick which of an operator's sending
-    identities a message leaves from. A domain exception, not the operations-layer
+    ``sender_identity`` is set by the platform from the conversation a send goes into; a
+    caller-supplied value is rejected, never honored — it would let a caller pick which of an
+    operator's sending identities a message leaves from. A domain exception, not the operations-layer
     ``BadRequestError``, so this module needs no upward dependency; the door maps it.
     """
 
@@ -292,8 +293,11 @@ async def notify_user(
     door, so a schema with ``channel=None`` is refused loudly (a ``ValueError`` → 400) before
     any feed write.
 
-    ``notification.sender_identity`` reaches the channel as set; the operation door refuses a
-    caller's value, so a notification from it leaves from the channel's own configured identity.
+    ``notification.sender_identity`` reaches the channel as set. Unset, a channel notification to
+    the participant of the conversation the running work answers goes from that conversation's
+    identity, exactly as its reply and an ask to that participant do, and any other from the
+    channel's own configured identity. The operation door refuses a caller's value, and the
+    resolved identity is not part of the in-app feed record.
 
     Raises ``ValueError`` for an unknown channel name, a blank or over-long ``audience``, a
     ``schema`` with ``channel=None`` or one the channel cannot render, a template the channel's
@@ -358,6 +362,9 @@ async def notify_user(
     if notification.media is not None:
         channel_media = await _prepare_channel_media(notification.media, interactions_settings())
         channel_notification = notification.model_copy(update={"media": channel_media})
+    if notification.sender_identity is None:
+        identity = await conversation_sender_identity(channel, notification.recipient)
+        channel_notification = channel_notification.model_copy(update={"sender_identity": identity})
     # The notification lands in the in-app feed even on the channel path, matching ``ask``
     # (which always persists), on the feed its address gives as the sink path's does. The
     # record carries the rich fields the channel receives, with ``media`` as the caller gave

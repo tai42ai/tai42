@@ -11,6 +11,7 @@ from tai42_skeleton.db.lock_keys import (
     OWNED_RECORD_LOCK_NAMESPACE,
     PERSON_LIMIT_LOCK_NAMESPACE,
     PRESET_LOCK_NAMESPACE,
+    STATE_ATTACHMENTS_LOCK_NAMESPACE,
 )
 
 _INT64_MAX = 2**63 - 1
@@ -29,6 +30,7 @@ def test_the_two_key_namespaces_are_distinct_positive_int32s() -> None:
         PERSON_LIMIT_LOCK_NAMESPACE,
         AGENT_SESSIONS_LOCK_NAMESPACE,
         OWNED_RECORD_LOCK_NAMESPACE,
+        STATE_ATTACHMENTS_LOCK_NAMESPACE,
     ]
     assert len(set(namespaces)) == len(namespaces)
     assert all(0 < namespace <= _INT32_MAX for namespace in namespaces)

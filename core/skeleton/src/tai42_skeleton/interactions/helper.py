@@ -45,6 +45,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import working_signal
+from tai42_skeleton.conversations.run_identity import conversation_sender_identity
 from tai42_skeleton.interactions.ask import park, validate, wait
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
@@ -73,19 +74,18 @@ DELIVERY_FAILED_EVENT_TOPIC = "interactions_delivery_failed"
 
 
 @contextmanager
-def _question_standing(run_id: str | None, interaction_id: str) -> Iterator[Callable[[str | None], None]]:
+def _question_standing(run_id: str | None, interaction_id: str) -> Iterator[Callable[[], None]]:
     """Pause the asking run's working signal for a persisted question it now waits on.
 
     The question stands whoever answers it and however it reaches them. The block receives the
-    question's close: called with the answering message's medium id, it tells the signal the
-    question was answered. Every failure inside the block (a refused delivery, a failed or
-    timed-out wait, a cancel) withdraws it and propagates; a normal exit without the close leaves
-    it standing for the ``resumed`` drive that claims a park.
+    question's close: called, it tells the signal the question was answered. Every failure inside
+    the block (a refused delivery, a failed or timed-out wait, a cancel) withdraws it and propagates;
+    a normal exit without the close leaves it standing for the ``resumed`` drive that claims a park.
     """
     working_signal.question_sent(run_id, interaction_id)
 
-    def answered(medium_message_id: str | None) -> None:
-        working_signal.question_answered(run_id, interaction_id, medium_message_id)
+    def answered() -> None:
+        working_signal.question_answered(run_id, interaction_id)
 
     try:
         yield answered
@@ -399,6 +399,17 @@ async def ask(
     # that must fail loudly. A sync ask carries an empty (all-None) binding.
     park_binding = park.resolve_async_continuation(to) if mode == "async" else park.AsyncParkBinding()
 
+    # A ``to="caller"`` ask addresses another RUN, never a human: it performs NO send of any
+    # kind (no callback ticket, no external link, no channel delivery, no re-park notice). Its
+    # question fields are shape-validated above but not acted on; its answer is handed back by
+    # the run that resolves it.
+    caller_addressed = to == "caller"
+    # An ask delivered into the conversation the run answers goes from that conversation's
+    # identity, as the conversation's reply does; any other delivery from the channel's default.
+    sender_identity = (
+        await conversation_sender_identity(channel, recipient) if channel is not None and not caller_addressed else None
+    )
+
     draft = await draft_ask(
         validation,
         shape,
@@ -407,6 +418,7 @@ async def ask(
         verifier=validation.verifier,
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         mode=mode,
         timeout=timeout,
         expiry_at=expiry_at,
@@ -416,12 +428,6 @@ async def ask(
     )
     prepared = await draft.persist()
     interaction_id = prepared.interaction_id
-    # A ``to="caller"`` ask addresses another RUN, never a human: it performs NO send of any
-    # kind (no callback ticket, no external link, no channel delivery, no re-park notice). Its
-    # question fields are shape-validated above but not acted on; its answer is handed back by
-    # the run that resolves it.
-    caller_addressed = to == "caller"
-
     with _question_standing(working_signal.current_run_id(), interaction_id) as answered:
         # Deliver through the channel AFTER the question is persisted (the callback ticket
         # must be claimable before any human can act on it) and BEFORE the blocking wait.
@@ -454,7 +460,7 @@ async def ask(
                 caller_interaction_ids=[interaction_id] if caller_addressed else [],
             )
 
-        received = await wait.await_answer(
+        answer = await wait.await_answer(
             prepared.store,
             prepared.window,
             interaction_id=interaction_id,
@@ -463,5 +469,5 @@ async def ask(
             question=question,
             sensitive=sensitive,
         )
-        answered(received.medium_message_id)
-        return received.answer
+        answered()
+        return answer

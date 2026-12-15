@@ -23,6 +23,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions.models import (
     DisplayBlock,
+    FieldElement,
     FormData,
     FormOption,
     FormPage,
@@ -68,6 +69,16 @@ async def test_deliver_reserves_record_and_appends_question(fake_redis: FakeRedi
     payload = only_transcript_entry(fake_redis)
     assert payload["interaction_id"] == "int-1"
     assert payload["question"] == "Deploy to prod?"
+
+
+async def test_deliver_from_a_conversations_identity_reaches_its_bare_visitor(fake_redis: FakeRedis):
+    outcome = await WebChannel().deliver(make_delivery(recipient=VISITOR_ID, sender_identity=IDENTITY))
+
+    record = json.loads(fake_redis.store[_QUESTION_KEY])
+    assert (record["identity"], record["address"]) == (IDENTITY, VISITOR_ID)
+    payload = only_transcript_entry(fake_redis)
+    assert payload["interaction_id"] == "int-1"
+    assert (outcome.our_identity, outcome.address) == (IDENTITY, VISITOR_ID)
 
 
 async def test_deliver_reserves_before_appending(fake_redis: FakeRedis):
@@ -295,12 +306,18 @@ async def test_deliver_ships_the_per_send_data_and_pages_to_the_widget(fake_redi
             options=None,
             schema=schema,
             data=FormData(values={"note": "hi"}, options={"colour": [FormOption(value="r", label="Red")]}),
-            pages=[FormPage(title="Pick", fields=["colour"]), FormPage(title="Say", fields=["note"])],
+            pages=[
+                FormPage(title="Pick", elements=[FieldElement(kind="field", name="colour")]),
+                FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+            ],
         )
     )
     payload = only_transcript_entry(fake_redis)
     assert payload["data"] == {"values": {"note": "hi"}, "options": {"colour": [{"value": "r", "label": "Red"}]}}
-    assert payload["pages"] == [{"title": "Pick", "fields": ["colour"]}, {"title": "Say", "fields": ["note"]}]
+    assert payload["pages"] == [
+        {"title": "Pick", "elements": [{"kind": "field", "name": "colour"}]},
+        {"title": "Say", "elements": [{"kind": "field", "name": "note"}]},
+    ]
 
 
 async def test_deliver_omits_the_optional_form_option_label(fake_redis: FakeRedis):
@@ -386,10 +403,10 @@ async def test_deliver_omits_reactions_for_a_static_form(fake_redis: FakeRedis):
     assert "reactions" not in only_transcript_entry(fake_redis)
 
 
-async def test_deliver_ships_page_display_blocks_and_review_kind(fake_redis: FakeRedis):
-    # A page's ordered display blocks and its review kind ride the pages frame unchanged
-    # (an input page omits the default kind, like every other default/absent frame key).
-    schema = {"type": "object", "properties": {"colour": {"type": "string"}}}
+async def test_deliver_ships_each_page_elements_in_order_and_the_review_kind(fake_redis: FakeRedis):
+    # A page's ordered elements — fields and display blocks among them — and its review kind ride
+    # the pages frame in order (an input page omits the default kind, like every other default key).
+    schema = {"type": "object", "properties": {"colour": {"type": "string"}, "note": {"type": "string"}}}
     await WebChannel().deliver(
         make_delivery(
             answer_format="form",
@@ -398,23 +415,28 @@ async def test_deliver_ships_page_display_blocks_and_review_kind(fake_redis: Fak
             pages=[
                 FormPage(
                     title="Pick",
-                    fields=["colour"],
-                    display=[
+                    elements=[
                         DisplayBlock(kind="heading", text="Choose"),
+                        FieldElement(kind="field", name="colour"),
                         DisplayBlock(kind="image", slot="preview"),
+                        FieldElement(kind="field", name="note"),
                     ],
                 ),
-                FormPage(title="Review", fields=[], kind="review"),
+                FormPage(title="Review", elements=[], kind="review"),
             ],
         )
     )
     assert only_transcript_entry(fake_redis)["pages"] == [
         {
             "title": "Pick",
-            "fields": ["colour"],
-            "display": [{"kind": "heading", "text": "Choose"}, {"kind": "image", "slot": "preview"}],
+            "elements": [
+                {"kind": "heading", "text": "Choose"},
+                {"kind": "field", "name": "colour"},
+                {"kind": "image", "slot": "preview"},
+                {"kind": "field", "name": "note"},
+            ],
         },
-        {"title": "Review", "fields": [], "kind": "review"},
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
 
 
@@ -429,14 +451,14 @@ async def test_deliver_carries_each_page_button_label_when_set_and_omits_it_when
             options=None,
             schema=schema,
             pages=[
-                FormPage(title="Pick", fields=["colour"], button_label="Next step"),
-                FormPage(title="Say", fields=["note"]),
+                FormPage(title="Pick", elements=[FieldElement(kind="field", name="colour")], button_label="Next step"),
+                FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
             ],
         )
     )
     assert only_transcript_entry(fake_redis)["pages"] == [
-        {"title": "Pick", "fields": ["colour"], "button_label": "Next step"},
-        {"title": "Say", "fields": ["note"]},
+        {"title": "Pick", "elements": [{"kind": "field", "name": "colour"}], "button_label": "Next step"},
+        {"title": "Say", "elements": [{"kind": "field", "name": "note"}]},
     ]
 
 
@@ -675,8 +697,8 @@ async def test_notify_appends_out_message_and_returns_id(fake_redis: FakeRedis):
 
 
 async def test_notify_without_sender_identity_splits_composite_recipient(fake_redis: FakeRedis):
-    # The ``notify_user`` door sets no sender_identity, so the identity rides in the
-    # recipient — the entry must still land on the same transcript.
+    # A send outside any conversation carries no sender_identity, so the identity rides in
+    # the recipient — the entry must still land on the same transcript.
     outcome = await WebChannel().notify(
         make_notification(sender_identity=None, recipient=f"{IDENTITY}:{VISITOR_ID}", message="No bridge.")
     )
@@ -1006,16 +1028,25 @@ async def test_notify_ask_less_form_card_is_unbroken_by_the_new_optional_fields(
             message="Pick one",
             schema=schema,
             pages=[
-                FormPage(title="Pick", fields=["colour"], display=[DisplayBlock(kind="body", text="Choose a colour")]),
-                FormPage(title="Review", fields=[], kind="review"),
+                FormPage(
+                    title="Pick",
+                    elements=[
+                        DisplayBlock(kind="body", text="Choose a colour"),
+                        FieldElement(kind="field", name="colour"),
+                    ],
+                ),
+                FormPage(title="Review", elements=[], kind="review"),
             ],
         )
     )
     payload = _only_form_entry(fake_redis)
     assert "reactions" not in payload
     assert payload["pages"] == [
-        {"title": "Pick", "fields": ["colour"], "display": [{"kind": "body", "text": "Choose a colour"}]},
-        {"title": "Review", "fields": [], "kind": "review"},
+        {
+            "title": "Pick",
+            "elements": [{"kind": "body", "text": "Choose a colour"}, {"kind": "field", "name": "colour"}],
+        },
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
 
 
@@ -1052,12 +1083,18 @@ async def test_notify_form_prefill_data_and_pages_ride_the_card(fake_redis: Fake
             message="Fill this in",
             schema=schema,
             data=FormData(values={"note": "hi"}, options={"colour": [FormOption(value="r", label="Red")]}),
-            pages=[FormPage(title="Pick", fields=["colour"]), FormPage(title="Say", fields=["note"])],
+            pages=[
+                FormPage(title="Pick", elements=[FieldElement(kind="field", name="colour")]),
+                FormPage(title="Say", elements=[FieldElement(kind="field", name="note")]),
+            ],
         )
     )
     payload = _only_form_entry(fake_redis)
     assert payload["data"] == {"values": {"note": "hi"}, "options": {"colour": [{"value": "r", "label": "Red"}]}}
-    assert payload["pages"] == [{"title": "Pick", "fields": ["colour"]}, {"title": "Say", "fields": ["note"]}]
+    assert payload["pages"] == [
+        {"title": "Pick", "elements": [{"kind": "field", "name": "colour"}]},
+        {"title": "Say", "elements": [{"kind": "field", "name": "note"}]},
+    ]
 
 
 async def test_notify_form_omits_data_and_pages_when_absent(fake_redis: FakeRedis):

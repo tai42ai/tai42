@@ -209,7 +209,7 @@ async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
 
     With records present only additive schema changes are accepted — a narrowing is refused
     while records exist. The state's pending saves are applied first; a save held by a failed
-    save counts as records present and an accepted re-declare names it in ``held``.
+    save or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.
     """
     body = {**declaration, "name": name}
     decl = validate_body(StateDeclaration, body, "declaration", error=ValidationRejectedError)
@@ -433,7 +433,7 @@ async def check_state_records(
 
     ``checked`` reports how many records the page read; ``items`` are only the misfits, each with
     every reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the
-    saves held by a failed pending save that the page skipped.
+    saves held by a failed save or by a reply's outcome that the page skipped.
     """
     limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with _states_door():
@@ -755,7 +755,8 @@ async def delete_state_template(name: str) -> dict[str, Any]:
 async def prune_state_retention() -> dict[str, Any]:
     """Delete every record past its state's ``retention_days`` horizon.
 
-    Returns the per-state deleted counts and the saves held by a failed save whose records it kept.
+    Returns the per-state deleted counts and the saves held by a failed save or by a
+    reply's outcome whose records it kept.
     """
     with _states_door():
         return (await _states().prune_expired()).model_dump(mode="json")

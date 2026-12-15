@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
+from tai42_contract.agent import RecursionLimitFinal, StructuredOutputUnresolvedFinal
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
 
@@ -30,12 +31,12 @@ from tai42_kit.interactions.park_index import (
     ParkValueCodecError,
     ResolutionMissingError,
     ResolutionRecord,
-    SuperstepAlreadyResolvedError,
+    StepAlreadyResolvedError,
     barrier_ttl_seconds,
     decode_value,
     encode_value,
     entry_ttl_seconds,
-    superstep_id,
+    step_id,
 )
 from tai42_kit.time_testing import in_virtual_time
 
@@ -47,10 +48,10 @@ THREAD = "thread-1"
 async def _park(
     index: ParkIndex, members: list[str], *, thread: str = THREAD, fields: dict[str, str] | None = None
 ) -> str:
-    step = superstep_id(members)
+    step = step_id(members)
     await index.persist(
         thread_id=thread,
-        superstep=step,
+        step=step,
         entries={m: {"owner": "probe", "member": m} for m in members},
         expected=dict.fromkeys(members),
         barrier_fields=fields,
@@ -67,9 +68,9 @@ def test_a_namespace_must_be_lower_case_colon_segments(make_index: Any) -> None:
     assert make_index("probe:park-2").namespace == "probe:park-2"
 
 
-def test_superstep_id_ignores_member_order() -> None:
-    assert superstep_id(["b", "a"]) == superstep_id(["a", "b"])
-    assert superstep_id(["a"]) != superstep_id(["a", "b"])
+def test_step_id_ignores_member_order() -> None:
+    assert step_id(["b", "a"]) == step_id(["a", "b"])
+    assert step_id(["a"]) != step_id(["a", "b"])
 
 
 def test_ttls_floor_and_extend_past_the_deadline(horizon_app: None) -> None:
@@ -157,7 +158,7 @@ async def test_a_buffer_racing_the_finalize_deletes_the_resurrected_key(make_ind
         return await real_hsetnx(key, field, value)
 
     fake_redis.hsetnx = finalize_then_write
-    with pytest.raises(SuperstepAlreadyResolvedError):
+    with pytest.raises(StepAlreadyResolvedError):
         await index.buffer(THREAD, step, "a", 1)
     assert not await fake_redis.exists(index.barrier_key(THREAD, step))
 
@@ -548,6 +549,8 @@ class _Foreign(BaseModel):
         SuspendedInteraction(interaction_id="i-1"),
         ResumeBuffered(remaining_ids=["i-2"]),
         RunFailed(outcome={"status": "error"}),
+        RecursionLimitFinal(limit=8),
+        StructuredOutputUnresolvedFinal(schema_name="Answer", attempts=3, error="missing field"),
         {"plain": [1, "two", None]},
         None,
         "text",

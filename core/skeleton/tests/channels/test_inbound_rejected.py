@@ -110,7 +110,7 @@ async def test_emit_failure_is_swallowed_after_the_notice_is_sent(register_chann
             message="That attachment could not be received.", recipient="+15550001111", sender_identity="op-1"
         )
     ]
-    assert hooks.calls == 1
+    assert hooks.topics == [INBOUND_REJECTED_EVENT_TOPIC]
 
 
 async def test_unknown_channel_raises_before_any_emit(register_channel, monkeypatch):

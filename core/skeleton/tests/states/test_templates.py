@@ -177,6 +177,46 @@ async def test_compose_effective_schema_places_fragment() -> None:
     assert effective["properties"]["sub"]["properties"]["y"] == {"type": "integer"}
 
 
+def test_compose_an_object_base_with_no_property_and_no_attachment() -> None:
+    assert compose_effective_schema({"type": "object"}, []) == {"type": "object"}
+
+
+async def test_compose_a_root_attach_onto_an_object_base_with_no_property() -> None:
+    template = await validate_template(
+        _doc(
+            name="m",
+            schema={
+                "type": "object",
+                "properties": {"tag": {"$ref": "#/$defs/t"}, "n": {"type": "integer"}},
+                "required": ["tag"],
+                "$defs": {"t": {"type": "string"}},
+            },
+        )
+    )
+    assert compose_effective_schema({"type": "object"}, [(template, [], {})]) == {
+        "type": "object",
+        "properties": {"tag": {"$ref": "#/$defs/t"}, "n": {"type": "integer"}},
+        "required": ["tag"],
+        "$defs": {"t": {"type": "string"}},
+    }
+
+
+async def test_a_fragment_with_no_property_is_a_valid_fragment() -> None:
+    template = await validate_template(_doc(name="m", schema={"type": "object"}))
+    assert template.name == "m"
+
+
+async def test_an_update_writing_into_a_fragment_with_no_property_is_refused() -> None:
+    with pytest.raises(TemplateValidationError, match="template_jq 'bad'"):
+        await validate_template(
+            _doc(
+                name="m",
+                schema={"type": "object"},
+                template_jq={"bad": {"purpose": "update", "writes": [["k"]], "jq": {"content": "[]"}}},
+            )
+        )
+
+
 async def test_compose_effective_schema_collision_refused() -> None:
     base = {"type": "object", "properties": {"sub": {"type": "string"}}}
     template = await validate_template(_doc(name="m"))

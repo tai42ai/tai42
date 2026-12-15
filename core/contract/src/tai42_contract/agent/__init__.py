@@ -2,7 +2,8 @@
 
 Re-exports the ``Agent`` interface (its ``PresetSpec`` input, ``AddressedMemory`` answer, the
 ``TOOL_NAME_MAX_LEN`` / ``PRESET_NAME_PATTERN`` laws and ``AgentInterruptedError`` error)
-alongside the ``StreamEvent`` types an agent's ``astream`` yields and ``run`` drains.
+alongside the ``StreamEvent`` types an agent's ``astream`` yields and ``run`` drains, and the
+terminal rule (``AgentTerminals``) that picks a run's answer from them.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from tai42_contract.agent.base import (
     AddressedMemory,
     Agent,
     AgentInterruptedError,
+    AgentTerminals,
+    AnswerEvent,
     PresetSpec,
 )
 from tai42_contract.agent.events import (
@@ -48,6 +51,8 @@ __all__ = [
     "AddressedMemory",
     "Agent",
     "AgentInterruptedError",
+    "AgentTerminals",
+    "AnswerEvent",
     "AsksFinal",
     "InterruptFinal",
     "MessageDelta",

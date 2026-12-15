@@ -101,15 +101,23 @@ class BusSettings(TaiBaseSettings):
     # newer life in its slot) is reported departed once seen, without waiting it out.
     # A worker with no terminal reply by then is re-checked against its slot: ended ⇒
     # departed, still held ⇒ timed_out when it acked, missing when it never did.
-    apply_timeout: float = Field(default=90.0, gt=0)
+    apply_timeout: float = Field(
+        default=90.0,
+        gt=0,
+        description=(
+            "Seconds a fleet-wide settings change waits for every worker to report before the slow ones are reported "
+            "as timed out; must cover three drains of the declared drain budget, and a lower value is refused."
+        ),
+    )
 
-    # Presence-key TTL; a subscriber's heartbeat refreshes it at a third of this, so a
-    # killed or stopped process, or one whose heartbeat died, leaves the census within
-    # one TTL instead of blocking every op. A config reload's rebuild holds the serving
-    # loop, not the heartbeat's own thread, so it does not lapse the row; under a process
-    # prelude the heartbeat is a task of that loop, and a rebuild that holds it until the
-    # time since the last beat passes this TTL lapses the row.
-    heartbeat_ttl: float = Field(default=15.0, gt=0)
+    heartbeat_ttl: float = Field(
+        default=15.0,
+        gt=0,
+        description=(
+            "Seconds a worker stays listed in the worker census after its last heartbeat; a stopped or stuck worker "
+            "leaves the census within this time."
+        ),
+    )
 
     # The skeleton major these settings were built under, read by looking up
     # :func:`skeleton_major` each time a value is built and fixed for its life like every

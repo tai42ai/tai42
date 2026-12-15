@@ -21,6 +21,7 @@ from tai42_cli import app as app_module
 from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.db import AdminIdentityIncompleteError, DatabaseNotConfiguredError
+from tai42_kit.settings import NotConfiguredError
 from tests.marketplace._specs import install_row, make_spec
 
 import tai42_skeleton.app.instance as instance
@@ -107,8 +108,6 @@ def test_probe_redis_fails_and_redacts_password(monkeypatch: pytest.MonkeyPatch)
 # A stand-in for the migrator settings the probes only read for a target
 # description; the fake client makes the real connection fields irrelevant.
 _TARGET = cast("PostgresConnectionSettings", SimpleNamespace(pg_host="db", pg_port=5432, pg_db="tai"))
-# The message of the kit's malformed-connection error, raised at DSN/URL construction.
-_UNCONFIGURED = "the connection is not configured"
 
 
 class _FakeCursor:
@@ -157,24 +156,33 @@ def test_probe_postgres_fail_reports_target(monkeypatch: pytest.MonkeyPatch) -> 
     assert "cannot connect to db:5432/tai" in check.detail
 
 
-def test_probe_postgres_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The kit's named not-configured error becomes a clean FAIL check line, not a traceback.
-    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(ValueError, _UNCONFIGURED))
+_CONNECTION_REFUSALS = pytest.mark.parametrize(
+    "refusal",
+    [NotConfiguredError("the connection is not configured"), ValueError("the connection URL is malformed")],
+    ids=["unset", "malformed"],
+)
+
+
+@_CONNECTION_REFUSALS
+def test_probe_postgres_clean_on_an_unusable_connection(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> None:
+    # The kit's named connection error becomes a clean FAIL check line, not a traceback.
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(type(refusal), str(refusal)))
     check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
     assert check.status == doctor_checks.FAIL
-    assert "is not configured" in check.detail
+    assert check.detail == str(refusal)
 
 
-def test_probe_redis_clean_on_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
+@_CONNECTION_REFUSALS
+def test_probe_redis_clean_on_an_unusable_connection(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> None:
     fake_settings = SimpleNamespace(redis=SimpleNamespace(redis_url=None))
     monkeypatch.setattr(
         "tai42_skeleton.connectors.settings.connector_store_settings",
         lambda: fake_settings,
     )
-    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(ValueError, _UNCONFIGURED))
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(type(refusal), str(refusal)))
     check = asyncio.run(doctor_checks._probe_redis())
     assert check.status == doctor_checks.FAIL
-    assert "is not configured" in check.detail
+    assert check.detail == str(refusal)
 
 
 def _component_status(component: str, *, pending: int, mismatch: int):

@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from psycopg import AsyncConnection
     from tai42_contract.states.consumer_seams import AttachReconciler
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     )
     from .rendered import RenderedEntry, RenderedTemplates
     from .staging import StagedItemRecord, StagedReplace
+    from .template_jq import ResolvedProgram
     from .unit import _StateUnit
 
 
@@ -61,6 +62,8 @@ class _StatesServiceBase:
 
     @staticmethod
     def _ensure_available() -> None: ...
+
+    def attachments_lock(self) -> AbstractAsyncContextManager[None]: ...
 
     def context(self) -> StateContext | None: ...
 
@@ -122,7 +125,12 @@ class _StatesServiceBase:
     ) -> None: ...
 
     async def _run_attach_validators(
-        self, state: str, template_doc: StateTemplateDocument, declarations: dict[str, Any], effective: dict[str, Any]
+        self,
+        state: str,
+        path: list[str],
+        template_doc: StateTemplateDocument,
+        declarations: dict[str, Any],
+        effective: dict[str, Any],
     ) -> None: ...
 
     async def _run_attach_reconcilers(
@@ -223,6 +231,16 @@ class _StatesServiceBase:
         validate: bool = True,
         admit_erasing: bool = False,
     ) -> TemplateJqApplyResult: ...
+
+    async def _resolve_template_jq(
+        self,
+        state: str,
+        version: int,
+        name: str,
+        *,
+        purpose: Literal["input", "update"],
+        declared: Collection[str] = (),
+    ) -> ResolvedProgram: ...
 
     async def _resolve_template_jq_ops(
         self,

@@ -57,16 +57,16 @@ There is no auto-discovery — importing the package *is* the registration.
 Settings are read from the environment (or a `.env` file) with the
 `STORAGE_LOCAL_` prefix:
 
-| Variable                    | Default  | Description                                                                              |
-| --------------------------- | -------- | ---------------------------------------------------------------------------------------- |
-| `STORAGE_LOCAL_ROOT_PATH`   | required | The base directory every stored path resolves under; every call refuses until it is set. |
-| `STORAGE_LOCAL_CREATE_DIRS` | `true`   | Create missing parent directories on write.                                              |
+| Variable                    | Default  | Description                                                                                                     |
+| --------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_LOCAL_ROOT_PATH`   | required | The base directory every stored path resolves under; every call that reaches the store refuses until it is set. |
+| `STORAGE_LOCAL_CREATE_DIRS` | `true`   | Create missing parent directories on write.                                                                     |
 
-The root has no default: until `STORAGE_LOCAL_ROOT_PATH` is set, every storage call
-(`list` included) raises `RuntimeError`, so an unmounted or mistyped location never
-reads as an empty store. A relative root resolves against the process working
-directory (`STORAGE_LOCAL_ROOT_PATH=./templates`); a container sets the absolute path
-it mounts.
+The root has no default: until `STORAGE_LOCAL_ROOT_PATH` is set, every call that
+reaches the store (`list` included) raises `NotConfiguredError` naming the setting, so
+a forgotten setting never reads as an empty store; a root that is set but does not
+exist lists as empty. A relative root resolves against the process working directory
+(`STORAGE_LOCAL_ROOT_PATH=./templates`); a container sets the absolute path it mounts.
 
 ## Contract surface
 

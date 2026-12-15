@@ -2,9 +2,10 @@
 
 A checkpoint store is a registration of :class:`CheckpointProvider` (its name, its facts, the hooks the
 kit applies its features through); the kit's built-in stores register at this package's import. The
-owner-declared thread retention, the finished-thread ledger calls, the live-thread filter registry and
-the pieces a store's registration builds on (the shared-value chunker and resolver, the value store
-and ledger protocols, the msgpack value encoding) are exported here.
+owner-declared thread retention, the finished-thread ledger calls, the live-thread filter registry, the
+:class:`SharedValue` marker (a value stored once per thread, whatever its size) and the pieces a store's
+registration builds on (the shared-value chunker and resolver, the value store and ledger protocols, the
+msgpack value encoding) are exported here.
 """
 
 from tai42_kit.llm.checkpoint import stores  # noqa: F401 -- the built-in stores register at import
@@ -22,6 +23,7 @@ from tai42_kit.llm.checkpoint.chunking import (
     CheckpointReferenceError,
     CheckpointValueRef,
     SharedSnapshot,
+    SharedValue,
     ValueChunker,
     ValueEncoding,
     resolve_references,
@@ -90,6 +92,7 @@ __all__ = [
     "PreEncodedValue",
     "RetentionMode",
     "SharedSnapshot",
+    "SharedValue",
     "StoredBlob",
     "ThreadRetention",
     "ThreadRetentionError",

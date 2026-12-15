@@ -14,9 +14,10 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import target_reference as target_reference_module
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.tools.programs_attach_guard import conversation_config_holder
 
+from .._fakes.binding_save_seam import patch_saved_binding
 from .._fakes.caller_identity import bound_caller_identity
-from .._fakes.state_binding_validation import record_binding_validation
 from .fake_config_redis import FakeConfigRedis
 
 
@@ -236,7 +237,7 @@ def _tool_binding():
 async def test_set_with_a_binding_naming_an_undeclared_state_is_not_found(wired, monkeypatch):
     from tai42_contract.states.errors import StateNotFoundError
 
-    record_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
+    patch_saved_binding(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid conversation config: state 'ghost' is not declared$"):
         await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     with pytest.raises(NotFoundError, match="conversation config not found"):
@@ -248,22 +249,22 @@ async def test_set_with_a_store_fault_during_the_binding_check_propagates(wired,
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    record_binding_validation(monkeypatch, fault)
+    patch_saved_binding(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     assert caught.value is fault
 
 
-async def test_set_attaches_the_binding_before_storing(wired, monkeypatch):
-    calls = record_binding_validation(monkeypatch, None)
+async def test_set_saves_the_binding_for_the_config_before_storing(wired, monkeypatch):
+    calls = patch_saved_binding(monkeypatch, None)
     result = await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     assert result["created"] is True
-    assert calls == [_tool_binding()]
+    assert calls == [(_tool_binding(), conversation_config_holder("tool", "lookup"))]
 
 
 async def test_set_on_a_target_that_does_not_exist_is_refused_before_the_binding(wired, monkeypatch):
     # Target existence is the door's own rule: it runs before the write service attaches anything.
-    calls = record_binding_validation(monkeypatch, None)
+    calls = patch_saved_binding(monkeypatch, None)
     with pytest.raises(
         BadRequestError, match=r"^conversation config target tool 'probe-preset' is not a registered tool$"
     ):

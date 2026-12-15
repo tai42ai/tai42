@@ -119,6 +119,7 @@ async def test_an_agent_route_s_message_goes_to_its_address_s_session_as_an_inpu
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
     assert record.error == "delivered to session s-1 as input in-1"
+    assert record.target_action == "started"
     assert channel.sends == []
 
 
@@ -176,6 +177,7 @@ async def test_a_delivery_refused_answers_from_the_catalogue_and_records_its_cau
     record = await _store().get_record(message_id)
     assert record is not None
     assert (record.answer_status, record.error) == ("error", f"input refused: {refusal}")
+    assert record.target_action == "none"
     assert [sent.message for sent in channel.sends] == [line]
 
 

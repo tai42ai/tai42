@@ -23,20 +23,20 @@ started without one runs no hooks and no Python before it execs). Each such chil
 inherited copy of the fork gate and evicts the monitoring writer it inherited.
 
 On prefork and solo the guard also holds the work-loop side around the ``fork()`` instant: each
-prefork work-horse, every ``rq-scheduler`` spawn, and any other fork made off an event loop's
-thread waits out a running re-import (a child forked outside the window inherits unlocked copies
-and is immune thereafter). A fork waiting on the work loop's own thread reports the worker's
-progress meanwhile, as that wait holds up the loop's next pass; one waiting on any other thread
-reports nothing. The gevent worker forks no child of its own (it runs rq's scheduler as a thread
-of its own process). Under its patch a thread ``threading`` starts is a greenlet on the OS thread
-that runs the host's loop, so the kit's guard, which never blocks a loop, enters the span of a
-fork made on one at once and logs at ERROR such a fork that lands while a re-import holds the
-gate. A native OS thread in that process (the refresher each in-process job starts, gevent's own
-threadpool) runs no loop, so a fork from one waits out a running re-import, reporting nothing;
-the refresher itself never forks. On every pool the guard resets each child's gate copy and
-evicts its monitoring writer, for the Python-level forks other code in the process makes. The
-solo/gevent pools also gate each whole in-process job. The worker classes that take that side
-live in :mod:`tai42_backend_rq.worker_pools`.
+prefork work-horse and any other fork made off an event loop's thread waits out a running re-import
+(a child forked outside the window inherits unlocked copies and is immune thereafter). A fork
+waiting on the work loop's own thread reports the worker's progress meanwhile, as that wait holds
+up the loop's next pass; one waiting on any other thread reports nothing. Every pool runs rq's
+scheduler as a thread of the worker process (:mod:`tai42_backend_rq.scheduler_thread`), so solo and
+gevent fork no child of their own. Under gevent's patch a thread ``threading`` starts is a greenlet
+on the OS thread that runs the host's loop, so the kit's guard, which never blocks a loop, enters
+the span of a fork made on one at once and logs at ERROR such a fork that lands while a re-import
+holds the gate. A native OS thread in that process (the refresher each in-process job starts,
+gevent's own threadpool) runs no loop, so a fork from one waits out a running re-import, reporting
+nothing; the refresher itself never forks. On every pool the guard resets each child's gate copy
+and evicts its monitoring writer, for the Python-level forks other code in the process makes. The
+solo/gevent pools also gate each whole in-process job. The worker classes that take that side live
+in :mod:`tai42_backend_rq.worker_pools`.
 """
 
 from __future__ import annotations
@@ -120,12 +120,11 @@ def _build_worker(
     loop to ``report_progress``.
 
     Every pool installs the kit's fork safety here (the worker's ``guard_forks``; the module
-    docstring tells what it does on each pool): prefork forks a work-horse per job, and prefork
-    and solo spawn the ``rq-scheduler`` child, each of which must not be forked into a running
-    re-import and evicts the monitoring writer it inherited. The gevent worker runs rq's scheduler
-    on a thread and forks no child of its own; there the guard makes a fork wait only on a native
-    OS thread, and resets the gate copy and evicts the monitoring writer of each Python-level fork
-    other code in the process makes. Only prefork additionally runs :func:`prepare_forking_worker`.
+    docstring tells what it does on each pool): prefork forks a work-horse per job, which must
+    not be forked into a running re-import and evicts the monitoring writer it inherited. Solo and
+    gevent fork no child of their own; there the guard covers each Python-level fork other code in
+    the process makes, and on gevent it makes such a fork wait only on a native OS thread. Only
+    prefork additionally runs :func:`prepare_forking_worker`.
     The gevent pool's patch is no step here: its process prelude applies it before the process
     imports anything (:meth:`RqWorkerRuntime.from_args`).
     """

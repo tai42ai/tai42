@@ -68,7 +68,7 @@ def _ms(moment: datetime) -> int:
 
 def _delivered(request: InteractionRequest) -> InteractionRequest:
     """``request`` as a channel delivered it to an address."""
-    return request.model_copy(update={"channel": "neutral", "recipient": "r1"})
+    return request.model_copy(update={"channel": "neutral", "recipient": "r1", "sender_identity": "line-1"})
 
 
 def _settled(request: InteractionRequest, end: str) -> tuple[str, ChannelSettlement]:
@@ -76,6 +76,7 @@ def _settled(request: InteractionRequest, end: str) -> tuple[str, ChannelSettlem
     settlement = ChannelSettlement(
         interaction_id=request.interaction_id,
         recipient="r1",
+        sender_identity="line-1",
         timeout_at=settle_deadline(request.timeout_at),
         end=end,  # type: ignore[arg-type]
     )
@@ -135,7 +136,13 @@ async def test_an_end_before_the_deadline_owes_the_delivering_channel_one_settle
 
     owed = await _owed(wired, "g1")
     assert owed == SettleDue(
-        interaction_id="g1", channel="neutral", recipient="r1", end=end, attempts=0, deadline_ms=_ms(deadline)
+        interaction_id="g1",
+        channel="neutral",
+        recipient="r1",
+        sender_identity="line-1",
+        end=end,
+        attempts=0,
+        deadline_ms=_ms(deadline),
     )
     assert await wired.fake.zscore(wired.store.settle_due_index_key, "g1") is not None
 

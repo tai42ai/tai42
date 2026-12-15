@@ -230,6 +230,7 @@ async def drive_resumed_run(
     ticket: bool = True,
     park_thread: str | None = "t1",
     park_context: StateContext | None = None,
+    resumer_context: StateContext | None = None,
     deferred_binding: StateBinding | None = None,
     session: str | None = None,
 ) -> Any:
@@ -247,8 +248,8 @@ async def drive_resumed_run(
         answer={"a": 1},
         answered_by="alice",
         reply_to_medium_message_id=None,
-        medium_message_id=None,
         params=None,
+        resumer_context=resumer_context,
         park_context=park_context or StateContext(door=PARK_DOOR, candidates=None, thread=park_thread),
         park_asked_by=("main",),
         delivery=delivery,

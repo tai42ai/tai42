@@ -1,4 +1,4 @@
-"""Async-park probe tools: the consumer-driver parks, the shared multi-park super-step
+"""Async-park probe tools: the consumer-driver parks, the shared multi-park step
 barrier, the agent async-park leg, and a pausing tool that ends on a resume-buffered partial.
 Each registers at import via ``@tai42_app.tools.tool`` and exposes an ``e2e_record`` Redis
 observable or its return value."""
@@ -147,8 +147,8 @@ async def e2e_async_resume(interaction_id: str, ask_result: Any, answered_by: st
     return {"branch": branch}
 
 
-# The N-park super-step barrier the multi-suspend leg drives. Three async parks are
-# minted in ONE driver call (one logical super-step); each fires the shared
+# The N-park step barrier the multi-suspend leg drives. Three async parks are
+# minted in ONE driver call (one logical step); each fires the shared
 # ``e2e_async_multipark_resume`` continuation on whichever worker resolves it. The
 # continuation receives only ``{interaction_id, ask_result, answered_by}`` (consumer-agnostic), so the driver
 # routes each park's interaction id to its barrier slot on the probe channel.
@@ -171,7 +171,7 @@ async def e2e_async_multipark_driver(
     slow_seconds: float = 0.0,
     on_expiry: str = "kill",
 ) -> dict:
-    """Drive N concurrent async ``ask`` parks in ONE super-step (one driver call).
+    """Drive N concurrent async ``ask`` parks in ONE step (one driver call).
 
     For each slot it binds ``e2e_async_multipark_resume`` as the resume continuation plus
     the synthetic park identity (``_ASYNC_PARK_IDENTITY``) and calls
@@ -182,7 +182,7 @@ async def e2e_async_multipark_driver(
     park's ``interaction_id`` to its ``{super_step_id, slot, n, slow}`` on the probe channel
     so the consumer-agnostic continuation can recover its barrier slot from the interaction id
     alone. ``slow_slot`` marks one slot whose continuation sleeps ``slow_seconds`` before
-    applying, holding its due-record in flight past the reaper interval so a redelivery laps
+    applying, holding its due-record in flight past the redelivery delay so a redelivery laps
     the original fire — the concurrent-redelivery hazard the barrier's idempotent apply must
     absorb. Returns the parked ``interaction_id`` per slot and the STORED identity."""
     from collections.abc import Awaitable
@@ -229,7 +229,7 @@ async def e2e_async_multipark_driver(
 
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
-    """The shared resume continuation for the multi-park super-step barrier.
+    """The shared resume continuation for the multi-park step barrier.
 
     Recovers its ``{super_step_id, slot, n}`` from the interaction-id route, then applies
     its result to the barrier hash with HSETNX — idempotent, so an at-least-once redelivery
@@ -257,7 +257,7 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answe
         slot = route["slot"]
         n = route["n"]
         if route["slow"]:
-            # Hold this fire in flight past the reaper interval so a redelivery laps it,
+            # Hold this fire in flight past the redelivery delay so a redelivery laps it,
             # exercising a concurrent redelivery the barrier's idempotent apply must absorb.
             await asyncio.sleep(route["slow_seconds"])  # noqa: TID251 — the concurrency hazard under test
         resumed = resumed_with(ask_result)

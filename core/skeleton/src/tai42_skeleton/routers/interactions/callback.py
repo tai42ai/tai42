@@ -21,6 +21,7 @@ from typing import Any, Literal, NamedTuple
 from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from tai42_contract.conversations import door_channel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import (
     CALLBACK_LINK_FORMATS,
@@ -72,7 +73,8 @@ from tai42_skeleton.operations.interactions import (
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
 
 from .callback_envelope import callback_json, callback_post_size_guard
-from .form_render import _FormRenderError, _render_form_page
+from .form_controls import FormRenderError
+from .form_render import _render_form_page
 from .pages import (
     _BASE_HEADERS,
     _FORM_HTML_HEADERS,
@@ -166,7 +168,9 @@ async def _record_callback_answer(
     ``reply_to``, both beside ``answer``.
 
     This is the one door a reply over the channel is claimed through, so a won claim here is
-    written onto the send record that carried the ask (see :func:`_record_ask_reply`).
+    written onto the send record that carried the ask (see :func:`_record_ask_reply`), and the
+    reply's medium id is written as the conversation's newest inbound before the claim, so the run
+    the claim wakes or the continuation resumes reads it (see :func:`_record_newest_inbound`).
     """
     response = InteractionResponse(
         interaction_id=interaction_id,
@@ -177,6 +181,8 @@ async def _record_callback_answer(
         medium_message_id=medium_message_id,
         reply_to_medium_message_id=reply_to_medium_message_id,
     )
+    if medium_message_id is not None:
+        await _record_newest_inbound(interaction_id, medium_message_id)
     # An async park enqueues its durable continuation-due record atomically with the
     # claim; a sync question passes no timing and enqueues nothing.
     due_ttl, due_first_attempt_at_ms = (
@@ -198,10 +204,10 @@ async def _record_callback_answer(
         return callback_json({"error": exc.message}, 400)
     if not claimed:
         return _ended_reply(await store.get_state(r, interaction_id))
-    # This door claimed the answer: fire an async park's stored continuation ONCE
-    # (the shared post-claim seam both answer doors run).
-    await fire_continuation_after_claim(r, store, state.request, response)
+    # This door claimed the answer: record the reply on the ask's send record, then fire an async
+    # park's stored continuation ONCE (the shared post-claim seam both answer doors run).
     await _record_ask_reply(interaction_id, answer, medium_message_id, reply_to_medium_message_id)
+    await fire_continuation_after_claim(r, store, state.request, response)
     await complete_owed_settle(r, store, interaction_id)
     return callback_json({"data": {"interaction_id": interaction_id, "status": "answered"}}, 200)
 
@@ -218,6 +224,26 @@ def _ended_reply(state: InteractionState | None) -> JSONResponse:
     if withdrawn is not None:
         return callback_json({"error": withdrawn}, 409)
     return callback_json({"data": {"status": "already_answered"}}, 200)
+
+
+async def _record_newest_inbound(interaction_id: str, medium_message_id: str) -> None:
+    """Write a reply's medium id as its conversation's newest inbound, before its answer is claimed.
+
+    The conversation is the one the ask's send record was sent on. Without a conversations store,
+    or with no send record for the ask, there is no conversation to key it by and nothing is
+    written; the won claim's :func:`_record_ask_reply` logs that outcome. A store fault raises:
+    nothing is claimed yet, so the answer is refused rather than waking a run on a fact never written.
+    """
+    if conversations_settings().in_memory:
+        return
+    records = get_conversations_manager().records
+    _, record = await records.ask_send_record(interaction_id)
+    if record is None:
+        return
+    channel = door_channel(record.door)
+    if channel is None or record.our_identity is None:
+        raise ValueError(f"send record {record.message_id} of ask {interaction_id} carries no channel and our_identity")
+    await records.record_newest_inbound(channel, record.our_identity, record.client_address, medium_message_id)
 
 
 async def _record_ask_reply(
@@ -591,7 +617,7 @@ async def _callback_get(request: Request, r: Any, store: InteractionStore, setti
         # answer a loud 500 with a logged reason, never a blank/half-rendered page.
         try:
             page = _render_form_page(state.request.format_payload)
-        except _FormRenderError:
+        except FormRenderError:
             return _callback_fault(settings, interaction_id, "unrenderable schema")
         return HTMLResponse(page, headers=_FORM_HTML_HEADERS)
     if state.request.answer_format in CALLBACK_LINK_FORMATS:

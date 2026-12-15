@@ -124,6 +124,7 @@ async def test_manual_channel_tool_dispatches_no_tool_and_records_silent(env, mo
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
+    assert record.target_action == "none"
     assert record.answer_status is None
     assert record.error is None
     assert channel.sends == []

@@ -38,7 +38,7 @@ from tai42_skeleton.conversations.record_scripts import (
     _NO_EXPIRY_SCORE,
     _SUPERSEDE_RECORD_LUA,
 )
-from tai42_skeleton.conversations.record_store_base import RecordStoreBase
+from tai42_skeleton.conversations.record_store_base import RecordStoreBase, decode_landing
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.utils.finite_json import finite_model_json
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
@@ -115,19 +115,21 @@ class RecordWriteMixin(RecordStoreBase):
             self.settings.keyspace.person_thread_routes_key(person_id),
         ]
 
-    def _inbound_ref_key(self, record: ConversationRecord) -> str | None:
-        """The message-ref key of the record's inbound medium id, or ``None`` when it carries none."""
+    def _inbound_keys(self, record: ConversationRecord) -> list[str]:
+        """The message-ref and newest-inbound keys of the record's inbound medium id; empty when it carries none."""
         if record.inbound_message_id is None:
-            return None
+            return []
         channel = door_channel(record.door)
         if channel is None or record.our_identity is None:
             raise ValueError(
                 f"record {record.message_id!r} carries inbound_message_id {record.inbound_message_id!r} "
                 "but no channel and our_identity to key its message ref by"
             )
-        return self.settings.keyspace.message_ref_key(
-            channel, record.our_identity, record.client_address, record.inbound_message_id
-        )
+        keyspace = self.settings.keyspace
+        return [
+            keyspace.message_ref_key(channel, record.our_identity, record.client_address, record.inbound_message_id),
+            keyspace.newest_inbound_key(channel, record.our_identity, record.client_address),
+        ]
 
     async def create_record(
         self,
@@ -162,11 +164,15 @@ class RecordWriteMixin(RecordStoreBase):
         A person thread takes the record only while its person row stands and carries no erase mark;
         otherwise nothing is written and :class:`PersonThreadClosedError` is raised. Written into it,
         the record's route joins the person's recorded routes in the same step. The record's inbound
-        medium id, when it carries one, is written to its message ref in the same step.
+        medium id, when it carries one, is written to its message ref and set as its conversation's
+        newest inbound in the same step.
 
         A record in a route-keyed thread stamps its writer on the thread in the same step, route
         gone or not: the person the target's index names for its door (:func:`persons.thread_door`
         of ``route``, the route the writer holds), or the door itself while nobody holds it.
+
+        A record this call created in ``pending_delivery`` arms what its turn held for its reply
+        before the call returns, so before the reply can be sent.
         """
         if route.route_name != record.route_name:
             raise ValueError(
@@ -188,36 +194,38 @@ class RecordWriteMixin(RecordStoreBase):
             keys.append(self.settings.keyspace.mode_key(record.thread_id))
         person_keys = self._person_thread_keys(record.thread_id)
         keys.extend(person_keys)
-        ref_key = self._inbound_ref_key(record)
-        if ref_key is not None:
-            keys.append(ref_key)
+        inbound_keys = self._inbound_keys(record)
+        keys.extend(inbound_keys)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            reply = await eval_script(
-                r,
-                _CREATE_LUA,
-                len(keys),
-                *keys,
-                self._content_blob(record),
-                record.delivery_status.value,
-                json.dumps([sent.model_dump(mode="json") for sent in record.sends]),
-                record.attempts,
-                record.updated_at,
-                ttl_ms,
-                f"{intake_token}:{lease_until}" if intake_token is not None else "",
-                record.message_id,
-                self._index_score(record.delivery_status, now),
-                record.thread_id,
-                record.created_at,
-                self.settings.inbound_dedupe_ttl_seconds if claim_key is not None else "",
-                self.settings.answer_retention_ttl_seconds if refresh_mode else "",
-                "1" if person_keys else "",
-                record.route_name,
-                self.settings.answer_retention_ttl_seconds * 1000 if ref_key is not None else "",
-                thread_door(route, record.thread_id) or "",
-                self.settings.keyspace.writer_prefixes(),
+            landing = decode_landing(
+                await eval_script(
+                    r,
+                    _CREATE_LUA,
+                    len(keys),
+                    *keys,
+                    self._content_blob(record),
+                    record.delivery_status.value,
+                    json.dumps([sent.model_dump(mode="json") for sent in record.sends]),
+                    record.attempts,
+                    record.updated_at,
+                    ttl_ms,
+                    f"{intake_token}:{lease_until}" if intake_token is not None else "",
+                    record.message_id,
+                    self._index_score(record.delivery_status, now),
+                    record.thread_id,
+                    record.created_at,
+                    self.settings.inbound_dedupe_ttl_seconds if claim_key is not None else "",
+                    self.settings.answer_retention_ttl_seconds if refresh_mode else "",
+                    "1" if person_keys else "",
+                    record.route_name,
+                    self.settings.answer_retention_ttl_seconds * 1000 if inbound_keys else "",
+                    thread_door(route, record.thread_id) or "",
+                    self.settings.keyspace.writer_prefixes(),
+                    record.inbound_message_id or "",
+                )
             )
-        indexed, owner = int(reply[0]), reply[1]
-        owner = owner.decode() if isinstance(owner, bytes) else str(owner)
+        await self._announce_landed(record.message_id, landing)
+        indexed, owner = landing.code, landing.detail
         if indexed == -2:
             raise PersonThreadClosedError(record.thread_id)
         if indexed < 0:
@@ -229,19 +237,22 @@ class RecordWriteMixin(RecordStoreBase):
                 record.route_name,
                 record.message_id,
             )
+        if record.delivery_status is DeliveryStatus.PENDING_DELIVERY:
+            await self._announce_completed(record)
         return owner
 
     async def complete_turn(self, record: ConversationRecord) -> int:
         """Move an intake record from ``accepted`` to ``pending_delivery`` carrying its turn's outcome.
 
         Returns 1 transitioned, 0 no longer at intake, -1 gone. Guarded on the current status, so a late
-        turn and a re-drive cannot both write an outcome.
+        turn and a re-drive cannot both write an outcome. A transition arms what the turn held for its
+        reply before the reply can be sent.
         """
         if record.delivery_status is not DeliveryStatus.PENDING_DELIVERY:
             raise ValueError(f"complete_turn writes a pending_delivery record, got {record.delivery_status.value!r}")
         keys = self._record_keys(record.message_id, DeliveryStatus.PENDING_DELIVERY, record)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            code = int(
                 await eval_script(
                     r,
                     _COMPLETE_TURN_LUA,
@@ -254,6 +265,9 @@ class RecordWriteMixin(RecordStoreBase):
                     record.thread_id,
                 )
             )
+        if code == 1:
+            await self._announce_completed(record)
+        return code
 
     async def complete_record(self, record: ConversationRecord) -> int:
         """Move an intake record to the completed ``record``'s outcome by the transition its status takes.
@@ -284,7 +298,7 @@ class RecordWriteMixin(RecordStoreBase):
         now = time.time()
         keys = self._record_keys(record.message_id, DeliveryStatus.SILENT, record)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     _COMPLETE_SILENT_LUA,
@@ -298,6 +312,8 @@ class RecordWriteMixin(RecordStoreBase):
                     record.thread_id,
                 )
             )
+        await self._announce_landed(record.message_id, landing)
+        return landing.code
 
     async def _overlap_terminal(self, record: ConversationRecord, target: DeliveryStatus, script: str) -> int:
         """Move an intake record from ``accepted`` straight to a terminal overlap ``target``, applying the TTL.
@@ -316,7 +332,7 @@ class RecordWriteMixin(RecordStoreBase):
         now = time.time()
         keys = self._record_keys(record.message_id, target, record)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     script,
@@ -330,6 +346,8 @@ class RecordWriteMixin(RecordStoreBase):
                     record.thread_id,
                 )
             )
+        await self._announce_landed(record.message_id, landing)
+        return landing.code
 
     async def merge_record(self, record: ConversationRecord) -> int:
         """Move an intake record from ``accepted`` to terminal ``merged`` — a channel-door message carried onward.
@@ -406,6 +424,7 @@ class RecordWriteMixin(RecordStoreBase):
         data[_F_ATTEMPTS] = int(hashed[_F_ATTEMPTS])
         data[_F_UPDATED] = float(hashed[_F_UPDATED])
         data["route_missing"] = hashed.get("route_missing") == "1"
+
         parked = hashed.get("pending_receipt")
         data["pending_receipt"] = DeliveryStatus(parked) if parked else None
         return ConversationRecord.model_validate(data)

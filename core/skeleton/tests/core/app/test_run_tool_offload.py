@@ -30,6 +30,7 @@ def _binding_for(fn) -> ToolBinding:
     # A mock app answers every property with a Mock; the dispatch seam must see a
     # REAL empty retry registry (no declarations), never a Mock "policy".
     app_mock._tool_retry_registry = ToolRetryRegistry()
+    app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
     binding.get_tool = async_returning(function_tool_running(fn))
     return binding
@@ -129,6 +130,7 @@ def test_offload_true_still_resolves_a_ctx_tool():
     # A tool of an item that names no connector: no connection is resolved for it.
     app_mock._manifest.connector_of_module.return_value = None
     app_mock._tool_retry_registry = ToolRetryRegistry()
+    app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
     binding.get_tool = async_returning(FunctionTool.from_function(ctx_tool))
     server = FastMCP("ctx-test")

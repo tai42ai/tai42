@@ -29,7 +29,14 @@ class BackendDispatchSettings(TaiBaseSettings):
     # concrete per-side subclasses still register.
     registry_exclude: ClassVar[bool] = True
 
-    manifest_key: str = Field(default="MANIFEST_KEY", json_schema_extra={"reload": "recycle"})
+    manifest_key: str = Field(
+        default="MANIFEST_KEY",
+        json_schema_extra={"reload": "recycle"},
+        description=(
+            "Environment variable name the resolved tool manifest is passed to a worker under; the host and every "
+            "execution backend must use the same name."
+        ),
+    )
     task_timeout: int = Field(
         default=300,
         gt=0,
@@ -40,4 +47,11 @@ class BackendDispatchSettings(TaiBaseSettings):
         ),
         json_schema_extra={"reload": "recycle"},
     )
-    tool_name_arg: str = Field(default="backend_tool_name", json_schema_extra={"reload": "recycle"})
+    tool_name_arg: str = Field(
+        default="backend_tool_name",
+        json_schema_extra={"reload": "recycle"},
+        description=(
+            "Name of the job argument that carries the target tool's name into a queued job; the host and every "
+            "execution backend must use the same name."
+        ),
+    )

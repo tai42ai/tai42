@@ -7,16 +7,17 @@ messages through the public message route and receive agent output on their own 
 stream. The transcript is keyed by ``(identity, address)`` — the web route identity
 and that visitor's id.
 
-``ChannelDelivery`` carries no ``sender_identity``, so a web ask names its target as
-``recipient = "<identity>:<visitor-id>"``: the channel splits it back into
-the transcript pair and stores both in the pending-question record so the later
+``deliver`` and ``notify`` take either addressing shape. A send that carries a
+``sender_identity`` (a conversation reply, or an ask or ``notify_user`` send to the
+visitor of the web conversation the running turn answers) names the bare visitor id as
+``recipient``; a send without one (an ask or ``notify_user`` send outside any
+conversation) names its target as ``recipient = "<identity>:<visitor-id>"``, split back
+into the transcript pair. A
+question stores the pair in its pending-question record so the later
 ``chat.answered`` frame lands on the same stream. A delivered question that ends
 anywhere but at this plugin's own answer door reaches ``settle``, which claims the
 same record and appends one ``chat.settled`` frame naming the end, so the page
-settles the question's card. ``notify`` takes either shape:
-the conversation bridge sets ``sender_identity`` and a bare visitor-id
-``recipient``; the ``notify_user`` door sets no ``sender_identity``, so its
-``recipient`` carries the same composite encoding as a delivery.
+settles the question's card.
 
 This channel advertises media, interactive (options) and form notification support
 but no template capability: a template is a vendor construct, so the central
@@ -50,9 +51,11 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions.models import (
     DisplayBlock,
+    FieldElement,
     FormData,
     FormOption,
     FormPage,
+    FormPageElement,
     FormReactions,
     LocationElement,
     MediaItem,
@@ -179,7 +182,7 @@ def _form_data_frame(data: FormData) -> dict[str, object]:
 
 
 def _display_block_frame(block: DisplayBlock) -> dict[str, str]:
-    """One ordered display block as its transcript-frame shape: ``{"kind", "text"?|"src"?/"alt"?, "slot"?}``.
+    """One display block as its transcript-frame shape: ``{"kind", "text"?|"src"?/"alt"?, "slot"?}``.
 
     Each optional key is omitted when absent (a text block carries no ``src``/``alt``, an
     image no ``text``, a static block no ``slot``), so there is no empty-value key. A
@@ -197,21 +200,32 @@ def _display_block_frame(block: DisplayBlock) -> dict[str, str]:
     return entry
 
 
+def _page_element_frame(element: FormPageElement) -> dict[str, str]:
+    """One page element as its transcript-frame shape.
+
+    A field frames as ``{"kind": "field", "name"}``, a display block as its display frame.
+    """
+    if isinstance(element, FieldElement):
+        return {"kind": "field", "name": element.name}
+    return _display_block_frame(element)
+
+
 def _form_pages_frame(pages: list[FormPage]) -> list[dict[str, object]]:
     """A form question's step layout as its transcript-frame shape: each page in order.
 
-    Each page is ``{"title", "fields"}`` plus its ordered ``display`` blocks when it carries
-    any, its ``kind`` when it is a ``review`` page (the default ``input`` kind is omitted,
-    like every other default/absent frame key), and its ``button_label`` when the page sets
-    the text of its primary button. The widget renders one step per page, draws the display
-    blocks in order, shows a review page as a terminal readback step, and labels each step's
-    primary button with its ``button_label`` (its own generic word when absent).
+    Each page is ``{"title", "elements"}`` — its fields and display blocks in drawing order —
+    plus its ``kind`` when it is a ``review`` page (the default ``input`` kind is omitted, like
+    every other default/absent frame key), and its ``button_label`` when the page sets the text
+    of its primary button. The widget renders one step per page, draws each element in its
+    place, shows a review page as a terminal readback step, and labels each step's primary
+    button with its ``button_label`` (its own generic word when absent).
     """
     frames: list[dict[str, object]] = []
     for page in pages:
-        frame: dict[str, object] = {"title": page.title, "fields": list(page.fields)}
-        if page.display:
-            frame["display"] = [_display_block_frame(block) for block in page.display]
+        frame: dict[str, object] = {
+            "title": page.title,
+            "elements": [_page_element_frame(element) for element in page.elements],
+        }
         if page.kind != "input":
             frame["kind"] = page.kind
         if page.button_label is not None:
@@ -369,9 +383,9 @@ class WebChannel:
     def resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress:
         """The web route identity and the visitor id a send goes to, from either addressing.
 
-        With ``sender_identity`` set (the conversation bridge) it IS the web route identity and
-        ``recipient`` is the bare visitor id. Without it (the ``notify_user`` door and every
-        delivery) the identity rides in ``recipient`` as the composite
+        With ``sender_identity`` set (a conversation's send) it IS the web route identity and
+        ``recipient`` is the bare visitor id. Without it (an ask or ``notify_user`` send outside
+        any conversation) the identity rides in ``recipient`` as the composite
         ``"<identity>:<visitor-id>"``. Both require a recipient: this channel has no default. A
         missing or malformed recipient is a ``ChannelAddressError``; an unusable bridge identity
         is a ``ChannelDeliveryError``. The pair is the one the message door passes to ``accept``
@@ -404,7 +418,7 @@ class WebChannel:
 
         Returns the outcome: the transcript pair and the question entry's id.
         """
-        target = self.resolve_address(delivery.recipient, None)
+        target = self.resolve_address(delivery.recipient, delivery.sender_identity)
         identity, address = target.our_identity, target.address
         external = delivery.answer_format == _EXTERNAL_FORMAT
         record = QuestionRecord(
@@ -492,11 +506,10 @@ class WebChannel:
         """Append one agent entry to the recipient's transcript and return the send's outcome.
 
         The transcript pair comes from whichever addressing the caller used, resolved by
-        ``resolve_address``: with ``sender_identity`` set (the conversation bridge) it IS the
-        web route identity and ``recipient`` is the bare visitor id; without it (the
-        ``notify_user`` door, which never sets that bridge-owned field) the identity rides in
-        ``recipient`` as the composite ``"<identity>:<visitor-id>"``, exactly as a delivery
-        addresses one. The outcome carries that pair and the one minted entry id.
+        ``resolve_address``: with ``sender_identity`` set (a send into a web conversation) it IS
+        the web route identity and ``recipient`` is the bare visitor id; without it (a send outside
+        any conversation) the identity rides in ``recipient`` as the composite
+        ``"<identity>:<visitor-id>"``. The outcome carries that pair and the one minted entry id.
 
         A plain text-only notification lands as a ``chat.message`` entry. A notification
         carrying ANY card content — ``media``, ``options``, ``sections``, ``header``,
@@ -621,14 +634,14 @@ class WebChannel:
         *,
         recipient: str,
         sender_identity: str | None = None,
-        provider_message_id: str | None = None,
+        medium_message_id: str | None = None,
         active: bool = True,
     ) -> None:
         """Write one ``chat.working`` frame (start on ``active=True``, stop on ``False``) to the pair's page.
 
         The pair resolves exactly as ``notify`` resolves it. The frame goes to the pair's live
         working stream, never the transcript; it carries this channel's frame lifetime, after
-        which the page drops a frame no later one replaced. ``provider_message_id`` is unused:
+        which the page drops a frame no later one replaced. ``medium_message_id`` is unused:
         the page's indicator belongs to the conversation, not to one inbound message.
         """
         target = self.resolve_address(recipient, sender_identity)

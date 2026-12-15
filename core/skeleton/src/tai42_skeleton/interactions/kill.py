@@ -20,9 +20,10 @@ Per kill, in order:
   reachable, by the reaper's settle leg otherwise — never a condition of the teardown;
 * the revoke of every OTHER park of the run, read off the run index (``run_members``), the same
   way — so every park of the run is revoked before any driver is told;
-* the completion of each revoked park's kill-due record: every key of it — the park id and each
+* the completion of each revoked park's kill-due record: what its park turn held for the run's
+  reply finished unmade (the run ends without one); every key of it — the park id and each
   chained-call key of its lineage — fired once through the kit kill seam (``fire_park_killed``),
-  where each driver ends the super-step that key belongs to and resumes and notifies nobody;
+  where each driver ends the step that key belongs to and resumes and notifies nobody;
   then the run's single terminal delivered through the platform ladder (``deliver_terminal``),
   keyed by the run's ``completion_id`` so it lands once; then the record cleared. A completion
   that cannot finish (a driver not ready, a key nobody owns yet, any fault) is logged and keeps
@@ -50,6 +51,7 @@ from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.interactions.continuation import continuation_frame
 from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_running_membership
+from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_ANY, InteractionStore, KillDue, PruneResult
 
@@ -130,7 +132,7 @@ async def _revoke(
         # A generous TTL backstop; the record's own ``deadline_ms`` (one horizon out) governs the
         # reaper's give-up while the record still stands, so ``run_delivery_id`` is readable then.
         kill_due_ttl=2 * horizon,
-        first_attempt_at_ms=now_ms + int(interactions_settings().expiry_reaper_interval_seconds * 1000),
+        first_attempt_at_ms=now_ms + int(interactions_settings().redelivery_delay_seconds * 1000),
         deadline_ms=deadline_ms,
         act_on=act_on,
     )
@@ -172,9 +174,11 @@ def _kill_delivery_frame(due: KillDue) -> AbstractAsyncContextManager[None]:
 
 
 async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired: set[str]) -> None:
-    """Fire each key of ``due`` not yet in ``fired``, deliver the terminal, clear the record.
+    """Finish the park turn's held writes, fire each key of ``due`` not yet in ``fired``, deliver, clear.
 
-    The keys are the park id (fired
+    The killed run ends without a reply, so what its park turn held for that reply is finished
+    unmade (:func:`finish_turn_writes_unmade`) before any driver is told: a teardown that never
+    completes leaves no held write behind. The keys are the park id (fired
     with its ``continuation_tool``, so the driver that binds it must own it) and each chained-call
     key of its lineage, nearest ancestor first (fired with no tool: some parking driver must own
     it). A key joins ``fired`` only once every handler
@@ -186,6 +190,7 @@ async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired:
     (:func:`_abandon_unbound_terminal`) and the record is cleared, never redelivered; any other
     raise propagates and the record stands.
     """
+    await finish_turn_writes_unmade(held_turn(due.state_context))
     for key in (due.interaction_id, *reversed(due.chain_keys)):
         if key in fired:
             continue

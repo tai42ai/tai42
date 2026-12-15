@@ -18,6 +18,8 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
+from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing
+from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import CONTINUATION_DROPPED
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.states.context import current_state_context
@@ -51,9 +53,9 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     # not lose the resume: the durable record survives the failed fire and the reaper
     # redelivers it until ``run_tool`` returns, firing exactly once from the consumer's
     # (idempotent) view. The crash is surfaced loudly, never swallowed.
-    settings = wired.settings.model_copy(update={"expiry_reaper_interval_seconds": 0.01})
+    settings = wired.settings.model_copy(update={"redelivery_delay_seconds": 0.01})
     # The door computes the due-record's first-attempt from ITS settings, so the record
-    # is near-due immediately; the reaper reads the same tiny interval for redelivery.
+    # is near-due immediately; the reaper reads the same tiny delay for its backoff.
     monkeypatch.setattr(ops, "interactions_settings", lambda: settings)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
@@ -112,6 +114,17 @@ async def test_crash_before_run_tool_is_redelivered_by_reaper(wired, monkeypatch
     await await_continuation_tasks()
     assert len(applied) == 1
     assert await wired.store.due_continuations(wired.fake, datetime.now(UTC) + timedelta(hours=1)) == []
+
+
+def test_first_redelivery_waits_the_redelivery_delay_not_the_reaper_interval():
+    # A short reaper pass interval must not pull a due continuation's first redelivery
+    # forward: a resume still running past the pass interval is not redriven.
+    settings = InteractionsSettings(expiry_reaper_interval_seconds=0.01)
+    before_ms = int(datetime.now(UTC).timestamp() * 1000)
+    _, first_attempt_ms = continuation_due_timing(settings)
+    after_ms = int(datetime.now(UTC).timestamp() * 1000)
+    delay_ms = int(settings.redelivery_delay_seconds * 1000)
+    assert before_ms + delay_ms <= first_attempt_ms <= after_ms + delay_ms
 
 
 async def test_redelivery_claim_is_idempotent_within_a_backoff_window(wired):

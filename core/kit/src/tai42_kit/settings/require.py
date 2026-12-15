@@ -1,4 +1,4 @@
-"""Named errors for unconfigured connection settings.
+"""The named error for a setting a feature needs and the deployment has not set.
 
 A feature whose connection identity is unset must fail LOUDLY at use, naming the
 env var that turns it on — never a raw ``AttributeError``/``TypeError`` from a
@@ -16,6 +16,16 @@ namespace, with that alternative:
 from pydantic import SecretStr
 
 
+class NotConfiguredError(Exception):
+    """A feature was used while a setting it needs is unset or empty.
+
+    Not a ``ValueError``: the deployment is at fault, never the value a caller passed.
+
+    The message is shown to the user as it stands: it names the feature and the env var to
+    set, and never a value, a host or a path.
+    """
+
+
 def not_configured_message(subject: str, env_var: str, default_var: str | None = None) -> str:
     """The named-error message for an unset connection setting.
 
@@ -31,7 +41,7 @@ def not_configured_message(subject: str, env_var: str, default_var: str | None =
 def require[T](value: T | None, subject: str, env_var: str, default_var: str | None = None) -> T:
     """The configured ``value``, or raise the named error when it is ``None``."""
     if value is None:
-        raise ValueError(not_configured_message(subject, env_var, default_var))
+        raise NotConfiguredError(not_configured_message(subject, env_var, default_var))
     return value
 
 
@@ -43,5 +53,5 @@ def require_secret(value: SecretStr | None, subject: str, env_var: str, default_
     """
     secret = require(value, subject, env_var, default_var).get_secret_value()
     if not secret:
-        raise ValueError(f"{env_var} is set but empty")
+        raise NotConfiguredError(f"{env_var} is set but empty")
     return secret

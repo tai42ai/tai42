@@ -7,9 +7,8 @@ share only the contract package. The skeleton re-exports it so its own code and 
 import the whole agent seam through one cohesive ``tai42_skeleton.agent`` namespace.
 
 :meth:`AgentBinding._register_agent_tool` reads the deposit and, when the caller pinned no
-``thread_id`` of its own, threads it onto the run so successive runs of the same node address
-the SAME agent thread. Absent a deposit the run mints its own fresh thread — byte-identical
-to the pre-deposit behavior.
+``thread_id`` of its own, threads it onto the run so successive runs address
+the SAME agent thread. Absent a deposit the run mints its own fresh thread.
 """
 
 from __future__ import annotations

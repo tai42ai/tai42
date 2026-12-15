@@ -11,40 +11,60 @@ from tai42_skeleton.storage.references import assert_templates_recorded, assert_
 from tai42_skeleton.template.stored_refs import door_contract_template_refs
 
 if TYPE_CHECKING:
-    from tai42_skeleton.tools.state_binding import BindingCheck
+    from tai42_skeleton.tools.binding_save import BindingSave
+    from tai42_skeleton.tools.programs_attach_guard import BindingHolder
 
 
-async def check_schedule_definition(state_binding: StateBinding | None, contract: ParkableDoorMixin | None) -> None:
-    """The create door's check: each stored id the contract and the binding name is the writer's use of it.
+async def check_schedule_definition(
+    save: BindingSave | None,
+    state_binding: StateBinding | None,
+    contract: ParkableDoorMixin | None,
+    *,
+    name: str | None = None,
+) -> None:
+    """The create door's check: the door contract, then the binding's admission into the open save region ``save``.
 
-    A refusal raises the check's own error (a ``ValueError`` with one line per id, or a states
-    refusal), which the caller classifies by type; any other error is a store or transport failure.
+    ``save`` is ``None`` exactly when the definition carries no binding: only a binding opens a
+    region. ``name`` is the stored schedule the definition saves, or ``None`` for one that is not
+    stored (a run-once fire). Each stored id the contract and the binding name is the writer's use
+    of it; the binding's templates are attached inside the region, which keeps them only if the
+    schedule's write completes. A refusal raises the check's own error (a ``ValueError`` with one
+    line per id, or a states refusal), which the caller classifies by type; any other error is a
+    store or transport failure.
     """
-    from tai42_skeleton.tools import state_binding as binding_validation
-
     if contract is not None:
         await assert_templates_usable(door_contract_template_refs(contract), ValueError)
-    await _check_binding(state_binding, binding_validation.validate_and_attach_binding)
+    if state_binding is None:
+        return
+    await _region(save).admit(state_binding, holder=_holder(name))
 
 
 async def check_restored_schedule_definition(
-    state_binding: StateBinding | None, contract: ParkableDoorMixin | None
+    save: BindingSave | None,
+    state_binding: StateBinding | None,
+    contract: ParkableDoorMixin | None,
+    *,
+    name: str | None,
 ) -> None:
     """The schedules restore's check: each stored id the contract names is a recorded stored file, its binding's too.
 
-    A restore is no principal's use of those files. Refusals as :func:`check_schedule_definition`.
+    A restore is no principal's use of those files, and it attaches no template. ``save``, ``name``
+    and refusals as :func:`check_schedule_definition`.
     """
-    from tai42_skeleton.tools import state_binding as binding_validation
-
     if contract is not None:
         await assert_templates_recorded(door_contract_template_refs(contract), ValueError)
-    await _check_binding(state_binding, binding_validation.validate_restored_binding)
-
-
-async def _check_binding(state_binding: StateBinding | None, check_binding: BindingCheck) -> None:
-    """Pass the binding through the entry's ``check_binding``, attaching its templates; a schedule with none passes."""
     if state_binding is None:
         return
-    from tai42_skeleton.app import instance
+    await _region(save).admit_restored(state_binding, holder=_holder(name))
 
-    await check_binding(instance.app, state_binding)
+
+def _region(save: BindingSave | None) -> BindingSave:
+    if save is None:
+        raise AssertionError("a schedule binding is admitted into an open binding save region")
+    return save
+
+
+def _holder(name: str | None) -> BindingHolder | None:
+    from tai42_skeleton.tools.programs_attach_guard import schedule_holder
+
+    return None if name is None else schedule_holder(name)

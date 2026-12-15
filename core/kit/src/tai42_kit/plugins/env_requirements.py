@@ -1,8 +1,8 @@
 """Plugin environment requirements: the env vars a plugin's items need at install.
 
 Derived from a validated :class:`~tai42_contract.plugins.PluginSpec`: an item's
-required ``!ENV`` markers. The installer reads :func:`accepts_env` to decide
-whether to offer an env-supply step.
+required ``!ENV`` markers. :func:`accepts_env` says whether a spec references env at
+all; any plugin may also read settings from the env that its spec does not reference.
 """
 
 from __future__ import annotations
@@ -82,10 +82,9 @@ def required_env_for_spec(spec: PluginSpec) -> tuple[EnvRequirement, ...]:
 
 
 def accepts_env(spec: PluginSpec) -> bool:
-    """Whether the installer offers an env-supply step for this spec.
+    """Whether the spec itself references env.
 
     True iff any item carries at least one ``!ENV`` marker (required OR defaulted
-    — an operator may override even a defaulted marker). This is the installer's
-    env-acceptance and routing key.
+    — an operator may override even a defaulted marker).
     """
     return any(item_marker_refs(item) for item in spec.provides)

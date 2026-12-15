@@ -1,4 +1,4 @@
-"""The kill seam: drivers register at import, the platform fires every handler on each node of a killed run."""
+"""The kill seam: drivers register at import, the platform fires every handler on each key of a killed run."""
 
 from __future__ import annotations
 
@@ -20,12 +20,12 @@ def _fresh_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _probe_driver(name: str, owned: set[str], ended: list[tuple[str, str, str]]) -> ParkKillHandler:
-    """A neutral driver: ends the super-step of every node it owns and answers whether it owned the node."""
+    """A neutral driver: ends the step of every key it owns and answers whether it owned the key."""
 
-    async def _end(node: str, reason: str) -> bool:
-        if node not in owned:
+    async def _end(key: str, reason: str) -> bool:
+        if key not in owned:
             return False
-        ended.append((name, node, reason))
+        ended.append((name, key, reason))
         return True
 
     return _end
@@ -46,7 +46,7 @@ async def test_every_registered_driver_is_fired_in_registration_order() -> None:
     ]
 
 
-async def test_every_handler_is_fired_and_the_node_is_owned_when_any_owns_it() -> None:
+async def test_every_handler_is_fired_and_the_key_is_owned_when_any_owns_it() -> None:
     ended: list[tuple[str, str, str]] = []
     register_park_kill_handler(_probe_driver("not-ours", set(), ended), continuation_tool="other_resume")
     register_park_kill_handler(_probe_driver("owner", {"i-1"}, ended), continuation_tool="owner_resume")
@@ -61,7 +61,7 @@ async def test_a_chained_call_key_nobody_owns_raises_owner_missing() -> None:
     with pytest.raises(ParkKillOwnerMissingError, match="k-1") as caught:
         await fire_park_killed("k-1", "operator kill", continuation_tool=None)
     assert isinstance(caught.value, ParkKillNotReadyError)
-    assert caught.value.node == "k-1"
+    assert caught.value.key == "k-1"
 
 
 async def test_a_park_whose_registered_driver_does_not_own_it_yet_raises_owner_missing() -> None:
@@ -76,8 +76,8 @@ async def test_a_park_whose_registered_driver_does_not_own_it_yet_raises_owner_m
 async def test_a_not_ready_raise_propagates_and_later_handlers_are_not_fired() -> None:
     ended: list[tuple[str, str, str]] = []
 
-    async def _held(node: str, reason: str) -> bool:
-        raise ParkKillNotReadyError(node, "a drive holds its lease")
+    async def _held(key: str, reason: str) -> bool:
+        raise ParkKillNotReadyError(key, "a drive holds its lease")
 
     register_park_kill_handler(_held, continuation_tool="held_resume")
     register_park_kill_handler(_probe_driver("later", {"i-1"}, ended), continuation_tool="later_resume")

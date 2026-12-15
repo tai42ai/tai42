@@ -39,34 +39,60 @@ class StatesSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="STATES_")
 
-    # Op-ledger retention: rows older than this are pruned opportunistically on the
-    # write that inserts new ones, bounding the idempotency ledger.
-    op_retention_days: int = 30
+    op_retention_days: int = Field(
+        default=30, description="Days a state write's record is kept for duplicate detection before it is deleted."
+    )
 
-    # Default RECORD retention window in days: a record whose ``updated_at`` is older
-    # than this is eligible for the explicit prune sweep. Unset (``None``) — the safe,
-    # opt-in default — keeps records forever; a per-state ``retention_days`` on a
-    # declaration overrides it. Nothing is ever deleted until a retention is configured
-    # here or on the state, so bounding user memory is always a deliberate choice.
-    default_retention_days: int | None = None
+    default_retention_days: int | None = Field(
+        default=None,
+        description=(
+            "Days a stored state record is kept after its last update before the prune sweep may delete it; unset "
+            "keeps records forever. A state's own retention overrides it."
+        ),
+    )
 
-    # The pending-save outbox: a run's writes and deferred calls are saved before the reply and
-    # applied after it. The recovery sweep passes every ``outbox_sweep_seconds``; a deferred
-    # call's claim is leased for ``outbox_claim_lease_seconds`` (heartbeat at a third); a
-    # transient failure is retried up to ``outbox_max_attempts`` times with an exponential
-    # backoff from ``outbox_retry_base_seconds`` capped at ``outbox_retry_cap_seconds``; a
-    # reader waits at most ``outbox_drain_timeout_seconds`` for a subject's pending save,
-    # polling a running deferred call every ``outbox_drain_poll_seconds``; shutdown awaits
-    # in-flight applies for ``outbox_shutdown_grace_seconds``, a grace that is part of the
-    # drain a leaving worker announces to a fleet restart.
-    outbox_sweep_seconds: float = Field(default=5.0, gt=0)
-    outbox_claim_lease_seconds: float = Field(default=60.0, gt=0)
-    outbox_max_attempts: int = Field(default=5, gt=0)
-    outbox_retry_base_seconds: float = Field(default=1.0, gt=0)
-    outbox_retry_cap_seconds: float = Field(default=60.0, gt=0)
-    outbox_drain_poll_seconds: float = Field(default=0.05, gt=0)
-    outbox_drain_timeout_seconds: float = Field(default=30.0, gt=0)
-    outbox_shutdown_grace_seconds: float = Field(default=20.0, ge=0)
+    outbox_sweep_seconds: float = Field(
+        default=5.0,
+        gt=0,
+        description="Seconds between sweeps that apply saved state writes and deferred calls left pending.",
+    )
+    outbox_claim_lease_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        description=(
+            "Seconds a worker's claim on a deferred call lasts; it is renewed while the call runs, and a lapsed claim "
+            "lets another worker take it."
+        ),
+    )
+    outbox_max_attempts: int = Field(
+        default=5,
+        gt=0,
+        description="Attempts in all a pending state write or deferred call gets when it fails with a transient error.",
+    )
+    outbox_retry_base_seconds: float = Field(
+        default=1.0,
+        gt=0,
+        description=(
+            "Seconds before the first retry of a failed pending write; each later retry waits twice as long, up to the "
+            "cap."
+        ),
+    )
+    outbox_retry_cap_seconds: float = Field(
+        default=60.0, gt=0, description="Longest wait in seconds between retries of a failed pending write."
+    )
+    outbox_drain_poll_seconds: float = Field(
+        default=0.05,
+        gt=0,
+        description="Seconds between checks while a reader waits for a running deferred call to finish.",
+    )
+    outbox_drain_timeout_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description="Longest a reader waits in seconds for pending writes to its state to be applied.",
+    )
+    outbox_shutdown_grace_seconds: float = Field(
+        default=20.0, ge=0, description="Seconds shutdown waits for pending writes being applied to finish."
+    )
 
     @model_validator(mode="after")
     def _outbox_pairs(self) -> StatesSettings:

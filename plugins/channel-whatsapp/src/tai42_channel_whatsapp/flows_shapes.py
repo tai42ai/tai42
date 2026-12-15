@@ -17,7 +17,8 @@ other shape, else this channel's own word for the broken shape (:func:`channel_w
 Meta's tightest ``error-message`` cap). A shape drawn as
 a native ``pattern`` carries the helper text Meta requires: the field's description, else the
 caller's ``invalid`` sentence, else :func:`helper_word`, which names the expected form with an
-example where the shape has one.
+example where the shape has one. On an optional control the drawn ``pattern`` also admits the
+empty value, which is the field left unanswered.
 """
 
 from __future__ import annotations
@@ -168,9 +169,21 @@ def native_pattern(prop: dict[str, Any], component: dict[str, Any]) -> NativePat
     ``time``/``date-time`` string the platform's format regex — the very regex the answer door
     matches, so the control lets through exactly the shapes the door accepts (the calendar validity
     of a matched value is the endpoint's). Its ``kind`` and ``params`` word the helper text.
+
+    Meta checks the pattern on an empty value too, so an optional control draws it admitting the
+    empty value (:func:`_admitting_empty`): a field left empty is not answered, never refused.
     """
     if component.get("type") != "TextInput" or component.get("input-type") not in _PATTERN_INPUT_TYPES:
         return None
+    drawn = _shape_pattern(prop)
+    if drawn is None or component.get("required") is True:
+        return drawn
+    return drawn._replace(pattern=_admitting_empty(drawn.pattern))
+
+
+def _shape_pattern(prop: dict[str, Any]) -> NativePattern | None:
+    # The pattern that stands for the field's shape: the schema's own, else the whole-number
+    # shape of an ``integer``, else the platform's regex of a ``time``/``date-time`` format.
     pattern = prop.get("pattern")
     if isinstance(pattern, str):
         return NativePattern(pattern, FormShapeKind.PATTERN, {"pattern": pattern})
@@ -180,6 +193,12 @@ def native_pattern(prop: dict[str, Any], component: dict[str, Any]) -> NativePat
     if form_format in ("time", "date-time"):
         return NativePattern(FORMAT_PATTERNS[form_format], FormShapeKind.FORMAT, {"format": form_format})
     return None
+
+
+def _admitting_empty(pattern: str) -> str:
+    # ``pattern`` also admitting the empty value; any non-empty value it admits exactly as before,
+    # whether Meta matches the whole value or searches it.
+    return f"^$|(?:{pattern})"
 
 
 def _keyword_is_native(

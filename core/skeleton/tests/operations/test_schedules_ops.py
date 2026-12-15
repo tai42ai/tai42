@@ -55,10 +55,11 @@ from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupport
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.programs_attach_guard import schedule_holder
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.binding_save_seam import patch_binding_save
 from .._fakes.caller_identity import bound_caller_identity
-from .._fakes.state_binding_validation import record_binding_validation
 from .._log_assertions import assert_nothing_logged, assert_one_error_logged, assert_one_warning_naming
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -535,10 +536,7 @@ async def test_run_once_schedule_applies_binding_around_start_without_injecting_
 
     install(_Tools(set(_MARKERS) | {"mytool"}))
 
-    async def _noop_check(b, contract) -> None:
-        return None
-
-    monkeypatch.setattr(schedules_ops, "check_schedule_definition", _noop_check)
+    patch_binding_save(monkeypatch, schedules_ops)
 
     async def _noop_authz(name, args) -> None:
         return None
@@ -768,11 +766,16 @@ def _ghost_binding():
     return StateBinding(states=[StateAttach(state="ghost", subject_expr=TemplatedText(content=".x"))])
 
 
+def _patch_schedule_binding_check(monkeypatch: pytest.MonkeyPatch, error: Exception | None) -> list:
+    """Patch the create door's save region: record each admitted ``(binding, holder)``, raise ``error``."""
+    return patch_binding_save(monkeypatch, schedules_ops, error).calls
+
+
 async def test_create_with_a_binding_naming_an_undeclared_state_is_not_found(install, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
-    record_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
+    _patch_schedule_binding_check(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid schedule: state 'ghost' is not declared$"):
         await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
 
@@ -783,7 +786,7 @@ async def test_create_with_a_store_fault_during_the_binding_check_propagates(ins
 
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
     fault = getattr(states_errors, fault_class)("store down")
-    record_binding_validation(monkeypatch, fault)
+    _patch_schedule_binding_check(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
     assert caught.value is fault
@@ -791,9 +794,25 @@ async def test_create_with_a_store_fault_during_the_binding_check_propagates(ins
 
 async def test_create_with_an_uncompilable_binding_jq_is_a_bad_request(install, monkeypatch) -> None:
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
-    record_binding_validation(monkeypatch, ValueError("jq does not compile"))
+    _patch_schedule_binding_check(monkeypatch, ValueError("jq does not compile"))
     with pytest.raises(BadRequestError, match=r"^invalid schedule: jq does not compile$"):
         await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
+
+
+async def test_a_recurring_create_names_the_stored_schedule_as_the_binding_holder(install, monkeypatch) -> None:
+    install(_FakeTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}, run_result="ran"))
+    calls = _patch_schedule_binding_check(monkeypatch, None)
+    await schedules_ops.create_schedule(
+        "mytool", {}, cadence=_EVERY_MINUTE, schedule_name="nightly", state_binding=_ghost_binding()
+    )
+    assert [holder for _binding, holder in calls] == [schedule_holder("nightly")]
+
+
+async def test_a_run_once_create_names_no_binding_holder(install, monkeypatch) -> None:
+    install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
+    calls = _patch_schedule_binding_check(monkeypatch, None)
+    await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
+    assert [holder for _binding, holder in calls] == [None]
 
 
 async def test_list_answers_the_backend_rows_typed(install) -> None:

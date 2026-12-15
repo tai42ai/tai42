@@ -9,7 +9,7 @@ carries the step role ``internal``, the store's provider and the thread, never a
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Collection, Iterator, Mapping, Sequence
 from contextlib import aclosing, contextmanager
 from typing import Any, cast
 
@@ -58,6 +58,11 @@ class TimedSaver(BaseCheckpointSaver):
     def get_next_version(self, current: Any, channel: None) -> Any:
         """The inner saver's next channel version."""
         return self.inner.get_next_version(current, channel)
+
+    def with_allowlist(self, extra_allowlist: Collection[tuple[str, ...]]) -> TimedSaver:
+        """This saver timing the inner saver's own derivation for ``extra_allowlist``."""
+        inner = self.inner.with_allowlist(extra_allowlist)
+        return self if inner is self.inner else TimedSaver(inner, provider=self.provider)
 
     # -- the span ------------------------------------------------------------- #
     def _metadata(self, thread_id: Any) -> dict[str, Any]:

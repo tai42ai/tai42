@@ -52,7 +52,7 @@ _SCHEMA = {"type": "object", "properties": {"note": {"type": "string"}}}
 
 
 def _page(*display: dict[str, Any], title: str = "Form") -> dict[str, Any]:
-    return {"title": title, "fields": ["note"], "kind": "input", "display": list(display)}
+    return {"title": title, "elements": [*display, {"kind": "field", "name": "note"}], "kind": "input"}
 
 
 def _b64(raw: bytes) -> str:
@@ -82,7 +82,7 @@ async def test_a_static_picture_link_is_embedded_in_the_flow(picture_fetch: Fake
     flow_json, _ = build_form_flow(_SCHEMA, embedded)
     assert [image["src"] for image in _images(flow_json)] == [_b64(JPEG)]
     # The caller's pages are not changed in place.
-    assert pages[0]["display"][0]["src"] == _LINK
+    assert pages[0]["elements"][0]["src"] == _LINK
 
 
 async def test_a_slotted_picture_link_rides_the_send_data(picture_fetch: FakePictureFetch):
@@ -182,7 +182,7 @@ async def test_one_link_is_fetched_once_and_distinct_links_concurrently(picture_
     assert embedded is not None
     assert sorted(url for url, _ in picture_fetch.calls) == links
     assert picture_fetch.most_in_flight == 3
-    assert embedded[1]["display"][0]["src"] == _b64(JPEG)
+    assert embedded[1]["elements"][0]["src"] == _b64(JPEG)
 
 
 async def test_the_fetch_follows_redirects_within_the_picture_size(picture_fetch: FakePictureFetch):
@@ -233,9 +233,13 @@ async def test_each_fetch_fault_is_refused_with_its_place_and_host(
     picture_fetch.faults[_LINK] = fault
     pages = [
         _page({"kind": "image", "src": "https://pics.example/ok.jpg"}, title="One"),
-        _page({"kind": "body", "text": "Look"}, {"kind": "image", "src": _b64(PNG)}, title="Two"),
+        _page(
+            {"kind": "body", "text": "Look"},
+            {"kind": "image", "src": _b64(PNG)},
+            {"kind": "image", "src": _LINK},
+            title="Two",
+        ),
     ]
-    pages[1]["display"].append({"kind": "image", "src": _LINK})
     with pytest.raises(error_class) as caught:
         await embed_page_pictures(pages)
     assert str(caught.value) == text
@@ -250,7 +254,7 @@ async def test_jpeg_and_png_are_embedded(picture_fetch: FakePictureFetch, raw: b
     picture_fetch.served[_LINK] = raw
     embedded = await embed_page_pictures([_page({"kind": "image", "src": _LINK})])
     assert embedded is not None
-    assert embedded[0]["display"][0]["src"] == _b64(raw)
+    assert embedded[0]["elements"][0]["src"] == _b64(raw)
 
 
 @pytest.mark.parametrize(
@@ -295,12 +299,13 @@ def test_the_page_readers_name_image_slots_and_strip_picture_content():
     assert image_slots(pages) == {"preview"}
     stripped = pages_without_picture_content(pages)
     assert stripped is not None
-    assert stripped[0]["display"] == [
+    assert stripped[0]["elements"] == [
         {"kind": "image", "slot": "preview"},
         {"kind": "image"},
         {"kind": "body", "slot": "caption", "text": "Hi"},
+        {"kind": "field", "name": "note"},
     ]
-    assert pages[0]["display"][1]["src"] == "c3RhdGlj"
+    assert pages[0]["elements"][1]["src"] == "c3RhdGlj"
     assert pages_without_picture_content(None) is None
 
 
@@ -483,7 +488,7 @@ async def test_an_absolute_served_reference_is_a_link_and_is_fetched(stub_app, p
     absolute = f"https://cb.example{_STORED}"
     embedded = await embed_page_pictures([_page({"kind": "image", "src": absolute})])
     assert embedded is not None
-    assert embedded[0]["display"][0]["src"] == _b64(JPEG)
+    assert embedded[0]["elements"][0]["src"] == _b64(JPEG)
     assert [url for url, _ in picture_fetch.calls] == [absolute]
     assert stub_app.media.read_calls == []
 
@@ -496,7 +501,11 @@ async def test_one_stored_picture_is_read_once_beside_a_link(stub_app, picture_f
     ]
     embedded = await embed_page_pictures(pages)
     assert embedded is not None
-    assert [block["src"] for page in embedded for block in page["display"]] == [_b64(PNG), _b64(JPEG), _b64(PNG)]
+    assert [block["src"] for page in embedded for block in page["elements"] if block["kind"] == "image"] == [
+        _b64(PNG),
+        _b64(JPEG),
+        _b64(PNG),
+    ]
     assert stub_app.media.read_calls == [(_STORED_ID, 300_000)]
     assert [url for url, _ in picture_fetch.calls] == [_LINK]
 

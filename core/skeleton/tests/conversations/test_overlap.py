@@ -37,6 +37,7 @@ from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
 from .conftest import (
     NO_REPLY_WINDOW,
+    NO_UNSEEN,
     BlockingTool,
     EchoTool,
     FakeChannel,
@@ -588,7 +589,7 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(conversations_
     assert "answer" not in bodies[r_follower.message_id]
 
 
-# -- manual mode appends the whole batch --------------------------------------
+# -- a manual batch reaches the next turn's memory ----------------------------
 
 
 # -- the ambient turn ref + the yielded tool ----------------------------------
@@ -691,6 +692,7 @@ def test_the_tool_payload_carries_messages_and_superseded_under_deliver_all():
         attachments=None,
         location=None,
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     assert payload["message"] == "one\n\ntwo\n\nthree"
     # A batch member's own form_tag rides its entry beside its form, only when it carried one.
@@ -720,6 +722,7 @@ def test_the_tool_payload_is_byte_identical_under_deliver_one():
         attachments=None,
         location=None,
         reply_window=NO_REPLY_WINDOW,
+        unseen=NO_UNSEEN,
     )
     assert "messages" not in payload
     assert "superseded" not in payload

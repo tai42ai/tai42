@@ -263,13 +263,15 @@ async def test_form_with_per_send_data_and_pages_is_pass_through_to_the_callback
     # Telegram delivers a form as a web_app button opening the callback page — the page
     # renders the per-send values/options/pages, so the delivery ignores them and the
     # button is unchanged. The new fields must NOT disturb the send or be dropped loudly.
-    from tai42_contract.interactions.models import FormData, FormOption, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage
 
     delivery = _delivery(
         answer_format="form",
         schema=_FORM_SCHEMA,
         data=FormData(values={"note": "hi"}, options={"name": [FormOption(value="r", label="Red")]}),
-        pages=[FormPage(title="Step", fields=list(_FORM_SCHEMA["properties"]))],
+        pages=[
+            FormPage(title="Step", elements=[FieldElement(kind="field", name=n) for n in _FORM_SCHEMA["properties"]])
+        ],
     )
     await TelegramChannel().deliver(delivery)
 

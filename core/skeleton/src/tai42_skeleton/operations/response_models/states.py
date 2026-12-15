@@ -23,9 +23,9 @@ from tai42_skeleton.states.service.records import FoldMode
 
 
 class HeldPendingSaveList(RootModel[list[HeldPendingSave]]):
-    """The saves held by a failed pending save that a door read past or was accepted beside.
+    """The saves held by a failed save or by a reply's outcome that a door read past or was accepted beside.
 
-    Each names the held save, the failed save holding it, and the subjects it writes.
+    Each names the held save, the save holding it, and the subjects it writes.
     """
 
 
@@ -96,7 +96,10 @@ class StateStats(BaseModel):
     consumers: int
     held: HeldPendingSaveList = Field(
         default_factory=lambda: HeldPendingSaveList([]),
-        description="Saves held by a failed pending save; the counts are over committed records and exclude them.",
+        description=(
+            "Saves held by a failed save or by a reply's outcome; "
+            "the counts are over committed records and exclude them."
+        ),
     )
 
 
@@ -122,7 +125,8 @@ class StateAttachmentList(RootModel[list[StateAttachmentRow]]):
 class AttachAck(BaseModel):
     """A template-attach confirmation — the ``state`` and ``template`` attached.
 
-    ``held`` names the saves held by a failed pending save whose subjects were read over their committed records.
+    ``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their
+    committed records.
     """
 
     attached: bool
@@ -134,7 +138,8 @@ class AttachAck(BaseModel):
 class AttachUpdateAck(BaseModel):
     """An attachment-declarations update confirmation — the ``state`` and ``template`` updated.
 
-    ``held`` names the saves held by a failed pending save whose subjects were read over their committed records.
+    ``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their
+    committed records.
     """
 
     updated: bool
@@ -170,7 +175,7 @@ class StateSubjectsPage(BaseModel):
     next_cursor: str | None
     held: HeldPendingSaveList = Field(
         default_factory=lambda: HeldPendingSaveList([]),
-        description="Saves held by a failed pending save: their subjects show their last applied data.",
+        description="Saves held by a failed save or by a reply's outcome: their subjects show their last applied data.",
     )
 
 
@@ -184,7 +189,10 @@ class StateSearchPage(BaseModel):
     next_cursor: str | None
     held: HeldPendingSaveList = Field(
         default_factory=lambda: HeldPendingSaveList([]),
-        description="Saves held by a failed pending save: their subjects are matched on their last applied data.",
+        description=(
+            "Saves held by a failed save or by a reply's outcome: "
+            "their subjects are matched on their last applied data."
+        ),
     )
 
 
@@ -252,7 +260,8 @@ class PruneResult(BaseModel):
     """The ``prune_state_retention`` report.
 
     ``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its
-    horizon); ``held`` names the saves held by a failed pending save whose subjects kept their records.
+    horizon); ``held`` names the saves held by a failed save or by a reply's outcome whose subjects kept their
+    records.
     """
 
     pruned: dict[str, int]

@@ -20,17 +20,12 @@ from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
 from tai42_skeleton.tools.binding.door_call import DoorCall
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.result import (
-    ToolResultEncodingError,
-    UnencodableLeafError,
-    _serialize_result,
-    find_lone_surrogate,
-)
 from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
 from tai42_skeleton.tools.retry import dispatch_with_retry
+from tai42_skeleton.tools.run_value import naming_unencodable_leaf, refuse_unencodable, tool_run_value
 
 
 class _DispatchMixin(_ResolutionMixin):
@@ -136,23 +131,16 @@ class _DispatchMixin(_ResolutionMixin):
     ) -> Any:
         """Run the tool's in-process body and observe its result on ``scope``.
 
-        A result no JSON encoder can render (a lone UTF-16 surrogate) is refused HERE, so the
+        The run's value is reduced and refused when no JSON encoder can render it (a lone UTF-16
+        surrogate, a leaf the reduction cannot render) inside :meth:`_dispatch_tool`, so the
         innermost tool that produced the bad leaf is named (a nested dispatch raises before its
-        parent re-walks). A reduction that could not even render a leaf surfaces as
-        ``UnencodableLeafError`` carrying that leaf's path; a surrogate the reduction kept walkable
-        is found by the detector. A park sentinel is a marker object, never a wire result, so it is
-        skipped. The raise unwinds the scope before ``observe``, so no state binding update applies
-        and the row records the failure.
+        parent re-walks). A leaf a transformed tool's own reduction cannot render is named here.
+        The raise unwinds the scope before ``observe``, so no state binding update applies and the
+        row records the failure.
         """
-        try:
+        with naming_unencodable_leaf(key):
             result = await self._dispatch_tool(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
-        except UnencodableLeafError as exc:
-            raise ToolResultEncodingError(key, exc.path) from exc
         await self._refuse_an_undeclared_park(key, parked=isinstance(result, (SuspendedInteraction, ResumeBuffered)))
-        if not isinstance(result, (SuspendedInteraction, ResumeBuffered)):
-            offending_path = find_lone_surrogate(result)
-            if offending_path is not None:
-                raise ToolResultEncodingError(key, offending_path)
         scope.observe(result)
         return result
 
@@ -178,6 +166,9 @@ class _DispatchMixin(_ResolutionMixin):
         stamp (one row, one logical dispatch, whatever the attempt count) and after
         the resolution in :meth:`run_tool`, which runs ONCE per dispatch: every attempt
         re-fires the same resolved target.
+
+        Returns the run's value: a callable's return reduced and checked by :func:`tool_run_value`,
+        a transformed tool's value (reduced by its own run) checked by :func:`refuse_unencodable`.
         """
         retry_policy = self._retry_policy_for(key, mcp_tool)
         if isinstance(mcp_tool, TransformedTool):
@@ -189,7 +180,9 @@ class _DispatchMixin(_ResolutionMixin):
             async def run_transformed_attempt() -> Any:
                 return await run_transformed_tool(fastmcp, mcp_tool, arguments)
 
-            return await dispatch_with_retry(key, retry_policy, run_transformed_attempt, on_attempt=scope.note_attempt)
+            value = await dispatch_with_retry(key, retry_policy, run_transformed_attempt, on_attempt=scope.note_attempt)
+            refuse_unencodable(key, value)
+            return value
         if not isinstance(mcp_tool, FunctionTool):
             raise RuntimeError(f"Tool {key!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
 
@@ -230,5 +223,6 @@ class _DispatchMixin(_ResolutionMixin):
             with bridge_context(self._app.fastmcp):
                 return await run_validated_adapter(arguments)
 
-        result = await dispatch_with_retry(key, retry_policy, run_function_attempt, on_attempt=scope.note_attempt)
-        return _serialize_result(result)
+        return tool_run_value(
+            key, await dispatch_with_retry(key, retry_policy, run_function_attempt, on_attempt=scope.note_attempt)
+        )

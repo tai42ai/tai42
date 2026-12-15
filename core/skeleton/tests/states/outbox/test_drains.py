@@ -2,7 +2,7 @@
 
 Covers the record reads and writes, a lock held past the timeout, a save held behind a failed one,
 every whole-state scan's raise/skip/count rule, the re-declare guard counting held saves, the write
-history, and the target drain the conversation reset's forget runs.
+history, and the erase drain the conversation reset's forget runs on the subjects it clears.
 """
 
 from __future__ import annotations
@@ -23,12 +23,14 @@ from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemp
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.states.db import STATES_COMPONENT
+from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.keys import record_key
 
 from ..conftest import REAL_POSTGRES_FIXTURES
-from .conftest import OutboxBed, execute, set_states_env
+from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, set_states_env
 
 pytestmark = [
     pytest.mark.integration,
@@ -157,7 +159,7 @@ async def test_the_skipping_scans_serve_committed_data_and_name_the_held_saves(
     held_ids = {(h["save_id"], h["held_by"]) for h in page["held"]}
     assert held_ids == {(str(failed), str(failed)), (str(held), str(failed))}
     assert found["held"] == page["held"] == stats["held"]
-    assert f"list_subjects on state {bed.state!r} skipped 2 subject(s) held by failed pending save(s) ['{failed}']" in (
+    assert f"list_subjects on state {bed.state!r} skipped 2 subject(s) held by pending save(s) ['{failed}']" in (
         caplog.text
     )
 
@@ -311,36 +313,87 @@ async def _message_of(bed: OutboxBed) -> str:
     return str([r[0] for r in rows])
 
 
-# -- the target drain (the conversation reset's forget) --------------------------------------------
+# -- a save awaiting its reply's outcome -----------------------------------------------------------
 
 
-async def test_the_target_drain_applies_a_pending_save_under_the_target(bed: OutboxBed) -> None:
+async def test_a_read_waits_for_a_held_outcome_and_serves_its_mark_once_released(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_POLL_SECONDS="0.02")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    reader = asyncio.create_task(marks.svc.read(marks.state, marks.subject()))
+    await asyncio.sleep(0.2)
+    assert not reader.done()
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    record = await asyncio.wait_for(reader, WAIT_TIMEOUT_S)
+    assert record is not None
+    assert record.data == {"m": {"note": "asked:delivered", "n": 1}}
+
+
+async def test_a_read_on_a_held_outcome_past_the_deadline_times_out_naming_it(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    with pytest.raises(StatePendingSaveTimeoutError, match=f"pending save {row} after 0.3s"):
+        await marks.svc.read(marks.state, marks.subject())
+
+
+async def test_a_skipping_scan_names_a_save_still_awaiting_its_outcome_past_the_deadline(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    page = await marks.svc.list_subjects(marks.state)
+    assert [(h["save_id"], h["held_by"]) for h in page["held"]] == [(str(row), str(row))]
+
+
+async def test_the_erase_drain_names_a_save_still_awaiting_its_outcome_past_the_deadline(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    lines = await marks.svc.drain_saves_for_erase("tool", "relay", [("thread", "t1")])
+    assert lines == [f"pending state save {row} under target tool/relay is still awaiting its reply's outcome"]
+
+
+# -- the erase drain (the conversation reset's forget) ---------------------------------------------
+
+
+async def test_the_erase_drain_applies_a_pending_save_under_the_target(bed: OutboxBed) -> None:
     subject = bed.subject("t-1", target_kind="tool", target_name=f"T{bed.state}")
     row = await bed.enqueue(bed.write(subject, [_set("n", 1)]))
-    lines = await bed.svc.drain_target_saves("tool", f"T{bed.state}")
+    lines = await bed.svc.drain_saves_for_erase("tool", f"T{bed.state}", [("thread", "t-1")])
     assert lines == []
     assert await bed.status(row) is None
     assert await execute("SELECT count(*) FROM state_records WHERE target_name = %s", (f"T{bed.state}",)) == [(1,)]
 
 
-async def test_the_target_drain_names_a_failed_save_under_the_target(bed: OutboxBed) -> None:
+async def test_the_erase_drain_names_a_failed_save_under_the_target(bed: OutboxBed) -> None:
     name = f"T{bed.state}"
     row = await bed.enqueue(bed.write(bed.subject("t-1", target_kind="tool", target_name=name), [_set("n", 1)]))
     await bed.fail(row)
-    lines = await bed.svc.drain_target_saves("tool", name)
+    lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
         f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
     ]
 
 
-async def test_the_target_drain_names_the_failed_save_a_pending_one_is_held_behind(bed: OutboxBed) -> None:
+async def test_the_erase_drain_names_the_failed_save_a_pending_one_is_held_behind(bed: OutboxBed) -> None:
     name = f"T{bed.state}"
     subject = bed.subject("t-1", target_kind="tool", target_name=name)
     older, newer = await bed.enqueue_together(
         [bed.write(subject, [_set("n", 1)])], [bed.write(subject, [_set("n", 2)])]
     )
     await bed.fail(older)
-    lines = await bed.svc.drain_target_saves("tool", name)
+    lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     line = (
         f"failed pending state save {older} holds writes under target tool/{name}; an operator must retry or discard it"
     )
@@ -348,7 +401,7 @@ async def test_the_target_drain_names_the_failed_save_a_pending_one_is_held_behi
     assert await bed.status(newer) == "pending"
 
 
-async def test_the_target_drain_names_a_pending_save_its_apply_fails(bed: OutboxBed) -> None:
+async def test_the_erase_drain_names_a_pending_save_its_apply_fails(bed: OutboxBed) -> None:
     name = f"T{bed.state}"
     async with bed.svc.open_unit() as unit:
         await unit.stage([bed.write(bed.subject("t-1", target_kind="tool", target_name=name), [_set("n", 1)])])
@@ -362,14 +415,14 @@ async def test_the_target_drain_names_a_pending_save_its_apply_fails(bed: Outbox
             )
         )
         row = int((await unit.commit()).outbox_id or 0)
-    lines = await bed.svc.drain_target_saves("tool", name)
+    lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
         f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
     ]
     assert await bed.status(row) == "failed"
 
 
-async def test_the_target_drain_waits_for_running_calls_then_names_them_past_the_deadline(
+async def test_the_erase_drain_waits_for_running_calls_then_names_them_past_the_deadline(
     bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, probe: Any
 ) -> None:
     from tai42_contract.states.models import StateContext, SubjectCandidates
@@ -386,7 +439,7 @@ async def test_the_target_drain_waits_for_running_calls_then_names_them_past_the
     with state_context(ctx):
         row = await bed.enqueue(calls=(("echo", {}),))
     await execute("UPDATE state_outbox SET status = 'running', claimed_by = 'other' WHERE id = %s", (row,))
-    lines = await bed.svc.drain_target_saves("tool", name)
+    lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [f"pending state save {row} under target tool/{name} is still running its deferred calls"]
 
     async def _finish_soon() -> None:
@@ -394,5 +447,75 @@ async def test_the_target_drain_waits_for_running_calls_then_names_them_past_the
         await execute("DELETE FROM state_outbox WHERE id = %s", (row,))
 
     finisher = asyncio.create_task(_finish_soon())
-    assert await bed.svc.drain_target_saves("tool", name) == []
+    assert await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")]) == []
     await finisher
+
+
+async def test_the_erase_drain_leaves_a_parked_or_failed_save_on_another_subject_of_the_target(
+    bed: OutboxBed,
+) -> None:
+    name = f"T{bed.state}"
+    parked = await bed.enqueue(bed.write(bed.subject("t-2", target_kind="tool", target_name=name), [_set("n", 1)]))
+    await execute("UPDATE state_outbox SET status = 'parked' WHERE id = %s", (parked,))
+    failed = await bed.enqueue(bed.write(bed.subject("t-3", target_kind="tool", target_name=name), [_set("n", 1)]))
+    await bed.fail(failed)
+    own = await bed.enqueue(bed.write(bed.subject("t-1", target_kind="tool", target_name=name), [_set("n", 1)]))
+
+    assert await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")]) == []
+    assert (await bed.status(own), await bed.status(parked), await bed.status(failed)) == (None, "parked", "failed")
+
+
+async def test_the_erase_drain_names_a_parked_save_on_a_subject_the_erase_clears_through_an_alias(
+    bed: OutboxBed,
+) -> None:
+    name = f"T{bed.state}"
+    alias, erased = (
+        bed.subject("t-2", target_kind="tool", target_name=name),
+        bed.subject("t-1", target_kind="tool", target_name=name),
+    )
+    parked = await bed.enqueue(bed.write(alias, [_set("n", 1)]))
+    await execute("UPDATE state_outbox SET status = 'parked' WHERE id = %s", (parked,))
+    await bed.svc.replace(bed.state, erased, {"n": 2}, origin=WriteOrigin(consumer="c"))
+    await bed.svc.fold(bed.state, alias, erased, "switch", origin=WriteOrigin(consumer="c"))
+
+    for subject in (alias, erased):
+        assert await bed.svc.drain_saves_for_erase("tool", name, [("thread", subject.key)]) == [
+            f"pending state save {parked} under target tool/{name} holds writes of a parked turn until the turn "
+            "sends its reply; an operator may discard it"
+        ]
+
+
+async def _parked_on(bed: OutboxBed, subject: Any) -> int:
+    row_id = await bed.enqueue(bed.write(subject, [_set("n", 1)]))
+    await execute("UPDATE state_outbox SET status = 'parked' WHERE id = %s", (row_id,))
+    return row_id
+
+
+async def test_the_erase_drain_on_an_alias_names_a_parked_save_on_its_canonical(bed: OutboxBed) -> None:
+    name = f"T{bed.state}"
+    canonical = bed.subject("t-1", target_kind="tool", target_name=name)
+    erased = bed.subject("t-2", target_kind="tool", target_name=name)
+    await bed.svc.replace(bed.state, canonical, {"n": 2}, origin=WriteOrigin(consumer="c"))
+    parked = await _parked_on(bed, canonical)
+    await bed.svc.fold(bed.state, erased, canonical, "switch", origin=WriteOrigin(consumer="c"))
+
+    assert await bed.svc.drain_saves_for_erase("tool", name, [("thread", erased.key)]) == [
+        f"pending state save {parked} under target tool/{name} holds writes of a parked turn until the turn "
+        "sends its reply; an operator may discard it"
+    ]
+
+
+async def test_the_erase_drain_on_an_alias_names_a_parked_save_on_a_sibling_alias(bed: OutboxBed) -> None:
+    name = f"T{bed.state}"
+    canonical = bed.subject("t-1", target_kind="tool", target_name=name)
+    erased = bed.subject("t-2", target_kind="tool", target_name=name)
+    sibling = bed.subject("t-3", target_kind="tool", target_name=name)
+    await bed.svc.replace(bed.state, canonical, {"n": 2}, origin=WriteOrigin(consumer="c"))
+    parked = await _parked_on(bed, sibling)
+    await bed.svc.fold(bed.state, sibling, canonical, "switch", origin=WriteOrigin(consumer="c"))
+    await bed.svc.fold(bed.state, erased, canonical, "switch", origin=WriteOrigin(consumer="c"))
+
+    assert await bed.svc.drain_saves_for_erase("tool", name, [("thread", erased.key)]) == [
+        f"pending state save {parked} under target tool/{name} holds writes of a parked turn until the turn "
+        "sends its reply; an operator may discard it"
+    ]

@@ -28,6 +28,7 @@ from click.testing import CliRunner
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_cli import app as app_module
 from tai42_contract.app import tai42_app
+from tai42_kit.settings import NotConfiguredError
 
 import tai42_skeleton.app.instance as instance
 from tai42_skeleton.access_control.setup_recovery import SetupRecoveryError
@@ -165,6 +166,23 @@ def test_recover_refusal_exits_non_zero(monkeypatch: pytest.MonkeyPatch, fake_de
 
     assert result.exit_code == 1, result.output
     assert "already holds a live key (owner-key)" in result.output
+
+
+def test_recover_whose_provider_setting_is_unset_exits_non_zero_naming_it(
+    monkeypatch: pytest.MonkeyPatch, fake_deployment: dict
+) -> None:
+    async def _fake_recover(setup_token: str, *, key_user_id: str | None, key_description: str) -> dict:
+        raise NotConfiguredError("the sample provider is not configured: set SAMPLE_PROVIDER_URL.")
+
+    monkeypatch.setattr(setup_recover, "recover_owner_key", _fake_recover)
+
+    result = CliRunner().invoke(
+        app_module.app,
+        ["setup", "--recover", "--token", "t", "--manifest-path", "/deploy/manifest.yaml"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "the sample provider is not configured: set SAMPLE_PROVIDER_URL." in result.output
 
 
 def test_recover_whose_config_provider_is_absent_exits_non_zero_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:

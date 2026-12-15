@@ -145,7 +145,7 @@ def test_a_resume_buffered_marker_without_a_valid_id_list_is_refused(payload: ob
 
 
 def test_the_wire_marker_carries_the_step_id_lists():
-    # A driver surfacing a whole super-step passes the merged per-ask lists, and both ride the
+    # A driver surfacing a whole step passes the merged per-ask lists, and both ride the
     # wire so a claimer reading a serialized tool result can tell the caller asks apart.
     payload = suspended_interaction_marker(
         "i1", None, "agent_resume", interaction_ids=["i1", "i2"], caller_interaction_ids=["i2"]

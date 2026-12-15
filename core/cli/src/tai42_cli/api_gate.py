@@ -40,8 +40,10 @@ as empty) and every key whose value is added, removed or changed must be a known
 documentation key (``x-tai42-expression``/``description``/``title``/``examples``/
 ``deprecated``). A behaviour-bearing key (``secret``, ``reload``, ``key_material``,
 ``type`` — anything off that allowlist), a callable or otherwise non-literal
-mapping, keeps gating; the same key-level check governs wrapping a bare-literal
-default into ``Field(default=<same>, …)``. Any tooling failure — an unreadable
+mapping, keeps gating; the same key-level check governs wrapping an unchanged
+default (a literal or a call) into ``Field(default=<same>, …)`` and describing a
+required field (an annotation with no value) as ``Field(<doc keywords only>)``; a
+default added, dropped or changed stays breaking. Any tooling failure — an unreadable
 config, a mode the config does not name, a module that cannot be loaded — raises
 loudly; the gate never passes a release on a classification it could not compute.
 

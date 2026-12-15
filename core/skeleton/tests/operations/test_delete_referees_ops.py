@@ -74,11 +74,11 @@ async def _create(name: str, base_tool: str = "echo", **over: Any) -> None:
     )
 
 
-_NODE_HOLDER = ReferenceHolder(kind="fixture holder", tag="tools", name="n1", summary="node 'n1' binding references it")
+_ITEM_HOLDER = ReferenceHolder(kind="fixture holder", tag="tools", name="n1", summary="item 'n1' binding references it")
 
 
 async def _blocks(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    return {name: [_NODE_HOLDER] for name in names}
+    return {name: [_ITEM_HOLDER] for name in names}
 
 
 async def _allows(_names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
@@ -136,7 +136,7 @@ def test_a_vetoing_referee_blocks_the_delete_and_names_the_holder(versioning_pg)
             instance.app._delete_referee_registry.reset()
             await _create("p")
             instance.app.tools.register_delete_referee(_blocks)
-            with pytest.raises(ConflictError, match="node 'n1' binding references it"):
+            with pytest.raises(ConflictError, match="item 'n1' binding references it"):
                 await preset_ops.delete_preset("p")
             # Nothing was torn down — the preset is still registered.
             assert instance.app.preset_manager.is_registered("p")
@@ -180,10 +180,10 @@ def test_the_refusal_lists_each_holder_and_carries_them(versioning_pg) -> None:
                 await preset_ops.delete_preset("p")
             assert caught.value.message == (
                 "preset 'p' cannot be deleted — held by:\n"
-                "- node 'n1' binding references it\n"
+                "- item 'n1' binding references it\n"
                 "remove those references first"
             )
-            assert caught.value.extra == {"holders": [_NODE_HOLDER.model_dump()]}
+            assert caught.value.extra == {"holders": [_ITEM_HOLDER.model_dump()]}
 
     asyncio.run(run())
 
@@ -382,7 +382,7 @@ def test_a_delete_of_a_record_whose_name_a_live_tool_holds_removes_nothing(versi
 
     async def _holds_weather(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         asked.append(names)
-        return {name: [_NODE_HOLDER] for name in names}
+        return {name: [_ITEM_HOLDER] for name in names}
 
     async def _cleanup(name: str) -> None:
         cleaned.append(name)
@@ -586,7 +586,7 @@ def test_a_base_missing_record_held_by_a_plugin_is_refused_and_the_referee_asked
 
     async def _holds(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         asked.append(names)
-        return {name: [_NODE_HOLDER] for name in names}
+        return {name: [_ITEM_HOLDER] for name in names}
 
     async def _cleanup(name: str) -> None:
         cleaned.append(name)
@@ -599,7 +599,7 @@ def test_a_base_missing_record_held_by_a_plugin_is_refused_and_the_referee_asked
             with pytest.raises(ConflictError) as caught:
                 await preset_ops.delete_preset("relay")
             assert caught.value.message == (
-                "preset 'relay' cannot be deleted — held by:\n- node 'n1' binding references it\n"
+                "preset 'relay' cannot be deleted — held by:\n- item 'n1' binding references it\n"
                 "remove those references first"
             )
             assert asked == [frozenset({"relay"})]
@@ -659,7 +659,7 @@ def test_an_unheld_base_missing_record_is_deleted_cascaded_and_its_overlay_row_c
 @pytest.mark.usefixtures("admin_caller")
 @pytest.mark.parametrize(
     ("name", "base_tool", "holder_summaries"),
-    [("weather", "echo", []), ("relay", "absent_base", ["node 'n1' binding references it"])],
+    [("weather", "echo", []), ("relay", "absent_base", ["item 'n1' binding references it"])],
     ids=["live-tool-holds-the-name", "base-missing"],
 )
 def test_the_delete_preview_of_a_conflicted_record_reads_the_names_its_delete_removes(

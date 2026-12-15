@@ -1,5 +1,6 @@
-"""A session ask's address: the route its turn came through — an input's turn's from the input's ``reply_to``, an
-engine-originated turn's from the record's ``origin`` — and the channel that route's door carries."""
+"""The address a session's turn answers: the route its turn came through — an input's turn's from the input's
+``reply_to``, an engine-originated turn's from the record's ``origin`` — and the channel that route's door
+carries, with the route's identity there."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import Any, cast
 import pytest
 from tai42_contract.sessions import SessionOrigin
 
+from tai42_skeleton.interactions.session_ask import AnsweredAddress
 from tai42_skeleton.sessions.actor import asks as asks_module
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.inputs import InputRecord
@@ -47,7 +49,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     class Routes:
         async def get_route(self, name: str) -> Any:
             door = state.routes.get(name)
-            return None if door is None else SimpleNamespace(door=door)
+            return None if door is None else SimpleNamespace(door=door, our_identity=f"{name}-identity")
 
     monkeypatch.setattr(asks_module, "input_of_turn", input_of_turn)
     monkeypatch.setattr(asks_module, "get_conversations_manager", Routes)
@@ -58,9 +60,9 @@ async def test_an_input_s_turn_is_addressed_to_the_input_s_reply_to(world: Simpl
     world.input = _input({"route": "line", "address": "+15550100"})
     world.routes = {"line": "channel:stub", "opener": "channel:other"}
 
-    address = await asks_module._ask_address(_held(SessionOrigin(route="opener", address="+15550199")), 1)
+    address = await asks_module._answered_address(_held(SessionOrigin(route="opener", address="+15550199")), 1)
 
-    assert address == ("stub", "+15550100")
+    assert address == AnsweredAddress("stub", "+15550100", "line-identity")
     assert world.read_turns == [(_SESSION, 1)]
 
 
@@ -70,33 +72,33 @@ async def test_an_input_with_no_reply_to_is_addressed_nowhere_whatever_the_recor
     world.input = _input(None)
     world.routes = {"opener": "channel:other"}
 
-    assert await asks_module._ask_address(_held(SessionOrigin(route="opener", address="+15550199")), 1) == (None, None)
+    assert await asks_module._answered_address(_held(SessionOrigin(route="opener", address="+15550199")), 1) is None
 
 
 async def test_an_engine_originated_turn_is_addressed_to_the_record_s_origin(world: SimpleNamespace) -> None:
     world.routes = {"opener": "channel:stub"}
 
-    address = await asks_module._ask_address(_held(SessionOrigin(route="opener", address="+15550199")), 2)
+    address = await asks_module._answered_address(_held(SessionOrigin(route="opener", address="+15550199")), 2)
 
-    assert address == ("stub", "+15550199")
+    assert address == AnsweredAddress("stub", "+15550199", "opener-identity")
     assert world.read_turns == [(_SESSION, 2)]
 
 
 async def test_an_engine_originated_turn_of_a_session_no_route_opened_is_addressed_nowhere(
     world: SimpleNamespace,
 ) -> None:
-    assert await asks_module._ask_address(_held(None), 2) == (None, None)
+    assert await asks_module._answered_address(_held(None), 2) is None
 
 
 async def test_a_route_whose_door_carries_no_channel_addresses_nothing(world: SimpleNamespace) -> None:
     world.input = _input({"route": "api", "address": "thread-1"})
     world.routes = {"api": "api:conversations-messages"}
 
-    assert await asks_module._ask_address(_held(None), 1) == (None, None)
+    assert await asks_module._answered_address(_held(None), 1) is None
 
 
 async def test_a_route_gone_since_the_turn_raises(world: SimpleNamespace) -> None:
     world.input = _input({"route": "line", "address": "+15550100"})
 
     with pytest.raises(LookupError, match="the route line its turn 1 came through is gone"):
-        await asks_module._ask_address(_held(None), 1)
+        await asks_module._answered_address(_held(None), 1)

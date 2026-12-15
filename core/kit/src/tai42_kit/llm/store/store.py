@@ -9,7 +9,7 @@ from langgraph.store.memory import InMemoryStore
 
 from tai42_kit.clients.settings import PostgresConnectionSettings, RedisConnectionSettings
 from tai42_kit.llm.settings import llm_store_connection_options
-from tai42_kit.settings import not_configured_message
+from tai42_kit.settings import NotConfiguredError, not_configured_message
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -109,7 +109,7 @@ async def _create_redis_store(conn_string: str | None, store_kwargs: dict[str, A
         kwargs = {"url": conn_string, "decode_responses": False, **llm_store_connection_options().connection_options()}
         label = "LLM_PROVIDER_STORE_CONN_STRING"
     if kwargs["url"] is None:
-        raise ValueError(not_configured_message("the Redis store", "REDIS_URL", "TAI_DEFAULT_REDIS_URL"))
+        raise NotConfiguredError(not_configured_message("the Redis store", "REDIS_URL", "TAI_DEFAULT_REDIS_URL"))
 
     from langgraph.store.redis import AsyncRedisStore
 

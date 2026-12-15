@@ -12,13 +12,18 @@ import {
 } from '@/schema-form-helpers';
 import type { FieldWording, FormPage } from '@/transcript-model';
 
-const page = (fields: string[]): FormPage => ({
+const page = (elements: FormPage['elements']): FormPage => ({
   title: '',
-  fields,
-  display: [],
+  elements,
   kind: 'input',
   buttonLabel: null,
 });
+
+const fieldsOf = (names: string[]): FormPage['elements'] =>
+  names.map((name) => ({ kind: 'field', name }));
+
+const drawn = (elements: FormPage['elements']): string[] =>
+  elements.map((element) => (element.kind === 'field' ? element.name : (element.text ?? '')));
 
 describe('propertyOrder', () => {
   it('lists the schema properties in declared order, else an empty list', () => {
@@ -30,7 +35,7 @@ describe('propertyOrder', () => {
 
 describe('resolvePages', () => {
   it('returns the per-send pages when set', () => {
-    const pages = [page(['a'])];
+    const pages = [page(fieldsOf(['a']))];
     expect(resolvePages({} as unknown as JsonSchema, pages)).toEqual(pages);
   });
 
@@ -46,7 +51,7 @@ describe('resolvePages', () => {
   } as unknown as JsonSchema;
 
   it('lists each time right after its date on the default page', () => {
-    expect(resolvePages(timed, null)[0]?.fields).toEqual([
+    expect(drawn(resolvePages(timed, null)[0]?.elements ?? [])).toEqual([
       'start',
       'start_time',
       'end',
@@ -56,17 +61,40 @@ describe('resolvePages', () => {
   });
 
   it('lists each time right after its date on every per-send page', () => {
-    const pages = [page(['note']), page(['end_time', 'start_time', 'start', 'end'])];
-    expect(resolvePages(timed, pages).map((resolved) => resolved.fields)).toEqual([
+    const pages = [
+      page(fieldsOf(['note'])),
+      page(fieldsOf(['end_time', 'start_time', 'start', 'end'])),
+    ];
+    expect(resolvePages(timed, pages).map((resolved) => drawn(resolved.elements))).toEqual([
       ['note'],
       ['start', 'start_time', 'end', 'end_time'],
+    ]);
+  });
+
+  it('draws a display element between a date and its time after the time', () => {
+    const between = { kind: 'body', text: 'Then', src: null, alt: null, slot: null } as const;
+    const pages = [
+      page([{ kind: 'field', name: 'start' }, between, { kind: 'field', name: 'start_time' }]),
+    ];
+    expect(drawn(resolvePages(timed, pages)[0]?.elements ?? [])).toEqual([
+      'start',
+      'start_time',
+      'Then',
     ]);
   });
 
   it('falls back to one input page carrying every top-level property in order', () => {
     const schema = { type: 'object', properties: { x: {}, y: {} } } as unknown as JsonSchema;
     expect(resolvePages(schema, null)).toEqual([
-      { title: '', fields: ['x', 'y'], display: [], kind: 'input', buttonLabel: null },
+      {
+        title: '',
+        elements: [
+          { kind: 'field', name: 'x' },
+          { kind: 'field', name: 'y' },
+        ],
+        kind: 'input',
+        buttonLabel: null,
+      },
     ]);
   });
 });

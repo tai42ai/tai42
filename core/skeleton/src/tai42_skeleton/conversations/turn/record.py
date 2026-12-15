@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from typing import Any, Literal
 
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     AnswerPart,
     AnswerStatus,
@@ -21,7 +22,7 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.interactions import LocationElement, MediaItem
 
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TargetAction, TurnTarget
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -50,6 +51,7 @@ def _new_record(
     origin: Literal["client", "operator"] = "client",
     operator_send: bool = False,
     engine_originated: bool = False,
+    turn_message_id: str | None = None,
     inbound_form: dict[str, Any] | None = None,
     inbound_form_tag: str | None = None,
     inbound_attachments: list[MediaItem] | None = None,
@@ -60,6 +62,11 @@ def _new_record(
     inbound_kind: Literal["message", "event"] = "message",
     inbound_event: dict[str, Any] | None = None,
     submitted_by: str | None = None,
+    target_action: TargetAction | None = None,
+    target_kind: ConversationTargetKind | None = None,
+    target_name: str | None = None,
+    unseen_pending: list[str] | None = None,
+    reply_pending: bool = False,
 ) -> ConversationRecord:
     """A freshly minted record for one accepted message, in the state its door commits it to.
 
@@ -75,6 +82,7 @@ def _new_record(
     the authenticated caller its thread and rate bucket are keyed by, and a ``client``
     channel-door record names none; an ``operator`` record names the operator
     that sent it on EITHER door — it rides no rate bucket and carries no inbound to dedupe.
+    ``turn_message_id`` names the turn a completion record answers.
     """
     if origin == "operator":
         if not (caller_principal and caller_principal.strip()):
@@ -100,6 +108,12 @@ def _new_record(
         origin=origin,
         operator_send=operator_send,
         engine_originated=engine_originated,
+        turn_message_id=turn_message_id,
+        target_action=target_action,
+        target_kind=target_kind,
+        target_name=target_name,
+        unseen_pending=unseen_pending,
+        reply_pending=reply_pending,
         provider_message_id=provider_message_id,
         inbound_text=inbound_text,
         inbound_form=inbound_form,
@@ -162,6 +176,7 @@ def _nothing_sent_fields(
     channel_answer_status: AnswerStatus | None,
     api_answer_status: AnswerStatus,
     detail: str | None,
+    reply_pending: bool,
 ) -> dict[str, Any]:
     """The outcome fields of a turn that sends the participant no text, per door.
 
@@ -169,7 +184,8 @@ def _nothing_sent_fields(
     sent. The API door sits at ``pending_delivery`` carrying ``api_answer_status``: the same durable
     machine an answer takes delivers it as a marker with no answer (a signed callback when the
     route declares one, else terminal-readable for the poll door). ``detail`` is the internal
-    detail kept in the record's ``error`` field, never sent.
+    detail kept in the record's ``error`` field, never sent. ``reply_pending`` marks a turn whose
+    reply is a later record's (:attr:`~tai42_skeleton.conversations.models.ConversationRecord.reply_pending`).
     """
     if conversation_door_kind(door) == "channel":
         answer_status, delivery_status = channel_answer_status, DeliveryStatus.SILENT
@@ -181,6 +197,7 @@ def _nothing_sent_fields(
         "answer_parts": None,
         "error": detail,
         "delivery_status": delivery_status,
+        "reply_pending": reply_pending,
     }
 
 
@@ -190,26 +207,71 @@ def _outcome_fields(
     route: ConversationRoute | None,
     *,
     inbound_kind: Literal["message", "event"],
+    target_action: TargetAction | None,
+    target: TurnTarget | None,
+    unseen_pending: list[str] | None,
 ) -> dict[str, Any]:
     """The outcome fields a turn's record carries for a delivered, silent or failed ``outcome``.
 
     The one seam every completed turn takes — a live turn, a re-driven stranded one and a parked
     turn's late completion alike. An answer goes to ``pending_delivery``. A silent outcome (a
-    designed no-reply; ``note`` the optional internal reason, such as a paused run's pending reply)
-    sends nothing. A failed outcome is ``error`` with its detail kept on the record; the line it
-    delivers is :func:`failure_line` on ``route`` and who sent the turn (``inbound_kind``) — a line
-    goes to ``pending_delivery`` behind any leading parts, and no line sends nothing exactly as a
-    silent outcome does (an ``error`` marker with no answer on the api door).
+    designed no-reply, or a parked target's reply still pending) sends nothing. A failed outcome is
+    ``error`` with its detail kept on the record; the line it delivers is :func:`failure_line` on
+    ``route`` and who sent the turn (``inbound_kind``) — a line goes to ``pending_delivery`` behind
+    any leading parts, and no line sends nothing exactly as a silent outcome does (an ``error``
+    marker with no answer on the api door). ``target_action`` states what the turn's visit did with
+    the route's target (``None`` where that is not known or the record is not a turn); the turn's
+    facts follow (:func:`_turn_fields`).
     """
+    return _outcome_text_fields(door, outcome, route, inbound_kind=inbound_kind) | _turn_fields(
+        target_action, target, unseen_pending
+    )
+
+
+def _turn_fields(
+    target_action: TargetAction | None, target: TurnTarget | None, unseen_pending: list[str] | None
+) -> dict[str, Any]:
+    """The facts a record keeps about the turn that wrote it.
+
+    What it did with the target, the target it ran against (``None`` when no turn ran), and the ids
+    its unseen read left pending (``None`` when it made no unseen read).
+    """
+    kind, name = target if target is not None else (None, None)
+    return {
+        "target_action": target_action,
+        "target_kind": kind,
+        "target_name": name,
+        "unseen_pending": unseen_pending,
+    }
+
+
+def _outcome_text_fields(
+    door: ConversationDoor,
+    outcome: _ResolvedOutcome | _SilentOutcome | _FailedOutcome,
+    route: ConversationRoute | None,
+    *,
+    inbound_kind: Literal["message", "event"],
+) -> dict[str, Any]:
+    """The answer and delivery fields of :func:`_outcome_fields`, per outcome kind."""
     if isinstance(outcome, _SilentOutcome):
-        return _nothing_sent_fields(door, channel_answer_status=None, api_answer_status="silent", detail=outcome.note)
+        return _nothing_sent_fields(
+            door,
+            channel_answer_status=None,
+            api_answer_status="silent",
+            detail=outcome.note,
+            reply_pending=outcome.reply_pending,
+        )
     if isinstance(outcome, _FailedOutcome):
         line = failure_line(route, outcome, inbound_kind=inbound_kind)
         if line is None:
             if outcome.leading_parts:
                 raise RuntimeError("conversations: a failure that owes no line carries parts to deliver ahead of it")
             return _nothing_sent_fields(
-                door, channel_answer_status="error", api_answer_status="error", detail=outcome.error
+                door,
+                channel_answer_status="error",
+                api_answer_status="error",
+                detail=outcome.error,
+                reply_pending=False,
             )
         return _line_fields([*outcome.leading_parts, _text_part(line)], outcome.error)
     return _line_fields(outcome.parts, None)
@@ -260,18 +322,31 @@ def _superseded_record(intake: ConversationRecord, successor_id: str) -> Convers
 
 
 def _outcome_record(
-    intake: ConversationRecord, outcome: _ToolOutcome, route: ConversationRoute | None
+    intake: ConversationRecord,
+    outcome: _ToolOutcome,
+    route: ConversationRoute | None,
+    *,
+    target_action: TargetAction | None,
+    target: TurnTarget | None,
+    unseen_pending: list[str] | None,
 ) -> ConversationRecord:
     """``intake`` moved to the completed record of a resolved outcome.
 
     A yielded outcome is ``superseded`` (a terminal on the channel door, a marker on the api door)
     naming its successor; every other outcome takes :func:`_outcome_fields` for the intake's door
-    and who sent it.
+    and who sent it. Either way the record states the turn's facts (:func:`_turn_fields`).
     """
     if isinstance(outcome, _SupersededOutcome):
-        return _superseded_record(intake, outcome.successor_id)
-    return ConversationRecord.model_validate(
-        intake.model_dump()
-        | _outcome_fields(intake.door, outcome, route, inbound_kind=intake.inbound_kind)
-        | {"updated_at": time.time()}
+        return _superseded_record(intake, outcome.successor_id).model_copy(
+            update=_turn_fields(target_action, target, unseen_pending)
+        )
+    fields = _outcome_fields(
+        intake.door,
+        outcome,
+        route,
+        inbound_kind=intake.inbound_kind,
+        target_action=target_action,
+        target=target,
+        unseen_pending=unseen_pending,
     )
+    return ConversationRecord.model_validate(intake.model_dump() | fields | {"updated_at": time.time()})

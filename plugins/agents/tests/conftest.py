@@ -324,7 +324,7 @@ class RecordingSandboxes:
 
     def require_sandbox(self) -> Sandbox:
         if self.provider is None:
-            raise SandboxUnavailableError("no sandbox provider is registered (TAI_MCP_SANDBOX / sandbox_module)")
+            raise SandboxUnavailableError("no sandbox provider is registered (sandbox_module)")
         return self.provider
 
     def sandbox_policy(self) -> SandboxPolicy:

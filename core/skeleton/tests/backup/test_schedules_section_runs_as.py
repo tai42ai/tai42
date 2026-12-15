@@ -19,6 +19,8 @@ from tai42_kit.utils.schedule_subject import (
 from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
 from tai42_skeleton.backup import sections
 
+from .._fakes.binding_save_seam import patch_binding_save
+
 _UNEVALUABLE = '.identity.description == "ops"'
 
 
@@ -35,7 +37,7 @@ class _ImportTool:
             "created": len(arguments["schedules"]),
             "updated": 0,
             "skipped": 0,
-            "skipped_existing": 0,
+            "skipped_existing": [],
             "errors": [],
         }
 
@@ -87,8 +89,9 @@ async def test_a_row_naming_a_key_is_refused_with_access_control_off(import_tool
 
 
 async def test_a_row_with_a_malformed_state_binding_is_refused_naming_the_rule_never_the_value(
-    import_tool: _ImportTool,
+    import_tool: _ImportTool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    patch_binding_save(monkeypatch, sections)
     malformed = _row("bound")
     malformed["kwargs"][SCHEDULE_STATE_BINDING_ARG] = {"states": [], "secret": "s3cr3t"}
 

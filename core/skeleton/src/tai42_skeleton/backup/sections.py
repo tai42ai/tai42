@@ -62,11 +62,12 @@ from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import StoredFileClaimedError, create_stored_file, put_stored_file
-from tai42_skeleton.tools.state_binding import is_binding_refusal
+from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.service import ApplyResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
+    from tai42_skeleton.tools.binding_save import BindingSave
 
 logger = logging.getLogger(__name__)
 
@@ -454,14 +455,17 @@ async def _export_schedules() -> list[dict[str, Any]]:
     return [record.model_dump(mode="json") for record in records]
 
 
-async def _schedule_definition_refusal(kwargs: dict[str, Any]) -> str | None:
-    """Why the state binding and contract a schedule row's ``kwargs`` carry are refused, or ``None``.
+async def _schedule_definition_refusal(
+    row: dict[str, Any], kwargs: dict[str, Any], save: BindingSave | None
+) -> str | None:
+    """Why the state binding and contract a schedule ``row``'s ``kwargs`` carry are refused, or ``None``.
 
-    A binding or contract that breaks its model is named by its field paths and rules, never its
-    values; a stored id the records lack and a binding the states store refuses are named by their
-    own text. Any other error propagates.
+    ``save`` is the restore's open binding save region, ``None`` exactly when no row carries a
+    binding. A binding or contract that breaks its model is named by its field paths and rules,
+    never its values; a stored id the records lack and a binding the states store refuses are
+    named by their own text. Any other error propagates.
     """
-    raw = kwargs.get(SCHEDULE_STATE_BINDING_ARG)
+    raw = _row_binding(row)
     raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG)
     if raw is None and raw_contract is None:
         return None
@@ -473,8 +477,9 @@ async def _schedule_definition_refusal(kwargs: dict[str, Any]) -> str | None:
         contract = ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None
     except ValidationError as exc:
         return refusals_text(ParkableDoorMixin, exc)
+    name = row.get("name")
     try:
-        await check_restored_schedule_definition(binding, contract)
+        await check_restored_schedule_definition(save, binding, contract, name=name if isinstance(name, str) else None)
     except ValueError as exc:
         return str(exc)
     except StatesError as exc:
@@ -484,7 +489,9 @@ async def _schedule_definition_refusal(kwargs: dict[str, Any]) -> str | None:
     return None
 
 
-async def _check_schedule_rows(payload: Any, scan: RunsAsScan) -> tuple[Any, list[int], list[dict[str, Any]]]:
+async def _check_schedule_rows(
+    payload: Any, scan: RunsAsScan, save: BindingSave | None
+) -> tuple[Any, list[int], list[dict[str, Any]]]:
     """Run the ``runs_as`` write rule and key scan, then the schedule definition check, over every row.
 
     Returns the rows to forward to the backend, each forwarded row's index in ``payload``, and
@@ -513,7 +520,7 @@ async def _check_schedule_rows(payload: Any, scan: RunsAsScan) -> tuple[Any, lis
             except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
                 refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
                 continue
-        refusal = await _schedule_definition_refusal(kwargs) if isinstance(kwargs, dict) else None
+        refusal = await _schedule_definition_refusal(row, kwargs, save) if isinstance(kwargs, dict) else None
         if refusal is not None:
             refused.append({"index": index, "name": row.get("name"), "error": refusal})
             continue
@@ -522,15 +529,30 @@ async def _check_schedule_rows(payload: Any, scan: RunsAsScan) -> tuple[Any, lis
     return forwarded, positions, refused
 
 
+def _row_binding(row: Any) -> Any:
+    """The raw door binding a schedule row carries under its ``kwargs``, or ``None``."""
+    kwargs = row.get("kwargs") if isinstance(row, dict) else None
+    return kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None
+
+
 async def _import_schedules(payload: Any) -> BackupSectionReport:
-    # The mode is forwarded explicitly across the tool boundary (a backend cannot read this
-    # process's import-mode context); the backend validates each row as a ``ScheduleRecord``.
-    # One scan for the whole restore: each distinct key is read once.
-    forwarded, positions, refused = await _check_schedule_rows(payload, RunsAsScan())
-    with platform_schedule_write():
-        raw = await tai42_app.tools.run_tool(
-            SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": current_import_mode()}
-        )
+    """Restore the schedules: every row checked, then the accepted rows handed to the backend in one call.
+
+    Where a row carries a binding, one binding save region is held over the checks and the
+    backend's write, so what the bindings were judged against stands until they are stored. The
+    mode is forwarded explicitly across the tool boundary (a backend cannot read this process's
+    import-mode context); the backend validates each row as a ``ScheduleRecord``.
+    """
+    from tai42_skeleton.app import instance
+
+    bound = isinstance(payload, list) and any(_row_binding(row) is not None for row in payload)
+    async with binding_save(instance.app) if bound else nullcontext(None) as save:
+        # One scan for the whole restore: each distinct key is read once.
+        forwarded, positions, refused = await _check_schedule_rows(payload, RunsAsScan(), save)
+        with platform_schedule_write():
+            raw = await tai42_app.tools.run_tool(
+                SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": current_import_mode()}
+            )
     report = _schedules_report(raw, positions)
     report.errors = [_schedule_error_text(entry) for entry in refused] + report.errors
     report.skipped += len(refused)
@@ -541,10 +563,10 @@ def _schedules_report(raw: Any, positions: list[int]) -> BackupSectionReport:
     """Map the scheduling backend's import result into the typed section report.
 
     The result must be a ``ScheduleImportReport``: its counts fill the typed fields, its per-row
-    errors (each rendered as a string) fill ``errors``, and ``skipped_existing`` rides ``details``.
-    Any other shape raises ``TypeError`` naming the violation, so the section errors loudly rather
-    than mis-reporting a restore. ``positions`` maps the backend's row index (over the rows it was
-    handed) back to the row's index in the restored document.
+    errors (each rendered as a string) fill ``errors``, and the count of its ``skipped_existing``
+    rows rides ``details``. Any other shape raises ``TypeError`` naming the violation, so the
+    section errors loudly rather than mis-reporting a restore. ``positions`` maps the backend's row
+    index (over the rows it was handed) back to the row's index in the restored document.
     """
     try:
         report = ScheduleImportReport.model_validate(raw)
@@ -557,7 +579,7 @@ def _schedules_report(raw: Any, positions: list[int]) -> BackupSectionReport:
         updated=report.updated,
         skipped=report.skipped,
         errors=[_schedule_error_text(_document_row(entry, positions)) for entry in report.errors],
-        details={"skipped_existing": report.skipped_existing},
+        details={"skipped_existing": len(report.skipped_existing)},
     )
 
 

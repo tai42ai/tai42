@@ -43,7 +43,7 @@ from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.interactions.session_ask import SessionAsker
+from tai42_skeleton.interactions.session_ask import AnsweredAddress, SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.sessions import input_seam
@@ -730,6 +730,9 @@ class _NoAsker:
 
     def __init__(self, call_id: str) -> None:
         self._call_id = call_id
+
+    async def answered_address(self) -> AnsweredAddress | None:
+        raise AssertionError(f"call {self._call_id} read its turn's address through a bridge whose calls send nothing")
 
     async def ask(self, shape: AskShape, **_: Any) -> AskAnswer:
         raise AssertionError(f"call {self._call_id} asked through a bridge whose calls ask nothing")

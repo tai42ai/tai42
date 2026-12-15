@@ -260,6 +260,7 @@ async def test_an_ask_left_undelivered_reports_its_delivery_over_and_clears_what
         sensitive=False,
         channel="neutral",
         recipient="r1",
+        sender_identity=None,
         channel_obj=None,
         window=window,
         callback=None,

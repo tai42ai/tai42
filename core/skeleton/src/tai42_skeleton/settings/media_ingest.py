@@ -32,32 +32,55 @@ class MediaIngestSettings(TaiBaseSettings):
     # Per-kind MIME allowlists. Active/renderable content (svg/html/xhtml/xml/script) is ABSENT
     # from every default and must never be added — it is never served inline. A deployment
     # overrides a list wholesale via the ``MEDIA_INGEST_<KIND>_MIME_ALLOWLIST`` env JSON.
-    image_mime_allowlist: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
-    audio_mime_allowlist: frozenset[str] = frozenset({"audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/amr"})
-    video_mime_allowlist: frozenset[str] = frozenset({"video/mp4", "video/3gpp", "video/quicktime"})
-    document_mime_allowlist: frozenset[str] = frozenset(
-        {
-            "application/pdf",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            "text/plain",
-            "text/csv",
-        }
+    image_mime_allowlist: frozenset[str] = Field(
+        default=frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"}),
+        description=(
+            "Image types accepted for upload, as a JSON list of MIME types; a value replaces the whole list. Never add "
+            "active content such as SVG."
+        ),
+    )
+    audio_mime_allowlist: frozenset[str] = Field(
+        default=frozenset({"audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/amr"}),
+        description="Audio types accepted for upload, as a JSON list of MIME types; a value replaces the whole list.",
+    )
+    video_mime_allowlist: frozenset[str] = Field(
+        default=frozenset({"video/mp4", "video/3gpp", "video/quicktime"}),
+        description="Video types accepted for upload, as a JSON list of MIME types; a value replaces the whole list.",
+    )
+    document_mime_allowlist: frozenset[str] = Field(
+        default=frozenset(
+            {
+                "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "text/plain",
+                "text/csv",
+            }
+        ),
+        description=(
+            "Document types accepted for upload, as a JSON list of MIME types; a value replaces the whole list. "
+            "Never add active content such as HTML or XML."
+        ),
     )
 
-    # The ONLY document types accepted on a ``filetype``-``None`` sniff (text-like bodies for which
-    # ``filetype`` has no matcher); every other document type requires a positive sniff, and
-    # image/audio/video always require one. Must be a subset of the document allowlist.
-    document_none_sniff_mime_allowlist: frozenset[str] = frozenset({"text/plain", "text/csv"})
+    document_none_sniff_mime_allowlist: frozenset[str] = Field(
+        default=frozenset({"text/plain", "text/csv"}),
+        description=(
+            "Document types accepted even when the file's content cannot identify its type, such as plain text; every "
+            "entry must also be on the document list."
+        ),
+    )
 
-    # Seconds between media-retention reaper passes. Must be positive.
-    reaper_interval_seconds: int = Field(default=300, gt=0)
+    reaper_interval_seconds: int = Field(
+        default=300, gt=0, description="Seconds between passes that delete expired uploaded media."
+    )
 
-    # Seconds a two-phase upload (bytes ingested with no ``origin.message_id``) is retained
-    # before ``bind_media`` promotes it. Above the platform's compose-then-send timings, below
-    # the interactions idle horizon so an abandoned upload's blob is short-lived. Must be positive.
-    pending_ttl_seconds: int = Field(default=900, gt=0)
+    pending_ttl_seconds: int = Field(
+        default=900,
+        gt=0,
+        description="Seconds an uploaded file not yet attached to a message is kept before it is deleted.",
+    )
 
     def allowlist_for(self, kind: MediaKind) -> frozenset[str]:
         """The per-kind MIME allowlist for a sniffed ``kind`` (image/audio/video/document)."""

@@ -96,7 +96,7 @@ async def test_a_rebuild_does_not_wait_on_a_schedule_waiting_for_its_target(
     driving = threading.Event()
     target_waits = threading.Event()
     rebuilt = threading.Event()
-    target_ran_during_rebuild: list[bool] = []
+    tool_ran_during_rebuild: list[bool] = []
 
     async def drive_schedule(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         driving.set()
@@ -112,7 +112,7 @@ async def test_a_rebuild_does_not_wait_on_a_schedule_waiting_for_its_target(
         with fork_gate.exclusive(timeout=_REBUILD_BUDGET):
             rebuilt.set()
             assert target_waits.wait(_ARRIVES)
-            target_ran_during_rebuild.append(bool(jobs["tool_execution"]))
+            tool_ran_during_rebuild.append(bool(jobs["tool_execution"]))
 
     drive_schedule.__qualname__ = "task_scheduler"
     monkeypatch.setattr(worker, "task_scheduler", drive_schedule)
@@ -126,7 +126,7 @@ async def test_a_rebuild_does_not_wait_on_a_schedule_waiting_for_its_target(
         assert await asyncio.wait_for(schedule, _ARRIVES) == "tool_execution"
         await asyncio.to_thread(rebuilder.join, _ARRIVES)
 
-    assert target_ran_during_rebuild == [False]
+    assert tool_ran_during_rebuild == [False]
     assert jobs["tool_execution"] == [1]
     assert not caplog.records
 

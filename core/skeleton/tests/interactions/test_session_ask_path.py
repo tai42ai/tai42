@@ -11,7 +11,7 @@ from tai42_contract.interactions import AskAnswer
 
 from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.interactions.session_ask import AnsweredAddress, session_asker
 
 
 class _Asker:
@@ -22,6 +22,9 @@ class _Asker:
 
     def __init__(self) -> None:
         self.asked: list[dict[str, Any]] = []
+
+    async def answered_address(self) -> AnsweredAddress | None:
+        return None
 
     async def ask(
         self, shape: AskShape, *, answer_format: str, schema: Any, verifier: Any, expiry_at: datetime | None

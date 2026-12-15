@@ -16,7 +16,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.tools.dispatch_scope import nested_in_open_run
+from tai42_skeleton.tools.door_run import nested_in_open_run
 
 from .conftest import SESSIONS_DOOR
 

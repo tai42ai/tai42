@@ -13,6 +13,7 @@ from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, FormWording, Wording
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
@@ -247,7 +248,7 @@ async def test_form_pending_round_trips_the_per_send_inputs(fake_redis: FakeRedi
     # are carried on the pending record so a door-rejection re-send reproduces the same
     # Flow — the codec round-trips them, and a counted rejection preserves them.
     schema = {"type": "object", "properties": {"note": {"type": "string"}, "tier": {"type": "string"}}}
-    pages = [{"title": "One", "fields": ["note", "tier"]}]
+    pages = [{"title": "One", "elements": [{"kind": "field", "name": "note"}, {"kind": "field", "name": "tier"}]}]
     values = {"note": "hi"}
     options = {"tier": [{"value": "g", "label": "Gold"}]}
     await reserve_pending(
@@ -427,7 +428,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         get_cached_flow_form("WABA-1", "hash-abc"),
         get_endpoint_form("int-1"),
     ):
-        with pytest.raises(ValueError, match="CHANNEL_WHATSAPP_REDIS_URL"):
+        with pytest.raises(NotConfiguredError, match="CHANNEL_WHATSAPP_REDIS_URL"):
             await call
 
 

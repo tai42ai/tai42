@@ -19,6 +19,7 @@ from tai42_contract.states.models import (
     StateSubject,
     StateTemplateDocument,
     TemplateJqApplyResult,
+    TemplateJqCall,
     TemplateJqResult,
     WriteOrigin,
     WritesPage,
@@ -70,8 +71,8 @@ class AppStates(Protocol):
         :class:`~tai42_contract.states.NonAdditiveRedeclareError` (erase the records
         first), and removing a subject kind still present in records raises
         :class:`~tai42_contract.states.DeclarationInUseError`. Never a silent overwrite.
-        The state's pending saves are applied first; a save held by a failed save counts as
-        records present, so a re-declare that would refuse its document or remove a kind it
+        The state's pending saves are applied first; a save held by a failed save or by a reply's
+        outcome counts as records present, so a re-declare that would refuse its document or remove a kind it
         writes raises :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one
         names it in ``held``.
         """
@@ -87,8 +88,8 @@ class AppStates(Protocol):
     async def stats(self, name: str) -> dict[str, Any]:
         """Counts for a state — records, subjects by kind, consumers — for the listing.
 
-        Counted over committed records; ``held`` lists the saves held by a failed save that the
-        counts do not include (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
+        Counted over committed records; ``held`` lists the saves held by a failed save or by a
+        reply's outcome that the counts do not include (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
         """
         ...
 
@@ -211,7 +212,15 @@ class AppStates(Protocol):
         Stores the resolved parameters and declarations. Runs every registered attach validator before the write; a
         raise refuses the door with the validator's message. Overlapping fragments raise
         :class:`~tai42_contract.states.AttachConflictError`. Returns the saves held by a failed save
-        whose subjects the validators and reconcilers read over their committed records.
+        or by a reply's outcome whose subjects the validators and reconcilers read over their committed records.
+        """
+        ...
+
+    async def check_attach(self, state: str, template: str, body: AttachBody) -> None:
+        """Admit the attach ``attach`` would perform, without writing.
+
+        The same path, conflict, value, schema and attach-validator refusals, raised the same way;
+        nothing when it would succeed.
         """
         ...
 
@@ -223,7 +232,7 @@ class AppStates(Protocol):
         Re-runs every registered attach validator and reconciler before the write.
         ``options`` is a per-operation directive bag passed to the reconcilers for THIS
         operation only, never stored or served back (``None`` is an empty bag). Returns the saves
-        held by a failed save whose subjects were read over their committed records.
+        held by a failed save or by a reply's outcome whose subjects were read over their committed records.
         """
         ...
 
@@ -275,13 +284,28 @@ class AppStates(Protocol):
     ) -> TemplateJqResult:
         """Evaluate an ``input``-purpose ``template_jq`` program ``name`` for ``subject`` and return its value.
 
-        The program's jq runs over the subject's record, ``params`` supplying
-        its declared parameters. ``name`` resolves across the state's attached templates
-        (unqualified → the declaring template; ``<attachment>.<name>`` → that attachment's
-        template). An unknown name is a :class:`~tai42_contract.states.StateNotFoundError`; an
-        ambiguous unqualified name, an ``update``-purpose name, an undeclared param or an
-        evaluation failure is a :class:`~tai42_contract.states.ValueValidationError`. A read;
-        no write is recorded.
+        The batch of one: :meth:`eval_template_jq_batch` with the single call ``(name, params)``,
+        under the same rules and refusals.
+        """
+        ...
+
+    async def eval_template_jq_batch(
+        self, state: str, subject: StateSubject, calls: Sequence[TemplateJqCall]
+    ) -> list[TemplateJqResult]:
+        """Evaluate every ``input``-purpose ``template_jq`` call in ``calls`` for ``subject``, results in call order.
+
+        One admission of ``subject`` on ``state``; one resolution of every call's ``name`` on one
+        version snapshot of the state's attachments (unqualified → the declaring template;
+        ``<template>.<name>`` → that template); one read of the subject's record — every program
+        runs over that one read, each over its own attachment's subtree with its own ``args`` as
+        the single ``$params`` object (every declared key present, a value may be null). An
+        unknown name is a :class:`~tai42_contract.states.StateNotFoundError` naming the state and
+        the program; an ambiguous unqualified name or an ``update``-purpose name is a
+        :class:`~tai42_contract.states.ValueValidationError` naming the state and the program; a
+        missing or undeclared ``args`` key, or an evaluation failure, is a
+        :class:`~tai42_contract.states.ValueValidationError` naming the program, its template and
+        the reason. A refused call refuses the whole batch. Empty ``calls`` returns ``[]``. A
+        read; no write is recorded.
         """
         ...
 
@@ -331,7 +355,7 @@ class AppStates(Protocol):
         served from (read-your-writes within the scope, the store's committed document to every
         other scope). The caller ``commit``s or ``discard``s the unit; a unit left unresolved when
         the block exits (a clean exit or a raised exception) is discarded at teardown and the
-        discard is logged. Nested runs join the outermost unit through :meth:`StateUnit.savepoint`.
+        discard is logged.
         """
         ...
 
@@ -356,8 +380,8 @@ class AppStates(Protocol):
         """A keyset page of subjects for ``state`` (optionally one ``kind``).
 
         ``{"subjects": [...], "next_cursor": <cursor|None>, "held": [...]}`` — served over committed
-        records; ``held`` lists the saves held by a failed save whose subjects show their last
-        applied data (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
+        records; ``held`` lists the saves held by a failed save or by a reply's outcome whose
+        subjects show their last applied data (each a :class:`~tai42_contract.states.HeldPendingSave` dump).
         """
         ...
 
@@ -390,7 +414,7 @@ class AppStates(Protocol):
 
         Pages like :meth:`list_subjects` (optionally one ``kind``): ``checked`` is how many records
         the page read and ``items`` are ONLY those that do not fit, each with every reason. ``held``
-        names the saves held by a failed pending save whose subjects were skipped. An undeclared
+        names the saves held by a failed save or by a reply's outcome whose subjects were skipped. An undeclared
         ``state`` is a :class:`~tai42_contract.states.StateNotFoundError`.
         """
         ...
@@ -409,7 +433,7 @@ class AppStates(Protocol):
     async def prune_expired(self) -> PruneResult:
         """Delete records past their state's ``retention_days`` and return the per-state deletion counts.
 
-        A subject held by a failed pending save keeps its record; the held saves are named in
+        A subject held by a failed save or by a reply's outcome keeps its record; the held saves are named in
         ``held``.
         """
         ...
@@ -451,10 +475,11 @@ class AppStates(Protocol):
         """Register a data-dependent attach validator.
 
         A plugin calls this through the ``tai42_app`` handle when its module loads. The
-        validator receives the state name, the template document, an attachment's declaration
-        values, and the state's effective schema, and RAISES to refuse; it runs before every ``attach``,
-        ``update_attachment_declarations`` and ``put_template(replace=True)`` write, so a
-        consumer's checks fire at the platform's declarations doors, the States page
+        validator receives the state name, the attachment's path, the template document, the
+        attachment's declaration values, and the state's effective schema, and RAISES to refuse;
+        it runs before every ``attach``, ``update_attachment_declarations`` and
+        ``put_template(replace=True)`` write (a replace once per live attachment, at its own
+        path), so a consumer's checks fire at the platform's declarations doors, the States page
         included.
         """
         ...

@@ -13,8 +13,16 @@ class MetricsSettings(TaiBaseSettings):
     # The exporter bind is deployment-spec identity and the metrics process has no
     # bus subscription, so a recycle op can never reach it — each field is excluded
     # from the reload boundary.
-    backend_metrics_host: str = Field(default="127.0.0.1", json_schema_extra={"reload": "excluded"})
-    backend_metrics_port: int = Field(default=8012, json_schema_extra={"reload": "excluded"})
+    backend_metrics_host: str = Field(
+        default="127.0.0.1",
+        json_schema_extra={"reload": "excluded"},
+        description="Address the backend worker's metrics endpoint listens on.",
+    )
+    backend_metrics_port: int = Field(
+        default=8012,
+        json_schema_extra={"reload": "excluded"},
+        description="Port the backend worker's metrics endpoint listens on.",
+    )
     # A fixed, CWD-independent absolute path so every process in the run family
     # (mcp_app + backend worker + metrics server) resolves the SAME multiproc dir
     # regardless of the directory each was launched from. Honors ``TMPDIR`` (host
@@ -23,6 +31,10 @@ class MetricsSettings(TaiBaseSettings):
     # ``prometheus_client`` import, so it is excluded from the reload boundary.
     prometheus_multiproc_dir: str = Field(
         default=os.path.join(tempfile.gettempdir(), "tai42_prometheus"),
+        description=(
+            "Absolute directory where every process of a deployment writes its Prometheus metrics, so one scrape "
+            "sees them all; set by PROMETHEUS_MULTIPROC_DIR."
+        ),
         json_schema_extra={"reload": "excluded"},
     )
 

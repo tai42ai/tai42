@@ -8,6 +8,7 @@ from typing import Any
 from tai42_contract.backend import FleetOpApplied
 from tai42_contract.template import TemplateEviction
 
+from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 
 logger = logging.getLogger(__name__)
@@ -119,7 +120,7 @@ class LifecycleHandlersMixin(LifecycleState):
         reload paths pass ``raise_on_error`` so a failed handler surfaces loudly instead of leaving
         a healthy-looking half-initialized app or reporting a successful reload with missing tools.
         """
-        errors: list[tuple] = []
+        errors: list[tuple[str, Exception]] = []
         for handler in handlers:
             try:
                 if inspect.iscoroutinefunction(handler):
@@ -130,7 +131,7 @@ class LifecycleHandlersMixin(LifecycleState):
                 logger.error(f"Error in lifecycle handler {handler.__name__}: {e}", exc_info=True)
                 errors.append((handler.__name__, e))
         if raise_on_error and errors:
-            raise RuntimeError("lifecycle handlers failed: " + ", ".join(f"{name}: {exc!r}" for name, exc in errors))
+            raise LifecycleHandlersError(errors)
 
     async def _run_post_swap_handlers(self, *, raise_on_error: bool) -> None:
         """Run the post-swap background-loop establishers on the CURRENT serving loop.

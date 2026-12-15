@@ -27,6 +27,7 @@ import re
 from typing import Any, cast
 from urllib.parse import quote
 
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ResolvedConnection
@@ -60,8 +61,11 @@ class GithubToolsSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TOOLS_GITHUB_")
 
-    api_base: str = "https://api.github.com"
-    request_timeout_seconds: float = 20
+    api_base: str = Field(
+        default="https://api.github.com",
+        description="Origin of the GitHub REST API the GitHub tools call.",
+    )
+    request_timeout_seconds: float = Field(default=20, description="Longest one call to GitHub may take, in seconds.")
 
 
 @settings_cache

@@ -140,9 +140,9 @@ class TargetConversationConfig(BaseModel):
 
     @model_validator(mode="after")
     def _state_binding_is_tool_only(self) -> TargetConversationConfig:
-        # A door binding applies around a tool DISPATCH; an agent turn deposits none, so a
-        # binding on an agent config would never apply. Refuse it here so no door or store
-        # read ever carries one on an agent target.
+        # A door binding applies around a tool DISPATCH; an agent or session turn deposits none, so a
+        # binding on its config would never apply. Refuse it here so no door or store
+        # read ever carries one there.
         if self.target_kind != "tool" and self.state_binding is not None:
             raise ValueError("state_binding is valid only for a tool target (target_kind='tool')")
         return self

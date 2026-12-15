@@ -12,6 +12,10 @@ Only plain dictionaries and lists are descended, and LangGraph's ``Interrupt``, 
 value, a LangChain-style serialized object included, is replaced whole, so a reference only ever sits
 where the store reads back a plain container. Nothing here depends on a channel name or a value's shape.
 
+A :class:`SharedValue` marks a value to store once whatever its size: wherever the chunker meets it,
+its payload becomes one blob (its children above the threshold chunked first) and the marker holds the
+reference.
+
 A reference carries its blob's digest, the blob's encoded length and the digests of every reference
 inside the blob, transitively, so a write that carries the reference can keep all of them alive.
 
@@ -77,11 +81,32 @@ class ValueEncoding(Protocol):
         """The value ``blob`` holds; a blob whose encoding is not ``ref.size`` long raises."""
         ...
 
+    def with_serializer(self, serde: Any) -> ValueEncoding:
+        """This encoding over ``serde``, another serializer of the same saver."""
+        ...
+
 
 class SharedSnapshot(_DeltaSnapshot):
     """A ``_DeltaSnapshot`` whose payload holds a reference."""
 
     __slots__ = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SharedValue:
+    """A checkpoint value stored once per thread, whatever its size.
+
+    Where the store shares values, ``value`` is stored as one blob in its thread's value store, keyed by
+    the digest of its encoding, and the checkpoint or pending write holds a reference in its place; its
+    children above the shared-value threshold are stored once first, as for any value. Where sharing is
+    off the marker is stored inline. A read gives back the marker around the value either way.
+
+    The marker acts where the chunker meets it: as a channel value or a pending write, or inside a
+    container above the threshold. Inside a container at or below the threshold it stays inline with
+    that container.
+    """
+
+    value: Any
 
 
 def _is_serialized_object(value: dict[Any, Any]) -> bool:
@@ -101,6 +126,8 @@ def _marker_payload(
         return value.arg, lambda payload: Send(value.node, payload)
     if isinstance(value, _DeltaSnapshot):
         return value.value, snapshot
+    if isinstance(value, SharedValue):
+        return value.value, SharedValue
     return None
 
 
@@ -129,6 +156,8 @@ class ValueChunker:
         return rewritten, encoded
 
     def _node(self, value: Any, threshold: int) -> tuple[Any, tuple[str, bytes] | None, frozenset[str]]:
+        if isinstance(value, SharedValue):
+            return self._shared(value.value, threshold)
         encoded = self._encoding.encode(value)
         if len(encoded[1]) <= threshold:
             return value, encoded, _EMPTY
@@ -143,10 +172,24 @@ class ValueChunker:
                     return value, encoded, closure
         if _marker_payload(value) is not None:
             return value, encoded, closure
+        reference, closure = self._store(encoded, closure)
+        return reference, None, closure
+
+    def _shared(self, payload: Any, threshold: int) -> tuple[Any, None, frozenset[str]]:
+        """A :class:`SharedValue` around a reference to ``payload``, stored as one blob whatever its size."""
+        closure = _EMPTY
+        children = self._children(payload, threshold)
+        if children is not None:
+            payload, closure = children
+        reference, closure = self._store(self._encoding.encode(payload), closure)
+        return SharedValue(reference), None, closure
+
+    def _store(self, encoded: tuple[str, bytes], closure: frozenset[str]) -> tuple[Any, frozenset[str]]:
+        """The reference to ``encoded``, kept once as a blob, and the closure a value holding it keeps alive."""
         digest = hashlib.sha256(encoded[1]).hexdigest()
         self.blobs.setdefault(digest, encoded)
         ref = CheckpointValueRef(digest, len(encoded[1]), tuple(sorted(closure)))
-        return self._encoding.reference(ref), None, closure | {digest}
+        return self._encoding.reference(ref), closure | {digest}
 
     def _children(self, value: Any, threshold: int) -> tuple[Any, frozenset[str]] | None:
         """``value`` with its children chunked (``value`` itself when none changed) and their closure."""

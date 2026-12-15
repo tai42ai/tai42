@@ -243,7 +243,7 @@ emit({"type": "ask", "ask_id": "a1", "question": "pick", "mode": "sync",
       "answer_format": "form",
       "schema": {"type": "object", "properties": {"color": {"type": "string"}}},
       "data": {"values": {"color": "blue"}},
-      "pages": [{"title": "p1", "fields": ["color"]}]})
+      "pages": [{"title": "p1", "elements": [{"kind": "field", "name": "color"}]}]})
 ans = readline()
 emit({"type": "event", "event": {"kind": "text", "text": "answer=" + str(ans.get("answer"))}})
 emit({"type": "result", "terminal_reason": "completed", "session_id": "sess-1",
@@ -260,7 +260,7 @@ emit({"type": "ask", "ask_id": "a1", "question": "pick", "mode": "async",
       "answer_format": "form",
       "schema": {"type": "object", "properties": {"color": {"type": "string"}}},
       "data": {"values": {}},
-      "pages": [{"title": "p1", "fields": ["color"]}],
+      "pages": [{"title": "p1", "elements": [{"kind": "field", "name": "color"}]}],
       "reaction_tool": "recolor",
       "reactions": {"field_changed": ["color"], "submitted": True}})
 frame = readline()

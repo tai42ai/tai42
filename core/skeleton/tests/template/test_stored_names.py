@@ -44,7 +44,7 @@ def test_binding_template_refs_answers_each_stored_id_at_its_site_in_field_order
                     "subject_expr": {"id": "jq/subject.jq"},
                     "scope_expr": {"content": "true"},
                     "input_injections": [
-                        {"template_jq": "seed", "into": "a"},
+                        {"template_jq": "seed", "params": {"id": "jq/params.jq"}, "into": "a"},
                         {"jq": {"id": "jq/inject.jq"}, "into": "b"},
                     ],
                     "updates": [
@@ -63,6 +63,7 @@ def test_binding_template_refs_answers_each_stored_id_at_its_site_in_field_order
     refs = binding_template_refs(binding)
     assert [(r.id, r.site) for r in refs] == [
         ("jq/subject.jq", "states[0].subject_expr"),
+        ("jq/params.jq", "states[0].input_injections[0].params"),
         ("jq/inject.jq", "states[0].input_injections[1].jq"),
         ("jq/adapter.jq", "states[0].updates[0].adapter"),
         ("jq/op.jq", "states[0].updates[0].op_id"),

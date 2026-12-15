@@ -24,6 +24,7 @@ from tai42_kit.db import (
     component_migrator_settings,
     migration_status,
 )
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.db import (
     SKELETON_COMPONENT,
@@ -104,9 +105,9 @@ def _emit_status(statuses: list[ComponentStatus], discovery: MigrationChainDisco
 def _run(coro):  # type: ignore[no-untyped-def]
     """Run a migration coroutine, mapping the kit's connection and chain faults to clean CLI failures.
 
-    A connection error names the credential-free target; the registry's not-configured
-    and half-set-admin-identity errors and the chain-integrity errors surface their own
-    actionable messages; all exit non-zero without a traceback. A malformed installed plugin
+    A connection error names the credential-free target; an unset setting, the registry's
+    not-configured and half-set-admin-identity errors and the chain-integrity errors surface
+    their own actionable messages; all exit non-zero without a traceback. A malformed installed plugin
     spec or an unreadable installed metadata file is a
     :class:`~tai42_kit.db.MigrationDiscoveryError` (a :class:`~tai42_kit.db.MigrationError`,
     caught below) naming the distribution, so it maps here to the same clean credential-free
@@ -122,6 +123,7 @@ def _run(coro):  # type: ignore[no-untyped-def]
     except (
         DatabaseNotConfiguredError,
         AdminIdentityIncompleteError,
+        NotConfiguredError,
         ValueError,
         MigrationError,
     ) as exc:

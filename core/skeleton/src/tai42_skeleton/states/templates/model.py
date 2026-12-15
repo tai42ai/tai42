@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tai42_contract.states.models import (
+    ReadsRegime,
     StateRegimeRule,
     StateTemplateDeclarations,
     StateTemplateJq,
@@ -39,6 +40,7 @@ class StateTemplate:
     trace: StateTemplateTrace
     template_jq: dict[str, StateTemplateJq] = field(default_factory=dict)
     reconcile: StateTemplateReconcile | None = None
+    reads: ReadsRegime = "free"
 
     def defaults(self) -> dict[str, Any]:
         """The parameter values applied when an attachment supplies none — only defaulted params."""
@@ -57,6 +59,8 @@ class StateTemplate:
         doc["schema"] = self.schema
         if self.regimes:
             doc["regimes"] = [r.model_dump() for r in self.regimes]
+        if self.reads != "free":
+            doc["reads"] = self.reads
         if self.declarations is not None:
             declarations: dict[str, Any] = {"schema": self.declarations.schema_}
             if self.declarations.check is not None:

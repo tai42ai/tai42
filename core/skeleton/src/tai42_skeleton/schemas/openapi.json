@@ -1317,7 +1317,7 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -1336,6 +1336,29 @@
                       "target_kind": "tool",
                       "target_name": "echo",
                       "thread": "t-1"
+                    },
+                    "unseen": {
+                      "entries": [
+                        {
+                          "id": "m-0",
+                          "inbound": {
+                            "id": "i-0",
+                            "kind": "message",
+                            "source": "chat-line",
+                            "text": "show the status"
+                          },
+                          "origin": "client",
+                          "outcome": {
+                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "parts": null,
+                            "status": "error"
+                          },
+                          "target_action": "started",
+                          "target_kind": "agent",
+                          "target_name": "assistant"
+                        }
+                      ],
+                      "truncated": false
                     }
                   }
                 },
@@ -1514,7 +1537,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address)",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
                   "name": "turn"
                 },
                 {
@@ -1738,7 +1761,7 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -1757,6 +1780,29 @@
                       "target_kind": "tool",
                       "target_name": "echo",
                       "thread": "t-1"
+                    },
+                    "unseen": {
+                      "entries": [
+                        {
+                          "id": "m-0",
+                          "inbound": {
+                            "id": "i-0",
+                            "kind": "message",
+                            "source": "chat-line",
+                            "text": "show the status"
+                          },
+                          "origin": "client",
+                          "outcome": {
+                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "parts": null,
+                            "status": "error"
+                          },
+                          "target_action": "started",
+                          "target_kind": "agent",
+                          "target_name": "assistant"
+                        }
+                      ],
+                      "truncated": false
                     }
                   }
                 },
@@ -1968,7 +2014,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address)",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
                   "name": "turn"
                 },
                 {
@@ -2564,7 +2610,7 @@
         "type": "object"
       },
       "AttachAck": {
-        "description": "A template-attach confirmation — the ``state`` and ``template`` attached.\n\n``held`` names the saves held by a failed pending save whose subjects were read over their committed records.",
+        "description": "A template-attach confirmation — the ``state`` and ``template`` attached.\n\n``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their\ncommitted records.",
         "properties": {
           "attached": {
             "title": "Attached",
@@ -2591,7 +2637,7 @@
         "type": "object"
       },
       "AttachUpdateAck": {
-        "description": "An attachment-declarations update confirmation — the ``state`` and ``template`` updated.\n\n``held`` names the saves held by a failed pending save whose subjects were read over their committed records.",
+        "description": "An attachment-declarations update confirmation — the ``state`` and ``template`` updated.\n\n``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their\ncommitted records.",
         "properties": {
           "state": {
             "title": "State",
@@ -3100,7 +3146,7 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -3119,6 +3165,29 @@
                       "target_kind": "tool",
                       "target_name": "echo",
                       "thread": "t-1"
+                    },
+                    "unseen": {
+                      "entries": [
+                        {
+                          "id": "m-0",
+                          "inbound": {
+                            "id": "i-0",
+                            "kind": "message",
+                            "source": "chat-line",
+                            "text": "show the status"
+                          },
+                          "origin": "client",
+                          "outcome": {
+                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "parts": null,
+                            "status": "error"
+                          },
+                          "target_action": "started",
+                          "target_kind": "agent",
+                          "target_name": "assistant"
+                        }
+                      ],
+                      "truncated": false
                     }
                   }
                 },
@@ -3297,7 +3366,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address)",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
                   "name": "turn"
                 },
                 {
@@ -3514,7 +3583,7 @@
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -3533,6 +3602,29 @@
                       "target_kind": "tool",
                       "target_name": "echo",
                       "thread": "t-1"
+                    },
+                    "unseen": {
+                      "entries": [
+                        {
+                          "id": "m-0",
+                          "inbound": {
+                            "id": "i-0",
+                            "kind": "message",
+                            "source": "chat-line",
+                            "text": "show the status"
+                          },
+                          "origin": "client",
+                          "outcome": {
+                            "answer": "Sorry, something went wrong handling your message. Please try again.",
+                            "parts": null,
+                            "status": "error"
+                          },
+                          "target_action": "started",
+                          "target_kind": "agent",
+                          "target_name": "assistant"
+                        }
+                      ],
+                      "truncated": false
                     }
                   }
                 },
@@ -3744,7 +3836,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address)",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
                   "name": "turn"
                 },
                 {
@@ -5836,6 +5928,11 @@
             "default": null,
             "title": "Provider Message Id"
           },
+          "reply_pending": {
+            "default": false,
+            "title": "Reply Pending",
+            "type": "boolean"
+          },
           "route_missing": {
             "default": false,
             "title": "Route Missing",
@@ -5895,6 +5992,53 @@
             "default": null,
             "title": "Successor Id"
           },
+          "target_action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "started",
+                  "resumed",
+                  "taken",
+                  "none"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Action"
+          },
+          "target_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent",
+                  "tool",
+                  "session"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Kind"
+          },
+          "target_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Name"
+          },
           "thread_id": {
             "minLength": 1,
             "title": "Thread Id",
@@ -5911,6 +6055,21 @@
             ],
             "default": null,
             "title": "Turn Message Id"
+          },
+          "unseen_pending": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unseen Pending"
           },
           "updated_at": {
             "title": "Updated At",
@@ -6371,7 +6530,7 @@
       },
       "DisplayBlock": {
         "additionalProperties": false,
-        "description": "One ordered display element shown on a form page beside its input fields. Frozen.\n\n``kind`` chooses the element: ``heading`` and ``body`` carry ``text``; ``image``\ncarries a ``src`` (its reference) and an optional ``alt`` (the text a surface that\ncannot draw the image shows instead). A block is either STATIC — its ``text``/``src``\nis given here — or declares a ``slot``: a name a form reaction's ``display`` update\nfills while the form is open (a computed total is a display slot). A static block\nrequires its content; a slotted block may omit it (the reaction supplies it). A\nblock carries only the content its ``kind`` allows (no ``src``/``alt`` on text, no\n``text`` on an image). Raises ``ValueError`` on any ill-formed combination.",
+        "description": "One display element of a form page, drawn at its place among the page's fields. Frozen.\n\n``kind`` chooses the element: ``heading`` and ``body`` carry ``text``; ``image``\ncarries a ``src`` (its reference) and an optional ``alt`` (the text a surface that\ncannot draw the image shows instead). A block is either STATIC — its ``text``/``src``\nis given here — or declares a ``slot``: a name a form reaction's ``display`` update\nfills while the form is open (a computed total is a display slot). A static block\nrequires its content; a slotted block may omit it (the reaction supplies it). A\nblock carries only the content its ``kind`` allows (no ``src``/``alt`` on text, no\n``text`` on an image). Raises ``ValueError`` on any ill-formed combination.",
         "properties": {
           "alt": {
             "anyOf": [
@@ -6952,6 +7111,27 @@
           "outcome"
         ],
         "title": "FanoutWorkerResult",
+        "type": "object"
+      },
+      "FieldElement": {
+        "additionalProperties": false,
+        "description": "One input field of a form page: the top-level property it collects. Frozen.\n\n``name`` is non-blank; :func:`check_form_pages` checks it names a declared property.",
+        "properties": {
+          "kind": {
+            "const": "field",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "FieldElement",
         "type": "object"
       },
       "FieldWording": {
@@ -7610,7 +7790,7 @@
       },
       "FormPage": {
         "additionalProperties": false,
-        "description": "One step of a stepped form. Frozen.\n\n``title`` heads the step. ``fields`` names the top-level properties collected on an\nINPUT page (``kind == \"input\"``, the default); a REVIEW page (``kind == \"review\"``)\ncarries NO input fields (a terminal/summary step) and so has an empty ``fields``.\n``display`` is the ordered list of :class:`DisplayBlock` shown on the page. Across a\nform's ``pages`` every property appears exactly once on the INPUT pages (the\ninteraction request enforces the coverage); absent ``pages`` means one page.\n\n``button_label`` is the text of the page's primary button — the one that advances from\nan input page or submits from the last — in the sender's own words and the end-user's\nlanguage; absent, the surface shows its own generic word. A page's primary button is\nlabelled HERE, on the page; the texts that are not a page's — the one that opens the form,\nthe one that cancels it, and every other platform-drawn word of the send — are the wording\ncatalogue's (``wording.form`` and its sibling chapters). The platform's word is the default\non every one of them.",
+        "description": "One step of a stepped form. Frozen.\n\n``title`` heads the step. ``elements`` is the page's one ordered list: each element is a\n:class:`FieldElement` (a top-level property collected here) or a :class:`DisplayBlock`,\nand every surface draws them in this order. An INPUT page (``kind == \"input\"``, the\ndefault) carries at least one field element; a REVIEW page (``kind == \"review\"``) carries\nnone (a terminal/summary step). Across a form's ``pages`` every property appears exactly\nonce on the INPUT pages (the interaction request enforces the coverage); absent ``pages``\nmeans one page.\n\n``button_label`` is the text of the page's primary button — the one that advances from\nan input page or submits from the last — in the sender's own words and the end-user's\nlanguage; absent, the surface shows its own generic word. A page's primary button is\nlabelled HERE, on the page; the texts that are not a page's — the one that opens the form,\nthe one that cancels it, and every other platform-drawn word of the send — are the wording\ncatalogue's (``wording.form`` and its sibling chapters). The platform's word is the default\non every one of them.",
         "properties": {
           "button_label": {
             "anyOf": [
@@ -7624,19 +7804,27 @@
             "default": null,
             "title": "Button Label"
           },
-          "display": {
-            "default": [],
+          "elements": {
             "items": {
-              "$ref": "#/components/schemas/DisplayBlock"
+              "discriminator": {
+                "mapping": {
+                  "body": "#/components/schemas/DisplayBlock",
+                  "field": "#/components/schemas/FieldElement",
+                  "heading": "#/components/schemas/DisplayBlock",
+                  "image": "#/components/schemas/DisplayBlock"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/FieldElement"
+                },
+                {
+                  "$ref": "#/components/schemas/DisplayBlock"
+                }
+              ]
             },
-            "title": "Display",
-            "type": "array"
-          },
-          "fields": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Fields",
+            "title": "Elements",
             "type": "array"
           },
           "kind": {
@@ -7655,7 +7843,7 @@
         },
         "required": [
           "title",
-          "fields"
+          "elements"
         ],
         "title": "FormPage",
         "type": "object"
@@ -7866,7 +8054,7 @@
       },
       "HeldPendingSave": {
         "additionalProperties": false,
-        "description": "One outstanding save whose subjects are held by a failed save.\n\n``save_id`` names the held save, ``held_by`` the failed save holding it (equal to ``save_id``\nfor the failed save itself), and ``subjects`` the subjects it writes. Frozen.",
+        "description": "One outstanding save whose subjects are held, by a failed save or one awaiting a reply's outcome.\n\nA save is held when it has failed, when it awaits its reply's outcome past the deadline the scan\nwaits, or when it is held behind an older save that did either. ``save_id`` names the held save,\n``held_by`` the save holding it (equal to ``save_id`` for a save that holds its subjects itself),\nand ``subjects`` the subjects it writes. Frozen.",
         "properties": {
           "held_by": {
             "title": "Held By",
@@ -7892,7 +8080,7 @@
         "type": "object"
       },
       "HeldPendingSaveList": {
-        "description": "The saves held by a failed pending save that a door read past or was accepted beside.\n\nEach names the held save, the failed save holding it, and the subjects it writes.",
+        "description": "The saves held by a failed save or by a reply's outcome that a door read past or was accepted beside.\n\nEach names the held save, the save holding it, and the subjects it writes.",
         "items": {
           "$ref": "#/components/schemas/HeldPendingSave"
         },
@@ -10237,7 +10425,7 @@
         "type": "object"
       },
       "MarketplaceInstall": {
-        "description": "Install a marketplace plugin by ``ref``, or an MCP server from its ``address`` — exactly one of the two.\n\nBy ref: ``version`` pins a version; ``env`` / ``secret_keys`` are accepted for an install whose\nspec declares install-time env (an item's required ``!ENV`` markers): these values are written\nto the env store in the same transaction that writes the provides entry (never deferred), and\n``secret_keys`` marks the given keys secret (appended to ``TAI_ENV_SECRET_KEYS``).\n``route_mounts`` remaps a route-carrying item's declared base (``{item_name: base}``);\n``accept_public_routes`` acknowledges that the install's public routes answer WITHOUT\nauthentication (required when any public route is declared).\n\nFrom an address: an ``mcp-server`` item with its connector is created — ``name`` its name and\nits connector's id (else one suggested from the host), ``display_name`` and ``description`` the\nitem's, ``icon_url`` its icon, ``category`` the listing's, ``scopes`` the scopes its sign-in\nrequests. A field of one form beside the other is refused.",
+        "description": "Install a marketplace plugin by ``ref``, or an MCP server from its ``address`` — exactly one of the two.\n\nBy ref: ``version`` pins a version; ``env`` carries env values for any plugin: the settings it\nreads, or an item's ``!ENV`` markers. They are written to the env store in the same\ntransaction that writes the provides entry (never deferred), and ``secret_keys`` marks the\ngiven keys secret (appended to ``TAI_ENV_SECRET_KEYS``).\n``route_mounts`` remaps a route-carrying item's declared base (``{item_name: base}``);\n``accept_public_routes`` acknowledges that the install's public routes answer WITHOUT\nauthentication (required when any public route is declared).\n\nFrom an address: an ``mcp-server`` item with its connector is created — ``name`` its name and\nits connector's id (else one suggested from the host), ``display_name`` and ``description`` the\nitem's, ``icon_url`` its icon, ``category`` the listing's, ``scopes`` the scopes its sign-in\nrequests. A field of one form beside the other is refused.",
         "properties": {
           "accept_public_routes": {
             "default": false,
@@ -10552,7 +10740,7 @@
         "type": "object"
       },
       "MarketplaceUpdate": {
-        "description": "Update an installed plugin to a newer (or named) version.\n\n``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`: a new version adding a\nrequired ``!ENV`` marker is loudly refused unless its value is supplied here.\n``route_mounts`` remaps a route-carrying item's base (a surviving item with no override\nkeeps its stored base); ``accept_public_routes`` acknowledges public routes NOT already\napproved in the installed version.",
+        "description": "Update an installed plugin to a newer (or named) version.\n\n``env`` / ``secret_keys`` mirror :class:`MarketplaceInstall`, for any plugin; a new version\nadding a required ``!ENV`` marker is loudly refused unless its value is supplied here.\n``route_mounts`` remaps a route-carrying item's base (a surviving item with no override\nkeeps its stored base); ``accept_public_routes`` acknowledges public routes NOT already\napproved in the installed version.",
         "properties": {
           "accept_public_routes": {
             "default": false,
@@ -12031,7 +12219,7 @@
               }
             ],
             "default": null,
-            "description": "Optional stepped layout over schema: each page names the top-level properties shown on one step, and across the pages every property appears exactly once. Rides ONLY a form send — present without schema is a 400. A page that omits, duplicates, or names an unknown property is a 400.",
+            "description": "Optional stepped layout over schema: each page's ordered elements are the fields (top-level properties) and display blocks drawn on one step, in that order, and across the pages every property appears as a field exactly once. Rides ONLY a form send — present without schema is a 400. A page that omits, duplicates, or names an unknown property is a 400.",
             "title": "Pages"
           },
           "recipient": {
@@ -12086,7 +12274,7 @@
               }
             ],
             "default": null,
-            "description": "Reserved: the sending identity a channel message leaves FROM, set by the conversation bridge on the notification it builds to answer a route. Callers MUST NOT supply it here — a set value is rejected with a 400, never forwarded.",
+            "description": "Reserved: the sending identity a channel message leaves FROM, set by the platform to the conversation's identity when the message goes to the participant of the conversation the running turn answers. Callers MUST NOT supply it here — a set value is rejected with a 400, never forwarded.",
             "title": "Sender Identity"
           },
           "template": {
@@ -15552,7 +15740,7 @@
         "type": "object"
       },
       "PruneResult": {
-        "description": "The ``prune_state_retention`` report.\n\n``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its\nhorizon); ``held`` names the saves held by a failed pending save whose subjects kept their records.",
+        "description": "The ``prune_state_retention`` report.\n\n``pruned`` maps each state whose records were swept to the number deleted (empty when nothing was past its\nhorizon); ``held`` names the saves held by a failed save or by a reply's outcome whose subjects kept their\nrecords.",
         "properties": {
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList"
@@ -15724,7 +15912,7 @@
       },
       "RecordCheckPage": {
         "additionalProperties": false,
-        "description": "One keyset page of a state's records checked against its current effective schema.\n\n``checked`` is how many records the page read; ``items`` are ONLY the records that do not fit\n(each a :class:`~tai42_contract.states.RecordCheckItem`), so a fully-fitting page has an empty\n``items`` and a non-zero ``checked``. ``next_cursor`` is the cursor the next page reads from\n(``None`` on the last page), paging like ``list_subjects``/``search``; ``held`` names the saves\nheld by a failed pending save whose subjects the page did not read over their uncommitted\nwrites. Beside :class:`PruneResult` and :class:`StateDeclarationSaved`: a scan answer that\nnames the held saves it skipped.",
+        "description": "One keyset page of a state's records checked against its current effective schema.\n\n``checked`` is how many records the page read; ``items`` are ONLY the records that do not fit\n(each a :class:`~tai42_contract.states.RecordCheckItem`), so a fully-fitting page has an empty\n``items`` and a non-zero ``checked``. ``next_cursor`` is the cursor the next page reads from\n(``None`` on the last page), paging like ``list_subjects``/``search``; ``held`` names the held\nsaves (:class:`HeldPendingSave`) whose subjects the page did not read over their uncommitted\nwrites. Beside :class:`PruneResult` and :class:`StateDeclarationSaved`: a scan answer that\nnames the held saves it skipped.",
         "properties": {
           "checked": {
             "title": "Checked",
@@ -15911,7 +16099,7 @@
       },
       "ReferenceHolder": {
         "additionalProperties": false,
-        "description": "One live holder of a name: what it is, which one, where inside it, and a one-line description.\n\n``kind`` is the holder's kind (``\"hook\"``, ``\"preset version\"``; a plugin declares its own),\n``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant\nmap names), ``name`` the holder's own name, ``locator`` the fields that place the reference\ninside the holder (a version, a position in it), ``summary`` the line a person reads, and\n``owned_kind`` the key of the owned kind whose record ``name`` is (``None``: no owned record).\nA caller whose role may not read ``tag``, or who may not read the record a holder is, reads\nthose holders of one kind as a single count holder: ``kind`` and ``tag`` as above, ``name``\nthe tag, ``locator`` only ``count``, a ``summary`` that names no holder, and no ``owned_kind``.",
+        "description": "One live holder of a name: what it is, which one, where inside it, and a one-line description.\n\n``kind`` is the holder's kind (``\"hook\"``, ``\"preset version\"``; a plugin declares its own),\n``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant\nmap names), ``name`` the holder's own name, ``locator`` the fields that place the reference\ninside the holder (a version, an element id), ``summary`` the line a person reads, and\n``owned_kind`` the key of the owned kind whose record ``name`` is (``None``: no owned record).\nA caller whose role may not read ``tag``, or who may not read the record a holder is, reads\nthose holders of one kind as a single count holder: ``kind`` and ``tag`` as above, ``name``\nthe tag, ``locator`` only ``count``, a ``summary`` that names no holder, and no ``owned_kind``.",
         "properties": {
           "kind": {
             "minLength": 1,
@@ -20324,7 +20512,7 @@
       },
       "StateAttach-Input": {
         "additionalProperties": false,
-        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nthe ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject object\nor the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
+        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nan optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject\nobject or the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind; absent, the subject is the ambient door context's candidate of the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
         "properties": {
           "input_injections": {
             "items": {
@@ -20358,12 +20546,20 @@
             "type": "string"
           },
           "subject_expr": {
-            "$ref": "#/components/schemas/TemplatedText-Input",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "x-tai42-expression": {
               "blurb": "the run input the dispatch is about to run on",
               "label": "subject expression",
               "language": "jq",
-              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string",
+              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string — absent, the ambient candidate of the state's declared subject kind",
               "sample": {
                 "account_id": "acct_42"
               }
@@ -20385,15 +20581,14 @@
           }
         },
         "required": [
-          "state",
-          "subject_expr"
+          "state"
         ],
         "title": "StateAttach",
         "type": "object"
       },
       "StateAttach-Output": {
         "additionalProperties": false,
-        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nthe ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject object\nor the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
+        "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nan optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject\nobject or the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind; absent, the subject is the ambient door context's candidate of the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
         "properties": {
           "input_injections": {
             "items": {
@@ -20427,12 +20622,20 @@
             "type": "string"
           },
           "subject_expr": {
-            "$ref": "#/components/schemas/TemplatedText-Output",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
             "x-tai42-expression": {
               "blurb": "the run input the dispatch is about to run on",
               "label": "subject expression",
               "language": "jq",
-              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string",
+              "returns": "a full subject object {target_kind, target_name, kind, key}, or a bare key string — absent, the ambient candidate of the state's declared subject kind",
               "sample": {
                 "account_id": "acct_42"
               }
@@ -20454,8 +20657,7 @@
           }
         },
         "required": [
-          "state",
-          "subject_expr"
+          "state"
         ],
         "title": "StateAttach",
         "type": "object"
@@ -20829,7 +21031,7 @@
       },
       "StateInjection-Input": {
         "additionalProperties": false,
-        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``into`` IS the adapter for an injection — the run-input field the value lands\nunder. Frozen.",
+        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. It is present exactly\nwhen the named program declares params; a program that declares none takes ``{}``. ``into`` IS\nthe adapter for an\ninjection — the run-input field the value lands under. Frozen.",
         "properties": {
           "into": {
             "minLength": 1,
@@ -20865,6 +21067,26 @@
               ]
             }
           },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-tai42-expression": {
+              "blurb": "the run input the dispatch is about to run on",
+              "label": "injection params",
+              "language": "jq",
+              "returns": "the named template_jq program's $params object, carrying exactly its declared params",
+              "sample": {
+                "value": 2
+              }
+            }
+          },
           "template_jq": {
             "anyOf": [
               {
@@ -20886,7 +21108,7 @@
       },
       "StateInjection-Output": {
         "additionalProperties": false,
-        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``into`` IS the adapter for an injection — the run-input field the value lands\nunder. Frozen.",
+        "description": "One input injection placed into the run input under ``into`` before the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``input``-purpose template jq\n(``name`` or ``<template>.<name>``) evaluated over the record, or ``jq`` is a templated\ntext rendering to a custom program over the record (its ``.``) with the run input bound as\n``$input``. ``params`` (only beside ``template_jq``) is a templated text rendering to a jq\nover the run input (its ``.``) that produces the named program's ``$params`` object; the\nvariables in scope are those the binding's runtime binds for its slots. It is present exactly\nwhen the named program declares params; a program that declares none takes ``{}``. ``into`` IS\nthe adapter for an\ninjection — the run-input field the value lands under. Frozen.",
         "properties": {
           "into": {
             "minLength": 1,
@@ -20922,6 +21144,26 @@
               ]
             }
           },
+          "params": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-tai42-expression": {
+              "blurb": "the run input the dispatch is about to run on",
+              "label": "injection params",
+              "language": "jq",
+              "returns": "the named template_jq program's $params object, carrying exactly its declared params",
+              "sample": {
+                "value": 2
+              }
+            }
+          },
           "template_jq": {
             "anyOf": [
               {
@@ -20942,7 +21184,7 @@
         "type": "object"
       },
       "StatePendingSave": {
-        "description": "One outstanding pending state save, without its record data or call arguments.\n\n``status`` is ``pending`` (records not yet applied), ``calls`` (records applied, calls queued),\n``running`` (a call is running) or ``failed`` (held until an operator retries or discards it;\n``failed_phase`` says which part failed). ``run_id`` is the runs-index row of the run the save\nwas committed in, ``None`` where it was committed in no dispatch's scope.",
+        "description": "One outstanding pending state save, without its record data or call arguments.\n\n``status`` is ``awaiting_outcome`` (writes and calls a conversation turn holds until its reply\nreaches its first announced delivery status; an operator may discard it), ``parked`` (what a\nturn that parked held, waiting for the resumed turn's reply and holding nothing up meanwhile; an\noperator may discard it), ``pending`` (records not yet applied), ``calls`` (records applied,\ncalls queued), ``running`` (a call is running) or ``failed`` (held until an operator retries or\ndiscards it; ``failed_phase`` says which part failed). ``landed_status`` is the delivery status\na held save was released with, ``null`` for any other save. ``run_id`` is the runs-index row of the\nrun the save was committed in, ``null`` where it was committed in no dispatch's scope.",
         "properties": {
           "attempts": {
             "title": "Attempts",
@@ -20991,6 +21233,17 @@
             "title": "Id",
             "type": "string"
           },
+          "landed_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Landed Status"
+          },
           "last_error": {
             "anyOf": [
               {
@@ -21022,6 +21275,8 @@
           },
           "status": {
             "enum": [
+              "awaiting_outcome",
+              "parked",
               "pending",
               "calls",
               "running",
@@ -21041,6 +21296,7 @@
         "required": [
           "id",
           "status",
+          "landed_status",
           "run_id",
           "states",
           "subjects",
@@ -21144,8 +21400,12 @@
         "type": "object"
       },
       "StatePendingSavesPage": {
-        "description": "One page of pending saves, newest first, with the totals of every outstanding and every failed save.\n\n``next_cursor`` is the cursor the next page reads from, ``null`` on the last page.",
+        "description": "One page of pending saves, newest first, with the totals of every outstanding, failed, awaiting and parked save.\n\n``outstanding`` counts every save, the failed, awaiting and parked ones included. ``next_cursor`` is the\ncursor the next page reads from, ``null`` on the last page.",
         "properties": {
+          "awaiting_outcome": {
+            "title": "Awaiting Outcome",
+            "type": "integer"
+          },
           "failed": {
             "title": "Failed",
             "type": "integer"
@@ -21171,13 +21431,19 @@
           "outstanding": {
             "title": "Outstanding",
             "type": "integer"
+          },
+          "parked": {
+            "title": "Parked",
+            "type": "integer"
           }
         },
         "required": [
           "items",
           "next_cursor",
           "outstanding",
-          "failed"
+          "failed",
+          "awaiting_outcome",
+          "parked"
         ],
         "title": "StatePendingSavesPage",
         "type": "object"
@@ -21268,7 +21534,7 @@
         "properties": {
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList",
-            "description": "Saves held by a failed pending save: their subjects are matched on their last applied data."
+            "description": "Saves held by a failed save or by a reply's outcome: their subjects are matched on their last applied data."
           },
           "matches": {
             "items": {
@@ -21305,7 +21571,7 @@
           },
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList",
-            "description": "Saves held by a failed pending save; the counts are over committed records and exclude them."
+            "description": "Saves held by a failed save or by a reply's outcome; the counts are over committed records and exclude them."
           },
           "per_field": {
             "additionalProperties": {
@@ -21394,7 +21660,7 @@
         "properties": {
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList",
-            "description": "Saves held by a failed pending save: their subjects show their last applied data."
+            "description": "Saves held by a failed save or by a reply's outcome: their subjects show their last applied data."
           },
           "next_cursor": {
             "anyOf": [
@@ -21470,6 +21736,15 @@
             },
             "title": "Parameters",
             "type": "object"
+          },
+          "reads": {
+            "default": "free",
+            "enum": [
+              "programs",
+              "free"
+            ],
+            "title": "Reads",
+            "type": "string"
           },
           "reconcile": {
             "anyOf": [
@@ -21587,7 +21862,7 @@
       },
       "StateTemplateDocument": {
         "additionalProperties": false,
-        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, attach-time\n``declarations`` and ``trace`` switch the platform owns, plus ``template_jq`` (named jq\nprograms — ``input``-purpose reads and ``update``-purpose record operations) and ``reconcile``\n(how a declarations edit settles open records) that give the record its meaning. A template is\ndata end to end: the states API serves an input-purpose result for a subject and applies an\nupdate-purpose program to a subject generically, so a template is usable through the API with no\nother engine. ``extra=\"forbid\"`` refuses any key outside these.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
+        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, read regime\n(``reads``), attach-time ``declarations`` and ``trace`` switch the platform owns, plus\n``template_jq`` (named jq programs — ``input``-purpose reads and ``update``-purpose record\noperations) and ``reconcile`` (how a declarations edit settles open records) that give the\nrecord its meaning. A template is data end to end: the states API serves an input-purpose\nresult for a subject and applies an update-purpose program to a subject generically, so a\ntemplate is usable through the API with no other engine. ``extra=\"forbid\"`` refuses any key\noutside these.\n\n``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree\nunder each attachment of the template is read only by the template's own ``input`` programs\n(the platform evaluates them over the record) and changed only by its ``update`` programs\n(applied through the platform's apply chokepoint): a consumer's own jq never holds that\nsubtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads\nthe subtree. The model carries the value; the doors that admit consumer jq enforce it.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
         "properties": {
           "declarations": {
             "anyOf": [
@@ -21621,6 +21896,15 @@
             },
             "title": "Parameters",
             "type": "object"
+          },
+          "reads": {
+            "default": "free",
+            "enum": [
+              "programs",
+              "free"
+            ],
+            "title": "Reads",
+            "type": "string"
           },
           "reconcile": {
             "anyOf": [
@@ -21786,7 +22070,7 @@
       },
       "StateUpdate-Input": {
         "additionalProperties": false,
-        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression. Frozen.",
+        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression.\n\n``on`` says when the update applies. ``result`` (the default) applies it over the run's result\nafter a clean terminal. ``outcome`` holds it until the conversation turn's reply reaches its\nfirst announced delivery status, then applies it with that status set on the program's input\nobject under :data:`OUTCOME_STATUS_KEY`; it names a ``template_jq`` program, and its input must\nbe an object that does not carry that key itself. Frozen.",
         "properties": {
           "adapter": {
             "anyOf": [
@@ -21852,6 +22136,15 @@
                 }
               ]
             }
+          },
+          "on": {
+            "default": "result",
+            "enum": [
+              "result",
+              "outcome"
+            ],
+            "title": "On",
+            "type": "string"
           },
           "op_id": {
             "anyOf": [
@@ -21900,7 +22193,7 @@
       },
       "StateUpdate-Output": {
         "additionalProperties": false,
-        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression. Frozen.",
+        "description": "One update applied through the store after the dispatch.\n\nExactly one source is set: ``template_jq`` names an ``update``-purpose template jq\n(``name`` or ``<template>.<name>``) whose ``.input`` object the optional ``adapter`` (a\ntemplated text rendering to a jq over the tool output, its ``.``, with the run input bound\nas ``$input``) shapes from the run's output/input; or ``jq`` is a templated text rendering\nto a custom program over the tool output (its ``.``) with the run input bound as ``$input``\nand the record as ``$record``, authoring the whole op batch itself (a custom update carries\nno adapter). ``op_id`` is an optional templated text rendering to an idempotency-key\nexpression.\n\n``on`` says when the update applies. ``result`` (the default) applies it over the run's result\nafter a clean terminal. ``outcome`` holds it until the conversation turn's reply reaches its\nfirst announced delivery status, then applies it with that status set on the program's input\nobject under :data:`OUTCOME_STATUS_KEY`; it names a ``template_jq`` program, and its input must\nbe an object that does not carry that key itself. Frozen.",
         "properties": {
           "adapter": {
             "anyOf": [
@@ -21966,6 +22259,15 @@
                 }
               ]
             }
+          },
+          "on": {
+            "default": "result",
+            "enum": [
+              "result",
+              "outcome"
+            ],
+            "title": "On",
+            "type": "string"
           },
           "op_id": {
             "anyOf": [
@@ -25862,7 +26164,7 @@
   "info": {
     "description": "The operator HTTP surface served under /api/*. The platform's core routes. Plugin routes are published by each plugin.",
     "title": "tai42-skeleton API",
-    "version": "47.0.1"
+    "version": "54.0.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -34503,7 +34805,7 @@
     },
     "/api/conversations/{route_name}/thread/messages": {
       "post": {
-        "description": "Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.\n\nReturns ``{\"message_id\", \"thread_id\"}``. No turn runs: the message is stored already\n``answered`` and delivered through the same machine a produced answer takes.\n\n``media`` (a list of ``{\"kind\", \"url\", \"caption\"?, \"filename\"?}`` display items),\n``location`` (a shared map pin ``{\"latitude\", \"longitude\", \"name\"?, \"address\"?}``),\n``template`` (a pre-approved out-of-window template ``{\"name\", \"language\", \"parameters\"?}`` —\n``parameters`` is the channel-owned opaque runtime-argument object), ``options`` (a list of\nFLAT tappable option objects —\neach a ``{\"kind\": \"reply\", \"text\"}`` reply or a ``{\"kind\": \"link\", \"label\", \"url\"}`` link\naction), ``sections`` (the SECTIONED tappable-options alternative — titled groups of reply\nrows), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's\nanswer schema — the channel renders ``text`` as the form's prompt, and the participant's\nsubmission enters the conversation as an ordinary inbound message) are OPTIONAL\nricher-send forms — FULL parity with the turn answer path's ``AnswerPart`` vocabulary —\ndelivered ALONGSIDE ``text`` — the message is then stored and delivered as one rich\npart, exactly as a produced rich answer is, including the delivery machine's capability\ngate (a channel that does not advertise the matching ``supports_*_notifications`` flag\nnever receives the part; the record fails loudly instead of the field dropping). A\ncontract-invalid value (an empty list/dict, an over-cap value, or a combination the shared\ncomposition matrix refuses — ``options`` XOR ``sections``, ``schema`` excludes both,\n``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;\nomit them all for a plain text send.\n\nAllowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a\npresent-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread\ndelete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400\notherwise), a person thread must be on the named route (404 otherwise). ``address`` picks\nthe send target on a LINKED person's aggregated thread — it must be one of the person's\naddresses (400 otherwise); with no ``address`` the target is the thread's newest record\nthat is not a send record, and a person thread with no such record and no ``address`` is a\n400.\nThe send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and\nnever interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the\nwait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a\nturn possibly HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError``\nrather than a block past the proxy timeout.\n\nCaller authority is the door's grantable ``write`` action — the same write grant that\nforgets threads — and the record names the calling operator. An unauthenticated caller\n(access control disabled or unbound) is a loud 501, since an operator action must be\nattributable.",
+        "description": "Send a message BY HAND into ``thread_id`` on ``route_name`` as the route identity.\n\nReturns ``{\"message_id\", \"thread_id\"}``. No turn runs: the message is stored already\n``answered`` and delivered through the same machine a produced answer takes.\n\n``media`` (a list of ``{\"kind\", \"url\", \"caption\"?, \"filename\"?}`` display items),\n``location`` (a shared map pin ``{\"latitude\", \"longitude\", \"name\"?, \"address\"?}``),\n``template`` (a pre-approved out-of-window template ``{\"name\", \"language\", \"parameters\"?}`` —\n``parameters`` is the channel-owned opaque runtime-argument object), ``options`` (a list of\nFLAT tappable option objects —\neach a ``{\"kind\": \"reply\", \"text\"}`` reply or a ``{\"kind\": \"link\", \"label\", \"url\"}`` link\naction), ``sections`` (the SECTIONED tappable-options alternative — titled groups of reply\nrows), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's\nanswer schema — the channel renders ``text`` as the form's prompt, and the participant's\nsubmission enters the conversation as an ordinary inbound message) are OPTIONAL\nricher-send forms — FULL parity with the turn answer path's ``AnswerPart`` vocabulary —\ndelivered ALONGSIDE ``text`` — the message is then stored and delivered as one rich\npart, exactly as a produced rich answer is, including the delivery machine's capability\ngate (a channel that does not advertise the matching ``supports_*_notifications`` flag\nnever receives the part; the record fails loudly instead of the field dropping). A\ncontract-invalid value (an empty list/dict, an over-cap value, or a combination the shared\ncomposition matrix refuses — ``options`` XOR ``sections``, ``schema`` excludes both,\n``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;\nomit them all for a plain text send.\n\nAllowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a\npresent-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread\ndelete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400\notherwise), a person thread must be on the named route (404 otherwise). ``address`` picks\nthe send target on a LINKED person's aggregated thread — it must be one of the person's\naddresses (400 otherwise); with no ``address`` the target is the thread's newest record\nthat is not a send record, and a person thread with no such record and no ``address`` is a\n400. The send writes the transcript only: the route's target reads the message at its next\nturn, in that turn's ``turn.unseen``.\nThe send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and\nnever interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the\nwait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a\nturn possibly HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError``\nrather than a block past the proxy timeout.\n\nCaller authority is the door's grantable ``write`` action — the same write grant that\nforgets threads — and the record names the calling operator. An unauthenticated caller\n(access control disabled or unbound) is a loud 501, since an operator action must be\nattributable.",
         "operationId": "post_api_conversations_route_name_thread_messages",
         "parameters": [
           {
@@ -38598,7 +38900,7 @@
     },
     "/api/marketplace/install": {
       "post": {
-        "description": "Resolve, pip install, patch the manifest, reload, and record attribution — or install from an address.\n\nBy ref: nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any\nfailure (see :meth:`Installer.install`). When the spec declares install-time env\n``env`` / ``secret_keys`` satisfy the required ``!ENV`` markers in the same combined\ntransaction. ``route_mounts`` remaps declared route bases; ``accept_public_routes``\nacknowledges public routes. The result's ``routes`` lists every route the install mounted.\nAn install-time env change carrying a recycle-class key rolls a worker recycle (the receipt's\n``reload.recycle``); when it converged and this worker needs its own restart, it recycles\nitself after replying. From an address: the item created (see\n:meth:`Installer.install_address`), recorded under its name.",
+        "description": "Resolve, pip install, patch the manifest, reload, and record attribution — or install from an address.\n\nBy ref: nothing is pip-installed for a descriptor-only plugin; aborts and unwinds on any\nfailure (see :meth:`Installer.install`). ``env`` / ``secret_keys`` are stored for any\nplugin in the same transaction that writes its manifest entry. ``route_mounts`` remaps\ndeclared route bases; ``accept_public_routes`` acknowledges public routes. The result's\n``routes`` lists every route the install mounted.\nAn install-time env change carrying a recycle-class key rolls a worker recycle (the receipt's\n``reload.recycle``); when it converged and this worker needs its own restart, it recycles\nitself after replying. From an address: the item created (see\n:meth:`Installer.install_address`), recorded under its name.",
         "operationId": "post_api_marketplace_install",
         "requestBody": {
           "content": {
@@ -41238,7 +41540,7 @@
         ]
       },
       "post": {
-        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a non-administrator addressing a principal outside their own person → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this\nrequest model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``\nexcludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone\nout-of-window send exclusive with every other content/interactive field; ``options``/\n``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is\na 400). On a\nnamed channel each needs a channel that advertises the matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to a principal; it is honored even when a\nchannel also delivers the message (channel push AND in-app record). An ``audience`` naming\nno principal is a 400 ``audience <id> names no principal``.\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nconversation bridge sets on the notification it builds to answer a route; a caller may\nnot supply it here and a set value is rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
+        "description": "Send a human a one-way notification, fire-and-forget.\n\nNo reply is expected and nothing blocks. With a named channel the message is\nsent and the call returns as soon as the medium ACCEPTED it (not that a human\nsaw it). With ``channel`` omitted the message is recorded to the internal\nnotifications sink the Studio inbox reads. One send attempt, no retry; every\nfailure raises loudly, never a silent no-op:\n\n* a blank message with no media to carry it (the contract admits a blank message\n  only for a media-only send), an unknown channel name, a blank recipient/audience, a\n  caller-supplied ``sender_identity``, a contract-invalid ``media``/``template``/\n  ``options``/``schema`` combination (an empty list/dict, an over-cap value, or a\n  mutually exclusive\n  media+template / options+template / schema+template / schema+options), a ``schema``\n  with no channel (the internal sink has no submission door) or one the channel's form\n  subset/hook refuses, or a channel's permanent refusal of the input's\n  shape (retrying cannot succeed) → 400;\n* a non-administrator addressing a principal outside their own person → 403;\n* a channel that cannot notify, or does not advertise the\n  ``media``/``template``/``options``/``schema`` capability the send needs → 501;\n* a transient channel delivery failure (the raised error's ``retryable``) → 503,\n  carrying the medium's ``retry_after`` when it named one;\n* a permanent channel delivery refusal → 502.\n\n``media`` (display media sent with the message), ``location`` (a shared map pin),\n``template`` (a pre-approved out-of-window send), ``options`` (FLAT tappable options a tap\nof which enters the conversation), ``sections`` (the SECTIONED tappable-options\nalternative), ``header``/``footer`` (a media header / trailing line composing an interactive\nmessage) and ``schema`` (an ask-less form's answer schema — the channel renders the\nmessage as the form's prompt, and a submission enters the conversation as a message from\nthe person) are OPTIONAL richer-send forms — FULL parity with the turn answer path's\n``AnswerPart`` vocabulary. The contract's shared composition matrix is enforced on this\nrequest model identically: ``options`` XOR ``sections`` (one choice surface); ``schema``\nexcludes both; ``header``/``footer`` require a choice surface; ``template`` is the standalone\nout-of-window send exclusive with every other content/interactive field; ``options``/\n``sections`` may each combine with ``media``/``location`` (a contract-invalid combination is\na 400). On a\nnamed channel each needs a channel that advertises the matching capability\n(``media``→media, ``location``→location, ``template``→template, ``options``/``sections``→\ninteractive, ``schema``→form; ``header``/``footer`` ride the choice surface's capability, no\nflag of their own) — otherwise\nthe send is refused as a 501, never downgraded to a silent freeform send. With no\nchannel media/location/template/options/sections/header/footer are stored on the internal\ninbox record and rendered\nthere; ``schema`` alone REQUIRES a channel (a 400 without one) — a stored form nobody\ncould submit would be a dead surface, not a notification.\n\n``data`` (per-send prefill ``values`` and per-send ``options`` lists) and ``pages`` (the\nstepped layout) are the ask-less form's per-send extras — the same ``FormData``/``FormPage``\nan ask carries. They ride ONLY a form send: present without ``schema`` is a 400. When a\n``schema`` is present each is cross-checked against it by the same validator the ask door\nruns — a prefill against an unknown/ill-typed property, a per-send option list on a\nnon-string property, or a page that omits/duplicates/misnames a property is a 400.\n\n``form_tag`` is the caller-set opaque per-send correlation the channel carries with the form\nand hands back on submit. It rides ONLY a form send: present without ``schema`` is a 400. The\nplatform bounds it (an out-of-charset or over-length tag is a 400) but never interprets it,\nand it is not written to the in-app feed record.\n\n``wording`` is the per-send catalogue of the notification's platform-drawn texts, grouped by\nwhat each decorates — ``form`` (a form send's chrome), ``choice`` (a choice list's control\nwords) and ``status`` (in-flight status copy). Each member is admitted only on the surface that\ndraws it (a ``schema`` form, a flat ``options`` list, or a sectioned ``sections`` list); a\nmember on a notification with no such surface is a 400. It is display content, so an\n``audience``-addressed send records it on the in-app feed.\n\n``audience`` addresses the in-app record to a principal; it is honored even when a\nchannel also delivers the message (channel push AND in-app record). An ``audience`` naming\nno principal is a 400 ``audience <id> names no principal``.\n``sender_identity`` is the sending identity a channel message leaves FROM, which the\nplatform sets to the conversation's identity when the message goes to the participant of\nthe conversation the running turn answers; a caller may not supply it here and a set value\nis rejected loudly, never forwarded to the channel.\n\nReturns a short confirmation string — ``\"notification sent via '<channel>'\"``\nfor a channel send, ``\"notification recorded to the internal sink\"`` otherwise.",
         "operationId": "post_api_notifications",
         "requestBody": {
           "content": {
@@ -44002,6 +44304,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
           }
         },
         "security": [
@@ -46646,7 +46958,7 @@
     },
     "/api/state-pending-saves": {
       "get": {
-        "description": "Outstanding pending state saves newest first, with the outstanding and failed totals.\n\n``status`` ``failed`` lists the failed saves only; ``outstanding`` (or none) lists every save\nstill outstanding. A page holds at most ``page_size`` saves, capped at the door's largest page,\nnever refused above it; a ``page_size`` below 1 is a 400. ``cursor`` continues from a page's\n``next_cursor``.",
+        "description": "Outstanding pending state saves newest first, with the outstanding, failed, awaiting-outcome and parked totals.\n\n``status`` ``failed`` lists the failed saves only; ``awaiting_outcome`` the saves holding what\nconversation turns hold until their replies reach their first announced delivery status;\n``parked`` the saves holding what turns that parked held, which wait for the resumed turn's reply\nand hold nothing up meanwhile; ``outstanding`` (or none) every save still outstanding. A page\nholds at most ``page_size`` saves, capped at the door's largest page, never refused above it; a\n``page_size`` below 1 is a 400. ``cursor`` continues from a page's ``next_cursor``.",
         "operationId": "get_api_state_pending_saves",
         "responses": {
           "200": {
@@ -46721,7 +47033,7 @@
     },
     "/api/state-pending-saves/{id}": {
       "delete": {
-        "description": "Drop a failed pending save for good: its record writes and deferred calls are never applied.",
+        "description": "Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.\n\nThe dropped save is never applied.",
         "operationId": "delete_api_state_pending_saves_id",
         "parameters": [
           {
@@ -46808,7 +47120,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Discard a failed pending state save",
+        "summary": "Discard a failed pending state save or one held for a reply's outcome",
         "tags": [
           "states"
         ],
@@ -46912,7 +47224,7 @@
     },
     "/api/state-retention/prune": {
       "post": {
-        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nReturns the per-state deleted counts and the saves held by a failed save whose records it kept.",
+        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nReturns the per-state deleted counts and the saves held by a failed save or by a\nreply's outcome whose records it kept.",
         "operationId": "post_api_state_retention_prune",
         "responses": {
           "200": {
@@ -47498,7 +47810,7 @@
         ]
       },
       "put": {
-        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present only additive schema changes are accepted — a narrowing is refused\nwhile records exist. The state's pending saves are applied first; a save held by a failed\nsave counts as records present and an accepted re-declare names it in ``held``.",
+        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present only additive schema changes are accepted — a narrowing is refused\nwhile records exist. The state's pending saves are applied first; a save held by a failed\nsave or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.",
         "operationId": "put_api_states_name",
         "parameters": [
           {
@@ -48246,7 +48558,7 @@
     },
     "/api/states/{name}/records/check": {
       "get": {
-        "description": "A keyset page of the stored records that do NOT fit the state's current effective schema.\n\n``checked`` reports how many records the page read; ``items`` are only the misfits, each with\nevery reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the\nsaves held by a failed pending save that the page skipped.",
+        "description": "A keyset page of the stored records that do NOT fit the state's current effective schema.\n\n``checked`` reports how many records the page read; ``items`` are only the misfits, each with\nevery reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the\nsaves held by a failed save or by a reply's outcome that the page skipped.",
         "operationId": "get_api_states_name_records_check",
         "parameters": [
           {

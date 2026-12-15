@@ -28,7 +28,7 @@ from tai42_skeleton.channels.send_span import send_span
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.models import AskSend
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult
@@ -137,22 +137,18 @@ async def emit_delivery_failed(*, channel: str, interaction_id: str, recipient: 
         "recipient": recipient,
         "error": error,
     }
-    try:
-        await hooks_cache.get_hooks_manager().on_event(topic=helper.DELIVERY_FAILED_EVENT_TOPIC, payload=payload)
-    except Exception:
-        logger.warning(
-            "ask: failed to emit %r for the abandoned delivery on channel %r interaction %s",
-            helper.DELIVERY_FAILED_EVENT_TOPIC,
-            channel,
-            interaction_id,
-            exc_info=True,
-        )
+    await emit_platform_event(
+        helper.DELIVERY_FAILED_EVENT_TOPIC,
+        payload,
+        failure_desc=f"for the abandoned delivery on channel {channel!r} interaction {interaction_id}",
+    )
 
 
 def build_delivery_frame(
     *,
     interaction_id: str,
     recipient: str | None,
+    sender_identity: str | None = None,
     question: str,
     payload: dict[str, Any] | None,
     fmt: AnswerFormat,
@@ -166,17 +162,19 @@ def build_delivery_frame(
 ) -> ChannelDelivery:
     """Build the frozen ``ChannelDelivery`` frame reused across delivery attempts.
 
-    Carries the ask's text form (:func:`~.text_form.ask_text_form`) + format + suggested options, a
-    form's normalized schema/prefill/pages, the display media (absolute served refs), the per-send
-    ``wording`` catalogue, the digression policy, the answer sink — the callback URL, or an external
-    ask's own URL, the one its person visits — the stored deadline and whether the answer is
-    ``sensitive`` (its body not to be persisted).
+    Carries the recipient and the sending identity (the conversation's, when the ask is delivered
+    into the conversation the run answers), the ask's text form (:func:`~.text_form.ask_text_form`)
+    + format + suggested options, a form's normalized schema/prefill/pages, the display media
+    (absolute served refs), the per-send ``wording`` catalogue, the digression policy, the answer
+    sink — the callback URL, or an external ask's own URL, the one its person visits — the stored
+    deadline and whether the answer is ``sensitive`` (its body not to be persisted).
     """
     fields = format_payload or {}
     is_form = fmt is AnswerFormat.FORM
     return ChannelDelivery(
         interaction_id=interaction_id,
         recipient=recipient,
+        sender_identity=sender_identity,
         question=ask_text_form(question, payload),
         answer_format=fmt.value,
         options=options,
@@ -274,7 +272,8 @@ async def deliver_with_retry(
     written before the first attempt and ended once, by the attempt that succeeded or by the
     attempt history (see :func:`~tai42_skeleton.conversations.sends.recorded_send`); an ask
     outside any conversation goes out unrecorded. The pre-send address is the channel's
-    ``resolve_address``; a target it refuses is a terminal failure before any attempt.
+    ``resolve_address`` over the frame's recipient and sending identity, the pair its ``deliver``
+    resolves; a target it refuses is a terminal failure before any attempt.
 
     ``frames.first`` is sent; a typed refusal of it at its send (the channel's
     ``ChannelInputError``, or a ``ChannelDeliveryError`` that is not ``retryable``) falls to
@@ -323,7 +322,7 @@ async def _deliver(
     """The body of :func:`deliver_with_retry`: the address, the send record and the frames' retry loops."""
     loop = asyncio.get_running_loop()
     try:
-        address = channel_obj.resolve_address(recipient, None)
+        address = channel_obj.resolve_address(recipient, frames.first.sender_identity)
     except Exception as exc:
         # The target is refused before anything is sent: the question is abandoned like any
         # terminal delivery failure.

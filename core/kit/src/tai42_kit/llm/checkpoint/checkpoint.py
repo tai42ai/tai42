@@ -10,12 +10,13 @@ and the kit installs the serialization guard, wraps the saver with the shared va
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 import ormsgpack
-from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.base import BaseCheckpointSaver, _with_msgpack_allowlist
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from tai42_kit.llm.checkpoint.providers import (
     CheckpointProvider,
@@ -120,13 +121,17 @@ class _GuardedSerializer:
     :data:`REFERENCING_TYPE_SUFFIX`; reading such a value strips the suffix and announces the
     reference to the read in progress. ``dumps_plain_typed`` and ``dumps_metadata_typed`` encode
     through the inner serializer alone (no codec); :meth:`inline_form` gives such an encoding the form
-    the codec stores. All other serializer methods delegate unchanged.
+    the codec stores. A library msgpack serializer is given the kit's :class:`SharedValue` marker on its
+    allowlist, so a strict one revives it; :meth:`with_msgpack_allowlist` widens the inner serializer's
+    allowlist behind a new guard. All other serializer methods delegate unchanged.
     """
 
     def __init__(self, inner: Any, codec: CheckpointCodec | None = None) -> None:
-        from tai42_kit.llm.checkpoint.chunking import SharedSnapshot
+        from tai42_kit.llm.checkpoint.chunking import SharedSnapshot, SharedValue
         from tai42_kit.llm.checkpoint.reads import record_reference
 
+        if isinstance(inner, JsonPlusSerializer):
+            inner = inner.with_msgpack_allowlist([SharedValue])
         self._inner = inner
         self._codec = codec
         self._shared_snapshot = SharedSnapshot
@@ -134,6 +139,11 @@ class _GuardedSerializer:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
+
+    def with_msgpack_allowlist(self, extra_allowlist: Collection[tuple[str, ...]]) -> _GuardedSerializer:
+        """This guard around its inner serializer with ``extra_allowlist`` added to the msgpack allowlist."""
+        inner = _with_msgpack_allowlist(self._inner, extra_allowlist)
+        return self if inner is self._inner else _GuardedSerializer(inner, self._codec)
 
     def dumps_typed(self, obj: Any) -> tuple[str, bytes]:
         if isinstance(obj, (PreEncodedValue, PreEncodedCheckpoint)):

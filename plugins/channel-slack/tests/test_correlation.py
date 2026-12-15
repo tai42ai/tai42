@@ -12,6 +12,7 @@ from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_slack.correlation import (
     claim_delivery,
@@ -346,7 +347,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         delete_form_record("int-9"),
         claim_delivery("Ev1"),
     ):
-        with pytest.raises(ValueError, match="CHANNEL_SLACK_REDIS_URL"):
+        with pytest.raises(NotConfiguredError, match="CHANNEL_SLACK_REDIS_URL"):
             await call
 
 

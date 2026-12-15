@@ -1,4 +1,5 @@
-"""Fault-recovery probe: run the conversation delivery sweep once in this process.
+"""Conversation probes, each run in this process: the delivery sweep, and a stub channel's inbound
+message and inbound answer.
 
 The stalled-delivery sweep is a periodic in-process recovery loop with no HTTP or CLI
 door, so a test cannot drive one pass on demand from outside the SUT. This probe runs
@@ -39,6 +40,7 @@ async def e2e_channel_inbound(
     client_address: str,
     text: str,
     provider_message_id: str,
+    medium_message_id: str | None = None,
     reply_to_medium_message_id: str | None = None,
 ) -> dict:
     """Accept one inbound message on ``channel`` IN THIS process and report its record id.
@@ -47,7 +49,8 @@ async def e2e_channel_inbound(
     this probe drives the same ``tai42_app.conversations.accept`` seam a real channel
     adapter calls, scheduling a bridged turn on the ``(channel, our_identity)`` route. The
     accountable per-address cap key is the ``client_address`` (a stub channel's attested
-    address). ``reply_to_medium_message_id`` is the medium id of the message this one quotes, or
+    address). ``medium_message_id`` is the id the medium gave this message, or ``None`` when it gave
+    none; ``reply_to_medium_message_id`` is the medium id of the message this one quotes, or
     ``None`` when it quotes none. The turn runs in the background; the accepted ``message_id`` is
     returned at once."""
     message_id = await tai42_app.conversations.accept(
@@ -57,10 +60,50 @@ async def e2e_channel_inbound(
         cap_key=client_address,
         text=text,
         provider_message_id=provider_message_id,
-        medium_message_id=None,
+        medium_message_id=medium_message_id,
         reply_to_medium_message_id=reply_to_medium_message_id,
     )
     return {"message_id": message_id, "pid": os.getpid()}
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_channel_inbound_answer(
+    channel: str,
+    our_identity: str,
+    client_address: str,
+    text: str,
+    provider_message_id: str,
+    interaction_id: str,
+    medium_message_id: str | None = None,
+) -> dict:
+    """Hand one inbound reply to the ask ``interaction_id`` on a stub channel IN THIS process.
+
+    A stub channel registers no inbound HTTP door; this probe drives the same
+    ``tai42_app.channels.handle_inbound_answer`` ladder a real channel's door calls, with the stub's
+    correlation store, on the key the stub reserved when it delivered the ask (its interaction id).
+    ``medium_message_id`` is the id the medium gave the reply, or ``None`` when it gave none.
+    Returns the ladder's outcome."""
+    from tai42_contract.channels import InboundBridge
+
+    from tai42_e2e_fixtures.stub_correlation import stub_correlation_store
+
+    result = await tai42_app.channels.handle_inbound_answer(
+        channel_id=channel,
+        correlation_key=interaction_id,
+        answer=text,
+        store=stub_correlation_store,
+        bridge=InboundBridge(
+            channel_id=channel,
+            our_identity=our_identity,
+            client_address=client_address,
+            cap_key=client_address,
+            provider_message_id=provider_message_id,
+            medium_message_id=medium_message_id,
+            reply_to_medium_message_id=None,
+            bridge_text=text,
+        ),
+    )
+    return {"outcome": result.outcome.value, "pid": os.getpid()}
 
 
 @tai42_app.tools.tool(tags={"e2e"})

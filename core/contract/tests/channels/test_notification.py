@@ -197,18 +197,18 @@ def test_notification_carries_form_prefill_data_and_pages():
     # An ask-less form can open ALREADY FILLED IN: per-send prefill and a stepped-page
     # layout ride the same form send as its schema (the same the ask-path delivery keeps).
     from tai42_contract.channels import ChannelNotification
-    from tai42_contract.interactions.models import FormData, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormPage
 
     notification = ChannelNotification(
         message="tell us your size",
         schema=_form_schema(),
         data=FormData(values={"size": "M"}),
-        pages=[FormPage(title="Details", fields=["size"])],
+        pages=[FormPage(title="Details", elements=[FieldElement(kind="field", name="size")])],
     )
     assert notification.data is not None
     assert notification.data.values == {"size": "M"}
     assert notification.pages is not None
-    assert notification.pages[0].fields == ["size"]
+    assert notification.pages[0].field_names == ("size",)
 
 
 def test_notification_data_and_pages_ride_a_form_send_only():
@@ -216,12 +216,14 @@ def test_notification_data_and_pages_ride_a_form_send_only():
     from pydantic import ValidationError
 
     from tai42_contract.channels import ChannelNotification
-    from tai42_contract.interactions.models import FormData, FormPage
+    from tai42_contract.interactions.models import FieldElement, FormData, FormPage
 
     with pytest.raises(ValidationError, match=r"no schema carries no form data"):
         ChannelNotification(message="hi", data=FormData(values={"size": "M"}))
     with pytest.raises(ValidationError, match=r"no schema carries no form pages"):
-        ChannelNotification(message="hi", pages=[FormPage(title="Details", fields=["size"])])
+        ChannelNotification(
+            message="hi", pages=[FormPage(title="Details", elements=[FieldElement(kind="field", name="size")])]
+        )
 
 
 def test_notification_schema_rejects_present_but_empty_dict():
