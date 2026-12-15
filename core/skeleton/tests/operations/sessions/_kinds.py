@@ -84,7 +84,7 @@ class NeutralKind:
     def environment(self, template: AgentTemplate) -> PreparedEnvironment:
         return PreparedEnvironment(image="neutral:1", home_path="/home/neutral")
 
-    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
+    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         return None
 
     async def start(self, rt: SessionRuntime) -> None:

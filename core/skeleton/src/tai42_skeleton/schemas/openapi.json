@@ -18743,6 +18743,13 @@
             "default": null,
             "title": "Shared With"
           },
+          "started_builds": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Started Builds",
+            "type": "array"
+          },
           "state": {
             "enum": [
               "opening",
@@ -18805,6 +18812,7 @@
           "agent",
           "agent_version",
           "built_version",
+          "started_builds",
           "kind",
           "state",
           "keep_running",
@@ -19353,6 +19361,13 @@
             "default": null,
             "title": "Shared With"
           },
+          "started_builds": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Started Builds",
+            "type": "array"
+          },
           "state": {
             "enum": [
               "opening",
@@ -19412,6 +19427,7 @@
           "agent",
           "agent_version",
           "built_version",
+          "started_builds",
           "kind",
           "state",
           "keep_running",

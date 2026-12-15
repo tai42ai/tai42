@@ -1,4 +1,4 @@
-"""``ResolvedInput`` — what a kind's ``turn`` receives: the turn's number, at its first run its text and files."""
+"""``ResolvedInput`` — what a kind's ``turn`` receives: the turn's number and text, at its first run its files."""
 
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ class ResolvedAttachment(BaseModel):
 
 
 class ResolvedInput(BaseModel):
-    """An input's turn: its number, with its text and its attachments as files at the turn's first run.
+    """An input's turn: its number and its text, with its attachments as files at the turn's first run.
 
-    A turn taken up after a lost holder (``attach`` reported ``mid_turn``) carries its number alone: its content was
-    handed at its first run and the engine has it.
+    A turn taken up after a lost holder (``attach`` reported ``mid_turn``) carries its text as recorded and no
+    attachment: its files were placed at its first run, and the kind sends a taken-up input nothing again.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)

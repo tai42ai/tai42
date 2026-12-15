@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass, field
+from typing import get_type_hints
 
 import pytest
 from pydantic import BaseModel
@@ -20,6 +21,7 @@ from tai42_contract.agent_kinds import (
     WorkRuntime,
     kind_registration_refusals,
 )
+from tai42_contract.sessions import AgentTemplate
 
 from ._helpers import protocol_members
 
@@ -69,6 +71,12 @@ def test_the_kind_declares_every_member_the_plug_point_names() -> None:
         "rewind",
         "shutdown",
     }
+
+
+def test_the_build_is_handed_the_documents_whose_files_may_stand_in_the_workspace() -> None:
+    hints = get_type_hints(AgentKind.build)
+    assert hints["template"] is AgentTemplate
+    assert hints["previous"] == list[AgentTemplate]
 
 
 def test_the_unbound_runtime_offers_open_turn_fail_and_engine_gone_and_no_emit() -> None:

@@ -411,12 +411,13 @@ class ScriptedKind:
         if await self._reports_engine_gone(rt, "between_turns"):
             await self._engine_gone(rt)
 
-    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
+    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         script = ScriptSettings.model_validate(template.kind_settings)
         if await self._fails(rt, script, "build"):
             raise RuntimeError(script.fail_text)
         await rt.sandbox.put_file(AGENT_FILE, template.instructions.encode())
-        await rt.sandbox.put_file(".previous-build", str(previous.version if previous else "none").encode())
+        versions = ",".join(str(document.version) for document in previous) or "none"
+        await rt.sandbox.put_file(".previous-build", versions.encode())
 
     def _spawn(self, work: Awaitable[None]) -> None:
         task = asyncio.ensure_future(work)

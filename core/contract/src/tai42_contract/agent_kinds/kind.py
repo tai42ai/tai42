@@ -107,8 +107,12 @@ class AgentKind(Protocol):
         """The kind's engine base plus the template's ``environment``, with the image user's ``home_path``."""
         ...
 
-    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
-        """Write the kind's files for ``template``; ``previous`` is the version the last build wrote, if any."""
+    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
+        """Write the kind's files for ``template``.
+
+        ``previous`` holds the documents whose files may stand in the workspace: the one the last completed build
+        wrote, then each version a build started since and did not finish, oldest first; ``[]`` where no build wrote.
+        """
         ...
 
     async def start(self, rt: SessionRuntime) -> None:
