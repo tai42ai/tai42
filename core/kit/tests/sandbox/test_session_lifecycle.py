@@ -1228,14 +1228,9 @@ async def test_a_reap_one_of_whose_ends_fails_leaves_that_session_to_the_next() 
 async def _failed_wake(monkeypatch: pytest.MonkeyPatch, **spec: object) -> tuple[FakeSandbox, str]:
     """A session put back ``asleep`` by a wake of ``spec`` whose running write landed and got no answer."""
     sandbox, asleep = await _asleep()
-    write_running = sandbox.session_ledger.write_running
-
-    async def _land_unanswered(*args: Any, **kwargs: Any) -> bool:
-        await write_running(*args, **kwargs)
-        raise SandboxError("no reply")
 
     with monkeypatch.context() as patch:
-        patch.setattr(sandbox.session_ledger, "write_running", _land_unanswered)
+        replace_method(patch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
         with pytest.raises(SandboxError, match="no reply"):
             await sandbox.create_session(persistent_spec(**spec))
     row = await row_of(sandbox)

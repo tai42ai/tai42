@@ -38,6 +38,7 @@ from tai42_kit.sandbox.conformance_harness import (
     permissive_policy,
     persistent_spec,
     raising,
+    raising_once_done,
     wrapped_primitive,
 )
 from tai42_kit.sandbox.conformance_key import (
@@ -166,7 +167,7 @@ async def check_a_wake_whose_creator_stops(sandbox: ManagedSandbox, config: Sand
         stopped = await _slept_session(sandbox, spec)
         with (
             overridden_settings(sandbox, create_timeout_seconds=_SHORT_TIMEOUT_SECONDS),
-            wrapped_primitive(sandbox, "_create_compute", _then_stopping),
+            wrapped_primitive(sandbox, "_create_compute", raising_once_done(_CreatorStoppedError())),
         ):
             try:
                 await sandbox.create_session(spec)
@@ -194,16 +195,6 @@ async def check_a_wake_whose_creator_stops(sandbox: ManagedSandbox, config: Sand
         )
     finally:
         await drop_key(sandbox, key)
-
-
-def _then_stopping(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
-    """A wrap whose primitive does its work, and whose worker then stops."""
-
-    async def _stop(*args: Any, **kwargs: Any) -> Any:
-        await original(*args, **kwargs)
-        raise _CreatorStoppedError
-
-    return _stop
 
 
 async def check_a_create_on_an_environment_not_ready(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
