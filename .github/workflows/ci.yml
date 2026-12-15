@@ -874,6 +874,17 @@ jobs:
         run: |
           scripts/compose-up.sh monitoring langfuse-web langfuse-worker otel-collector otel-collector-health
           echo "TAI_E2E_MONITORING=1" >> "$GITHUB_ENV"
+      - name: Ready the runner for the local sandbox's namespaces (default leg)
+        # The local sandbox provider runs each session in user, network, mount and pid
+        # namespaces of its own, given a network by pasta. Ubuntu-24.04 runners ship
+        # kernel.apparmor_restrict_unprivileged_userns=1, which refuses the user
+        # namespace's id map, and no pasta. The sandbox_local set is backendless, so it
+        # runs on this leg alone.
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends passt
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the suite
         working-directory: e2e
         run: >-
