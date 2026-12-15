@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import os
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from tai42_agents.claude_code.engine.codec import read_up_frame
 from tai42_agents.claude_code.engine.delivery import Delivery
+from tai42_agents.claude_code.engine.life import LOCK_NAME
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
     AttachFrame,
@@ -27,6 +27,7 @@ from tai42_agents.claude_code.engine.protocol import (
 from tai42_agents.claude_code.engine.shutdown import Shutdown, settle
 
 from ._fetch_nothing import fetch_nothing
+from ._refused_removal import refuse_to_remove
 
 HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle")
 NOT_REDACTED = FrameError(
@@ -132,17 +133,6 @@ def _run(engine_home: Path, scenario: Callable[[_Engine, asyncio.Task[None]], Aw
     asyncio.run(play())
 
 
-def _refuse_to_remove(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    unlink = os.unlink
-
-    def refuse(path: Any, *, dir_fd: int | None = None) -> None:
-        if path == name:
-            raise PermissionError(13, "Permission denied", path)
-        unlink(path, dir_fd=dir_fd)
-
-    monkeypatch.setattr(os, "unlink", refuse)
-
-
 # --- The shutdown ---------------------------------------------------------------------------
 
 
@@ -236,7 +226,7 @@ def test_a_failed_redaction_is_answered_and_the_credential_files_are_removed(eng
 def test_both_owed_steps_failures_are_answered_in_the_steps_order(
     engine_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _refuse_to_remove(monkeypatch, "A_TOKEN")
+    refuse_to_remove(monkeypatch, "A_TOKEN")
 
     async def scenario(engine: _Engine, running: asyncio.Task[None]) -> None:
         engine.redaction = NOT_REDACTED
@@ -304,7 +294,7 @@ def test_settle_names_the_file_it_cannot_remove_removes_the_others_and_pays_the_
     engine_home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.MonkeyPatch.context() as monkeypatch:
-        _refuse_to_remove(monkeypatch, "A_TOKEN")
+        refuse_to_remove(monkeypatch, "A_TOKEN")
         assert settle(engine_home, lambda: NOT_REDACTED) == 1
 
     assert capsys.readouterr().err == (
@@ -337,3 +327,15 @@ def test_what_the_redaction_raises_is_raised_by_settle_once_the_files_are_remove
         settle(engine_home, redact_owed)
 
     assert not (engine_home / "creds").exists()
+
+
+def test_settle_raises_and_pays_neither_step_where_the_lock_cannot_be_opened(engine_home: Path) -> None:
+    (engine_home / LOCK_NAME).symlink_to(engine_home / "absent" / LOCK_NAME)
+
+    def redact_owed() -> None:
+        raise AssertionError("the redaction ran")
+
+    with pytest.raises(FileNotFoundError, match=re.escape(LOCK_NAME)):
+        settle(engine_home, redact_owed)
+
+    assert (engine_home / "creds" / "A_TOKEN").exists()

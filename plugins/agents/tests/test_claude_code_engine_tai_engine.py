@@ -50,6 +50,7 @@ from ._asynchronous import asynchronous, let_pass
 from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, start_frame, wait_until
+from ._refused_removal import refuse_to_remove
 
 ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
 IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
@@ -849,21 +850,18 @@ def test_a_spill_an_ended_engine_left_that_cannot_be_removed_refuses_the_start_w
     frames = tmp_path / ".outbox/1/frames"
     frames.mkdir(parents=True)
     (frames / "7").write_text("{}")
-    frames.chmod(0)
+    refuse_to_remove(monkeypatch, "7")
 
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
         raise AssertionError("the engine ran")
 
     monkeypatch.setattr(tai_engine, "_WORKSPACE", tmp_path)
     monkeypatch.setattr(composition, "run_engine", run_engine)
-    try:
-        with pytest.raises(StartRefused) as raised:
-            tai_engine._run_daemon(start_frame(), lambda: None)
-    finally:
-        frames.chmod(0o700)
+    with pytest.raises(StartRefused) as raised:
+        tai_engine._run_daemon(start_frame(), lambda: None)
     assert str(raised.value) == (
         "the engine cannot start until what an ended engine spilled is removed: "
-        f"PermissionError: [Errno 13] Permission denied: 'frames' at {frames}; "
+        f"PermissionError: [Errno 13] Permission denied: '7' at {frames}/7; "
         "removing that path from the workspace lets it start"
     )
 

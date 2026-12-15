@@ -89,7 +89,7 @@ def settle(engine_home: Path, redact_owed: RedactOwed) -> int:
 
     It pays once the home's lock is free, and holds it, so no daemon starts on the home meanwhile.
     The status is ``0`` where nothing stays owed, and ``1`` with a line on stderr, ``<code> <message>``, for
-    each step that failed.
+    each step that failed. A lock that cannot be opened raises, with neither step run.
     """
     with no_engine_on(engine_home):
         errors = _pay_owed_steps(engine_home, redact_owed)

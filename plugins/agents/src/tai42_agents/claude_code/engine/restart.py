@@ -27,7 +27,7 @@ class EngineActivity:
     is_idle: bool
     #: Whether background work is open.
     work_open: bool
-    #: Whether a platform turn runs: from its ``turn`` frame to its end.
+    #: Whether a numbered turn runs, whoever began it: from the frame that numbers it to its end.
     turn_open: bool
 
 

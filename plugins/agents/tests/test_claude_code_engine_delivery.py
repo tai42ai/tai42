@@ -60,6 +60,9 @@ from tai42_agents.claude_code.engine.protocol import (
     UpFrame,
 )
 
+from ._engine_home import DEADLINE_SECONDS
+from ._refused_removal import refuse_to_remove
+
 BOUND = 400
 LIFE = "life-1"
 HELLO = HelloFrame(engine_id=LIFE, sdk_version="0.2.187", state="idle")
@@ -497,13 +500,10 @@ def test_what_cannot_be_removed_of_an_ended_engines_spills_raises(
 ) -> None:
     delivery.send(event("x" * BOUND))
 
-    def refuse(path: object, **_: object) -> None:
-        raise PermissionError(errno.EACCES, "Permission denied")
-
-    monkeypatch.setattr(os, "unlink", refuse)
+    refuse_to_remove(monkeypatch, "1")
     with pytest.raises(SpillRemovalError) as raised:
         remove_left_spills(tmp_path)
-    assert str(raised.value) == f"PermissionError: [Errno 13] Permission denied at {tmp_path}/.outbox/1/frames/1"
+    assert str(raised.value) == f"PermissionError: [Errno 13] Permission denied: '1' at {tmp_path}/.outbox/1/frames/1"
 
 
 def test_what_stops_the_ended_engines_spills_being_read_raises_with_its_path(tmp_path: Path) -> None:
@@ -643,10 +643,7 @@ def test_a_spilled_file_that_cannot_be_removed_raises(
 ) -> None:
     delivery.send(event("x" * BOUND))
 
-    def refuse(path: object, **_: object) -> None:
-        raise PermissionError(errno.EACCES, "Permission denied")
-
-    monkeypatch.setattr(os, "unlink", refuse)
+    refuse_to_remove(monkeypatch, "1")
     with pytest.raises(PermissionError):
         delivery.acknowledge(AckFrame(seq=1))
 
@@ -762,14 +759,14 @@ def test_a_spill_writes_nothing_into_a_hard_link_in_its_place(delivery: Delivery
 
 
 @contextlib.contextmanager
-def within_a_second() -> Iterator[None]:
-    """Raise ``TimeoutError`` in the block where it has not returned within a second."""
+def within_the_deadline() -> Iterator[None]:
+    """Raise ``TimeoutError`` in the block where it has not returned within the deadline."""
 
     def hung(*_: object) -> NoReturn:
         raise TimeoutError
 
     before = signal.signal(signal.SIGALRM, hung)
-    signal.setitimer(signal.ITIMER_REAL, 1)
+    signal.setitimer(signal.ITIMER_REAL, DEADLINE_SECONDS)
     try:
         yield
     finally:
@@ -781,7 +778,7 @@ def test_a_spill_refuses_a_fifo_in_its_place_at_once(delivery: Delivery, tmp_pat
     (tmp_path / ".outbox/1/frames").mkdir(parents=True)
     os.mkfifo(tmp_path / SPILLED_FILE)
 
-    with within_a_second(), pytest.raises(SpillBlockedError, match=re.escape(blocked(tmp_path / SPILLED_FILE))):
+    with within_the_deadline(), pytest.raises(SpillBlockedError, match=re.escape(blocked(tmp_path / SPILLED_FILE))):
         delivery.send(event("x" * BOUND))
 
     assert stat.S_ISFIFO((tmp_path / SPILLED_FILE).lstat().st_mode)
@@ -794,7 +791,7 @@ def test_a_spilled_file_whose_place_a_fifo_took_is_refused_at_once_when_presente
     (tmp_path / SPILLED_FILE).unlink()
     os.mkfifo(tmp_path / SPILLED_FILE)
 
-    with within_a_second(), pytest.raises(SpillBlockedError, match=re.escape(blocked(tmp_path / SPILLED_FILE))):
+    with within_the_deadline(), pytest.raises(SpillBlockedError, match=re.escape(blocked(tmp_path / SPILLED_FILE))):
         delivery.present(HELLO, Connection(tmp_path).write)
 
 
