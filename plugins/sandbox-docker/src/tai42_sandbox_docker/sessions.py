@@ -340,14 +340,13 @@ class DockerSandboxSession(ManagedSandboxSession):
             existing_directory, _tar_single_member(posixpath.relpath(path, existing_directory), data)
         )
 
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         """Unpack ``tar_stream`` as it is into the resolved directory ``path``, made first where it is missing.
 
         A missing directory is made, as a file put makes it, by an archive of the directories still missing extracted
-        at the deepest one that stands; ``path`` itself is made as the stream's own ``.`` entry describes it, since the
+        at ``existing_directory``; ``path`` itself is made as the stream's own ``.`` entry describes it, since the
         engine applies no ``.`` entry to a directory that stands.
         """
-        existing_directory = await self._deepest_directory(path)
         if existing_directory != path:
             await self._put_archive(
                 existing_directory,
@@ -383,25 +382,6 @@ class DockerSandboxSession(ManagedSandboxSession):
             max_output_bytes=settings.exec_output_max_bytes,
         )
         return listed_entries(result, path=path)
-
-    async def _deepest_directory(self, path: str) -> str:
-        """The deepest directory that stands on the resolved ``path``, ``path`` itself where it does.
-
-        Anything but a directory where the kit read one or nothing is the workspace changed under the put.
-        """
-        at = path
-        while True:
-            async with self._archive(at) as archive:
-                if archive is _FailedEvaluation.TOO_MANY_LINKS:
-                    raise _a_link_again(at)
-                if archive is None or isinstance(archive, _FailedEvaluation):
-                    at = posixpath.dirname(at)
-                    continue
-                mode, response = archive
-                response.close()
-            if not mode & _GO_MODE_DIR:
-                raise SandboxError(f"sandbox path {at!r} is no directory: the workspace changed under the put")
-            return at
 
     async def _put_archive(self, directory: str, archive: bytes) -> None:
         """Extract ``archive`` at the container's ``directory``."""

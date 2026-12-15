@@ -659,7 +659,7 @@ class FakeSandboxSession(ManagedSandboxSession):
                 stored = posixpath.dirname(stored)
         return sorted(found)
 
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         """Each member lands as it is at its name under ``path``, in place of what is there."""
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():

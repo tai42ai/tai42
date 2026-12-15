@@ -209,7 +209,9 @@ class KitSandboxSession(SandboxSession):
                 members = await asyncio.to_thread(directory_put_members, data)
                 landing = check_tar_members(members, path=walked.path, root=runtime.workspace_path, stat=runtime._stat)
                 await _named(landing, path=path)
-                await _named(runtime._put_directory(walked.path, data), path=path)
+                await _named(
+                    runtime._put_directory(walked.path, data, existing_directory=walked.existing_directory), path=path
+                )
                 return
             if walked.entry is not None:
                 _check_regular_file(walked.entry, path)

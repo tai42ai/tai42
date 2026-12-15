@@ -88,7 +88,7 @@ pytestmark = pytest.mark.integration
 class TarringSession(InMemorySession):
     """The in-memory runtime session with its directory verbs: a directory moves as a tar of its files."""
 
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
                 extracted = archive.extractfile(member)

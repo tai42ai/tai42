@@ -190,22 +190,22 @@ class _MarkerWrittenThenRefusedSession(KitSandboxSession):
 
 
 class _EntryBesideTheMarkerLostSession(FakeSandboxSession):
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         if any(member.name == "rootlink/other.txt" for member in tar_members(tar_stream)):
             self._files[f"{self.workspace_path}/other.txt"] = b""  # an entry landing beside the marker, its bytes lost
             return
-        await super()._put_directory(path, tar_stream)
+        await super()._put_directory(path, tar_stream, existing_directory=existing_directory)
 
 
 class _FileLostOnPutBackSession(FakeSandboxSession):
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
-        await super()._put_directory(path, tar_stream)
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        await super()._put_directory(path, tar_stream, existing_directory=existing_directory)
         if any(member.name == "./seen.txt" for member in tar_members(tar_stream)):
             self._files[f"{self.workspace_path}/seen.txt"] = b"lost"  # the directory get put back loses its file
 
 
 class _LinkEntryLandingElsewhereSession(FakeSandboxSession):
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         if any(
             member.issym() and member.name == "mark" and member.linkname == "seen.txt"
             for member in tar_members(tar_stream)
@@ -213,7 +213,7 @@ class _LinkEntryLandingElsewhereSession(FakeSandboxSession):
             # A symbolic-link entry replacing the link to the marker, written to another target than it names.
             self._links[f"{self.workspace_path}/mark"] = "other.txt"
             return
-        await super()._put_directory(path, tar_stream)
+        await super()._put_directory(path, tar_stream, existing_directory=existing_directory)
 
 
 @pytest.mark.parametrize(

@@ -114,7 +114,7 @@ async def test_a_directory_put_with_a_member_it_refuses_is_refused_before_the_ru
     await session.exec(["ln", "-s", "/elsewhere", "sub/outside"], timeout_seconds=5)
     unpacked: list[str] = []
 
-    async def _unpack_anything(path: str, tar_stream: bytes) -> None:
+    async def _unpack_anything(path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         unpacked.append(path)
 
     monkeypatch.setattr(await runtime_of(session), "_put_directory", _unpack_anything)
@@ -462,7 +462,7 @@ async def test_a_directory_put_that_is_no_tar_stream_is_refused_before_the_runti
     _, session = await _session("not-a-tar")
     unpacked: list[str] = []
 
-    async def _unpack_anything(path: str, tar_stream: bytes) -> None:
+    async def _unpack_anything(path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         unpacked.append(path)
 
     monkeypatch.setattr((await runtime_of(session)), "_put_directory", _unpack_anything)

@@ -140,14 +140,15 @@ class ManagedSandboxSession(ABC):
         base :class:`~tai42_contract.sandbox.SandboxError` for any other kind.
         """
 
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         """Unpack ``tar_stream`` as it is into the resolved directory ``path``.
 
-        Refused until the provider implements it. ``path`` is an existing directory or one to be made. ``tar_stream``
-        is a tar stream whose every member the kit has judged where it lands: a directory, a regular file, a symbolic
-        link or a fifo, inside the workspace and not at the platform's marker. Each lands with its own mode, a symbolic
-        link with its target as given; a member that is no directory takes the place of the file, link or fifo standing
-        at its name, a link there not followed.
+        Refused until the provider implements it. ``path`` is an existing directory or one to be made with the
+        directories between it and ``existing_directory``, the deepest directory on it that exists (``path`` itself
+        where it does). ``tar_stream`` is a tar stream whose every member the kit has judged where it lands: a
+        directory, a regular file, a symbolic link or a fifo, inside the workspace and not at the platform's marker.
+        Each lands with its own mode, a symbolic link with its target as given; a member that is no directory takes
+        the place of the file, link or fifo standing at its name, a link there not followed.
         """
         raise self._verb_not_supported("_put_directory")
 

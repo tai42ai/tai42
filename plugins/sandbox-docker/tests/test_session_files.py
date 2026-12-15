@@ -87,7 +87,7 @@ async def test_a_directory_put_into_a_standing_directory_extracts_the_stream_the
     container.files["/workspace/dir"] = None
     extracts = _recorded_extracts(container)
     session = container_session(container)
-    await session._put_directory("/workspace/dir", _TREE)
+    await session._put_directory("/workspace/dir", _TREE, existing_directory="/workspace/dir")
     with tarfile.open(fileobj=io.BytesIO(_TREE)) as tar:
         assert extracts == [("/workspace/dir", tar.getnames())]
     assert container.files["/workspace/dir/sub/b.txt"] == b"beta"
@@ -96,12 +96,14 @@ async def test_a_directory_put_into_a_standing_directory_extracts_the_stream_the
     assert container.specials["/workspace/dir/pipe"] == ("fifo", None)
 
 
-async def test_a_directory_put_at_a_missing_path_makes_it_under_the_deepest_standing_directory_first() -> None:
+async def test_a_directory_put_at_a_missing_path_makes_it_under_its_existing_directory_first() -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
     extracts = _recorded_extracts(container)
     session = container_session(container)
-    await session._put_directory("/workspace/dir/x/y", tar_of(("file", "./c.txt", b"c")))
+    await session._put_directory(
+        "/workspace/dir/x/y", tar_of(("file", "./c.txt", b"c")), existing_directory="/workspace/dir"
+    )
     assert extracts == [("/workspace/dir", ["x", "x/y"]), ("/workspace/dir/x/y", ["./c.txt"])]
     assert container.files["/workspace/dir/x/y/c.txt"] == b"c"
 
@@ -124,30 +126,23 @@ async def test_a_directory_put_at_a_missing_path_makes_it_as_the_stream_s_own_en
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as tar:
         tar.addfile(own)
-    await container_session(container)._put_directory("/workspace/dir/x/y", stream.getvalue())
+    await container_session(container)._put_directory(
+        "/workspace/dir/x/y", stream.getvalue(), existing_directory="/workspace/dir"
+    )
     with tarfile.open(fileobj=io.BytesIO(archives[0])) as tar:
         made = {member.name: (member.mode, member.uid, member.gid) for member in tar.getmembers()}
     assert made == {"x": (0o755, 0, 0), "x/y": (0o700, 1000, 1000)}
 
 
-async def test_a_directory_put_whose_route_became_a_file_is_refused_and_extracts_nothing() -> None:
+async def test_a_directory_put_whose_existing_directory_became_a_file_raises_the_engine_s_error() -> None:
     container = bare_container()
     container.files["/workspace/dir"] = b"now a file"
-    extracts = _recorded_extracts(container)
     session = container_session(container)
-    with pytest.raises(SandboxError, match=r"'/workspace/dir' is no directory: the workspace changed under the put"):
-        await session._put_directory("/workspace/dir/x", tar_of(("file", "./c.txt", b"c")))
-    assert extracts == []
-
-
-async def test_a_directory_put_whose_route_became_a_link_loop_is_refused_and_extracts_nothing() -> None:
-    container = bare_container()
-    container.links["/workspace/loop"] = "/workspace/loop"
-    extracts = _recorded_extracts(container)
-    session = container_session(container)
-    with pytest.raises(SandboxError, match="is a symbolic link again"):
-        await session._put_directory("/workspace/loop/x", tar_of(("file", "./c.txt", b"c")))
-    assert extracts == []
+    with pytest.raises(SandboxError, match=r"docker engine error \[400\]: extraction point is not a directory"):
+        await session._put_directory(
+            "/workspace/dir/x", tar_of(("file", "./c.txt", b"c")), existing_directory="/workspace/dir"
+        )
+    assert "/workspace/dir/x/c.txt" not in container.files
 
 
 async def test_a_directory_put_the_engine_refuses_raises_the_engine_s_error() -> None:
@@ -167,7 +162,7 @@ async def test_a_directory_get_asks_the_engine_for_the_directory_s_dot_and_retur
     container = bare_container()
     container.files["/workspace/dir"] = None
     session = container_session(container)
-    await session._put_directory("/workspace/dir", _TREE)
+    await session._put_directory("/workspace/dir", _TREE, existing_directory="/workspace/dir")
     container.docker.requested.clear()
     stream = await session._get_directory("/workspace/dir")
     assert container.docker.requested == ["/workspace/dir/."]
@@ -178,8 +173,10 @@ async def test_a_directory_got_and_put_back_elsewhere_is_as_it_was() -> None:
     container = bare_container()
     container.files["/workspace/src"] = None
     session = container_session(container)
-    await session._put_directory("/workspace/src", _TREE)
-    await session._put_directory("/workspace/copy", await session._get_directory("/workspace/src"))
+    await session._put_directory("/workspace/src", _TREE, existing_directory="/workspace/src")
+    await session._put_directory(
+        "/workspace/copy", await session._get_directory("/workspace/src"), existing_directory=WORKSPACE_PATH
+    )
     assert _members(await session._get_directory("/workspace/copy")) == _members(_TREE)
 
 

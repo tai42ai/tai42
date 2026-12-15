@@ -333,7 +333,7 @@ class FakeSandboxSession(ManagedSandboxSession):
             raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
         return listed
 
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         await asyncio.to_thread(_unpack_tar, tar_stream, path)
 
     async def _get_directory(self, path: str) -> bytes:

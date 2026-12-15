@@ -188,8 +188,8 @@ class _HardLinkLostOnGetSession(FakeSandboxSession):
 
 
 class _FifoLostOnPutSession(FakeSandboxSession):
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
-        await super()._put_directory(path, tar_stream)
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        await super()._put_directory(path, tar_stream, existing_directory=existing_directory)
         for name in [name for name, member in self._members.items() if member.isfifo()]:
             del self._members[name]  # a fifo that never landed
 
