@@ -23,7 +23,9 @@ def own_holder() -> RecordedHolder:
 
 
 def entry_of(holder: RecordedHolder) -> NamespaceEntry:
-    return NamespaceEntry(session="/root/.tai-sandbox/ws.0a1b2c3d", holder=holder, nsenter="/bin/ns", setpriv="/bin/sp")
+    return NamespaceEntry(
+        owner="session /root/.tai-sandbox/ws.0a1b2c3d", holder=holder, nsenter="/bin/ns", setpriv="/bin/sp"
+    )
 
 
 def open_descriptors() -> set[int]:

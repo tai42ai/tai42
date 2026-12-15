@@ -3,17 +3,19 @@
 The holder's four namespace files are opened first and its identity read after: a holder that stands
 at the read stood at the open, so the files are its own and never those of a process that took its
 pid. The command then runs under ``nsenter``, over those descriptors, and ``setpriv``, which leaves it
-no capability and no way to gain one.
+no capability and no way to gain one, as a :class:`~tai42_kit.sandbox.HostProcess` in its own process
+group anchored by the kit.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 
 from tai42_contract.sandbox import SandboxError
+from tai42_kit.sandbox import HostProcess
 
 from tai42_sandbox_local.computes import RecordedHolder
 
@@ -30,9 +32,12 @@ class NamespaceFiles:
 
 @dataclass(frozen=True)
 class NamespaceEntry:
-    """How a process enters the namespaces of the session ``session``: its holder, and the host's two tools."""
+    """How a process enters a compute's namespaces: its holder, and the host's two tools.
 
-    session: str
+    ``owner`` names whose namespaces they are, in the words a failure names them by: ``session <id>``.
+    """
+
+    owner: str
     holder: RecordedHolder
     nsenter: str
     setpriv: str
@@ -51,7 +56,7 @@ class NamespaceEntry:
             except OSError as exc:
                 if not self.holder.stands():
                     raise self._gone() from exc
-                raise SandboxError(f"the namespaces of session {self.session} cannot be opened: {exc}") from exc
+                raise SandboxError(f"the namespaces of {self.owner} cannot be opened: {exc}") from exc
             if not self.holder.stands():
                 raise self._gone()
             yield NamespaceFiles(descriptors)
@@ -82,8 +87,22 @@ class NamespaceEntry:
             *argv,
         ]
 
+    async def spawn(self, argv: Sequence[str], *, cwd: str, env: Mapping[str, str], stdin: bool) -> HostProcess:
+        """Spawn ``argv`` in the namespaces, in their directory ``cwd``, with exactly ``env``.
+
+        A spawn the host refuses raises a typed error naming the tool that enters the namespaces.
+        """
+        with self.opened() as namespaces:
+            command = self.command(namespaces, cwd=cwd, argv=argv)
+            try:
+                return await HostProcess.spawn(
+                    command, cwd="/", env=dict(env), stdin=stdin, pass_fds=namespaces.descriptors
+                )
+            except (OSError, ValueError) as exc:
+                raise SandboxError(f"sandbox exec could not spawn {command[0]!r}: {exc}") from exc
+
     def _gone(self) -> SandboxError:
-        return SandboxError(f"the namespace holder of session {self.session} is gone")
+        return SandboxError(f"the namespace holder of {self.owner} is gone")
 
 
 def _open_namespace(opened: ExitStack, path: str) -> int:

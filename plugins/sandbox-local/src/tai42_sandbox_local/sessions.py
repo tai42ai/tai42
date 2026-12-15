@@ -95,18 +95,8 @@ class LocalSandboxSession(ManagedSandboxSession):
     # -- exec ---------------------------------------------------------------------
 
     async def _spawn(self, argv: Sequence[str], *, cwd: str, stdin: bool) -> HostProcess:
-        """Spawn ``argv`` in the session's namespaces, in ``cwd``, in its own process group anchored by the kit.
-
-        A spawn the host refuses raises a typed error naming the tool that enters the namespaces.
-        """
-        with self._entry.opened() as namespaces:
-            command = self._entry.command(namespaces, cwd=cwd, argv=argv)
-            try:
-                return await HostProcess.spawn(
-                    command, cwd="/", env=self._env, stdin=stdin, pass_fds=namespaces.descriptors
-                )
-            except (OSError, ValueError) as exc:
-                raise SandboxError(f"sandbox exec could not spawn {command[0]!r}: {exc}") from exc
+        """Spawn ``argv`` in the session's namespaces, in ``cwd``, with the provider's ``PATH`` alone."""
+        return await self._entry.spawn(argv, cwd=cwd, env=self._env, stdin=stdin)
 
     async def _exec(
         self,

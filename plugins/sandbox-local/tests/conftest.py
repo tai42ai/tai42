@@ -9,6 +9,7 @@ so a session's compute is a holder that makes no namespace and every exec runs o
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,19 @@ def fake_host(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monk
     monkeypatch.setenv("PATH", str(host.bin))
     monkeypatch.setattr(host_tools, "_SYSTEM_DIRECTORIES", ())
     return host
+
+
+@pytest.fixture
+def stand_in_path(fake_host: FakeHost, local_root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The ``PATH`` a session's command runs on, the stand-in tools first; returned as the setting holds it."""
+    from tai42_kit.settings import reset_all_settings
+
+    from tai42_sandbox_local.settings import sandbox_local_settings
+
+    path = f"{fake_host.bin}:{sandbox_local_settings().base_path}"
+    monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", path)
+    reset_all_settings()
+    return path
 
 
 @pytest.fixture
@@ -153,3 +167,19 @@ async def create_compute(
     row = row or session_row()
     made = session_spec(workspace_key=row.workspace_key, durability=row.durability, network=row.network, **spec)
     return await sandbox._create_compute(row, made, ("192.0.2.7",), None, renew)
+
+
+def standing(pid: int) -> bool:
+    """Whether process ``pid`` runs: it exists and is no zombie."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
+
+
+async def all_ended(pids: list[int]) -> None:
+    """Return once none of ``pids`` stands: a holder killed with the process it was started by ends after it."""
+    async with asyncio.timeout(10):
+        while any(standing(pid) for pid in pids):
+            await asyncio.sleep(0.05)

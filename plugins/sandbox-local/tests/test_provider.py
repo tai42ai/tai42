@@ -8,6 +8,7 @@ enforce, and the recovery.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -17,13 +18,13 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
+    PreparedEnvironmentPackages,
     SandboxError,
     SandboxExecTimeoutError,
     SandboxPathOutsideWorkspaceError,
     SandboxSession,
     SandboxSpecRejectedError,
     SandboxStreamExit,
-    SandboxVerbNotSupportedError,
 )
 from tai42_kit.sandbox import (
     ComputeHolder,
@@ -37,6 +38,7 @@ from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 from tai42_sandbox_local.provider import LocalSandbox
 
 from .conftest import local_sandbox, session_spec
+from .fake_host import FakeHost
 
 
 def _compute_dirs(root: Path, key: str) -> list[Path]:
@@ -160,17 +162,30 @@ async def test_an_ephemeral_create_lands_on_a_fresh_scratch_inside_its_compute_d
         await second.destroy()
 
 
-async def test_a_prepare_is_refused_naming_it_with_the_session_as_before(sandbox: LocalSandbox) -> None:
-    session = await sandbox.create_session(session_spec(workspace_key="refusing", durability="persistent"))
-    try:
-        with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by LocalSandbox$") as refused:
-            await sandbox.prepare_environment(PreparedEnvironment(image="host", home_path="/home/user"))
-        assert refused.value.verb == "prepare_environment"
-        info = await session.info()
-        assert info.state == "running"
-        await session.exec(["true"], timeout_seconds=30)
-    finally:
-        await session.destroy()
+@pytest.mark.parametrize(
+    ("definition", "refusal"),
+    [
+        (
+            PreparedEnvironment(image="host", home_path="/home/user"),
+            "this provider runs the platform's images; a custom image is not a facet it can honour",
+        ),
+        (
+            PreparedEnvironment(
+                base_image="host", packages=PreparedEnvironmentPackages(apt=["curl"]), home_path="/home/user"
+            ),
+            "this provider materialises a cached directory and cannot install apt packages; "
+            "the base image carries them",
+        ),
+    ],
+    ids=["custom-image", "apt"],
+)
+async def test_a_prepare_the_directory_form_does_not_honour_is_refused_naming_the_facet_with_nothing_made(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, definition: PreparedEnvironment, refusal: str
+) -> None:
+    with pytest.raises(SandboxSpecRejectedError, match=f"^{re.escape(refusal)}$"):
+        await sandbox.prepare_environment(definition)
+    assert list(local_root.iterdir()) == []
+    assert fake_host.unshare_calls() == []
 
 
 async def test_a_destroy_from_another_worker_ends_the_compute_and_removes_the_workspace(

@@ -108,9 +108,9 @@ class HostComputes:
     async def lock(self) -> AsyncIterator[None]:
         """Hold the host's lock; the kernel releases it when the process that holds it ends.
 
-        A hold is not re-entrant: :meth:`make`, :meth:`sessions`, :meth:`preparations` and
-        :meth:`end_leftovers` take it themselves, so none is called inside one. A lock held elsewhere
-        is tried again every :data:`LOCK_WAIT_SECONDS`.
+        A hold is not re-entrant: :meth:`make`, :meth:`sessions`, :meth:`preparations`,
+        :meth:`end_leftovers` and :meth:`end_on` take it themselves, so none is called inside one. A
+        lock held elsewhere is tried again every :data:`LOCK_WAIT_SECONDS`.
         """
         path = self._sessions / _LOCK_NAME
         try:
@@ -162,17 +162,30 @@ class HostComputes:
 
         ``renew`` renews that claim first, where any compute stands on the key, and ends nothing where it raises.
         """
-        named = [
+        if not self.stand_on(markers):
+            return
+        await renew()
+        for directory in await self.end_on(markers):
+            logger.warning("ended the compute %s left on %s", directory, markers.owner)
+
+    def stand_on(self, markers: ComputeMarkers | EnvironmentMarkers) -> bool:
+        """Whether any compute directory stands on the key of ``markers``."""
+        return bool(self._named(markers))
+
+    async def end_on(self, markers: ComputeMarkers | EnvironmentMarkers) -> list[Path]:
+        """End every compute standing on the key of ``markers``; return the directories this call removed."""
+        return [
+            compute.directory
+            for compute in await self._read(self._named(markers))
+            if await end_compute(compute.provider_ref)
+        ]
+
+    def _named(self, markers: ComputeMarkers | EnvironmentMarkers) -> list[Path]:
+        return [
             directory
             for directory in list_compute_directories(self._parent_of(markers))
             if _key_of(directory) == markers.key
         ]
-        if not named:
-            return
-        await renew()
-        for compute in await self._read(named):
-            if await end_compute(compute.provider_ref):
-                logger.warning("ended the compute %s left on %s", compute.directory, markers.owner)
 
     def _parent_of(self, markers: ComputeMarkers | EnvironmentMarkers) -> Path:
         return self._preparations if isinstance(markers, EnvironmentMarkers) else self._sessions

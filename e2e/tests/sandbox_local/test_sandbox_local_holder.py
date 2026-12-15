@@ -92,7 +92,7 @@ class _Held:
         holder = RecordedHolder(process=ComputeHolder.of_process(self.pid), boot_id=current_boot_id())
         tools = self.host.tools
         return NamespaceEntry(
-            session=str(self.host.compute), holder=holder, nsenter=tools.nsenter, setpriv=tools.setpriv
+            owner=f"session {self.host.compute}", holder=holder, nsenter=tools.nsenter, setpriv=tools.setpriv
         )
 
     @contextlib.contextmanager

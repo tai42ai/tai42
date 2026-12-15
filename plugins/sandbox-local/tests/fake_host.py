@@ -2,12 +2,15 @@
 
 ``unshare`` starts :mod:`fake_holder` in its place and ``nsenter`` runs the command on the host, each
 of the session's paths among its directory and its arguments mapped to where the holder registered
-it; ``pwd`` and ``mktemp``, found first on a session's ``PATH``, print the session's paths, ``mktemp``
-making its file under the session's ``/tmp``, as a command in the session reads them. As a pid
-namespace ends with its first process, ``unshare`` kills the process group of every command entered
-into its holder's session once the holder ends. ``pasta`` and both restores record what they were
-given; each fails where its ``*-fails`` file stands in the tools' directory. That the
-real tools make, enter and confine the namespaces is shown where they can be made.
+it, and fails as ``setpriv`` fails a command it cannot run; ``pwd`` and ``mktemp``, found first on a
+session's ``PATH``, print the session's paths, ``mktemp`` making its file under the session's ``/tmp``,
+as a command in the session reads them. As a pid namespace ends with its first process, ``unshare``
+kills the process group of every command entered into its holder's session once the holder ends.
+``python -m venv`` makes a ``pip`` that installs a package as a command of its name, and ``npm`` does
+the same under its prefix; the package ``broken`` fails its install, and ``hanging`` never ends it.
+``pasta`` and both restores record what they were given; each fails where its ``*-fails`` file
+stands in the tools' directory. That the real tools make, enter and confine the namespaces is shown
+where they can be made.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 _HOLDER = Path(__file__).with_name("fake_holder.py")
 
@@ -66,7 +70,11 @@ except OSError as error:
 # Python's own start coerces a C locale into LC_CTYPE (PEP 538); the command gets the env this tool was given.
 if "LANG" not in os.environ and "LC_ALL" not in os.environ:
     os.environ.pop("LC_CTYPE", None)
-os.execvp(command[0], [mapped(argument) for argument in command])
+try:
+    os.execvp(command[0], [mapped(argument) for argument in command])
+except OSError as error:
+    print(f"setpriv: failed to execute {command[0]}: {error.strerror}", file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
 """
 
 # What a command in a session reads of its own paths: the session's path a host path stands for.
@@ -128,6 +136,43 @@ if (BIN / "pasta-fails").exists():
     sys.exit(1)
 """
 
+_PYTHON = """
+import json, os, sys
+from pathlib import Path
+with open(BIN / "python.log", "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "path": os.environ["PATH"]}) + "\\n")
+if sys.argv[1:3] != ["-m", "venv"] or len(sys.argv) != 4:
+    print(f"python: not a venv: {sys.argv[1:]}", file=sys.stderr)
+    sys.exit(2)
+venv = Path(sys.argv[3])
+(venv / "bin").mkdir(parents=True)
+(venv / "bin" / "pip").write_text(HEAD + INSTALL)
+(venv / "bin" / "pip").chmod(0o755)
+"""
+
+# ``<tool> install [-g --prefix <prefix>] <package>...``: each package a command of its name, in ``bin``
+# under the prefix, or beside the tool.
+_INSTALL = """
+import os, sys, time
+from pathlib import Path
+arguments = sys.argv[2:]
+directory = Path(sys.argv[0]).parent
+if arguments[:2] == ["-g", "--prefix"]:
+    directory = Path(arguments[2]) / "bin"
+    arguments = arguments[3:]
+directory.mkdir(parents=True, exist_ok=True)
+for package in arguments:
+    if package == "broken":
+        print(f"ERROR: no matching distribution found for {package}", file=sys.stderr)
+        sys.exit(1)
+    if package == "hanging":
+        (BIN / "hanging.pid").write_text(str(os.getpid()))
+        time.sleep(3600)
+    (directory / package).write_text("#!/bin/sh\\nexit 0\\n")
+    (directory / package).chmod(0o755)
+"""
+
+
 _DOING_NOTHING = ""
 
 
@@ -148,6 +193,17 @@ class FakeHost:
     def fail(self, tool: str) -> None:
         """Have ``tool`` (``pasta`` or ``iptables``) fail from now on."""
         (self.bin / f"{tool}-fails").touch()
+
+    def python_calls(self) -> list[dict[str, Any]]:
+        """Each run of ``python``: its arguments, its directory and its ``PATH``."""
+        if not (self.bin / "python.log").exists():
+            return []
+        return [json.loads(line) for line in (self.bin / "python.log").read_text().splitlines()]
+
+    def hanging_install(self) -> int | None:
+        """The pid of the install of ``hanging`` that runs, ``None`` before one starts."""
+        recorded = self.bin / "hanging.pid"
+        return int(recorded.read_text()) if recorded.exists() and recorded.read_text() else None
 
     def holder_pids(self) -> list[int]:
         """Each holder's pid, as it started."""
@@ -180,6 +236,8 @@ def install_fake_tools(directory: Path) -> FakeHost:
         "iptables-restore": _RESTORE.replace("RESTORE", "iptables-restore").replace("RULES", "rules.v4"),
         "ip6tables-restore": _RESTORE.replace("RESTORE", "ip6tables-restore").replace("RULES", "rules.v6"),
         "pasta": _PASTA,
+        "python": _PYTHON,
+        "npm": _INSTALL,
         "pwd": _SESSION_VIEW + _PWD,
         "mktemp": _SESSION_VIEW + _MKTEMP,
     }
@@ -187,6 +245,8 @@ def install_fake_tools(directory: Path) -> FakeHost:
         tool = directory / name
         head = f"#!{sys.executable} -S\nfrom pathlib import Path\n"
         head += f"BIN = Path({str(directory)!r})\nHOLDER = {str(_HOLDER)!r}\n"
+        if name == "python":
+            head += f"HEAD = {head!r}\nINSTALL = {_INSTALL!r}\n"
         tool.write_text(head + body)
         tool.chmod(0o755)
     return FakeHost(bin=directory)

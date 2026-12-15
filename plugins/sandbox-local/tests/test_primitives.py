@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox import (
+    SandboxEnvironmentCapability,
     SandboxError,
     SandboxNetwork,
     SandboxRefusedError,
@@ -39,25 +40,10 @@ from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount, RootPlan
 from tai42_sandbox_local.sessions import LocalSandboxSession
 
-from .conftest import create_compute, local_sandbox, session_row, session_spec
+from .conftest import all_ended, create_compute, local_sandbox, session_row, session_spec, standing
 from .fake_host import FakeHost
 
 _NO_REACH = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
-
-
-def _standing(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
-        return False
-    return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
-
-
-async def _all_ended(pids: list[int]) -> None:
-    """Return once none of ``pids`` stands: a holder killed with the process it was started by ends after it."""
-    async with asyncio.timeout(10):
-        while any(_standing(pid) for pid in pids):
-            await asyncio.sleep(0.05)
 
 
 def _computes_left(root: Path) -> list[str]:
@@ -72,11 +58,14 @@ def _plan(fake_host: FakeHost) -> HolderPlan:
 # -- the facets ------------------------------------------------------------------
 
 
-async def test_the_capabilities_are_the_three_tiers_and_their_reach_with_no_cap(sandbox: LocalSandbox) -> None:
+async def test_the_capabilities_are_the_three_tiers_and_their_reach_and_a_directory_environment_with_no_cap(
+    sandbox: LocalSandbox,
+) -> None:
     offered = await sandbox.capabilities()
     assert offered.tiers == {"none", "internal", "egress"}
     assert (offered.egress_allow_list, offered.internal_cidrs, offered.isolation) == (True, True, {"none"})
-    assert (offered.caps, offered.create_env, offered.environment) == (False, True, None)
+    assert (offered.caps, offered.create_env) == (False, True)
+    assert offered.environment == SandboxEnvironmentCapability(form="directory")
 
 
 async def test_a_compute_reads_as_capped_by_nothing(sandbox: LocalSandbox) -> None:
@@ -198,7 +187,7 @@ async def test_a_compute_is_a_kept_holder_with_pasta_attached_and_its_tier_s_rul
     lists = rule_lists(tier, way_hosts=("192.0.2.7",), internal_cidrs=(), reach=_NO_REACH)
     assert (directory / "rules.v4").read_text() == lists.v4
     assert (directory / "rules.v6").read_text() == lists.v6
-    assert _standing(pid)
+    assert standing(pid)
     await sandbox._destroy_compute(ref)
 
 
@@ -274,7 +263,7 @@ async def test_a_persistent_session_over_a_disk_that_does_not_stand_raises_its_c
         ),
         (
             lambda host: host.fail("iptables"),
-            "write the session's rules: the namespace holder of .* could not apply the rules: "
+            "write the namespace's rules: the namespace holder of .* could not apply the rules: "
             "iptables-restore ended with 1: iptables-restore: line 2 failed",
         ),
     ],
@@ -287,7 +276,7 @@ async def test_a_step_that_fails_is_named_and_leaves_no_holder_and_no_compute(
     with pytest.raises(SandboxError, match=f"^the local provider could not {text}$"):
         await create_compute(sandbox)
     assert _computes_left(local_root) == []
-    await _all_ended(fake_host.holder_pids())
+    await all_ended(fake_host.holder_pids())
 
 
 async def test_a_holder_that_does_not_report_in_time_is_killed_and_named(
@@ -298,7 +287,7 @@ async def test_a_holder_that_does_not_report_in_time_is_killed_and_named(
     with pytest.raises(SandboxError, match=r"^the local provider could not start the namespace holder: it did not"):
         await create_compute(sandbox)
     assert _computes_left(local_root) == []
-    await _all_ended(fake_host.holder_pids())
+    await all_ended(fake_host.holder_pids())
 
 
 async def test_a_create_cancelled_as_its_holder_starts_leaves_no_holder_and_no_compute(
@@ -313,7 +302,7 @@ async def test_a_create_cancelled_as_its_holder_starts_leaves_no_holder_and_no_c
     with pytest.raises(asyncio.CancelledError):
         await create
     assert _computes_left(local_root) == []
-    await _all_ended(fake_host.holder_pids())
+    await all_ended(fake_host.holder_pids())
 
 
 async def test_a_holder_gone_before_it_is_kept_fails_the_create_and_nothing_is_left(
@@ -324,7 +313,7 @@ async def test_a_holder_gone_before_it_is_kept_fails_the_create_and_nothing_is_l
     def keep_a_dead_one(self: holder_start.StartedHolder) -> None:
         os.kill(self.pid, 9)
         deadline = time.monotonic() + 10
-        while _standing(self.process.pid) and time.monotonic() < deadline:
+        while standing(self.process.pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         keep(self)
 
@@ -342,7 +331,7 @@ async def test_a_create_whose_reach_lacks_an_entry_it_needs_is_refused_as_itself
     with pytest.raises(SandboxRefusedError, match=r"pypi\.org did not resolve"):
         await create_compute(sandbox)
     assert _computes_left(local_root) == []
-    await _all_ended(fake_host.holder_pids())
+    await all_ended(fake_host.holder_pids())
 
 
 async def test_the_create_writes_the_reach_in_force_as_it_holds_the_host_s_lock(
@@ -377,11 +366,11 @@ async def test_a_compute_left_on_the_key_is_ended_after_a_renewal_and_another_ke
     assert standing_at_the_renewal == [True]
     assert not compute_directory_of(left).exists()
     assert isinstance(left_pid, int)
-    assert not _standing(left_pid)
+    assert not standing(left_pid)
     assert compute_directory_of(other).is_dir()
     assert caplog.messages == [f"ended the compute {compute_directory_of(left)} left on workspace ws"]
-    for standing in (ref, other):
-        await sandbox._destroy_compute(standing)
+    for kept in (ref, other):
+        await sandbox._destroy_compute(kept)
 
 
 async def test_a_create_on_a_key_where_nothing_stands_makes_no_renewal(sandbox: LocalSandbox) -> None:
@@ -444,7 +433,7 @@ async def test_a_destroy_kills_the_holder_and_removes_the_compute_directory_once
     pid = ref["holder_pid"]
     assert await sandbox._destroy_compute(ref) is True
     assert isinstance(pid, int)
-    assert not _standing(pid)
+    assert not standing(pid)
     assert _computes_left(local_root) == []
     assert await sandbox._destroy_compute(ref) is False
 
@@ -457,7 +446,7 @@ async def test_the_destroy_of_a_compute_whose_holder_was_killed_outside_removes_
     assert isinstance(pid, int)
     os.kill(pid, 9)
     async with asyncio.timeout(10):
-        while _standing(pid):
+        while standing(pid):
             await asyncio.sleep(0.05)
     assert await sandbox._destroy_compute(ref) is True
     assert _computes_left(local_root) == []
@@ -472,7 +461,7 @@ async def test_the_listing_names_each_held_compute_and_removes_a_dead_one(
     assert isinstance(pid, int)
     os.kill(pid, 9)
     async with asyncio.timeout(10):
-        while _standing(pid):
+        while standing(pid):
             await asyncio.sleep(0.05)
 
     with caplog.at_level(logging.WARNING):

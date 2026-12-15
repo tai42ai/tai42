@@ -67,7 +67,7 @@ def _runtime(disk: Path, nsenter: str, holder: RecordedHolder | None = None) -> 
     return LocalSandboxSession(
         sandbox=local_sandbox(),
         session_id=_SESSION,
-        entry=NamespaceEntry(session=_SESSION, holder=standing, nsenter=nsenter, setpriv="/usr/bin/setpriv"),
+        entry=NamespaceEntry(owner=f"session {_SESSION}", holder=standing, nsenter=nsenter, setpriv="/usr/bin/setpriv"),
         workspace_disk=str(disk),
         home_path="/home/user",
         base_path="/opt/session/bin",

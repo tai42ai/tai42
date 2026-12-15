@@ -10,25 +10,39 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import ProviderCapabilities, SandboxSessionSpec
+from tai42_contract.sandbox import (
+    PreparedEnvironment,
+    PreparedEnvironmentPackages,
+    ProviderCapabilities,
+    SandboxEnvironmentCapability,
+    SandboxSessionSpec,
+)
 from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
+from tai42_kit.sandbox.conformance_harness import EnvironmentTemplate
 from tai42_kit.sandbox.ledger import SessionRow
-from tai42_kit.settings import reset_all_settings
 
 from tai42_sandbox_local.provider import LocalSandbox
-from tai42_sandbox_local.settings import sandbox_local_settings
 
-from .fake_host import FakeHost
-
-# What this provider's capabilities offer: the three tiers and their reach, isolation none and a session's env.
+# What this provider's capabilities offer: the three tiers and their reach, isolation none, a session's env and
+# a directory environment.
 _SUPPORTS = ProviderCapabilities(
     tiers=frozenset({"none", "internal", "egress"}),
     egress_allow_list=True,
     internal_cidrs=True,
     isolation=frozenset({"none"}),
     create_env=True,
+    environment=SandboxEnvironmentCapability(form="directory"),
+)
+
+# A package per list, each installed by the stand-in ``pip`` or ``npm`` as a command of its name.
+_ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
+    definition=PreparedEnvironment(
+        base_image="host",
+        packages=PreparedEnvironmentPackages(pip=["conf-pip-tool"], npm=["conf-npm-tool"]),
+        home_path="/home/user",
+    ),
+    probes=(("conf-pip-tool",), ("conf-npm-tool",)),
 )
 
 # The ledger is the in-process Redis every sandbox of a test is given; nothing dials this address.
@@ -71,10 +85,8 @@ def _cap_reject_spec() -> SandboxSessionSpec:
 
 
 async def test_local_sandbox_passes_kit_conformance(
-    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+    sandbox: LocalSandbox, local_root: Path, stand_in_path: str
 ) -> None:
-    monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", f"{fake_host.bin}:{sandbox_local_settings().base_path}")
-    reset_all_settings()
     config = SandboxConformanceConfig(
         image="host",
         make_peer=LocalSandbox,
@@ -83,5 +95,6 @@ async def test_local_sandbox_passes_kit_conformance(
         supports=_SUPPORTS,
         reject_specs=(_cap_reject_spec(),),
         check_persistent_survives=True,
+        environment_template=_ENVIRONMENT_TEMPLATE,
     )
     await run_sandbox_conformance(sandbox, config)
