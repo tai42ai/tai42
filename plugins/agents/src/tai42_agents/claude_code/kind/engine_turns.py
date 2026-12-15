@@ -1,13 +1,13 @@
 """The turns the engine originates in one hold: each opened through the platform, its runtime kept while it runs.
 
 An ``engine_turn`` is opened beside the reading and answered with the turn's number or the refusal's text: every
-refusal the platform raises is answered so, and nothing else is done of it.
+refusal the platform raises is answered so, and nothing else is done of it. An open that fails on anything else ends
+the relays, as an act that raises does.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 
 from tai42_contract.agent_kinds import (
     EngineOrigin,
@@ -21,8 +21,6 @@ from tai42_contract.agent_kinds import (
 
 from tai42_agents.claude_code.engine.protocol import ABSENT, EngineTurnFrame, TurnDoneFrame, TurnOpenedFrame
 from tai42_agents.claude_code.kind.delivery import Delivery
-
-logger = logging.getLogger(__name__)
 
 
 class EngineTurns:
@@ -53,9 +51,9 @@ class EngineTurns:
 
     def _opened(self, task: asyncio.Task[None]) -> None:
         self._opening.discard(task)
-        if not task.cancelled() and (error := task.exception()) is not None:
-            # No refusal: the engine is left waiting for the turn's number, and the failure is told.
-            logger.error("an engine turn's open failed and is not answered", exc_info=error)
+        # Of the failures no exception is, asyncio raises out of the loop already.
+        if not task.cancelled() and isinstance(error := task.exception(), Exception):
+            self._delivery.end_for_act_failure(error)
 
     async def take_up(self, rt: SessionRuntime, frame_id: str) -> None:
         """Bind the turn the log holds open for the ``engine_turn`` of ``frame_id``, as ``open_turn`` returns it."""

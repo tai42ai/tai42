@@ -813,6 +813,53 @@ def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpF
     run(scenario)
 
 
+@pytest.mark.parametrize(
+    ("failure", "report"),
+    [
+        (RuntimeError("the platform broke"), ("act_failed", "the platform broke")),
+        (
+            ProtocolFault("an answer format of no kind", b"riddle"),
+            ("protocol_fault", "an answer format of no kind: riddle"),
+        ),
+    ],
+    ids=["failure", "protocol_fault"],
+)
+def test_an_act_beside_the_reading_that_fails_ends_the_relays_as_an_act_that_raises(
+    failure: Exception, report: tuple[str, str]
+) -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
+        await read(handle)
+        hold.delivery.end_for_act_failure(failure)
+        assert str(await cause_of(waiting)) == report[1]
+        await hold.wait_closed()
+        assert hold.kind.ends == [report]
+        assert handle.killed
+        assert await hold.delivery.wait_unreported_end() is None
+
+    run(scenario)
+
+
+def test_an_act_beside_the_reading_that_fails_once_the_relays_ended_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    failure = RuntimeError("the platform broke")
+
+    async def scenario(hold: Hold) -> None:
+        await hold.opened()
+        await hold.delivery.close()
+        hold.delivery.end_for_act_failure(failure)
+        assert hold.kind.ends == []
+
+    with caplog.at_level(logging.ERROR):
+        run(scenario)
+    [record] = caplog.records
+    assert record.getMessage() == "an act failed with the engine's relays ending or ended"
+    assert record.exc_info is not None
+    assert record.exc_info[1] is failure
+
+
 async def _cut_act(hold: Hold, handle: FakeExecHandle, frame: UpFrame) -> None:
     hold.kind.act_error = HoldEnded("the hold ended")
     send(handle, frame)

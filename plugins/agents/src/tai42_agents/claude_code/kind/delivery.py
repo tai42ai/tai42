@@ -122,9 +122,9 @@ class DeliveryActs:
 
     ``act`` is given the frame and its id, which names it over every engine life, and is awaited before the next frame
     is read. It returns for a ``LoggedFrame`` once the log holds it, and for an ``AskingFrame`` once its act is
-    started. What it raises ends the relays and is ``act_failed``'s. ``fail`` is the engine's ``fail``, acted on as
-    ``act`` is. A ``HoldEnded`` any act raises ends the relays as the hold's end: its frame is answered nothing and
-    acknowledged by nothing, and no end is reported.
+    started, the act's later failure handed to ``Delivery.end_for_act_failure``. What it raises ends the relays and is
+    ``act_failed``'s. ``fail`` is the engine's ``fail``, acted on as ``act`` is. A ``HoldEnded`` any act raises ends the
+    relays as the hold's end: its frame is answered nothing and acknowledged by nothing, and no end is reported.
 
     ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``protocol_fault``, with what was
     read, and ``act_failed`` are called once the relays ended and the waiting members are released; a
@@ -180,6 +180,8 @@ class Delivery:
         # The end, and whether it reached the acts.
         self._ended: asyncio.Future[tuple[Exception, bool]] | None = None
         self._end_is_unreported = False
+        # The failure of an act beside the reading that the reading's cancel ends the relays on.
+        self._failed_beside: Exception | None = None
 
     # --- The relays -------------------------------------------------------------------------
 
@@ -241,6 +243,16 @@ class Delivery:
             yield
         finally:
             self._end_is_unreported = False
+
+    def end_for_act_failure(self, error: Exception) -> None:
+        """End the relays on ``error``, raised by an act beside the reading, as a raise of ``act`` ends them."""
+        reading = self._reading
+        if reading is None or self._failed_beside is not None:
+            # The relays end, or ended, already: all the failure would end.
+            logger.error("an act failed with the engine's relays ending or ended", exc_info=error)
+            return
+        self._failed_beside = error
+        reading.cancel()
 
     def _release(self, _: object) -> None:
         # A runtime may be collected on any thread.
@@ -420,12 +432,15 @@ class Delivery:
                 self._relay = None
                 await relay.close()
         except asyncio.CancelledError:
-            self._end(HoldDroppedError(RELAY_CLOSED))
-            raise
-        except ProtocolFault as fault:
-            await self._end_and_report(RelayFailedError(ErrorCode.ENGINE_PROTOCOL, str(fault)))
+            failed, self._failed_beside = self._failed_beside, None
+            task = asyncio.current_task()
+            # A cancel beside the act's failure (a close, the runtime's collection) is the hold's end.
+            if failed is None or (task is not None and task.uncancel() > 0):
+                self._end(HoldDroppedError(RELAY_CLOSED))
+                raise
+            await self._end_and_report(_relays_end(failed))
         except Exception as error:
-            await self._end_and_report(error)
+            await self._end_and_report(_relays_end(error))
         else:
             self._forget_engine()
             self._end(EngineGoneError("the engine was shut down", shut_down=True))
@@ -557,6 +572,13 @@ class Deliveries:
         if delivery is None:
             delivery = self._by_runtime[runtime] = Delivery(runtime, self._acts)
         return delivery
+
+
+def _relays_end(error: Exception) -> Exception:
+    """The end of the relays an error of the reading or of an act is: a fault of the protocol is the kind's own."""
+    if isinstance(error, ProtocolFault):
+        return RelayFailedError(ErrorCode.ENGINE_PROTOCOL, str(error))
+    return error
 
 
 def _frame_data(frame: DownFrame) -> bytes:

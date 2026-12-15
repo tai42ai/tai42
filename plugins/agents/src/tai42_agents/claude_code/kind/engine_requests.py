@@ -1,17 +1,17 @@
 """The engine's requests to the platform: a call of a tool, a tool's definition, a question to the session's person.
 
 Each is acted on as whoever made it, beside the reading of the next frames, and ends in one answer to its frame: what
-the platform gave, or the text of what it refused or failed on.
+the platform gave, or the text of what it refused. An act that fails on anything else ends the relays, as an act that
+raises does.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable
 from typing import Final
 
-from tai42_contract.agent_kinds import SessionRuntime, TurnRuntime, WorkRuntime
+from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError, TurnRuntime, WorkRuntime
 from tai42_contract.interactions.models.formats import AnswerFormat
 
 from tai42_agents.claude_code.engine.protocol import (
@@ -25,25 +25,20 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 from tai42_agents.claude_code.kind.delivery import Delivery, UnsendableFrameError
 
-logger = logging.getLogger(__name__)
-
 RequestFrame = CallFrame | DescribeFrame | AskFrame
 RequestAnswer = CallResultFrame | DescribeResultFrame | AskRaisedFrame
 
-#: The runtime a turn's own acts go through: the session's for an input's turn, the bound one for the engine's own.
-RuntimeOfTurn = Callable[[SessionRuntime, int], SessionRuntime | TurnRuntime]
-#: The runtime bound to an open work.
+#: The runtime a turn's own acts go through: the session's for an input's turn, the bound one for the engine's own;
+#: ``None`` where the turn runs no more.
+RuntimeOfTurn = Callable[[SessionRuntime, int], SessionRuntime | TurnRuntime | None]
+#: The runtime bound to an open work; the platform's refusal where it cannot be bound.
 RuntimeOfWork = Callable[[SessionRuntime, str], WorkRuntime]
 
 _NO_CAUSE: Final = "the platform gave no cause"
 
 
 class EngineRequests:
-    """The requests of one hold's engine that are being acted on.
-
-    ``runtime_of_turn`` and ``runtime_of_work`` raise where the turn or the work can be acted for no more; the text is
-    the request's answer.
-    """
+    """The requests of one hold's engine that are being acted on."""
 
     def __init__(self, delivery: Delivery, *, runtime_of_turn: RuntimeOfTurn, runtime_of_work: RuntimeOfWork) -> None:
         """Answer through ``delivery``, with nothing asked yet."""
@@ -58,7 +53,13 @@ class EngineRequests:
         loop = asyncio.get_running_loop()
         task = asyncio.Task(self._answer(rt, frame, frame_id), loop=loop, eager_start=True)
         self._running[task] = frame
-        task.add_done_callback(self._running.pop)
+        task.add_done_callback(self._ended)
+
+    def _ended(self, task: asyncio.Task[None]) -> None:
+        self._running.pop(task)
+        # Of the failures no exception is, asyncio raises out of the loop already.
+        if not task.cancelled() and isinstance(error := task.exception(), Exception):
+            self._delivery.end_for_act_failure(error)
 
     async def wait_turn_calls_answered(self, turn: int) -> None:
         """Wait until each call ``turn`` made itself is answered; one of open work goes on."""
@@ -81,10 +82,8 @@ class EngineRequests:
     async def _answer(self, rt: SessionRuntime, frame: RequestFrame, frame_id: str) -> None:
         try:
             answer = await self._act(rt, frame, frame_id)
-        except Exception as error:
-            # The contract names no type for a refusal. The engine waits for an answer whatever was raised.
-            logger.warning("session %s: the engine's %s failed", rt.session.id, frame.type, exc_info=error)
-            answer = _failed(frame, str(error) or type(error).__name__)
+        except SessionRuntimeRefusedError as refused:
+            answer = _failed(frame, str(refused))
         try:
             await self._delivery.answer(frame_id, answer)
         except UnsendableFrameError as error:
@@ -97,6 +96,8 @@ class EngineRequests:
             return DescribeResultFrame(name=frame.name, definition=definition.model_dump())
         if frame.work_id is ABSENT:
             runtime = self._runtime_of_turn(rt, frame.turn)
+            if runtime is None:
+                return _failed(frame, f"turn {frame.turn} ended")
         else:
             runtime = self._runtime_of_work(rt, frame.work_id)
         if isinstance(frame, CallFrame):

@@ -261,13 +261,10 @@ class HoldTurns:
         if self._taken_up == turn.number:
             self._taken_up = None
 
-    def _runtime_of_turn(self, rt: SessionRuntime, turn: int) -> SessionRuntime | TurnRuntime:
+    def _runtime_of_turn(self, rt: SessionRuntime, turn: int) -> SessionRuntime | TurnRuntime | None:
         if self._input_turn(turn) is not None:
             return rt
-        runtime = self._engine.runtime(turn)
-        if runtime is None:
-            raise LookupError(f"turn {turn} ended")
-        return runtime
+        return self._engine.runtime(turn)
 
     def _runtime_of_work(self, rt: SessionRuntime, work_id: str) -> WorkRuntime:
         """The work's runtime, bound at its first frame; a work closed since is refused through it by the platform."""

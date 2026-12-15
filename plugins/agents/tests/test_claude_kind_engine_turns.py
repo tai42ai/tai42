@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from typing import Any
@@ -37,7 +36,7 @@ from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED
 
 from ._kind_engine import HELLO, REFUSED, next_relay, read, send, started
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeTurnRuntime
-from ._waits import DEADLINE_SECONDS, let_run, until
+from ._waits import DEADLINE_SECONDS, until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
 
@@ -118,24 +117,17 @@ def test_every_refused_open_is_answered_with_its_text_and_nothing_else(refusal: 
     run(scenario)
 
 
-def test_an_open_that_fails_on_no_refusal_is_not_answered_and_is_logged(caplog: pytest.LogCaptureFixture) -> None:
-    failure = RuntimeError("the platform broke")
-
+def test_an_open_that_fails_on_no_refusal_ends_the_relays_as_an_act_that_failed() -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(holder, rt)
-        rt.open_turn_refusal = failure
+        rt.open_turn_refusal = RuntimeError("the platform broke")
         send(relay, EngineTurnFrame(seq=1, kind="timer"))
-        await until(lambda: caplog.records)
-        await let_run(20)
+        await until(lambda: rt.failures)
+        assert rt.failures == [("engine_protocol", "the engine's frames are read no further: the platform broke")]
+        assert relay.killed
         assert relay.written.empty()
-        assert rt.failures == []
 
-    with caplog.at_level(logging.ERROR):
-        run(scenario)
-    [record] = caplog.records
-    assert record.getMessage() == "an engine turn's open failed and is not answered"
-    assert record.exc_info is not None
-    assert record.exc_info[1] is failure
+    run(scenario)
 
 
 def test_an_open_runs_beside_the_reading() -> None:

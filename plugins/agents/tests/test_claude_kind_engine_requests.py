@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable, Coroutine, Mapping
 from typing import Any
 
@@ -13,6 +12,7 @@ from tai42_contract.agent_kinds import (
     BridgeToolDefinition,
     EngineOrigin,
     SessionRuntime,
+    SessionRuntimeRefusedError,
     TurnRuntime,
 )
 from tai42_contract.interactions.models.formats import AnswerFormat
@@ -33,7 +33,7 @@ from ._session_runtime_fake import (
     FakeWorkRuntime,
     RaisedAsk,
 )
-from ._waits import DEADLINE_SECONDS, let_run
+from ._waits import DEADLINE_SECONDS, let_run, until
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
 TOOL = BridgeToolDefinition(name="relay_send", description="Send an event", schema={"type": "object"})
@@ -83,9 +83,10 @@ class Hold:
                 engine_gone=self._never,
                 protocol_fault=self._never,
                 relay_killed=self._never,
-                act_failed=self._never,
+                act_failed=self._act_failed,
             ),
         )
+        self.failed: list[Exception] = []
         self.requests = EngineRequests(
             self.delivery, runtime_of_turn=self._runtime_of_turn, runtime_of_work=lambda rt, work_id: rt.work(work_id)
         )
@@ -97,12 +98,15 @@ class Hold:
     async def _act(self, runtime: SessionRuntime, frame: Any, frame_id: str) -> None:
         self.requests.start(runtime, frame, frame_id)
 
-    def _runtime_of_turn(self, runtime: SessionRuntime, turn: int) -> SessionRuntime | TurnRuntime:
+    async def _act_failed(self, runtime: SessionRuntime, error: Exception) -> None:
+        self.failed.append(error)
+
+    def _runtime_of_turn(self, runtime: SessionRuntime, turn: int) -> SessionRuntime | TurnRuntime | None:
         if turn == 1:
             return runtime
         if turn == 2:
             return self.engine_turn
-        raise RuntimeError(f"turn {turn} ended")
+        return None
 
     async def open(self) -> None:
         opening = asyncio.create_task(self.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS))
@@ -231,33 +235,48 @@ def test_a_request_of_a_turn_or_a_work_that_ended_is_answered_with_the_refusal()
     run(scenario)
 
 
-def test_what_an_act_raises_is_its_answer_and_is_logged(caplog: pytest.LogCaptureFixture) -> None:
-    def broken(_: BridgeCall) -> BridgeCallResult:
-        raise RuntimeError
+def test_what_the_platform_refuses_is_the_requests_answer() -> None:
+    def refused(_: BridgeCall) -> BridgeCallResult:
+        raise SessionRuntimeRefusedError("a turn is running")
 
     async def scenario(hold: Hold) -> None:
         work = hold.runtime.works["w"] = HeldWork("w")
-        work.refusal = ValueError("the form has no title")
-        hold.runtime.bridge.on_call = broken
-        assert await hold.answer_to(call(1)) == call_error(1, "RuntimeError")
-        refused = {"type": "ask_raised", "seq": 2, "error": "the form has no title"}
-        assert await hold.answer_to(ask(2, work_id="w")) == refused
-        refused = {"type": "ask_raised", "seq": 3, "error": "'riddle' is not a valid AnswerFormat"}
-        assert await hold.answer_to(ask(3, answer_format="riddle")) == refused
-        assert await hold.answer_to(DescribeFrame(seq=4, name="other")) == {
+        work.refusal = SessionRuntimeRefusedError("the form has no title")
+        hold.runtime.bridge.on_call = refused
+        assert await hold.answer_to(call(1)) == call_error(1, "a turn is running")
+        refused_ask = {"type": "ask_raised", "seq": 2, "error": "the form has no title"}
+        assert await hold.answer_to(ask(2, work_id="w")) == refused_ask
+        assert await hold.answer_to(DescribeFrame(seq=3, name="other")) == {
             "type": "describe_result",
             "name": "other",
-            "error": "no tool other",
+            "error": "tool other is not in the session's reach",
         }
+        assert hold.failed == []
 
-    with caplog.at_level(logging.WARNING):
-        run(scenario)
-    assert [(record.getMessage(), record.exc_info is not None) for record in caplog.records] == [
-        ("session session-1: the engine's call failed", True),
-        ("session session-1: the engine's ask failed", True),
-        ("session session-1: the engine's ask failed", True),
-        ("session session-1: the engine's describe failed", True),
-    ]
+    run(scenario)
+
+
+def broken_call(_: BridgeCall) -> BridgeCallResult:
+    raise RuntimeError("the bridge broke")
+
+
+@pytest.mark.parametrize(
+    ("frame", "failure"),
+    [(call(1), "the bridge broke"), (ask(1, answer_format="riddle"), "'riddle' is not a valid AnswerFormat")],
+    ids=["call", "ask"],
+)
+def test_a_request_whose_act_fails_on_no_refusal_ends_the_relays_as_an_act_that_failed(
+    frame: UpFrame, failure: str
+) -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.runtime.bridge.on_call = broken_call
+        hold.send(frame)
+        await until(lambda: hold.failed)
+        assert [str(error) for error in hold.failed] == [failure]
+        assert hold.handle.killed
+        assert hold.handle.written.empty()
+
+    run(scenario)
 
 
 @pytest.mark.parametrize(
