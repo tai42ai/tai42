@@ -410,16 +410,16 @@ async def test_a_hold_whose_work_failed_reports_its_first_failure_and_logs_a_lat
     caplog.set_level(logging.WARNING)
     session_id, holder, task = await turn_held_open(world, "hello")
     lease_lost = LeaseLostError(session_id)
-    stop_on = holder.stop_on
+    end_hold_on = holder.held.end_hold_on
     reported: list[BaseException] = []
 
     def then_the_lease_lost(failure: BaseException) -> None:
-        stop_on(failure)
+        end_hold_on(failure)
         if not reported:
             reported.append(lease_lost)
-            stop_on(lease_lost)
+            end_hold_on(lease_lost)
 
-    monkeypatch.setattr(holder, "stop_on", then_the_lease_lost)
+    monkeypatch.setattr(holder.held, "end_hold_on", then_the_lease_lost)
     world.kind.hold_turn.set()
     failure = await hold_ended(task)
     assert isinstance(failure, RuntimeError)
@@ -430,15 +430,19 @@ async def test_a_hold_whose_work_failed_reports_its_first_failure_and_logs_a_lat
 
 
 def _followed_by_a_fenced_write(end_writer: Any, written: list[str]) -> Any:
-    """``end_writer`` with a fenced write of the same hold made after it raised, ``written`` noting it went through,
-    then its raise raised on."""
+    """``end_writer`` with a fenced write of the same hold made after it raised, ``written`` noting the hold its raise
+    ended refused it without waiting on the writes lock, then its raise raised on."""
 
     async def ended_then_written(held: HeldSession, *args: Any, **kwargs: Any) -> None:
         try:
             await end_writer(held, *args, **kwargs)
         except Exception:
-            async with asyncio.timeout(WAIT_TIMEOUT_S), held.fenced():
-                written.append("fenced write")
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                try:
+                    async with held.fenced():
+                        written.append("fenced write")
+                except HoldEndedError:
+                    written.append("fenced write refused")
             raise
 
     return ended_then_written
@@ -461,7 +465,7 @@ async def test_a_turn_s_end_read_that_raises_commits_nothing_and_fails_the_turn_
     world.kind.hold_turn.set()
     assert await hold_ended(task) is broke
     assert turn.failure is broke
-    assert written == ["fenced write"]
+    assert written == ["fenced write refused"]
     names = await world.event_names(session_id)
     assert (names.count("turn.started"), names.count("turn.ended")) == (1, 0)
     assert await world.state(session_id) == "running"
@@ -493,7 +497,7 @@ async def test_a_take_over_s_end_whose_also_raises_commits_nothing_and_the_take_
     _, next_task = _HOLDERS[session_id]
     assert await hold_ended(next_task) is broke
     assert holder_failures(caplog, session_id)[-1] is broke
-    assert written == ["fenced write"]
+    assert written == ["fenced write refused"]
     names = await world.event_names(session_id)
     assert (names.count("turn.started"), names.count("turn.ended")) == (1, 0)
     assert await world.state(session_id) == "running"

@@ -8,6 +8,7 @@ by the kind's report of its engine's end.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.bridge import InFlightCall
     from tai42_skeleton.sessions.actor.turn_step import TurnStep
 
+logger = logging.getLogger(__name__)
 
 #: A kind member that brings the engine up or down, or reads whether it is up, in flight under the holder.
 EngineCall = Literal["start", "shutdown", "attach"]
@@ -123,8 +125,9 @@ class Hold:
     """One holder's hold on what it holds: who holds, whether the hold has ended, and the acts in flight through it.
 
     It ends when released, stopped by a fence that changed no row, by its worker's stop, or on a failure of the hold's
-    work. ``stop_told`` is set when the worker stops; the holder reads it where it reads the queue. A fork-opened
-    session's view shares its source's hold while the fork runs.
+    work. ``failure`` is what it ended on first, a stop included; ``None`` where it was released or cancelled.
+    ``wake`` is its holder's signal: the drain waits on it. ``stop_told`` is set when the worker stops; the holder reads
+    it where it reads the queue. A fork-opened session's view shares its source's hold while the fork runs.
 
     Its writes and its lease's end never run at once: every fenced write of the hold runs in the hold's writes lock,
     and the hold ends in the lock acquisition of the write that ended its lease, once that write committed. A
@@ -134,6 +137,8 @@ class Hold:
     token: str
     ended: bool = False
     stop_told: bool = False
+    failure: BaseException | None = None
+    wake: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False, compare=False)
     _writes: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
     _acts_in_flight: int = field(default=0, init=False, repr=False, compare=False)
     _acts_done: asyncio.Future[None] | None = field(default=None, init=False, repr=False, compare=False)
@@ -287,13 +292,38 @@ class HeldSession:
     async def _locked_write(self) -> AsyncIterator[_LockedWrite]:
         hold = await self._writes_of_the_hold()
         try:
-            async with self.acting(), fenced_write(self.token, self.fence_ids) as write:
-                locked = _LockedWrite(write)
-                yield locked
+            try:
+                async with self.acting(), fenced_write(self.token, self.fence_ids) as write:
+                    locked = _LockedWrite(write)
+                    yield locked
+            except Exception as failure:
+                self.end_hold_on(failure)
+                raise
             if locked.ends_the_hold:
                 hold.ended = True
         finally:
             hold._writes.release()
+
+    def end_hold_on(self, failure: BaseException) -> None:
+        """End the hold on ``failure``: the drain stops before its next act; its holder's ``run`` reports.
+
+        The first failure is the hold's: a lost lease and the worker's stop are each reported as one log line, any other
+        is raised unless the hold's end reads the lease as no longer its holder's. A later, different one is logged
+        beside it. A write the ended hold refused (``HoldEndedError``) is the stop's own consequence, not a failure, and
+        the repeat of the failure already kept (a turn's end records it, then the turn's run records it again) is that
+        failure: nothing is recorded or logged for either.
+        """
+        if isinstance(failure, HoldEndedError):
+            return
+        hold = self.hold
+        if hold.failure is None:
+            hold.failure = failure
+        elif failure is not hold.failure:
+            logger.warning(
+                "session %s: the hold already ended on %r; a later failure: %r", self.session_id, hold.failure, failure
+            )
+        hold.ended = True
+        hold.wake.set()
 
     async def take_a_hold_of_its_own(self) -> None:
         """Make a fork-opened view's hold its own, under its token.

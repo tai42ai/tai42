@@ -1,14 +1,16 @@
 """A holder whose hold has ended acts on no compute: the compute's doors and the engine's shutdown refuse first,
-and the stop drops the exec handle."""
+and a hold ended on a failure drops the exec handle at its end."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from tai42_kit.sessions.live_cache import drop_handle, keep_handle, live_handle
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.sessions.actor import compute
 from tai42_skeleton.sessions.actor.compute import (
@@ -22,7 +24,7 @@ from tai42_skeleton.sessions.actor.engine import shutdown_engine
 from tai42_skeleton.sessions.actor.held import HeldSession, Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 
-from .conftest import held_session
+from .conftest import held_session, holding_until
 
 
 class _RecordingKind:
@@ -117,11 +119,26 @@ async def test_dropping_the_exec_handle_empties_the_holder_s_handle_and_the_live
         drop_handle("s-1")
 
 
-async def test_a_stop_drops_the_exec_handle() -> None:
+async def test_a_hold_ended_on_a_failure_drops_the_exec_handle_once_its_holder_s_run_has_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     held = _held_on_its_compute(Hold("t-1"))
     keep_handle("s-1", cast(Any, held.sandbox))
     try:
-        Holder(held).stop_on(RuntimeError("listener down"))
+        ends = asyncio.Event()
+        holding = asyncio.create_task(holding_until(monkeypatch, Holder(held, continued=True), ends).run())
+
+        async def lease_kept() -> bool:
+            return False
+
+        monkeypatch.setattr(held, "lease_is_lost", lease_kept)
+        await asyncio.sleep(0)
+        stopping = RuntimeError("listener down")
+        held.end_hold_on(stopping)
+        ends.set()
+        with pytest.raises(RuntimeError) as raised:
+            await asyncio.wait_for(holding, WAIT_TIMEOUT_S)
+        assert raised.value is stopping
         assert held.hold.ended is True
         assert held.sandbox is None
         assert await live_handle("s-1", "sbx-1", _running) is None

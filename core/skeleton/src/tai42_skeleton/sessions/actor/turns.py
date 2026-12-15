@@ -340,7 +340,7 @@ async def _run_turn(holder: Holder, turn: RunningTurn, events: Any) -> None:
 def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
     """Record ``failure`` as the turn's and end the hold on it: the next holder finishes the turn from the log."""
     turn.failure = failure
-    holder.stop_on(failure)
+    holder.held.end_hold_on(failure)
 
 
 async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_id: str | None) -> TokenUsage | None:

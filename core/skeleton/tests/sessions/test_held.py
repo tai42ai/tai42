@@ -1,4 +1,5 @@
-"""A running turn's end as its waiter reads it, and a held session's write and act doors once its hold has ended."""
+"""A running turn's end as its waiter reads it, a held session's write and act doors once its hold has ended, and a
+fenced write that fails ending the hold on its failure."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import pytest
 
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, RunningTurn
+from tai42_skeleton.sessions.writes import LeaseLostError
 
 from .conftest import held_session, running_turn
 
@@ -96,6 +98,50 @@ async def test_a_held_session_whose_hold_goes_on_opens_its_write_fenced_by_its_l
     async with held.fenced() as opened_write:
         assert opened_write is write
     assert opened == [("t-1", ("s-1",))]
+
+
+def _writes_failing(monkeypatch: pytest.MonkeyPatch, failure: Exception, *, as_it_opens: bool) -> None:
+    """Have ``fenced_write`` raise ``failure`` as it opens, as the fence refuses, or as its transaction commits."""
+
+    @asynccontextmanager
+    async def fenced_write(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[object]:
+        if as_it_opens:
+            raise failure
+        yield object()
+        raise failure
+
+    monkeypatch.setattr(held_module, "fenced_write", fenced_write)
+
+
+@pytest.mark.parametrize(
+    ("failure", "as_it_opens"),
+    [(ConnectionError("database connection reset"), False), (LeaseLostError("s-1"), True)],
+    ids=["its-transaction-fails", "its-fence-changes-no-row"],
+)
+async def test_a_fenced_write_that_fails_ends_the_hold_on_that_failure_and_raises_it(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, as_it_opens: bool
+) -> None:
+    _writes_failing(monkeypatch, failure, as_it_opens=as_it_opens)
+    hold = Hold("t-1")
+    with pytest.raises(type(failure)) as raised:
+        async with held_session(hold).fenced():
+            pass
+    assert raised.value is failure
+    assert hold.ended
+    assert hold.failure is failure
+    assert hold.wake.is_set()
+
+
+async def test_a_fenced_write_an_ended_hold_refuses_keeps_no_failure_and_wakes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _opened_writes(monkeypatch)
+    hold = Hold("t-1", ended=True)
+    with pytest.raises(HoldEndedError):
+        async with held_session(hold).fenced():
+            pass
+    assert hold.failure is None
+    assert not hold.wake.is_set()
 
 
 async def test_a_fork_opened_session_s_view_refuses_a_write_once_its_source_s_hold_ended(

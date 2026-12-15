@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from tai42_contract.agent_kinds import SessionRuntimeRefusedError
 
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import compute
@@ -317,7 +318,7 @@ async def test_a_kind_s_failure_on_a_hold_that_ended_is_refused_and_writes_nothi
     holder = Holder(held)
     with pytest.raises(HoldEndedError):
         await holder.fail_from_kind("start_failed", "x")
-    assert not holder._wake.is_set()
+    assert not holder.held.hold.wake.is_set()
     assert session.acts == []
     assert session.pending() == []
 
@@ -335,22 +336,28 @@ async def test_a_kind_s_failure_is_a_fail_command_written_through_the_fence_that
         "write committed",
     ]
     assert session.pending() == [{"code": "start_failed", "message": "x"}]
-    assert holder._wake.is_set()
+    assert holder.held.hold.wake.is_set()
     assert held.compute_to_end is False
 
 
-async def test_a_kind_s_failure_whose_write_raises_propagates_and_wakes_nothing(
+async def test_a_kind_s_failure_whose_write_fails_ends_the_hold_on_that_failure_before_the_kind_meets_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session(monkeypatch)
     gone = ConnectionError("database connection reset")
     fenced_writes_fail(monkeypatch, gone)
     holder = Holder(held_session(Hold("t-1")))
-    with pytest.raises(ConnectionError) as raised:
-        await holder.fail_from_kind("start_failed", "x")
-    assert raised.value is gone
-    assert not holder._wake.is_set()
+    met: list[tuple[ConnectionError, bool, BaseException | None]] = []
+    try:
+        await holder.runtime.fail("engine_protocol", "a malformed length line")
+    except ConnectionError as raised:
+        met.append((raised, holder.held.hold.ended, holder.held.hold.failure))
+    assert met == [(gone, True, gone)]
+    assert holder.held.hold.wake.is_set()
     assert session.pending() == []
+    with pytest.raises(SessionRuntimeRefusedError) as refused:
+        await holder.runtime.fail("engine_protocol", "again")
+    assert isinstance(refused.value.__cause__, HoldEndedError)
 
 
 async def test_two_kind_s_failures_are_two_fail_commands_in_their_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -370,7 +377,7 @@ def test_a_holder_told_its_worker_stops_wakes_and_does_not_release() -> None:
     assert holder._may_release() is True
     holder.stop()
     assert held.hold.stop_told is True
-    assert holder._wake.is_set()
+    assert holder.held.hold.wake.is_set()
     assert holder._may_release() is False
     with pytest.raises(WorkerStoppedError, match=r"^the worker holding session s-1 stops$"):
         held.read_stop()

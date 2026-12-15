@@ -597,7 +597,7 @@ async def test_a_failure_after_this_holder_released_its_lease_is_raised_with_no_
         ended = await run_lease_ending_write(holder, ends_lease)
         if ended and not holders:
             holders.append(holder)
-            holder.stop_on(late)
+            holder.held.end_hold_on(late)
         return ended
 
     monkeypatch.setattr(Holder, "run_lease_ending_write", failing_once_the_lease_ended)
@@ -1108,7 +1108,7 @@ async def test_a_hold_stopped_while_its_drain_reads_the_queue_executes_no_furthe
     async def stopped_during_the_read(read_id: str) -> list[Any]:
         commands = await read(read_id)
         if any(command.kind == "input" for command in commands):
-            holder.stop_on(stopping)
+            holder.held.end_hold_on(stopping)
         return commands
 
     monkeypatch.setattr(holder_module, "pending_commands", stopped_during_the_read)
@@ -1685,7 +1685,7 @@ async def test_a_hold_cancelled_in_its_drain_after_it_ended_on_its_failure_logs_
     caplog.set_level(logging.WARNING)
     holder.poke()
     await asyncio.wait_for(reading.wait(), WAIT_TIMEOUT_S)
-    holder.stop_on(stopping)
+    holder.held.end_hold_on(stopping)
     await stop_holders()
     assert task.cancelled()
     (logged,) = cancelled_while_ending(caplog, session_id)
