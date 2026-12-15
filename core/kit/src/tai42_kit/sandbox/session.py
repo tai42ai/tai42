@@ -146,7 +146,8 @@ class ManagedSandboxSession(ABC):
         Refused until the provider implements it. ``path`` is an existing directory or one to be made. ``tar_stream``
         is a tar stream whose every member the kit has judged where it lands: a directory, a regular file, a symbolic
         link or a fifo, inside the workspace and not at the platform's marker. Each lands with its own mode, a symbolic
-        link with its target as given.
+        link with its target as given; a member that is no directory takes the place of the file, link or fifo standing
+        at its name, a link there not followed.
         """
         raise self._verb_not_supported("_put_directory")
 
