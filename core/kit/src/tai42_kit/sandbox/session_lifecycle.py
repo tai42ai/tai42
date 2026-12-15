@@ -4,8 +4,8 @@ No verb excludes another on a created row: each write goes by the row as it was 
 sleep or a destroy that finds it changed starts again from the row as it now is; a reap leaves such
 a row to the next one. A ``running`` row is marked while a verb ends its compute, for the recovery
 alone, which would read the compute gone as lost. A ``creating`` row is its create's: a touch moves
-its expiry alone, and only a destroy ends one, once the create's claim lapsed. An act that raises
-leaves the session so that the verb can be run again.
+its expiry alone, and only a destroy or the recovery ends one, once the create's claim lapsed. An act
+that raises leaves the session so that the verb can be run again.
 """
 
 from __future__ import annotations

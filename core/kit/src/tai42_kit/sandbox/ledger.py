@@ -551,7 +551,7 @@ class SessionLedger:
         )
 
     async def begin_end(self, row: SessionRow, *, timeout_seconds: float) -> ActOutcome:
-        """Mark that a verb is ending the compute of the ``running`` ``row``, for at most ``timeout_seconds``.
+        """Mark that the compute of the ``running`` ``row`` is being ended, for at most ``timeout_seconds``.
 
         Written where the row's state is unwritten since ``row`` was read.
         """
