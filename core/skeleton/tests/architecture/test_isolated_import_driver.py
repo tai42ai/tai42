@@ -388,3 +388,42 @@ def test_a_sigterm_to_the_process_running_the_driver_ends_the_driver_with_it(tmp
                 raise
 
     poll_until_blocking(lambda: not _held(lock))
+
+
+def test_a_submodule_of_a_dependency_whose_package_fails_partway_is_not_warmed(tmp_path: Path) -> None:
+    (tmp_path / "isolation_partial_dep").mkdir()
+    (tmp_path / "isolation_partial_dep" / "good.py").write_text("VALUE = 1\n")
+    (tmp_path / "isolation_partial_dep" / "__init__.py").write_text(
+        "from . import good\nimport isolation_partial_missing\n"
+    )
+    package = tmp_path / "isolation_partial_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("try:\n    import isolation_partial_dep\nexcept ImportError:\n    pass\n")
+
+    assert _run_driver(tmp_path, "isolation_partial_pkg") == {"checked": 1, "registering": 0, "failures": {}}
+
+
+def test_a_module_asked_for_before_a_finder_serving_its_import_exists_is_warmed_after_it(tmp_path: Path) -> None:
+    (tmp_path / "isolation_early_check.py").write_text(
+        "import importlib.util\n\nimportlib.util.find_spec('isolation_early_late')\n"
+    )
+    (tmp_path / "isolation_early_installer.py").write_text(
+        "import importlib.abc\nimport importlib.util\nimport sys\n\n\n"
+        "class _Loader(importlib.abc.Loader):\n"
+        "    def create_module(self, spec):\n        return None\n\n"
+        "    def exec_module(self, module):\n        module.VALUE = 1\n\n\n"
+        "class _Finder(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, name, path, target=None):\n"
+        "        if name == 'isolation_early_served':\n"
+        "            return importlib.util.spec_from_loader(name, _Loader())\n"
+        "        return None\n\n\n"
+        "sys.meta_path.append(_Finder())\n"
+    )
+    (tmp_path / "isolation_early_late.py").write_text("import isolation_early_served\n")
+    package = tmp_path / "isolation_early_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "import isolation_early_check\nimport isolation_early_installer\nimport isolation_early_late\n"
+    )
+
+    assert _run_driver(tmp_path, "isolation_early_pkg") == {"checked": 1, "registering": 0, "failures": {}}

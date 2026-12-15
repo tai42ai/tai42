@@ -26,12 +26,13 @@ import and its own import order is the one exercised. To keep that affordable
 the forking process first imports the third-party and other first-party modules
 the skeleton pulls in: an import cycle lives among the skeleton's own modules,
 so a dependency that is already loaded changes no skeleton import order. That
-dependency set is the modules the import system was asked for in a throw-away
-child that imports every skeleton module, in that order, so each is found by the
-import state the ones before it made; a module that reached the child otherwise
-(built by its maker and put in ``sys.modules``) reaches the forking process the
-same way, through the module that brings it. An error there is not judged,
-because every module is then imported and judged on its own. The probe child
+dependency set is the modules outside the package whose bodies a skeleton
+module, or the stand-in binding, started directly in a throw-away child that
+imports every skeleton module, in the order they started. Importing them in that
+order runs each dependency's own body as it ran there, so the modules it loads
+itself (made, found, optional, or failed and caught) reach the forking process
+as they reached the child. An error there is not judged, because every module is
+then imported and judged on its own. The probe child
 announces each module body as it starts and ends, whatever package the module
 belongs to, and the parent kills the probe when no body finishes or starts
 within the bound; the innermost module still running is the one that hung, and
@@ -103,15 +104,21 @@ class _RefusedModuleError(Exception):
 
 
 class _ImportRecord:
-    """What a probe child saw: which module bodies run on each thread, what imports what, and the tainted ones.
+    """What a probe child saw: the module bodies running per thread, the roots, the imports and the tainted modules.
+
+    A root is a module outside ``package`` whose body started on the main thread directly under a
+    ``package`` module's body or under none (the stand-in binding), kept in the order they started.
 
     A module is tainted when a refusal happens while its body runs (directly or in a nested import),
     or when it imports a tainted module, even one already loaded. A tainted module may have finished
     only because it caught the refusal, so it never enters the warm set.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, package: str) -> None:
+        self._package = package
+        self._main_thread = threading.get_ident()
         self._local = threading.local()
+        self.roots: list[str] = []
         self.tainted: set[str] = set()
         self.edges: dict[str, set[str]] = {}
 
@@ -121,6 +128,16 @@ class _ImportRecord:
             stack = []
             self._local.stack = stack
         return stack
+
+    def body_starting(self, module: str) -> None:
+        """Record ``module`` as a root when it is one; called as its body starts, before it runs."""
+        running = self.running()
+        if (
+            threading.get_ident() == self._main_thread
+            and not _in_package(module, self._package)
+            and (not running or _in_package(running[-1], self._package))
+        ):
+            self.roots.append(module)
 
     def refused(self, name: str) -> None:
         self.tainted.add(name)
@@ -254,8 +271,6 @@ class _AnnouncingLoader:
 class _AnnounceImports:
     """A ``sys.meta_path`` finder that wraps every newly imported module's loader in an :class:`_AnnouncingLoader`.
 
-    It records every module it found, in order.
-
     Every module is announced, inside the package or outside it, so the innermost module still
     running when an import stalls is the one whose body stalled. A loader without ``exec_module``
     is left unwrapped: the import system loads it through its own path.
@@ -264,7 +279,6 @@ class _AnnounceImports:
     def __init__(self, boundary: Callable[[str, str], None]) -> None:
         self._boundary = boundary
         self._wrapped: list[tuple[str, ModuleSpec, _AnnouncingLoader]] = []
-        self._found: list[str] = []
 
     def find_spec(self, fullname: str, path: Sequence[str] | None = None, target: Any = None) -> ModuleSpec | None:
         later = sys.meta_path[sys.meta_path.index(self) + 1 :]
@@ -272,18 +286,12 @@ class _AnnounceImports:
             find_spec = getattr(finder, "find_spec", None)
             spec = find_spec(fullname, path, target) if find_spec is not None else None
             if spec is not None:
-                self._found.append(fullname)
                 if spec.loader is not None and hasattr(spec.loader, "exec_module"):
                     announcing = _AnnouncingLoader(spec.loader, fullname, self._boundary)
                     spec.loader = announcing
                     self._wrapped.append((fullname, spec, announcing))
                 return spec
         return None
-
-    @property
-    def found(self) -> list[str]:
-        """Every module this finder found, wrapped or not, in the order the import system asked for them."""
-        return list(self._found)
 
     def unwrap(self) -> None:
         """Give every module this finder wrapped its own loader back, on its spec and as ``__loader__``.
@@ -315,11 +323,12 @@ def _probe_once(
     pid = os.fork()
     if pid == 0:
         os.close(read_fd)
-        record = _ImportRecord()
+        record = _ImportRecord(package)
 
         def announce(kind: str, module: str) -> None:
             running = record.running()
             if kind == "S":
+                record.body_starting(module)
                 running.append(module)
             else:
                 running.pop()
@@ -339,9 +348,8 @@ def _probe_once(
         tainted = record.closure()
         loaded = [
             name
-            for name in announcer.found
-            if not _in_package(name, package)
-            and name not in tainted
+            for name in record.roots
+            if name not in tainted
             and (spec := getattr(sys.modules.get(name), "__spec__", None)) is not None
             and spec.name == name
         ]
@@ -408,7 +416,10 @@ def _probe_once(
 def _dependency_modules(
     names: list[str], package: str, import_timeout: float, bind_timeout: float
 ) -> tuple[list[str], set[str]]:
-    """The modules outside ``package`` the import system asked for, in order, as all of it loads, and those that hung.
+    """The dependency modules to warm, in the order their bodies started, and the modules that hung.
+
+    The modules to warm are those outside ``package`` a ``package`` module body or the stand-in
+    binding started directly.
 
     Read in throw-away probe children. A module whose import outlives the bound is remembered and
     refused in every later probe child, so neither it nor any module importing it costs the probe
