@@ -545,6 +545,10 @@ The way is the only place for a credential or a provider. A Claude Code settings
 deployment's or a template's, is refused when its `env` names a variable of any way, or when it
 holds `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` or `gcpAuthRefresh`.
 
+Claude Code reads `allowedProviders` and `deniedModels` from managed settings only, so a settings
+object, the deployment's or a template's, cannot set them. The ways above are the one fence on the
+providers a session uses.
+
 ### Shared connections
 
 `TAI_AGENTS_CLAUDE_CONNECTIONS` gives every session of the kind connections the deployment shares,
