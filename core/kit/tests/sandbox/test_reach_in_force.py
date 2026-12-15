@@ -22,7 +22,12 @@ from tai42_kit.sandbox import ClaimRenewal, SandboxSettings
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
-from tai42_kit.sandbox.reach_in_force import apply_reach, put_reach_in_force, reach_in_force
+from tai42_kit.sandbox.reach_in_force import (
+    apply_reach,
+    public_reach_in_force_is_list,
+    put_reach_in_force,
+    reach_in_force,
+)
 
 from .fakes import FakeSandbox, NetworkSandbox, session_spec
 from .session_ways import arrange, kept_disks_recorded, persistent_spec, row_of
@@ -200,6 +205,24 @@ async def test_an_adoption_over_kept_disks_is_refused_before_any_write() -> None
     assert await row_of(sandbox) is None
     assert await kept_disks_recorded(sandbox)
     assert sandbox.created_specs == []
+
+
+# --- whether the public reach in force is a list's ---------------------------
+
+
+def test_no_reach_in_force_is_no_list_s_reach() -> None:
+    put_reach_in_force(None)
+
+    assert public_reach_in_force_is_list() is False
+
+
+@pytest.mark.parametrize(("allow", "is_list"), [((), False), ((_built("192.0.2.0/24", "192.0.2.0/24"),), True)])
+def test_a_reach_in_force_answers_whether_its_public_reach_is_a_list_s(
+    allow: tuple[ReachEntry, ...], is_list: bool
+) -> None:
+    put_reach_in_force(_reach(allow=allow))
+
+    assert public_reach_in_force_is_list() is is_list
 
 
 # --- the act that builds and applies the reach ------------------------------

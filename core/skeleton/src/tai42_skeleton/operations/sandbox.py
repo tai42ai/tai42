@@ -30,7 +30,7 @@ async def sandbox_info() -> dict:
     The tiers enforced are the provider's capabilities; ``egress_allow_list`` is whether the public
     reach in force is a list's; the two counts are of the ledger's rows.
     """
-    from tai42_kit.sandbox import reach_in_force
+    from tai42_kit.sandbox import public_reach_in_force_is_list
 
     from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 
@@ -62,6 +62,6 @@ async def sandbox_info() -> dict:
         "sessions": len(await sandbox.list_sessions()),
         "policy": policy_view,
         "tiers_enforced": sorted(capabilities.tiers, key=network_openness),
-        "egress_allow_list": reach_in_force().public_reach.is_list,
+        "egress_allow_list": public_reach_in_force_is_list(),
         "prepared_environments": len(await sandbox.list_prepared_environments()),
     }

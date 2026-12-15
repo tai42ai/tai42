@@ -44,7 +44,7 @@ _holder = _Holder()
 
 
 def reach_in_force() -> ReachPolicy:
-    """The reach the latest completed build gave; none before the first is a wiring fault, raised."""
+    """The reach the latest completed build gave, for a create; raised where none is in force yet."""
     reach = _holder.reach
     if reach is None:
         raise RuntimeError(
@@ -52,6 +52,12 @@ def reach_in_force() -> ReachPolicy:
             "through apply_reach once the provider's generation serves)"
         )
     return reach
+
+
+def public_reach_in_force_is_list() -> bool:
+    """Whether the public reach in force is a list's; ``False`` while no reach is in force."""
+    reach = _holder.reach
+    return reach is not None and reach.public_reach.is_list
 
 
 def put_reach_in_force(reach: ReachPolicy | None) -> None:

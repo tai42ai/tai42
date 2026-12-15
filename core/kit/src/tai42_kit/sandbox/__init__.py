@@ -106,7 +106,13 @@ from tai42_kit.sandbox.provider_seam import (
     ProviderRef,
     SandboxDiskGoneError,
 )
-from tai42_kit.sandbox.reach_in_force import EngineHostsReader, apply_reach, put_reach_in_force, reach_in_force
+from tai42_kit.sandbox.reach_in_force import (
+    EngineHostsReader,
+    apply_reach,
+    public_reach_in_force_is_list,
+    put_reach_in_force,
+    reach_in_force,
+)
 from tai42_kit.sandbox.session import ManagedSandboxSession
 from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
 from tai42_kit.sandbox.stdin_feed import read_while_feeding
@@ -162,6 +168,7 @@ __all__ = [
     "list_compute_objects",
     "make_compute_directory",
     "permissive_policy",
+    "public_reach_in_force_is_list",
     "put_reach_in_force",
     "reach_in_force",
     "read_session_facts",

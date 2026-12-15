@@ -16,6 +16,7 @@ from tests._process_app import run_in_app_context
 from tests.app._interval_loop import run_reload
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.operations.sandbox import sandbox_info
 from tai42_skeleton.sandbox import recover_and_reach_registered_sandbox
 
 from .in_memory_provider import InMemorySandbox
@@ -233,6 +234,27 @@ def test_a_provider_that_first_arrives_by_a_reload_whose_recovery_fails_gets_the
         arrived = app.sandboxes.sandbox
         assert isinstance(arrived, InMemorySandbox)
         assert arrived.applied_reaches == [reach_in_force()]
+
+    run_in_app_context(_NO_PROVIDER, body)
+
+
+@pytest.mark.usefixtures("process_env_restored", "ledger_redis")
+def test_the_sandbox_read_answers_no_list_until_a_first_arriving_provider_s_reach_is_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    during: list[dict] = []
+
+    async def recover(sandbox: ManagedSandbox) -> list[str]:
+        assert app.sandboxes.sandbox is sandbox
+        during.append(await sandbox_info())
+        return []
+
+    async def body() -> None:
+        monkeypatch.setattr(recovery, "recover_orphans", recover)
+        monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["192.0.2.0/24"]')
+        await run_reload(monkeypatch, _MANIFEST)
+        assert [(info["present"], info["egress_allow_list"]) for info in during] == [(True, False)]
+        assert (await sandbox_info())["egress_allow_list"] is True
 
     run_in_app_context(_NO_PROVIDER, body)
 
