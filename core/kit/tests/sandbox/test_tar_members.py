@@ -116,7 +116,6 @@ _OUTSIDE = [
     pytest.param(
         [("new/deep/l", _SYM, "../.."), ("new/deep/l/../x", _FILE, "x")], id="stepping-up-from-a-link-the-tar-makes"
     ),
-    pytest.param([("l/.", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-a-link-named-with-a-trailing-dot"),
     pytest.param([("h", _HARD, "../beside/secret")], id="a-hard-link-to-a-file-outside"),
     pytest.param([("h", _HARD, "/etc/passwd")], id="a-hard-link-to-an-absolute-path-outside"),
     pytest.param([("h", _HARD, "out/secret")], id="a-hard-link-through-the-workspace-s-link"),
@@ -178,6 +177,41 @@ async def test_a_symbolic_link_is_carried_whatever_it_points_at(workspace: _Work
     assert os.readlink(workspace.root / "bin/python") == "/usr/bin/python3"
     assert os.readlink(workspace.root / "up") == "../../x"
     assert (workspace.root / "mark").read_text() == "inside"
+
+
+@pytest.mark.parametrize(
+    "name", ["x/..", "x/../", "..", "x/.", "x/./", ".", "./", "sub/x/y/../.."], ids=lambda name: repr(name)
+)
+@pytest.mark.parametrize("kind", [_SYM, _HARD], ids=["symbolic", "hard"])
+async def test_a_link_with_no_name_of_its_own_is_refused(workspace: _Workspace, name: str, kind: bytes) -> None:
+    (workspace.root / "d").mkdir()
+    (workspace.root / "sub/x/y").mkdir(parents=True)
+    (workspace.root / "sub/x/y/l").symlink_to("..")
+    with pytest.raises(SandboxRefusedError) as refused:
+        await workspace.put(_tar(_FIRST, (name, kind, "sub/x/y/l"), ("after.txt", _FILE, "after")), at="d")
+    assert str(refused.value) == f"tar member {name} is a link with no name of its own, which no unpack lays"
+    assert not (workspace.root / "d/first.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("entries", "written"),
+    [
+        pytest.param(
+            [("x/..", _SYM, "sub/x/y"), ("../../escaped.txt", _FILE, "outside")], "../escaped.txt", id="outside"
+        ),
+        pytest.param([("x/..", _SYM, "sub/x"), (f"../{SESSION_MARKER_NAME}", _FILE, "forged")], None, id="the-marker"),
+    ],
+)
+async def test_a_member_after_a_link_named_by_its_parent_lands_nowhere(
+    workspace: _Workspace, entries: list[_Entry], written: str | None
+) -> None:
+    (workspace.root / "d").mkdir()
+    (workspace.root / "sub/x/y").mkdir(parents=True)
+    with pytest.raises(SandboxRefusedError):
+        await workspace.put(_tar(*entries), at="d")
+    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
+    if written is not None:
+        assert not (workspace.root / written).exists()
 
 
 @pytest.mark.parametrize(
