@@ -41,7 +41,7 @@ async def test_a_text_turn_logs_its_final_with_its_frame_and_ends_with_its_figur
 
     (written,) = await written_down(engine_home(claude_agent_stack, session_id), "turns", 1)
     frame = written["frame"]
-    assert (frame["turn"], frame["input"]) == (number, {"text": steps(turn), "attachments": []})
+    assert (frame["turn"], frame["input"]) == (number, {"text": steps(turn), "attachments": [], "unseen": []})
     assert _TOOL in [tool["name"] for tool in frame["reach"]]
     assert await kind_events(api, session_id, number) == [
         ("message.final", {"text": "Hello", "structured": None}),

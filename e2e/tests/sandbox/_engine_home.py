@@ -73,7 +73,7 @@ def start_frame(*, frame_max_bytes: int = FRAME_MAX_BYTES) -> protocol.StartFram
 
 def turn_frame(turn: int, *, frame_id: str | None = None) -> protocol.TurnFrame:
     """A turn of one text."""
-    text = protocol.TurnInput(text="hello", attachments=[])
+    text = protocol.TurnInput(text="hello", attachments=[], unseen=[])
     return protocol.TurnFrame(id=frame_id or f"turn-{turn}", turn=turn, input=text, reach=[])
 
 

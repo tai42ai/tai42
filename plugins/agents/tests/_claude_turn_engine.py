@@ -267,7 +267,7 @@ class TurnEngine:
 
 
 def turn_frame(number: int, text: str | None = "hello", *attachments: Attachment) -> TurnFrame:
-    turn_input = TurnInput(text=text, attachments=list(attachments))
+    turn_input = TurnInput(text=text, attachments=list(attachments), unseen=[])
     return TurnFrame(id=str(uuid4()), turn=number, input=turn_input, reach=[])
 
 

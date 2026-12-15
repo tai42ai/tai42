@@ -358,7 +358,7 @@ async def _turn_frame(rt: SessionRuntime, turn_input: ResolvedInput) -> TurnFram
     return TurnFrame(
         id=uuid4().hex,
         turn=turn_input.turn,
-        input=TurnInput(text=turn_input.text, attachments=attachments),
+        input=TurnInput(text=turn_input.text, attachments=attachments, unseen=[]),
         reach=reach,
     )
 

@@ -98,6 +98,7 @@ def test_a_turn_sends_its_input_and_gives_its_events_each_acknowledged_once_the_
             "input": {
                 "text": "Look",
                 "attachments": [{"path": ".inbox/3/a.png", "media_type": "image/png", "kind": "image"}],
+                "unseen": [],
             },
             "reach": [{"name": "relay_send", "description": "Send an event"}],
         }

@@ -125,11 +125,23 @@ class Attachment:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class UnseenLine:
+    """A line of the conversation from before the input that the engine did not answer."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TurnInput:
-    """What the person sent: the text as written, ``None`` where they sent files alone."""
+    """What the person sent: the text as written, ``None`` where they sent files alone.
+
+    ``unseen`` holds the conversation's lines from before it, oldest first.
+    """
 
     text: str | None
     attachments: list[Attachment]
+    unseen: list[UnseenLine]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

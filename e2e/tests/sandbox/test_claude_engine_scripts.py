@@ -187,7 +187,7 @@ async def test_settle_on_a_home_whose_record_is_never_written_does_not_end(home:
 
 def _input_turn(turn: int, steps: Mapping[str, object]) -> protocol.TurnFrame:
     """A turn whose text names the steps ``plays_each_input.py`` plays."""
-    text = protocol.TurnInput(text=json.dumps(steps), attachments=[])
+    text = protocol.TurnInput(text=json.dumps(steps), attachments=[], unseen=[])
     return protocol.TurnFrame(id=f"turn-{turn}", turn=turn, input=text, reach=[])
 
 
@@ -218,7 +218,12 @@ async def test_the_engine_that_plays_each_input_sends_the_turn_s_frames_then_the
     (written,) = await written_down(home.path, "turns", 1, deadline=_DEADLINE)
     assert written == {
         "engine_id": relay.hello.engine_id,
-        "frame": {"id": "turn-1", "turn": 1, "input": {"text": json.dumps(steps), "attachments": []}, "reach": []},
+        "frame": {
+            "id": "turn-1",
+            "turn": 1,
+            "input": {"text": json.dumps(steps), "attachments": [], "unseen": []},
+            "reach": [],
+        },
     }
 
 

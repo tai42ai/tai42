@@ -155,7 +155,7 @@ def fail(seq: int) -> FailFrame:
 
 
 def turn_frame(id_: str) -> TurnFrame:
-    return TurnFrame(id=id_, turn=2, input=TurnInput(text="go", attachments=[]), reach=[])
+    return TurnFrame(id=id_, turn=2, input=TurnInput(text="go", attachments=[], unseen=[]), reach=[])
 
 
 # --- Sending --------------------------------------------------------------------------------
