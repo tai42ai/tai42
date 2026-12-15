@@ -13,9 +13,10 @@ from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e.session_driving import SESSION_DEADLINE, close, event_names, state
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_fixtures.scripted_engine.conversing_views import acts_named
 
-from ._claude_conversation import CHECKPOINTS, acts_named, conversing, credentials_read, said
-from ._claude_support import engine_home, rewound
+from ._claude_conversation import CHECKPOINTS, conversing, credentials_read, rewound, said
+from ._claude_support import engine_home
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 

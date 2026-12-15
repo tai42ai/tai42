@@ -1,5 +1,5 @@
 """Shared helpers of the ``claude_code`` fork and rewind sets: a session whose engine keeps its conversation, the
-turns it runs, what the conversation holds on a home, and the acts' refusals with their texts."""
+turns it runs, what the conversation holds on a home, and the acts made or refused."""
 
 from __future__ import annotations
 
@@ -13,9 +13,10 @@ from tai42_e2e.session_driving import SESSION_DEADLINE, event, event_names, even
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.scripted_engine.conversing import CREDENTIALS_READ_FILE, OPEN_A_TURN_FILE
+from tai42_e2e_fixtures.scripted_engine.conversing_views import told
 from tai42_e2e_fixtures.scripted_engine.wire import conversation_files, rewind_record, turns_ledger
 
-from ._claude_support import CLAUDE_CODE, ENGINE_SCRIPTS, claude_acts, claude_session, engine_home, play, signed_in
+from ._claude_support import CLAUDE_CODE, ENGINE_SCRIPTS, claude_session, engine_home, play, signed_in
 
 #: A template's settings that keep a checkpoint of each file Claude Code changes.
 CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
@@ -24,21 +25,6 @@ CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
 SESSION_START_HOOK: Final = {
     "settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}]}}
 }
-
-#: The refusal of the point before a turn the conversation holds no message of.
-NO_POINT: Final = (
-    "turn {} has no point in the engine's conversation: the conversation was cleared since, or Claude Code showed the "
-    "kind no message of it; name another turn"
-)
-
-#: The refusal of the point before a turn behind a compaction.
-COMPACTED: Final = (
-    "turn {} has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only its "
-    "summary, or its message was never answered; name another turn"
-)
-
-#: The refusal of a rewind while the engine runs a turn of its own.
-RUNNING: Final = "the engine is running a turn of its own: rewind once it ends"
 
 
 async def conversing(
@@ -93,6 +79,21 @@ async def coded_error(api: ApiClient, session_id: str, code: str, *, count: int 
     )
 
 
+async def forked(api: ApiClient, source: str, *, turn: int | None = None) -> str:
+    """A session forked from ``source`` before ``turn``, or from its whole conversation, once it is open; its id."""
+    fork = str((await api.post(f"/api/sessions/{source}/fork", json={} if turn is None else {"turn": turn}))["id"])
+    await event(api, fork, "session.opened")
+    return fork
+
+
+async def rewound(api: ApiClient, session_id: str, turn: int, *, count: int = 1) -> bool:
+    """Rewind the session to before ``turn``, its ``count``-th rewind; whether its files were restored."""
+    await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": turn})
+    marked = await event(api, session_id, "session.rewound", count=count)
+    assert marked["data"]["turn"] == turn
+    return bool(marked["data"]["files_restored"])
+
+
 async def rewind_refused(api: ApiClient, session_id: str, turn: int, *, count: int = 1) -> str:
     """Rewind the session to before ``turn``, its ``count``-th refused rewind; the refusal's text."""
     await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": turn})
@@ -136,16 +137,6 @@ def entries(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def told(entry: dict[str, Any]) -> str:
-    """What an entry says: a message's text, an attachment's prompt or kind, or an entry's subtype."""
-    if entry["type"] == "attachment":
-        return str(entry["attachment"].get("prompt", entry["attachment"]["type"]))
-    if "message" not in entry:
-        return str(entry["subtype"])
-    content = entry["message"]["content"]
-    return content if isinstance(content, str) else content[0]["text"]
-
-
 def conversation(home: Path) -> list[str]:
     """What each entry of the conversation the engine of ``home`` goes on with says, in order."""
     conversation_id = kept_conversation(home)
@@ -161,16 +152,6 @@ def copied(stack: TaiStack, fork: str) -> list[str]:
         assert transcripts(home) == []
         return []
     return [told(entry) for entry in entries(transcript(home, conversation_id)) if "forkedFrom" in entry]
-
-
-def connects(home: Path) -> list[dict[str, Any]]:
-    """Where each connect of Claude Code on the engine's ``home`` went on from, in order."""
-    return [act["connect"] for act in claude_acts(home) if "connect" in act]
-
-
-def acts_named(home: Path) -> list[str]:
-    """The name of each act of Claude Code on the engine's ``home``, in order."""
-    return [name for act in claude_acts(home) for name in act]
 
 
 def ledger(home: Path) -> list[str]:

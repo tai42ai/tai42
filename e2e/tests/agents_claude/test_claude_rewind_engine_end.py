@@ -13,21 +13,20 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, event, event_names, events_named, state
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.scripted_engine.conversing_views import COMPACTED, acts_named, connects
 
 from ._claude_conversation import (
     CHECKPOINTS,
-    COMPACTED,
-    acts_named,
-    connects,
     conversing,
     engine_died,
     kept_conversation,
     ran_to_end,
     recorded_rewind,
     rewind_refused,
+    rewound,
     said,
 )
-from ._claude_support import ENGINE_SCRIPTS, engine_home, play, rewound
+from ._claude_support import ENGINE_SCRIPTS, engine_home, play
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 

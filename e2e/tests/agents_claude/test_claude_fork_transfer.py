@@ -17,13 +17,14 @@ from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, file_put, input_reply, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
+from tai42_e2e_fixtures.scripted_engine.conversing_views import connects
 from tai42_e2e_fixtures.scripted_engine.wire import conversation_files
 
 from ._claude_conversation import (
-    connects,
     conversation,
     conversing,
     copied,
+    forked,
     kept_conversation,
     ledger,
     said,
@@ -36,7 +37,6 @@ from ._claude_support import (
     assert_engine_code_written,
     engine_home,
     files_under,
-    forked,
     play,
     signed_in,
     stored_folder,

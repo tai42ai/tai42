@@ -14,31 +14,29 @@ from tai42_e2e.connections import disconnect_all, start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import close, event
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.scripted_engine.conversing import OWN_TURN
+from tai42_e2e_fixtures.scripted_engine.conversing_views import COMPACTED, NO_POINT, connects
 from tai42_e2e_fixtures.scripted_engine.wire import conversation_files
 
 from ._claude_conversation import (
-    COMPACTED,
-    NO_POINT,
     SESSION_START_HOOK,
     coded_error,
-    connects,
     conversation,
     conversing,
     copied,
     engine_died,
     fork_refused,
+    forked,
     kept_conversation,
     ledger,
     ran_to_end,
+    rewound,
     said,
     tell_to_open_a_turn,
 )
-from ._claude_support import CLAUDE_CODE, ENGINE_SCRIPTS, engine_home, forked, play, rewound
+from ._claude_support import CLAUDE_CODE, ENGINE_SCRIPTS, engine_home, play
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
-
-#: What a turn Claude Code began by itself says in the conversation.
-OWN_TURN = ["a turn of the engine's own", "a part of its reply"]
 
 
 @pytest.mark.parametrize(("turn", "expected"), [(1, ["hook_success"]), (2, ["hook_success", "one", "reply to one"])])
@@ -117,10 +115,10 @@ async def test_a_fork_before_a_turn_folded_into_one_the_engine_began_copies_up_t
 @pytest.mark.parametrize("script", ["dies_in_echoed_turn.py", "dies_in_unechoed_turn.py"])
 @pytest.mark.parametrize(
     ("later", "in_flight"),
-    [("converses.py", []), ("opens_a_notification_turn.py", OWN_TURN)],
+    [("converses.py", ()), ("opens_a_notification_turn.py", OWN_TURN)],
 )
 async def test_a_fork_after_a_turn_the_engine_died_in_unopened_and_a_later_turn_copies_whole(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str], script: str, later: str, in_flight: list[str]
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str], script: str, later: str, in_flight: tuple[str, ...]
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq, script, keep_running=True)
     await said(api, source, "one")

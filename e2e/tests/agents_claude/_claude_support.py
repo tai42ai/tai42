@@ -27,7 +27,6 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
-    event,
     events,
     events_named,
     opened,
@@ -289,21 +288,6 @@ def session_workspace(stack: TaiStack, session_id: str) -> Path:
     """The workspace of ``session_id``, its commands' working directory: the fake provider's workspace disk of the
     session, on the host."""
     return Path(workspace_disk(stack.config.env[ROOT_SETTING], session_id))
-
-
-async def forked(api: ApiClient, source: str, *, turn: int | None = None) -> str:
-    """A session forked from ``source`` before ``turn``, or from its whole conversation, once it is open; its id."""
-    fork = str((await api.post(f"/api/sessions/{source}/fork", json={} if turn is None else {"turn": turn}))["id"])
-    await event(api, fork, "session.opened")
-    return fork
-
-
-async def rewound(api: ApiClient, session_id: str, turn: int, *, count: int = 1) -> bool:
-    """Rewind the session to before ``turn``, its ``count``-th rewind; whether its files were restored."""
-    await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": turn})
-    marked = await event(api, session_id, "session.rewound", count=count)
-    assert marked["data"]["turn"] == turn
-    return bool(marked["data"]["files_restored"])
 
 
 def engine_home(stack: TaiStack, session_id: str) -> Path:

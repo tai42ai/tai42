@@ -11,32 +11,35 @@ import pytest
 
 from tai42_e2e.session_driving import close, event
 from tai42_e2e.stack import TaiStack
-
-from ._claude_conversation import (
-    CHECKPOINTS,
+from tai42_e2e_fixtures.scripted_engine.conversing import OWN_TURN
+from tai42_e2e_fixtures.scripted_engine.conversing_views import (
     COMPACTED,
     NO_POINT,
     RUNNING,
-    SESSION_START_HOOK,
     acts_named,
+    claude_acts,
     connects,
+)
+
+from ._claude_conversation import (
+    CHECKPOINTS,
+    SESSION_START_HOOK,
     conversation,
     conversing,
     copied,
+    forked,
     kept_conversation,
     ledger,
     new_engine_life,
     ran_to_end,
     recorded_rewind,
     rewind_refused,
+    rewound,
     said,
 )
-from ._claude_support import ENGINE_SCRIPTS, claude_acts, engine_home, forked, play, rewound
+from ._claude_support import ENGINE_SCRIPTS, engine_home, play
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
-
-#: What a turn Claude Code began by itself says in the conversation.
-OWN_TURN = ["a turn of the engine's own", "a part of its reply"]
 
 
 def _first_message(home: Path, turn: int) -> str:
