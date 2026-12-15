@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from pathlib import Path
 from typing import NoReturn
@@ -13,6 +14,7 @@ import pytest
 from tai42_agents.claude_code.engine.conversation_files import CLAUDE_CODE_DIRECTORY
 from tai42_agents.claude_code.engine.redaction import (
     RedactionFailed,
+    private_key_lines,
     read_placed_values,
     record_placed_values,
     redact_file,
@@ -134,18 +136,46 @@ def test_the_forms_of_a_value_are_itself_and_its_two_json_bodies() -> None:
     assert redaction_forms('é"\n') == {'é"\n', 'é\\"\\n', '\\u00e9\\"\\n'}
 
 
-KEY_LINES = ("MIIEvAbc+/0123456789", "Qk9EWQ9876543210abcd", "dGFpbA")
+KEY_LINES = ("M/IEvAbc+/0123456789", "Qk9EWQ9876543210abcd", "dGFpbA")
 PEM = "-----BEGIN PRIVATE KEY-----\n{}\n{}\n{}==\n-----END PRIVATE KEY-----\n".format(*KEY_LINES)
 KEY_DOCUMENT = json.dumps({"type": "service_account", "private_key": PEM, "client_email": "a@example.com"}, indent=2)
 
 
 @pytest.mark.parametrize(
     "value",
-    [PEM, PEM.replace("\n", "\r\n"), KEY_DOCUMENT, f"{KEY_DOCUMENT}\n", KEY_DOCUMENT.replace("=", "\\u003d")],
+    [
+        PEM,
+        PEM.replace("\n", "\r\n"),
+        KEY_DOCUMENT,
+        KEY_DOCUMENT.replace("=", "\\u003d"),
+        KEY_DOCUMENT.replace("/", "\\/"),
+        KEY_DOCUMENT.replace("+", "\\u002B"),
+    ],
 )
-def test_the_forms_of_a_value_holding_a_private_key_have_each_line_of_it(value: str) -> None:
-    whole = {value, json.dumps(value)[1:-1]}
-    assert redaction_forms(value) == whole | set(KEY_LINES)
+def test_a_private_keys_lines_are_read_whole_however_its_document_escapes_them(value: str) -> None:
+    assert private_key_lines(value) == set(KEY_LINES)
+
+
+def test_a_value_with_no_private_key_has_no_line_of_one() -> None:
+    assert private_key_lines(SECRET) == frozenset()
+
+
+@pytest.mark.parametrize("placed", [("/", "/"), ("/", "\\/"), ("+", "\\u002B")])
+@pytest.mark.parametrize("shown", [("/", "/"), ("/", "\\/"), ("+", "\\u002b")])
+@pytest.mark.parametrize("quotings", [0, 1, 2])
+def test_a_private_key_is_redacted_however_it_is_escaped(
+    engine_home: Path, home: Path, placed: tuple[str, str], shown: tuple[str, str], quotings: int
+) -> None:
+    content = "".join(f"{number}\t{line}\n" for number, line in enumerate(KEY_DOCUMENT.replace(*shown).splitlines(), 1))
+    expected = re.sub("|".join(re.escape(line.replace(*shown)) for line in KEY_LINES), "[REDACTED]", content)
+    for _ in range(quotings):
+        content, expected = json.dumps(content), json.dumps(expected)
+    path = stored(home, "projects/1.jsonl", f"{json.dumps({'message': content})}\n")
+    record_placed_values(engine_home, {"A_KEY": KEY_DOCUMENT.replace(*placed)})
+
+    redact_owed(engine_home, home)
+
+    assert json.loads(path.read_text()) == {"message": expected}
 
 
 @pytest.mark.parametrize(

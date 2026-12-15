@@ -26,8 +26,9 @@ _REDACTING_SUFFIX: Final = ".redacting"
 _RECORD_SIBLING_SUFFIX: Final = ".new"
 
 _PRIVATE_KEY: Final = re.compile("-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVATE KEY-----", re.DOTALL)
-#: Up to its padding, which some JSON writers escape.
+#: Up to its padding.
 _PRIVATE_KEY_LINE: Final = re.compile("^[A-Za-z0-9+/]+", re.MULTILINE)
+_JSON_ESCAPE: Final = re.compile(r'\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4})')
 
 
 class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
@@ -129,25 +130,33 @@ def redact_file(path: Path, values: Collection[str]) -> None:
         # The longest first: a value that holds another is replaced whole.
         for form in sorted({form for value in values for form in redaction_forms(value)}, key=len, reverse=True):
             redacted = redacted.replace(form, _MARKER)
+        for line in sorted({line for value in values for line in private_key_lines(value)}, key=len, reverse=True):
+            redacted = re.sub(_line_pattern(line), _MARKER, redacted)
         if redacted != text:
             mode = stat.S_IMODE(path.stat().st_mode)
             replace_file(path, redacted.encode("utf-8"), sibling_suffix=_REDACTING_SUFFIX, mode=mode)
 
 
 def redaction_forms(value: str) -> frozenset[str]:
-    """What is searched for a value: itself, its body as a JSON string, and each line of a private key it holds.
+    """What is searched for a whole value: itself, and its body as a JSON string.
 
-    The body is the one with its non-ASCII raw and the one with it escaped. A key's line stands whole where a
-    tool shows the key's file in part, with its lines numbered, or quoted again.
+    The body is the one with its non-ASCII raw and the one with it escaped.
     """
-    bodies = {json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]}
-    return frozenset({value} | bodies | _private_key_lines(value))
+    return frozenset({value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]})
 
 
-def _private_key_lines(value: str) -> set[str]:
-    # A key inside a JSON document has its line ends escaped.
-    keys = _PRIVATE_KEY.findall(value.replace("\\n", "\n"))
-    return {line for key in keys for line in _PRIVATE_KEY_LINE.findall(key)}
+def private_key_lines(value: str) -> frozenset[str]:
+    """Each line of a private key the value holds, bare or in a JSON document, as the key itself reads.
+
+    A key's line stands whole where a tool shows the key's file in part, with its lines numbered, or quoted again.
+    """
+    read = _JSON_ESCAPE.sub(lambda escape: json.loads(f'"{escape[0]}"'), value)
+    return frozenset(line for key in _PRIVATE_KEY.findall(read) for line in _PRIVATE_KEY_LINE.findall(key))
+
+
+def _line_pattern(line: str) -> str:
+    # A JSON writer may escape these two characters of a line, and each quoting of its text adds backslashes.
+    return re.sub("[+/]", lambda sign: rf"(?:\\*[{sign[0]}]|\\+(?i:u{ord(sign[0]):04x}))", line)
 
 
 def _read_value(line: str) -> str:
