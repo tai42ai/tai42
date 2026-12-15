@@ -36,14 +36,15 @@ from ._claude_login_process import (
 )
 from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested
 from ._claude_turn_engine import turn_frame
-from ._engine_conversation import Session, enter_home
+from ._engine_conversation import Session
 from ._engine_home import DEADLINE_SECONDS, runs, start_of
 from ._engine_life import Holder, Life, a_first_turn, a_life, on_login, until
+from ._session_home import enter_session_home
 
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    return enter_home(tmp_path, monkeypatch)
+    return enter_session_home(tmp_path, monkeypatch)
 
 
 # --- The Claude sign-in ---------------------------------------------------------------------
@@ -55,7 +56,7 @@ CODE = AnswerFrame(id="code", ask_id="ask-1", outcome="answered", answer="the#co
 @pytest.fixture
 def claude_auth(home: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Scripts what ``claude auth`` does, by its command."""
-    directory = home / ".tai42" / "bin"
+    directory = home / "bin"
     directory.mkdir()
 
     def script(*, status: list[list[Any]], login: list[list[Any]] | None = None) -> None:

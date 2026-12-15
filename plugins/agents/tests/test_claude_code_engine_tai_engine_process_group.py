@@ -15,9 +15,9 @@ from tai42_agents.claude_code.engine.protocol import AskFrame
 from ._asynchronous import asynchronous
 from ._claude_login_process import FOREVER, PRINTS_ADDRESS, SIGNED_IN, SIGNED_OUT, read_record, write_claude_commands
 from ._claude_turn_engine import turn_frame
-from ._engine_conversation import enter_home
 from ._engine_home import EngineHome, kill, runs, start_daemon, start_of, wait_until
 from ._engine_life import ATTACH, Holder, on_login, until
+from ._session_home import enter_session_home
 
 #: The engine's own commands, the Claude Code they run a test's.
 _ENTRY = """
@@ -26,14 +26,14 @@ from pathlib import Path
 from engine import composition, tai_engine
 
 composition.bundled_claude_path = lambda: str(Path("claude").resolve())
-tai_engine._WORKSPACE = Path.home()
+tai_engine.WORKSPACE = Path.home()
 raise SystemExit(tai_engine.main(sys.argv[1:]))
 """
 
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[EngineHome]:
-    enter_home(tmp_path, monkeypatch)
+    enter_session_home(tmp_path, monkeypatch)
     home = EngineHome(Path.cwd(), entry="engine_of_a_test")
     (home.path / "engine_of_a_test.py").write_text(_ENTRY)
     yield home

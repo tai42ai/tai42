@@ -217,7 +217,7 @@ def test_a_stop_sent_to_the_guard_and_the_daemon_together_frees_the_home_once_th
     os.kill(daemon, signal.SIGTERM)
 
     wait_until(home.lock_is_free)
-    assert not _runs(left)
+    assert not runs(left)
     assert (home.path / "told").exists()
 
 
@@ -225,12 +225,12 @@ def test_settle_after_a_daemon_was_killed_pays_once_its_processes_have_ended(hom
     home.start(child="stays")
     daemon, left = home.pids()
     kill(daemon)
-    wait_until(lambda: not _runs(daemon))
-    assert _runs(left)
+    wait_until(lambda: not runs(daemon))
+    assert runs(left)
     left_running_at_the_pay: list[bool] = []
 
     def redact_owed() -> None:
-        left_running_at_the_pay.append(_runs(left))
+        left_running_at_the_pay.append(runs(left))
 
     assert settle(home.path, redact_owed) == 0
 

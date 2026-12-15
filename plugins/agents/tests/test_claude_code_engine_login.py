@@ -28,6 +28,7 @@ from tai42_agents.claude_code.engine.protocol import AnswerFrame
 
 from ._claude_login_process import ADDRESS, FOREVER, read_record, write_claude
 from ._engine_home import runs
+from ._session_home import enter_session_home
 
 QUESTION = (
     "Sign in to Claude for this session. Open https://claude.ai/oauth/authorize?code=true&state=abc in your browser, "
@@ -53,11 +54,8 @@ TAILS = [("", ""), ("dropped\nfirst\nsecond\n", ": first\nsecond")]
 
 @pytest.fixture(autouse=True)
 def eng(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The engine's directory, under a home of the test's own."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    directory = tmp_path / ".tai42"
-    directory.mkdir()
-    return directory
+    """The engine's home, in a session home of the test's own."""
+    return enter_session_home(tmp_path, monkeypatch)
 
 
 def _status(**members: Any) -> list[Any]:
