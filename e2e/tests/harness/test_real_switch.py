@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import textwrap
 from pathlib import Path
 
@@ -235,10 +236,14 @@ def test_the_claude_base_image_is_unset_and_reads_its_variable(monkeypatch: pyte
     assert HarnessSettings().claude_base_image == reference
 
 
-def test_the_sandbox_local_path_finds_this_environments_python_and_reads_its_variable(
+def test_the_sandbox_local_path_puts_this_environments_bin_first_and_reads_its_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("TAI_E2E_SANDBOX_LOCAL_BASE_PATH", raising=False)
+    with monkeypatch.context() as patched:
+        patched.setenv("PATH", "/opt/host/bin:/usr/bin")
+        expected = f"{sysconfig.get_path('scripts')}{os.pathsep}/opt/host/bin:/usr/bin"
+        assert HarnessSettings().sandbox_local_base_path == expected
     python = shutil.which("python3", path=HarnessSettings().sandbox_local_base_path)
     assert python is not None
     version = subprocess.run(

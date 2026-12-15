@@ -9,6 +9,7 @@ the switch is inert until a service is named."""
 
 from __future__ import annotations
 
+import os
 import sysconfig
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -358,10 +359,11 @@ class HarnessSettings(BaseSettings):
     # ``<name>@sha256:<digest>`` (the kind refuses a tag). Unset by default.
     claude_base_image: str | None = None
 
-    # The ``PATH`` the sandbox-local ``claude_code`` leg gives its provider. The default puts
-    # this environment's ``bin`` first: its ``python3`` is the one that has the pinned SDK.
+    # The ``PATH`` the sandbox-local ``claude_code`` leg gives its provider. The default is
+    # this environment's ``bin`` before the ``PATH`` the harness runs under: its ``python3``
+    # is the one that has the pinned SDK.
     sandbox_local_base_path: str = Field(
-        default_factory=lambda: f"{sysconfig.get_path('scripts')}:/usr/local/bin:/usr/bin:/bin"
+        default_factory=lambda: f"{sysconfig.get_path('scripts')}{os.pathsep}{os.environ['PATH']}"
     )
 
     # Opt in to the memory suite (a long load against one stack, sampling its process
