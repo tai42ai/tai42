@@ -31,6 +31,8 @@ _CARRIED_TYPES = frozenset(
 _DEVICE_NAMES = {tarfile.CHRTYPE: "a character device", tarfile.BLKTYPE: "a block device"}
 
 _DIRECTORY = PathEntry("directory", None)
+_FILE = PathEntry("file", None)
+_OTHER = PathEntry("other", None)
 
 # The headers that stand before a member's own and say more of it: its long names, its pax records.
 _EXTENDING_TYPES = frozenset(
@@ -44,15 +46,17 @@ _NO_SPARSE_MAP = b"0\n".ljust(tarfile.BLOCKSIZE, tarfile.NUL)
 async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, root: str, stat: PathStat) -> None:
     """Refuse a tar that, unpacked in the resolved directory ``path``, writes outside ``root`` or at the marker.
 
-    Each member is judged where it lands: its name walked from ``path`` through ``stat``'s answers and the links the
-    members before it make, the last component of a link's own name not followed. A symbolic link is carried whatever
-    it points at, since what goes through it is judged; a hard link's target is walked as a link's own name is.
-    A member that is no directory, regular file, link or fifo raises :class:`SandboxRefusedError`. A member landing
-    outside, named by an absolute path, or a hard link whose target lies outside raises
-    :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker, or a hard link to it,
+    Each member is judged where it lands: its name walked from ``path`` through ``stat``'s answers and what the
+    members before it lay, the last component of a symbolic link's own name not followed. A symbolic link is carried
+    whatever it points at, since what goes through it is judged. A hard link is carried only as a second name of a
+    regular file already there, the runtime's or one an earlier member lays: its target's directory is walked and its
+    last component read, not followed, and the target is named with no ``..`` component and ends in a name, the one
+    spelling every unpacker reads alike. A member that is no directory, regular file, link or fifo raises
+    :class:`SandboxRefusedError`. A member landing outside, named by an absolute path, or a hard link whose target lies
+    outside raises :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker, or a hard link to it,
     :class:`~tai42_contract.sandbox.SandboxPlatformPathError`. Past those, a link inside ``root`` whose name ends in
-    ``.`` or ``..``, and a hard link whose target has a ``..`` component or ends in ``.``, ``..`` or ``/``, raise
-    :class:`SandboxRefusedError`. The members are a whole tar's, so a refusal comes before any is unpacked.
+    ``.`` or ``..``, and a hard link to any other target, raise :class:`SandboxRefusedError`. The members are a whole
+    tar's, so a refusal comes before any is unpacked.
     """
     landings = _Landings(path=path, root=root, stat=stat)
     for member in members:
@@ -65,22 +69,13 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
             await landings.check(member)
         except SandboxPathOutsideWorkspaceError as outside:
             raise SandboxTarMemberOutsideWorkspaceError(member.name) from outside
-        if (member.issym() or member.islnk()) and posixpath.basename(member.name.rstrip("/")) in ("", ".", ".."):
-            # Such a name is a directory's own: an unpack lays no link there, or replaces the directory.
-            raise SandboxRefusedError(
-                f"tar member {member.name} is a link with no name of its own, which no unpack lays"
-            )
-        if member.islnk() and _target_read_apart(member.linkname):
-            raise SandboxRefusedError(
-                f"tar member {member.name} is a hard link to {member.linkname}, "
-                "a target with a parent step or no name of its own"
-            )
 
 
 def _target_read_apart(linkname: str) -> bool:
     """Whether unpacks read the hard-link target ``linkname`` apart.
 
-    The kernel resolves such a target, tarfile's fallback normalises it, GNU tar drops all before its last ``..``.
+    The kernel resolves such a target; tarfile's fallback looks up the member of its normalised name; GNU tar drops
+    all before its last ``..``.
     """
     parts = linkname.split("/")
     return ".." in parts or parts[-1] in ("", ".")
@@ -89,8 +84,8 @@ def _target_read_apart(linkname: str) -> bool:
 class _Landings:
     """Where a tar's members land in ``path``, read in the tar's order.
 
-    ``_entries`` holds what is at each path: the runtime's answer, asked once, under what the tar's links change.
-    ``_made`` holds the directories a link's landing makes, where the runtime has nothing.
+    ``_entries`` holds what is at each path: the runtime's answer, asked once, under what the tar's members lay.
+    ``_made`` holds the directories the tar makes, where the runtime has nothing.
     """
 
     def __init__(self, *, path: str, root: str, stat: PathStat) -> None:
@@ -101,29 +96,44 @@ class _Landings:
         self._made: set[str] = set()
 
     async def check(self, member: tarfile.TarInfo) -> None:
-        """Refuse ``member`` by where it lands, or keep the link it makes for the members after it."""
+        """Refuse ``member`` by where it lands, or keep what it lays for the members after it."""
         name = member.name.lstrip("/")
-        link = PathEntry("symlink", member.linkname) if member.issym() else None
-        if member.islnk():
-            target, link = await self._hard_link_target(member.linkname)
-            check_not_marker(target, root=self._root, path=member.name)
-        if link is not None:
+        hard_link_target = await self._own_path(member.linkname) if member.islnk() else None
+        if hard_link_target is not None:
+            check_not_marker(hard_link_target[1], root=self._root, path=member.name)
+        if member.issym():
             directory, landing = await self._own_path(name)
+            existing_directory = directory.existing_directory
         else:
-            directory, landing = None, (await self._walk(name)).path
+            walked = await self._walk(name)
+            landing, existing_directory = walked.path, walked.existing_directory
         check_not_marker(landing, root=self._root, path=member.name)
         if member.name.startswith("/"):
             raise SandboxTarMemberOutsideWorkspaceError(member.name)
-        if link is not None and directory is not None:
-            self._lay_link(landing, link, directory=directory)
+        if (member.issym() or member.islnk()) and posixpath.basename(name.rstrip("/")) in ("", ".", ".."):
+            # Such a name is a directory's own: an unpack lays no link there, or replaces the directory.
+            raise SandboxRefusedError(
+                f"tar member {member.name} is a link with no name of its own, which no unpack lays"
+            )
+        if hard_link_target is not None:
+            await self._check_hard_link_target(member, *hard_link_target)
+        if existing_directory is not None:
+            self._lay(landing, _laid_entry(member), existing_directory=existing_directory)
 
-    async def _hard_link_target(self, linkname: str) -> tuple[str, PathEntry | None]:
-        """What a hard link to ``linkname`` links, and its entry where that is a symbolic link: the link itself."""
-        directory, target = await self._own_path(linkname)
-        if directory.entry is None or directory.entry.kind != "directory":
-            return target, None
-        found = await self._stat(target)
-        return target, found if found is not None and found.kind == "symlink" else None
+    async def _check_hard_link_target(self, member: tarfile.TarInfo, directory: WalkedPath, target: str) -> None:
+        """Refuse the hard link ``member`` unless ``target``, its last component in ``directory``, is a regular file."""
+        if _target_read_apart(member.linkname):
+            raise SandboxRefusedError(
+                f"tar member {member.name} is a hard link to {member.linkname}, "
+                "a target with a parent step or no name of its own"
+            )
+        found = None
+        if directory.entry is not None and directory.entry.kind == "directory":
+            found = await self._stat(target)
+        if found is None or found.kind != "file":
+            raise SandboxRefusedError(
+                f"tar member {member.name} is a hard link to {member.linkname}, which is not a regular file there"
+            )
 
     async def _own_path(self, name: str) -> tuple[WalkedPath, str]:
         """``name``'s directory walked, and the path of ``name``'s own last component in it, not followed."""
@@ -144,14 +154,25 @@ class _Landings:
             self._entries[path] = None if in_made else await self._runtime_stat(path)
         return self._entries[path]
 
-    def _lay_link(self, landing: str, link: PathEntry, *, directory: WalkedPath) -> None:
-        """Keep ``link`` at ``landing``, the missing directories above it made."""
-        made = directory.path
-        while directory.existing_directory is not None and made != directory.existing_directory:
+    def _lay(self, landing: str, entry: PathEntry, *, existing_directory: str) -> None:
+        """Keep ``entry`` at ``landing``, the missing directories down to it made, a directory ``entry`` among them."""
+        made = landing if entry.kind == "directory" else posixpath.dirname(landing)
+        while made != existing_directory:
             self._entries[made] = _DIRECTORY
             self._made.add(made)
             made = posixpath.dirname(made)
-        self._entries[landing] = link
+        self._entries[landing] = entry
+
+
+def _laid_entry(member: tarfile.TarInfo) -> PathEntry:
+    """What the carried ``member`` lays where it lands, a hard link a second name of a regular file."""
+    if member.issym():
+        return PathEntry("symlink", member.linkname)
+    if member.isdir():
+        return _DIRECTORY
+    if member.isfifo():
+        return _OTHER
+    return _FILE
 
 
 def filter_tar_members(
