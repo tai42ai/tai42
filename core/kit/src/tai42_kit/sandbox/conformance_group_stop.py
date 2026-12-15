@@ -123,7 +123,7 @@ async def check_one_shot_deadline_kills_what_the_command_left_in_its_group(
                         "a one-shot exec whose command left a process in its group holding its output returned"
                         f" exit {result.exit_code} instead of raising its timeout"
                     )
-                await _expect_started_by_deadline(start_look)
+                await _found_start_marker_by_deadline(start_look)
             await _assert_left_process_killed(
                 session, "one-shot", started + deadline_seconds + sleep_seconds, "by a one-shot exec's deadline"
             )
@@ -170,7 +170,7 @@ async def check_interactive_deadline_kills_what_the_command_left_in_its_group(
                         )
                 finally:
                     await handle.kill()
-                await _expect_started_by_deadline(start_look)
+                await _found_start_marker_by_deadline(start_look)
             await _assert_left_process_killed(
                 session,
                 "interactive",
@@ -268,7 +268,7 @@ async def _start_marker_look(session: SandboxSession, case: str, by: float) -> A
         await asyncio.gather(look, return_exceptions=True)
 
 
-async def _expect_started_by_deadline(start_look: asyncio.Task[bool]) -> None:
+async def _found_start_marker_by_deadline(start_look: asyncio.Task[bool]) -> None:
     """Leave the case unjudged where ``start_look`` did not find its start marker by the exec's deadline."""
     if not await start_look:
         raise DeadlineCaseUnjudgedError("its exec had not got its left process started by its deadline")
