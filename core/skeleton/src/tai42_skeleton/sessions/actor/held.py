@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -197,11 +197,11 @@ class HeldSession:
     the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end`` is set
     by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
     drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
-    waited on through, until the ask's end is handed to it. ``engine_call`` is the kind's ``start``, ``shutdown`` or
-    ``attach`` in flight. ``engine_found_gone`` is set by the kind's report of its engine's end, inside or between
-    turns, and by a take-over that wrote a ``worker lost`` end or an engine's loss, and cleared once the one rule
-    decided the engine after it; any start or end of the engine clears it. ``engine_gone_at_attach`` is the message of
-    the kind's first report of its engine's end during ``attach``, read by the take-over at the member's return.
+    waited on through, until the ask's end is handed to it. ``engine_found_gone`` is set by the kind's report of its
+    engine's end, inside or between turns, and by a take-over that wrote a ``worker lost`` end or an engine's loss, and
+    cleared once the one rule decided the engine after it; any start or end of the engine clears it.
+    ``engine_gone_at_attach`` is the message of the kind's first report of its engine's end during ``attach``, read by
+    the take-over at the member's return.
     ``turn_step`` is the step serving a turn, from its command's execution to its ``turn.started``, while it runs.
     """
 
@@ -246,6 +246,15 @@ class HeldSession:
             self.engine_epoch += 1
         self._engine_up = up
         self.engine_found_gone = False
+
+    @contextmanager
+    def engine_call_in_flight(self, call: EngineCall) -> Iterator[None]:
+        """Mark ``engine_call``, the kind's ``start``, ``shutdown`` or ``attach`` in flight, for the block's span."""
+        self.engine_call = call
+        try:
+            yield
+        finally:
+            self.engine_call = None
 
     def compute_woken(self) -> None:
         """Mark that this holder brought the compute up: an engine event written before belongs to no engine now."""

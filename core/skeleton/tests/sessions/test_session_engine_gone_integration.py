@@ -7,6 +7,8 @@ OPT-IN (the harness in ``conftest.py``).
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from tai42_contract.agent_kinds import HoldEnded, RewindResult, RuntimeRefused, SessionRuntime, ShutdownResult
 from tai42_kit.time_testing import poll_until
@@ -78,6 +80,33 @@ async def test_a_report_during_start_is_refused_with_the_start_s_text_and_writes
     session_id = await world.opened(keep_running=True)
     assert refused == [DURING_START]
     assert await _errors(world, session_id) == []
+    assert await world.state(session_id) == "idle"
+
+
+async def test_a_report_once_start_returned_is_the_engine_s_end_and_the_engine_is_started_again(
+    world: SessionWorld,
+) -> None:
+    refused: list[str] = []
+    reports: list[asyncio.Task[None]] = []
+    start = world.kind.start
+
+    async def report(rt: SessionRuntime) -> None:
+        try:
+            await rt.engine_gone("process exited")
+        except (HoldEnded, RuntimeRefused) as exc:
+            refused.append(str(exc))
+
+    async def start_then_report(rt: SessionRuntime) -> None:
+        await start(rt)
+        if not reports:
+            reports.append(asyncio.create_task(report(rt)))
+
+    world.kind.start = start_then_report  # type: ignore[method-assign]
+    session_id = await world.opened(keep_running=True)
+    await asyncio.gather(*reports)
+    await _starts(world, 2)
+    assert refused == []
+    assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": "process exited"}]
     assert await world.state(session_id) == "idle"
 
 

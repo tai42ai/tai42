@@ -205,11 +205,8 @@ async def _reattach(holder: Holder, acknowledged: Acknowledged) -> tuple[EngineS
     if not await running_handle(held):
         return "gone", None
     held.engine_gone_at_attach = None
-    held.engine_call = "attach"
-    try:
+    with held.engine_call_in_flight("attach"):
         engine_state = await held.kind.attach(holder.runtime, acknowledged)
-    finally:
-        held.engine_call = None
     reported, held.engine_gone_at_attach = held.engine_gone_at_attach, None
     if reported is not None:
         engine_state = "gone"

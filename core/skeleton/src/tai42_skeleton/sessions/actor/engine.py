@@ -63,18 +63,21 @@ def engine_down_between_turns(held: HeldSession) -> bool:
 
 
 async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Ending) -> bool:
-    """Bring the engine up where it is down; ``False`` where its start failed and the session is ``failed``."""
+    """Bring the engine up where it is down.
+
+    ``False`` where the step ended at the start's exit: its failure, or the step serving a turn taken at the kind's
+    report.
+    """
     if held.engine_up:
         return True
-    held.engine_call = "start"
-    try:
-        started = await kind_step(held, ending, held.kind.start(runtime), fails_under(held, "start_failed", ending))
-    finally:
-        held.engine_call = None
-    if not started:
-        return False
+    return await kind_step(held, ending, _start(held, runtime), fails_under(held, "start_failed", ending))
+
+
+async def _start(held: HeldSession, runtime: SessionRuntime) -> None:
+    """The kind's ``start``; the engine is up, with no call in flight, from its return on."""
+    with held.engine_call_in_flight("start"):
+        await held.kind.start(runtime)
     held.engine_up = True
-    return True
 
 
 async def resolve_credentials(held: HeldSession, identity: CallerIdentity) -> None:
@@ -167,14 +170,12 @@ async def shutdown_engine(held: HeldSession, runtime: SessionRuntime) -> str | N
     held.require_hold()
     if held.sandbox is None:
         return None
-    held.engine_call = "shutdown"
-    try:
-        result = await held.kind.shutdown(runtime)
-        failure = result.failure
-    except Exception as exc:
-        failure = str(exc) or type(exc).__name__
-    finally:
-        held.engine_call = None
+    with held.engine_call_in_flight("shutdown"):
+        try:
+            result = await held.kind.shutdown(runtime)
+            failure = result.failure
+        except Exception as exc:
+            failure = str(exc) or type(exc).__name__
     held.engine_up = False
     return failure
 
