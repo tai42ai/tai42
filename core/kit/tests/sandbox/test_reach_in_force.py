@@ -20,11 +20,12 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import ClaimRenewal, SandboxSettings
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
-from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import apply_reach, put_reach_in_force, reach_in_force
 
 from .fakes import FakeSandbox, NetworkSandbox, session_spec
+from .session_ways import arrange, kept_disks_recorded, persistent_spec, row_of
 
 _NO_KINDS: Callable[[], Mapping[str, Callable[[], object]]] = dict
 
@@ -185,6 +186,20 @@ async def test_a_wake_is_refused_at_the_same_step_its_row_left_asleep() -> None:
         "the network is not available: engine hosts: engine.example.com is not in the reach in force"
     )
     assert await sandbox.read_session(session.id) == asleep
+
+
+async def test_an_adoption_over_kept_disks_is_refused_before_any_write() -> None:
+    sandbox = _sandbox()
+    assert await arrange(sandbox, CreateOutcome.ADOPTION) is None
+    error = "engine hosts: gone.example.com does not resolve"
+    put_reach_in_force(_reach(engine=(ReachEntry("gone.example.com", error=error),)))
+
+    assert await _refusal(sandbox, persistent_spec(engine_hosts=["gone.example.com"])) == (
+        f"the network is not available: {error}"
+    )
+    assert await row_of(sandbox) is None
+    assert await kept_disks_recorded(sandbox)
+    assert sandbox.created_specs == []
 
 
 # --- the act that builds and applies the reach ------------------------------
