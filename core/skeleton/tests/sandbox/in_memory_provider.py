@@ -4,7 +4,7 @@ Its runtime session interprets a few argv: ``cat`` echoes stdin, ``write <name> 
 ``read <name>`` move a workspace file, ``loud <n>`` prints ``n`` bytes. A persistent key's files
 outlive its sessions until its disks are removed; an ephemeral session's die with it. The marker
 commands of a persistent session's two disks are run over both its file maps, and the write of the
-base-env file into ``scratch``. An exec's command is read out of the kit's wrapper, its environment
+base-env file into ``private_files``. An exec's command is read out of the kit's wrapper, its environment
 block cut off its stdin.
 """
 
@@ -42,8 +42,8 @@ from tai42_kit.sandbox.session import PathEntry
 class InMemorySession(ManagedSandboxSession):
     """A runtime session whose workspace and home are in-memory file maps.
 
-    ``files`` maps the workspace's paths; ``home`` the home's, relative to its mount; ``scratch`` the compute's
-    scratch directory's.
+    ``files`` maps the workspace's paths; ``home`` the home's, relative to its mount; ``private_files`` the compute's
+    private directory's.
     """
 
     def __init__(
@@ -60,7 +60,7 @@ class InMemorySession(ManagedSandboxSession):
         self.workspace_key = workspace_key
         self.files = files
         self.home = home
-        self.scratch: dict[str, bytes] = {}
+        self.private_files: dict[str, bytes] = {}
         self.ended = False
         self._home_path = home_path
 
@@ -73,8 +73,8 @@ class InMemorySession(ManagedSandboxSession):
         return self._home_path
 
     @property
-    def scratch_path(self) -> str:
-        return "/scratch"
+    def private_dir_path(self) -> str:
+        return "/private"
 
     async def _exec(
         self,
@@ -90,13 +90,13 @@ class InMemorySession(ManagedSandboxSession):
         marked = self._run_marker_command(list(argv))
         if marked is not None:
             return marked
-        env_file = base_env_path(self.scratch_path)
+        env_file = base_env_path(self.private_dir_path)
         if list(argv) == base_env_write_command(env_file):
-            self.scratch[env_file] = stdin or b""
+            self.private_files[env_file] = stdin or b""
             return ExecResult(exit_code=0, stdout="", stderr="")
         wrapped = unwrap_exec(argv)
         assert wrapped is not None, f"an exec ran outside the kit's wrapper: {argv}"
-        assert wrapped.env_file in self.scratch, "the compute holds no base environment"
+        assert wrapped.env_file in self.private_files, "the compute holds no base environment"
         stdin = stdin or b""
         if wrapped.block_length:
             stdin = stdin[wrapped.block_length + len(ENV_BLOCK_END) :]

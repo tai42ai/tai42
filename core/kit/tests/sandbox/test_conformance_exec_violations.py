@@ -208,8 +208,8 @@ class _DescribedEnvSandbox(FakeSandbox):
     async def describe(self, row: SessionRow) -> str:
         described = await super().describe(row)
         [held] = self.objects_of(row.workspace_key)
-        scratch = self.sessions[str(held.provider_ref["id"])].scratch
-        return "\n".join([described, *(content.decode() for content in scratch.values())])
+        private_files = self.sessions[str(held.provider_ref["id"])].private_files
+        return "\n".join([described, *(content.decode() for content in private_files.values())])
 
 
 class _EnvOnCommandLineSession(FakeSandboxSession):

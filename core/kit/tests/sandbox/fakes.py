@@ -280,8 +280,8 @@ class FakeSandboxSession(ManagedSandboxSession):
     interprets the handful of argv the kit and the conformance suite drive.
 
     ``files`` maps the workspace's absolute paths; ``home`` the home's, relative to its mount, so a
-    kept home is the same disk at whichever path a later spec mounts it. ``scratch`` holds what a create wrote
-    to the compute's scratch directory."""
+    kept home is the same disk at whichever path a later spec mounts it. ``private_files`` holds what a create wrote
+    to the compute's private directory."""
 
     # Seam so a non-conformant variant can inject a misbehaving handle without
     # duplicating construction.
@@ -310,7 +310,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         self._acts = sandbox.acts
         self._ended = False
         self.handles: list[FakeExecHandle] = []
-        self.scratch: dict[str, bytes] = {}
+        self.private_files: dict[str, bytes] = {}
         # The command line of every exec this session was asked to run, as its process list shows it.
         self.command_lines: list[str] = []
         # A symbolic link's path, to its own target text.
@@ -328,8 +328,8 @@ class FakeSandboxSession(ManagedSandboxSession):
         return self._home_path
 
     @property
-    def scratch_path(self) -> str:
-        return "/scratch"
+    def private_dir_path(self) -> str:
+        return "/private"
 
     async def end(self) -> None:
         """End the compute's execs: each interactive one stopped, a one-shot one at its next step."""
@@ -434,9 +434,9 @@ class FakeSandboxSession(ManagedSandboxSession):
         marked = self._run_marker_command(command)
         if marked is not None:
             return marked
-        env_file = base_env_path(self.scratch_path)
+        env_file = base_env_path(self.private_dir_path)
         if command == base_env_write_command(env_file):
-            self.scratch[env_file] = stdin or b""
+            self.private_files[env_file] = stdin or b""
             return ExecResult(exit_code=0, stdout="", stderr="")
         block, stdin = _cut_block(stdin or b"", length)
         if command == conformance_bounds.past_bound_argv("one-shot") and max_output_bytes >= _PAST_BOUND_LEN:
@@ -447,7 +447,7 @@ class FakeSandboxSession(ManagedSandboxSession):
 
     def _exec_environment(self, block: bytes, *, interactive: bool) -> dict[str, str]:
         """The environment an exec under ``block`` runs in: the base-env file's, the block's over it."""
-        return exported_environment(self.scratch.get(base_env_path(self.scratch_path), b""), block)
+        return exported_environment(self.private_files.get(base_env_path(self.private_dir_path), b""), block)
 
     def _start_exec(self, argv: Sequence[str]) -> tuple[list[str], int]:
         """Record the exec of ``argv``; return the command it runs and the length of its environment block."""
@@ -458,7 +458,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         if wrapped is None:
             command, length = list(argv), 0
         else:
-            assert wrapped.env_file in self.scratch, "the compute holds no base environment"
+            assert wrapped.env_file in self.private_files, "the compute holds no base environment"
             command, length = wrapped.argv, wrapped.block_length
         self._acts.append(("exec", command))
         return command, length

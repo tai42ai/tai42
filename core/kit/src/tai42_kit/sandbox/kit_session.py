@@ -273,7 +273,7 @@ def _under_environment(
     An ``argv`` that names no command and an ``env`` no shell can carry are refused.
     """
     block = env_block(env or {})
-    command = wrap_exec(argv, env_file=base_env_path(runtime.scratch_path), block_length=len(block))
+    command = wrap_exec(argv, env_file=base_env_path(runtime.private_dir_path), block_length=len(block))
     return command, block_stdin(block)
 
 

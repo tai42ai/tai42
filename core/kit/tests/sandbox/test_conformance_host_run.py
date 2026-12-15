@@ -60,19 +60,19 @@ _HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run"
 
 
 class _HostRunSession(FakeSandboxSession):
-    """Runs every exec as a host process in :attr:`workdir`, its scratch :attr:`scratch_dir`; its teardown kills
-    each one, as a host session's does."""
+    """Runs every exec as a host process in :attr:`workdir`, its private directory :attr:`private_dir`; its teardown
+    kills each one, as a host session's does."""
 
     workdir: ClassVar[Path]
-    scratch_dir: ClassVar[Path]
+    private_dir: ClassVar[Path]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.processes: list[HostProcess] = []
 
     @property
-    def scratch_path(self) -> str:
-        return str(self.scratch_dir)
+    def private_dir_path(self) -> str:
+        return str(self.private_dir)
 
     async def _spawn(self, argv: Sequence[str], *, stdin: bool) -> HostProcess:
         process = await HostProcess.spawn(argv, cwd=str(self.workdir), env={"PATH": os.environ["PATH"]}, stdin=stdin)
@@ -198,9 +198,9 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     workdir = (tmp_path / "workspace").resolve()
     workdir.mkdir()
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setattr(_HostRunSession, "scratch_dir", scratch, raising=False)
+    private_dir = tmp_path / "private"
+    private_dir.mkdir()
+    monkeypatch.setattr(_HostRunSession, "private_dir", private_dir, raising=False)
     return workdir
 
 

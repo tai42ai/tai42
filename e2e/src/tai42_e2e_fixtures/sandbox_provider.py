@@ -17,7 +17,7 @@ stack share as they share the ledger:
   compute record with the creating worker's process as the holder and the spec's ``engine_hosts`` and
   ``way_hosts`` as its provider fields, and the session's facts
   (:mod:`~tai42_kit.sandbox.host_session_facts`), its home and its environment's image among their
-  fields, from which any worker builds the runtime session, and its ``scratch`` directory, where the
+  fields, from which any worker builds the runtime session, and its ``private`` directory, where the
   kit writes the session's base-env file; an ephemeral session's workspace is a fresh directory made
   inside it and its home ``home`` inside it, both dying with the compute;
 * a prepared environment is a directory of its own (:mod:`~tai42_e2e_fixtures.sandbox_environments`),
@@ -130,8 +130,8 @@ _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 # The home of an ephemeral session, inside its compute directory.
 _EPHEMERAL_HOME = "home"
 
-# The compute's scratch directory, inside its compute directory.
-_SCRATCH = "scratch"
+# The compute's private directory, inside its compute directory.
+_PRIVATE_DIR = "private"
 
 # Why the provider reports no cpu and no memory reading.
 _UNCAPPED_REASON = "a host process is uncapped"
@@ -203,8 +203,8 @@ class FakeSandboxSession(ManagedSandboxSession):
         return self._home_path
 
     @property
-    def scratch_path(self) -> str:
-        return os.path.join(self.id, _SCRATCH)
+    def private_dir_path(self) -> str:
+        return os.path.join(self.id, _PRIVATE_DIR)
 
     def command_lines(self) -> list[str]:
         """The command line of every process of the compute this worker started that is still running."""
@@ -423,7 +423,7 @@ class FakeSandbox(ManagedSandbox):
             else:
                 workspace, home = str(made.scratch), str(made.directory / _EPHEMERAL_HOME)
                 make_home(self._root, home, spec.prepared_environment)
-            make_dir(str(made.directory / _SCRATCH))
+            make_dir(str(made.directory / _PRIVATE_DIR))
             facts = SessionFacts(
                 workspace_path=os.path.realpath(workspace),
                 fields={"home_path": os.path.realpath(home), "image": image},

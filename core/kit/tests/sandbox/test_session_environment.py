@@ -30,7 +30,7 @@ from tai42_kit.time_testing import in_virtual_time, wait_reached
 from .fakes import FakeExecHandle, FakeSandbox, FakeSandboxSession, permissive_sandbox_of, session_spec
 from .session_ways import KEY, arrange, persistent_spec, row_of
 
-_ENV_FILE = "/scratch/tai-env"
+_ENV_FILE = "/private/tai-env"
 _SECRET = "a-secret-value"
 _OVERLAY = {"TOKEN": SecretStr(_SECRET)}
 
@@ -48,7 +48,7 @@ async def test_every_create_writes_its_spec_s_env_into_its_compute(way: CreateOu
     sandbox = with_permissive_policy(FakeSandbox())
     await arrange(sandbox, way)
     session = await sandbox.create_session(persistent_spec(env={"WHICH": SecretStr("this create's")}))
-    assert _runtime(sandbox).scratch == {
+    assert _runtime(sandbox).private_files == {
         _ENV_FILE: b"export HOME='/home/user'\nexport WHICH='this create'\\''s'\n",
     }
     assert (await session.exec(["printenv", "WHICH"], timeout_seconds=5)).stdout == "this create's\n"
@@ -65,7 +65,7 @@ class _DeclaredHomeSession(FakeSandboxSession):
 async def test_the_file_s_home_is_where_the_session_declares_an_exec_finds_it() -> None:
     sandbox = permissive_sandbox_of(_DeclaredHomeSession)
     session = await sandbox.create_session(session_spec(workspace_key=KEY))
-    assert _runtime(sandbox).scratch == {_ENV_FILE: b"export HOME='/declared/home'\n"}
+    assert _runtime(sandbox).private_files == {_ENV_FILE: b"export HOME='/declared/home'\n"}
     assert (await session.exec(["printenv", "HOME"], timeout_seconds=5)).stdout == "/declared/home\n"
 
 
@@ -88,7 +88,7 @@ async def test_an_env_its_file_cannot_carry_refuses_the_create_before_anything_i
 
 
 class _NoSpaceSession(FakeSandboxSession):
-    """A session whose scratch directory takes no file."""
+    """A session whose private directory takes no file."""
 
     async def _exec(
         self,
@@ -255,16 +255,16 @@ async def test_a_start_cancelled_while_its_overlay_is_written_kills_its_exec(
 
 
 class _HostSession(FakeSandboxSession):
-    """A session whose execs run on this host, its scratch directory there too."""
+    """A session whose execs run on this host, its private directory there too."""
 
-    scratch_dir: ClassVar[Path]
+    private_dir: ClassVar[Path]
 
     @property
-    def scratch_path(self) -> str:
-        return str(self.scratch_dir)
+    def private_dir_path(self) -> str:
+        return str(self.private_dir)
 
     async def _spawn(self, argv: Sequence[str], *, stdin: bool) -> HostProcess:
-        return await HostProcess.spawn(argv, cwd=self.scratch_path, env={"PATH": os.environ["PATH"]}, stdin=stdin)
+        return await HostProcess.spawn(argv, cwd=self.private_dir_path, env={"PATH": os.environ["PATH"]}, stdin=stdin)
 
     async def _exec(
         self,
@@ -288,7 +288,7 @@ class _HostSession(FakeSandboxSession):
 async def test_a_real_command_runs_under_the_session_s_env_and_its_overlay_on_either_exec(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_HostSession, "scratch_dir", tmp_path, raising=False)
+    monkeypatch.setattr(_HostSession, "private_dir", tmp_path, raising=False)
     _, session = await _session_of(_HostSession)
     argv = ["sh", "-c", 'echo "$HOME $BASE $TOKEN"; cat']
     expected = f"/home/user base {_SECRET}\nmine"

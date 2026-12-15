@@ -76,7 +76,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         return self._home_path
 
     @property
-    def scratch_path(self) -> str:
+    def private_dir_path(self) -> str:
         """The compute directory."""
         return self.id
 

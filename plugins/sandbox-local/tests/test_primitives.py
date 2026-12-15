@@ -298,13 +298,15 @@ async def test_a_cleanup_that_fails_too_is_noted_on_the_failure_that_asked_for_i
 # -- the runtime session ---------------------------------------------------------
 
 
-async def test_another_worker_s_session_of_a_compute_has_its_workspace_home_and_scratch(sandbox: LocalSandbox) -> None:
+async def test_another_worker_s_session_of_a_compute_has_its_workspace_home_and_private_directory(
+    sandbox: LocalSandbox,
+) -> None:
     ref = await _compute(sandbox)
     mine, theirs = await _runtime(sandbox, ref), await _runtime(local_sandbox(), ref)
     await mine._put_file(f"{mine.workspace_path}/a.txt", b"a", existing_directory=mine.workspace_path)
     assert await theirs._get_file(f"{theirs.workspace_path}/a.txt") == b"a"
     assert theirs.home_path == "/home/user"
-    assert theirs.scratch_path == mine.scratch_path == str(compute_directory_of(ref))
+    assert theirs.private_dir_path == mine.private_dir_path == str(compute_directory_of(ref))
     assert Path(theirs.workspace_path).parent == compute_directory_of(ref)
     await sandbox._destroy_compute(ref)
 
@@ -325,7 +327,7 @@ async def test_a_command_under_the_kit_s_channels_gets_the_session_s_env_and_its
 ) -> None:
     ref = await _compute(sandbox)
     runtime = await _runtime(sandbox, ref)
-    env_file = base_env_path(runtime.scratch_path)
+    env_file = base_env_path(runtime.private_dir_path)
     base = base_env_file({"BASE": SecretStr("base")}, home_path="/home/user")
 
     async def run(argv: list[str], stdin: bytes) -> ExecResult:

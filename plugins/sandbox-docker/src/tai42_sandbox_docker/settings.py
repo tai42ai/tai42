@@ -14,8 +14,8 @@ canonical ``/certs/client`` mount: only the three file PATHS are settings, so th
 certificate and key material never enter the app env — the one channel a client
 identity must never leak through. Every knob (``host``, the cert paths, the
 readiness-probe switches, the resource-cap fallbacks, the pull policy) is ordinary
-env. Every spec credential rides ``spec.env`` as a ``SecretStr`` and is unwrapped
-ONLY at the engine call, never here.
+env. Every spec credential rides ``spec.env`` as a ``SecretStr``, which this plugin never
+unwraps.
 """
 
 from __future__ import annotations

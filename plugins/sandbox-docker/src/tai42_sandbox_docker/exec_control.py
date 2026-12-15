@@ -64,8 +64,8 @@ from tai42_sandbox_docker.exec_status import (
 if TYPE_CHECKING:
     from tai42_sandbox_docker.attach import ExecAttacher
 
-# The container's own scratch directory, where every exec's pidfile, kill mark and output identity live.
-SCRATCH_PATH = "/tmp"  # noqa: S108 — an in-container path, not a host temp write
+# The container's own private directory, where every exec's pidfile, kill mark and output identity live.
+PRIVATE_DIR_PATH = "/tmp"  # noqa: S108 — an in-container path, not a host temp write
 
 # Every exec runs under this wrapper, ``sh -c WRAPPER <exec_id> <argv...>``: it runs the argv in
 # a process group of its own and waits for it, reaping it, and records the argv's status for a
@@ -77,10 +77,10 @@ SCRATCH_PATH = "/tmp"  # noqa: S108 — an in-container path, not a host temp wr
 # reporting to the exec's stderr. A kill while it waits finds the pidfile, kills every process
 # still in the argv's group, and reports the argv's status and whether the output is still held.
 EXEC_WRAPPER = (
-    start_in_own_group(SCRATCH_PATH)
-    + record_argv_status(SCRATCH_PATH)
+    start_in_own_group(PRIVATE_DIR_PATH)
+    + record_argv_status(PRIVATE_DIR_PATH)
     + wait_output_released()
-    + end_with_argv_status(SCRATCH_PATH)
+    + end_with_argv_status(PRIVATE_DIR_PATH)
 )
 
 # The sibling kill: it SIGKILLs the process group the exec's pidfile names and prints the status
@@ -94,7 +94,7 @@ EXEC_WRAPPER = (
 # started, a kill that finds nothing running or comes after the wrapper has ended, and a kill
 # that read the recorded status just as the wrapper was writing the mark leave the mark in
 # ``/tmp``.
-KILL_WRAPPER = signal_own_group(SCRATCH_PATH) + report_argv_status(SCRATCH_PATH) + report_signalled()
+KILL_WRAPPER = signal_own_group(PRIVATE_DIR_PATH) + report_argv_status(PRIVATE_DIR_PATH) + report_signalled()
 
 
 def wrap_command(exec_id: str, argv: Sequence[str]) -> list[str]:

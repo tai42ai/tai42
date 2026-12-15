@@ -10,7 +10,7 @@ Every session's compute, persistent or ephemeral, is a compute directory
 ``.tai-sandbox/<key>.<suffix>`` under the root, the suffix minted per compute, holding the kit's
 host-process compute record with the creating worker's process as the holder, and the session's
 facts (:mod:`~tai42_kit.sandbox.host_session_facts`), from which any worker builds the runtime
-session. It is the compute's scratch directory too. An ephemeral session's workspace is a fresh
+session. It is the compute's private directory too. An ephemeral session's workspace is a fresh
 directory inside it and dies with it; a persistent session's workspace is ``<root>/<key>`` with its
 sidecar ``.tai-sandbox/<key>.json``, kept disks, never listed. The listing is the kit's reading of
 the compute directories' records, so a crashed worker's computes read dead and go with the listing.

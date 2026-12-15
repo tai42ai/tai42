@@ -44,7 +44,7 @@ from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
 
 _PATHS = disk_marker_paths(workspace_path=f"/ws/{KEY}", home_path="/home/user")
-_ENV_WRITE = ("exec", base_env_write_command("/scratch/tai-env"))
+_ENV_WRITE = ("exec", base_env_write_command("/private/tai-env"))
 _OVER_KEPT_DISKS = [CreateOutcome.ADOPTION, CreateOutcome.WAKE]
 _UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
 _EVERY_FACET = ProviderCapabilities(

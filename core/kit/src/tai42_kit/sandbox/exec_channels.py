@@ -1,7 +1,7 @@
 """The environment channels of a session's execs: the base-env file and each exec's environment block.
 
 A session's environment reaches a command through two channels, neither of them an argument or the compute's own
-environment. The base-env file, in the compute's scratch, holds the session's ``HOME`` and ``spec.env``; it is
+environment. The base-env file, in the compute's private directory, holds the session's ``HOME`` and ``spec.env``; it is
 written once the compute is up, through the stdin of :func:`base_env_write_command`. An exec's own overlay is a
 block at the front of the exec's stdin. Both are ``export NAME='value'`` lines, quoted for a POSIX shell.
 
@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxRefusedError, SandboxSpecRejectedError
 
-# The base-env file's name in the compute's scratch directory.
+# The base-env file's name in the compute's private directory.
 _BASE_ENV_FILE_NAME = "tai-env"
 
 # What follows a non-empty block on the exec's stdin, by which the wrapper knows the block arrived whole.
@@ -103,9 +103,9 @@ def check_spec_env(env: Mapping[str, SecretStr]) -> None:
     _check_env(env, refusal=SandboxSpecRejectedError)
 
 
-def base_env_path(scratch_path: str) -> str:
-    """The base-env file's path in the compute whose scratch directory is ``scratch_path``."""
-    return posixpath.join(scratch_path, _BASE_ENV_FILE_NAME)
+def base_env_path(private_dir_path: str) -> str:
+    """The base-env file's path in the compute whose private directory is ``private_dir_path``."""
+    return posixpath.join(private_dir_path, _BASE_ENV_FILE_NAME)
 
 
 def base_env_file(env: Mapping[str, SecretStr], *, home_path: str) -> bytes:

@@ -44,7 +44,7 @@ from tai42_kit.sandbox.session import PathEntry, PathEntryKind
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
 from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
-from tai42_sandbox_docker.exec_control import SCRATCH_PATH, kill_exec_group, wrap_command
+from tai42_sandbox_docker.exec_control import PRIVATE_DIR_PATH, kill_exec_group, wrap_command
 from tai42_sandbox_docker.exec_status import EngineErrorMapper, read_exit_code
 
 if TYPE_CHECKING:
@@ -209,9 +209,9 @@ class DockerSandboxSession(ManagedSandboxSession):
         return self._home_path
 
     @property
-    def scratch_path(self) -> str:
+    def private_dir_path(self) -> str:
         """The container's own ``/tmp``."""
-        return SCRATCH_PATH
+        return PRIVATE_DIR_PATH
 
     async def _exec(
         self,

@@ -1,13 +1,13 @@
 """``ManagedSandboxSession`` — a provider's runtime session, its I/O carrier and nothing else.
 
-A provider subclasses this, declares where an exec finds its workspace, its home and its scratch, and implements
-the primitives ``_stat``, ``_exec``, ``_exec_start``, ``_put_file`` and ``_get_file``; ``_list_dir`` and the directory
-transfers answer the loud refusal of a verb the provider lacks until it implements them, and ``check_verb`` gives
-that refusal before any path of the verb is read. The session's identity and lifecycle — the ledger id, ``info``,
-``touch``, ``destroy`` —, its environment, and the bounds, the path resolution and the containment of every verb are
-the kit session's (:mod:`~tai42_kit.sandbox.kit_session`), which builds the runtime session and delegates each runtime
-act to it; no consumer receives a runtime session. Every path a files primitive receives is absolute and resolved by
-the kit, every symbolic link on it followed.
+A provider subclasses this, declares where an exec finds its workspace, its home and its private directory, and
+implements the primitives ``_stat``, ``_exec``, ``_exec_start``, ``_put_file`` and ``_get_file``; ``_list_dir`` and
+the directory transfers answer the loud refusal of a verb the provider lacks until it implements them, and
+``check_verb`` gives that refusal before any path of the verb is read. The session's identity and lifecycle — the
+ledger id, ``info``, ``touch``, ``destroy`` —, its environment, and the bounds, the path resolution and the
+containment of every verb are the kit session's (:mod:`~tai42_kit.sandbox.kit_session`), which builds the runtime
+session and delegates each runtime act to it; no consumer receives a runtime session. Every path a files primitive
+receives is absolute and resolved by the kit, every symbolic link on it followed.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ class ManagedSandboxSession(ABC):
 
     @property
     @abstractmethod
-    def scratch_path(self) -> str:
+    def private_dir_path(self) -> str:
         """The ABSOLUTE path, as an exec sees it, of a writable directory of this compute alone, which dies with it."""
 
     @abstractmethod

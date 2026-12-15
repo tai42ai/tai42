@@ -184,7 +184,7 @@ class _Create:
 
     async def _write_base_env(self, runtime: ManagedSandboxSession) -> None:
         """Write the session's environment, its ``HOME`` the home the runtime declares, where every exec reads it."""
-        command = base_env_write_command(base_env_path(runtime.scratch_path))
+        command = base_env_write_command(base_env_path(runtime.private_dir_path))
         content = base_env_file(self._env, home_path=runtime.home_path)
         result = await self._run_own(runtime, command, stdin=content)
         if result.exit_code != 0:

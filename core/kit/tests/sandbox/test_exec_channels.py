@@ -51,8 +51,8 @@ def _run(argv: list[str], *, path: str, stdin: bytes = b"") -> subprocess.Comple
 class _Exec:
     """Wrapped execs over one base-env file, written as a compute's is."""
 
-    def __init__(self, scratch: Path, image_path: str, env: dict[str, SecretStr]) -> None:
-        self.file = Path(base_env_path(str(scratch)))
+    def __init__(self, private_dir: Path, image_path: str, env: dict[str, SecretStr]) -> None:
+        self.file = Path(base_env_path(str(private_dir)))
         self._image_path = image_path
         written = _run(
             base_env_write_command(str(self.file)), path=image_path, stdin=base_env_file(env, home_path="/home/u")
@@ -232,10 +232,10 @@ def test_the_block_is_one_quoted_export_line_per_key() -> None:
 
 
 def test_a_wrapped_command_reads_back_as_it_was_given() -> None:
-    wrapped = wrap_exec(["cmd", "", "a b"], env_file="/scratch/tai-env", block_length=12)
+    wrapped = wrap_exec(["cmd", "", "a b"], env_file="/private/tai-env", block_length=12)
     read = unwrap_exec(wrapped)
     assert read is not None
-    assert (read.argv, read.env_file, read.block_length) == (["cmd", "", "a b"], "/scratch/tai-env", 12)
+    assert (read.argv, read.env_file, read.block_length) == (["cmd", "", "a b"], "/private/tai-env", 12)
 
 
 @pytest.mark.parametrize("argv", [[], ["sh", "-c", "true"], base_env_write_command("/tmp/tai-env")])
