@@ -77,7 +77,10 @@ class SandboxSettings(RedisConnectionSettingsBase):
     prepare_poll_seconds: float = Field(
         default=2,
         gt=0,
-        description="How long a caller waits between two reads of an environment another is preparing.",
+        description=(
+            "How long a caller waits between two reads of an environment another is preparing, and the reach's "
+            "apply between two reads of a session whose create is in flight."
+        ),
     )
     prepared_environment_retention_seconds: float = Field(
         default=2592000,
