@@ -35,6 +35,7 @@ from tai42_skeleton.sessions.store import read_record
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
+    OWN_KEY_UNBOUND,
     SessionWorld,
     hold_ended,
     holder_failures,
@@ -42,6 +43,7 @@ from .conftest import (
     listener_released,
     listener_written,
     next_holder_executes_the_fail,
+    own_key_unbound,
     raised_after_failure,
     taken_by_the_next_holder,
     the_first_append_of_fails,
@@ -114,6 +116,17 @@ async def test_a_failing_kind_fork_fails_the_new_session_with_the_source_error_u
     assert "session.forked" not in names
     assert "session.opened" not in await world.event_names(forked)
     assert await _commands_done(source)
+
+
+async def test_a_fork_whose_own_identity_cannot_be_bound_fails_with_the_engine_door_s_bind_text(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await world.opened_with_a_turn()
+    own_key_unbound(monkeypatch)
+    forked = str((await fork_session(source))["id"])
+    (failed,) = await world.until_event(forked, "session.failed")
+    assert failed.data == {"code": "fork_failed", "message": OWN_KEY_UNBOUND}
+    assert "session.opened" not in await world.event_names(forked)
 
 
 async def test_a_keep_running_fork_whose_start_raises_fails_both_logs_under_start_failed(world: SessionWorld) -> None:
@@ -411,7 +424,7 @@ def _listener_released_after_the_fork_call(world: SessionWorld, monkeypatch: pyt
     world.kind.hold_listener.clear()
     open_reach = forking_module.open_reach
 
-    async def open_reach_once_written(held: HeldSession) -> list[str] | None:
+    async def open_reach_once_written(held: HeldSession) -> list[str]:
         await listener_released(world)
         return await open_reach(held)
 
@@ -505,7 +518,7 @@ async def test_a_kind_s_failure_written_on_the_new_session_after_its_fork_call_s
     open_reach = forking_module.open_reach
     held_reach: list[str] = []
 
-    async def open_reach_held_once(held: HeldSession) -> list[str] | None:
+    async def open_reach_held_once(held: HeldSession) -> list[str]:
         if not held_reach:
             held_reach.append(held.session_id)
             reaching.set()

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.sandbox import SandboxPutFileBoundError
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.operations.limits import PersonNotFoundError, effective_limits
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle, wake_compute
@@ -169,9 +170,10 @@ async def _run_fork(source: Holder, forked: Holder, command: Command, turn: int 
     fork = held.kind.fork(forked.runtime, source.held.sandbox, turn)
     if not await kind_step(held, done, fork, fails_under(held, "fork_failed", done)):
         return
-    reach = await open_reach(held)
-    if reach is None:
-        await fail_session(held, "fork_failed", f"session {held.session_id}'s own identity cannot be bound", done)
+    try:
+        reach = await open_reach(held)
+    except IdentityBindError as unbound:
+        await fail_session(held, "fork_failed", str(unbound), done)
         return
     if held.record.keep_running and not await start_engine(held, forked.runtime, done):
         return

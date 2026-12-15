@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState, ResolvedInput
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions.session_ask import session_ask_held
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks, withdraw_unheld_asks
 from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, arguments_digest, end_bridge_call, lost_result
@@ -26,7 +27,7 @@ from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.engine_turns import resume_engine_turn
 from tai42_skeleton.sessions.actor.failure import command_done, fail_session, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession
-from tai42_skeleton.sessions.actor.turn_binds import session_identity
+from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, write_turn_end
 from tai42_skeleton.sessions.actor.turns import bridge_end_writer, hold_input_turn, launch_turn
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
@@ -68,10 +69,10 @@ async def execute_open(holder: Holder, command: Command) -> None:
     except StepFailedError as failure:
         await fail_session(held, failure.code, failure.message, done)
         return
-    reach = await open_reach(held)
-    if reach is None:
-        message = f"session {held.session_id}'s own identity cannot be bound"
-        await fail_session(held, "open_failed", message, done)
+    try:
+        reach = await open_reach(held)
+    except IdentityBindError as unbound:
+        await fail_session(held, "open_failed", str(unbound), done)
         return
     if record.keep_running and not await start_engine(held, holder.runtime, done):
         return
@@ -84,10 +85,12 @@ async def execute_open(holder: Holder, command: Command) -> None:
     await held.reread()
 
 
-async def open_reach(held: HeldSession) -> list[str] | None:
-    """The tool reach an open keeps, under the session's own identity; ``None`` where that identity cannot be bound."""
-    identity = await session_identity(held.record)
-    return None if identity is None else await compute_tool_reach(held.template.tools, identity)
+async def open_reach(held: HeldSession) -> list[str]:
+    """The tool reach an open keeps, under the session's own identity.
+
+    Raises :class:`IdentityBindError` for the ``engine`` door where that identity cannot be bound.
+    """
+    return await compute_tool_reach(held.template.tools, await bound_session_identity(held.record))
 
 
 async def logged_acknowledgement(session_id: str) -> Acknowledged:

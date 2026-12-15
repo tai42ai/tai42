@@ -84,7 +84,7 @@ async def test_a_kind_declaring_no_connections_setting_is_handed_no_entry(
     monkeypatch.setenv(_SETTING, json.dumps([{"connection_id": "conn-a"}]))
     held = _held(None)
 
-    await resolve_credentials(held, None)
+    await resolve_credentials(held, DEPLOYMENT_IDENTITY)
 
     assert resolved == []
     assert held.credentials == {}

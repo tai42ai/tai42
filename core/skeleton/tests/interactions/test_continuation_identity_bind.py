@@ -101,7 +101,9 @@ def keys(monkeypatch) -> SimpleNamespace:
 
 
 def _disabled_key() -> IdentityAuthorityError:
-    return IdentityAuthorityError(f"access denied: key {_KEY!r} is disabled", principal=_KEY, defect="is disabled")
+    return IdentityAuthorityError(
+        f"access denied: key {_KEY!r} is disabled", principal=_KEY, defect="is disabled", noun="key"
+    )
 
 
 class _Tools:

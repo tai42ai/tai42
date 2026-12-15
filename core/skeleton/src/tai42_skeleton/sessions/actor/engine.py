@@ -21,7 +21,8 @@ from tai42_contract.connectors.models import ResolvedConnection
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 from tai42_kit.settings.base import present_env_value
 
-from tai42_skeleton.authz.execution import execution_identity_scope, rebuild_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors.runtime.refresh import SAFETY_MARGIN_SECONDS
 from tai42_skeleton.connectors.runtime.resolver import (
     resolve_shared_connection,
@@ -37,6 +38,7 @@ from tai42_skeleton.sessions.actor.failure import (
     write_error,
 )
 from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity
 from tai42_skeleton.sessions.connection_entries import connection_entries_of
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.signin_order import SigninFallback, SigninFallbackRefusedError, signin_credential
@@ -75,7 +77,7 @@ async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Endin
     return True
 
 
-async def resolve_credentials(held: HeldSession, identity: Any) -> None:
+async def resolve_credentials(held: HeldSession, identity: CallerIdentity) -> None:
     """Resolve the kind's credentials fresh for the session's owner into ``held.credentials``.
 
     The credential settings' values; the sign-in credential ``signin_credential`` reaches, or its
@@ -90,7 +92,7 @@ async def resolve_credentials(held: HeldSession, identity: Any) -> None:
         raise CredentialUnresolvedError(str(exc)) from exc
 
 
-async def _resolve_into(held: HeldSession, identity: Any) -> None:
+async def _resolve_into(held: HeldSession, identity: CallerIdentity) -> None:
     kind = held.kind
     credentials: dict[str, Any] = {}
     record: list[dict[str, Any]] = []
@@ -112,10 +114,6 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
             record.append(connection_used_record(signin))
     entries: Sequence[ConnectionEntry] = ()
     if kind.connections_setting is not None:
-        if identity is None:
-            raise CredentialUnresolvedError(
-                f"session {held.session_id}'s identity cannot be bound to resolve its connections"
-            )
         entries = _listed_entries(kind.connections_setting)
         with execution_identity_scope(identity):
             for entry in entries:
@@ -150,10 +148,10 @@ async def refresh_credentials(held: HeldSession, runtime: SessionRuntime) -> Non
     with what it has; a placement that fails is the one rule's failure, ending nothing more.
     """
     try:
-        await resolve_credentials(held, await rebuild_execution_identity(held.record.key or held.record.owner))
-    except CredentialUnresolvedError as exc:
+        await resolve_credentials(held, await bound_session_identity(held.record))
+    except (IdentityBindError, CredentialUnresolvedError) as refusal:
         held.credentials_due = None
-        await write_error(held, 0, CREDENTIAL_UNRESOLVED, str(exc))
+        await write_error(held, 0, CREDENTIAL_UNRESOLVED, str(refusal))
         return
     await place_credentials(held, runtime, nothing_more)
 

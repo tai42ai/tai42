@@ -51,6 +51,7 @@ from .._fakes.advisory_locks import FakeAdvisoryLocks
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
+    OWN_KEY_UNBOUND,
     SessionWorld,
     attached_frames,
     before_the_release,
@@ -64,6 +65,7 @@ from .conftest import (
     listener_released,
     moment_past,
     notifications_on_the_real_redis,
+    own_key_unbound,
     owner_notices,
     pending_fails,
     raised_after_failure,
@@ -815,6 +817,16 @@ async def test_a_failing_build_fails_the_open_under_its_code(world: SessionWorld
     (failed,) = await world.until_event(view["id"], "session.failed")
     assert failed.data == {"code": "open_failed", "message": "no disk"}
     assert await world.state(view["id"]) == "failed"
+
+
+async def test_an_open_whose_own_identity_cannot_be_bound_fails_with_the_engine_door_s_bind_text(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own_key_unbound(monkeypatch)
+    view = await open_session(agent=world.agent)
+    (failed,) = await world.until_event(view["id"], "session.failed")
+    assert failed.data == {"code": "open_failed", "message": OWN_KEY_UNBOUND}
+    assert "session.opened" not in await world.event_names(view["id"])
 
 
 async def test_a_failing_start_drops_the_input_and_fails_the_session(world: SessionWorld) -> None:

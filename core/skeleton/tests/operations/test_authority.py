@@ -257,7 +257,9 @@ async def test_a_key_that_cannot_carry_a_fire_is_refused_on_the_runs_as_member(
     _principal_rows(monkeypatch, {})
 
     async def _disabled(_enforcer, runs_as: str, *, bound_fingerprint: str) -> object:
-        raise IdentityAuthorityError(f"key {runs_as!r} is disabled", principal=runs_as, defect="is disabled")
+        raise IdentityAuthorityError(
+            f"key {runs_as!r} is disabled", principal=runs_as, defect="is disabled", noun="key"
+        )
 
     monkeypatch.setattr(authority, "assert_identity_carries_authority", _disabled)
 

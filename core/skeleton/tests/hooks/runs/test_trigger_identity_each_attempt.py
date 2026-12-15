@@ -24,7 +24,7 @@ def revoked(monkeypatch) -> set[str]:
     async def _build(runs_as, *, bound_fingerprint):
         if runs_as in keys:
             raise execution.IdentityAuthorityError(
-                f"access denied: key {runs_as!r} has no policy", principal=runs_as, defect="x"
+                f"access denied: key {runs_as!r} has no policy", principal=runs_as, defect="x", noun="key"
             )
         return await real(runs_as, bound_fingerprint=bound_fingerprint)
 

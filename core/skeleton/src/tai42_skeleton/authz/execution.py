@@ -112,18 +112,20 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str) -> Calle
 class IdentityAuthorityError(PermissionDeniedError):
     """A bound identity, a key or an account, cannot carry authority AT ALL.
 
-    The refusal :func:`assert_identity_carries_authority` raises. ``principal`` is whose defect it
-    is (the key or account, or its owner); ``defect`` is the phrase naming it ("is disabled") and
-    carries NO principal id, so a door answering an untrusted caller can compose a refusal naming
-    only the party that caller may read. The message names a fingerprint-less account a
-    ``principal``, a minted key a ``key``.
+    The refusal :func:`assert_identity_carries_authority` raises. A door composes its own refusal
+    from three facts: ``principal``, whose defect it is (the key or account, or its owner);
+    ``defect``, the phrase naming it ("is disabled"); and ``noun``, what the bound identity is, a
+    minted ``key`` or a fingerprint-less account's ``principal``, the word the message names it by.
+    ``defect`` and ``noun`` carry NO principal id, so a door answering an untrusted caller can
+    compose a refusal naming only the party that caller may read.
     """
 
-    def __init__(self, message: str, *, principal: str, defect: str) -> None:
-        """Build the refusal with ``message``, the offending ``principal``, and the ``defect`` phrase."""
+    def __init__(self, message: str, *, principal: str, defect: str, noun: str) -> None:
+        """Build the refusal with ``message``, the offending ``principal``, the ``defect`` phrase and the ``noun``."""
         super().__init__(message)
         self.principal = principal
         self.defect = defect
+        self.noun = noun
 
 
 class IdentityBindError(PermissionDeniedError):
@@ -165,16 +167,15 @@ def _bound_noun(bound_fingerprint: str) -> str:
     return "key" if bound_fingerprint else "principal"
 
 
-def _bind_refusal(door: str, key: str, refusal: IdentityAuthorityError, *, bound_fingerprint: str) -> IdentityBindError:
-    """The refusal of ``door``'s bind of ``key``, bound to ``bound_fingerprint``, whose authority ``refusal`` denied."""
-    noun = _bound_noun(bound_fingerprint)
-    party = f"its {noun}" if refusal.principal == key else f"its {noun}'s owner"
+def _bind_refusal(door: str, key: str, refusal: IdentityAuthorityError) -> IdentityBindError:
+    """The refusal of ``door``'s bind of ``key``, whose authority ``refusal`` denied."""
+    party = f"its {refusal.noun}" if refusal.principal == key else f"its {refusal.noun}'s owner"
     return IdentityBindError(door=door, cause=f"{party} {refusal.defect}")
 
 
 def _authority_refusal(key: str, principal: str, defect: str, *, noun: str) -> IdentityAuthorityError:
     subject = f"{noun} {key!r}" if principal == key else f"owner {principal!r} of {noun} {key!r}"
-    return IdentityAuthorityError(f"access denied: {subject} {defect}", principal=principal, defect=defect)
+    return IdentityAuthorityError(f"access denied: {subject} {defect}", principal=principal, defect=defect, noun=noun)
 
 
 # The defect phrase each standing refusal names, on the principal it is about.
@@ -315,7 +316,7 @@ async def bind_execution_identity(
         try:
             identity = await build_execution_identity(runs_as, bound_fingerprint=bound_fingerprint)
         except IdentityAuthorityError as refusal:
-            raise _bind_refusal(door, runs_as, refusal, bound_fingerprint=bound_fingerprint) from refusal
+            raise _bind_refusal(door, runs_as, refusal) from refusal
         if owner is not None and identity.principal != owner:
             raise IdentityBindError(door=door, cause=RUNS_AS_NOT_HELD)
     with execution_identity_scope(identity):
@@ -348,28 +349,15 @@ async def bind_internal_identity() -> AsyncIterator[CallerIdentity]:
         yield INTERNAL_PRINCIPAL
 
 
-class _LiveRebuildRefusedError(Exception):
-    """A rebuild from live grants that do not carry authority: the refusal, and the live fingerprint it was bound to."""
-
-    def __init__(self, refusal: IdentityAuthorityError, *, bound_fingerprint: str) -> None:
-        super().__init__(str(refusal))
-        self.refusal = refusal
-        self.bound_fingerprint = bound_fingerprint
-
-
 async def _rebuild_from_live_grants(key: str) -> CallerIdentity:
     """The identity of ``key`` built from its current live grants, anchored to its live fingerprint.
 
     With access control off the deployment's own identity, whatever key is given. Raises
-    :class:`_LiveRebuildRefusedError` where the grants no longer carry authority.
+    :class:`IdentityAuthorityError` where the grants no longer carry authority.
     """
     if not access_control_settings().enable:
         return DEPLOYMENT_IDENTITY
-    fingerprint = await _live_fingerprint(key)
-    try:
-        return await build_execution_identity(key, bound_fingerprint=fingerprint)
-    except IdentityAuthorityError as refusal:
-        raise _LiveRebuildRefusedError(refusal, bound_fingerprint=fingerprint) from refusal
+    return await build_execution_identity(key, bound_fingerprint=await _live_fingerprint(key))
 
 
 async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
@@ -396,7 +384,7 @@ async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
     """
     try:
         return await _rebuild_from_live_grants(key)
-    except _LiveRebuildRefusedError:
+    except IdentityAuthorityError:
         return None
 
 
@@ -407,10 +395,8 @@ async def rebuild_door_identity(key: str, *, door: str) -> CallerIdentity:
     """
     try:
         return await _rebuild_from_live_grants(key)
-    except _LiveRebuildRefusedError as refused:
-        raise _bind_refusal(
-            door, key, refused.refusal, bound_fingerprint=refused.bound_fingerprint
-        ) from refused.refusal
+    except IdentityAuthorityError as refusal:
+        raise _bind_refusal(door, key, refusal) from refusal
 
 
 async def _live_fingerprint(key: str) -> str:
@@ -496,7 +482,7 @@ class RunsAsScan:
                 raise ExecutionConditionError(str(recorded), principal=recorded.principal) from recorded
             if recorded is not None:
                 raise IdentityAuthorityError(
-                    str(recorded), principal=recorded.principal, defect=recorded.defect
+                    str(recorded), principal=recorded.principal, defect=recorded.defect, noun=recorded.noun
                 ) from recorded
             return
         try:

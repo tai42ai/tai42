@@ -37,7 +37,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tests._process_app import bind_app_with_empty_manifest
 
-from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
@@ -54,7 +54,7 @@ from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 from tai42_skeleton.sessions import address_reply
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
-from tai42_skeleton.sessions.actor import turns
+from tai42_skeleton.sessions.actor import turn_binds, turns
 from tai42_skeleton.sessions.actor.bridge import BridgeEndWriter, BridgeEventWriter, CallEnd
 from tai42_skeleton.sessions.actor.held import HeldSession, Hold, RunningTurn
 from tai42_skeleton.sessions.actor.holder import Holder
@@ -437,6 +437,18 @@ def resolved_connection(*, shared: bool, expires_at: datetime | None = None) -> 
         credential=ConnectionCredential(),
     )
 
+
+def own_key_unbound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The session's own identity refused at its bind, as a disabled key is: its door's bind text."""
+
+    async def refused(key: str, *, door: str) -> Any:
+        raise IdentityBindError(door=door, cause="its key is disabled")
+
+    monkeypatch.setattr(turn_binds, "rebuild_door_identity", refused)
+
+
+#: The ``engine`` door's bind text of a session whose own key is disabled.
+OWN_KEY_UNBOUND = "the engine door's identity cannot be bound: its key is disabled"
 
 #: The kind's failure its listener writes outside a turn.
 LISTENER_LOST = {"code": "engine_lost", "message": "listener lost"}
