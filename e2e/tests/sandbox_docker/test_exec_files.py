@@ -5,8 +5,7 @@ and leaves no output identity of its own behind in ``/tmp``: the next exec in th
 only its own.
 
 Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -16,10 +15,9 @@ import time
 import pytest
 from tai42_contract.sandbox import SandboxSessionSpec
 
-from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_an_exec_whose_output_a_process_it_started_held_leaves_no_identity_behind() -> None:
     spec = SandboxSessionSpec(

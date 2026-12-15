@@ -8,8 +8,7 @@ command's own exit code, which the kill read from the wrapper, though the engine
 code for an exec whose output is still held.
 
 Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS, OUTPUT_HELD_NOTE
 
-from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 # A command that exits at once, leaving a process in its group that writes a line a second for
 # five seconds on the exec's stdout.
@@ -58,7 +57,6 @@ async def _read_to_end(
     return [item async for item in output]
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_an_exec_whose_output_a_process_it_started_holds_returns_that_output_to_its_end() -> None:
     async with open_sandbox() as sandbox:
@@ -73,7 +71,6 @@ async def test_an_exec_whose_output_a_process_it_started_holds_returns_that_outp
             await session.destroy()
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_an_exec_whose_output_is_held_past_its_deadline_times_out_with_the_holder_noted() -> None:
     async with open_sandbox() as sandbox:
@@ -90,7 +87,6 @@ async def test_an_exec_whose_output_is_held_past_its_deadline_times_out_with_the
             await session.destroy()
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_kill_that_leaves_the_output_held_ends_the_output_at_once_with_the_commands_status() -> None:
     async with open_sandbox() as sandbox:

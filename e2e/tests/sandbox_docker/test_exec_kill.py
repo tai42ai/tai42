@@ -10,8 +10,7 @@ lands with part of an output frame received: its output still ends with the kill
 never an error.
 
 Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ import signal
 import pytest
 from tai42_contract.sandbox import SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 
-from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 _KILLED_EXIT_CODE = 128 + signal.SIGKILL
 
@@ -33,7 +32,6 @@ _LIST_ZOMBIES = (
 )
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_killed_execs_leave_no_zombie_and_end_with_the_killed_status() -> None:
     spec = SandboxSessionSpec(
@@ -70,7 +68,6 @@ _PROCESS_STATE = (
 )
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_kill_stops_the_child_a_command_started_in_its_process_group() -> None:
     spec = SandboxSessionSpec(
@@ -99,7 +96,6 @@ async def test_a_kill_stops_the_child_a_command_started_in_its_process_group() -
             await session.destroy()
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_kill_of_a_command_writing_without_pause_ends_its_output_with_the_killed_status() -> None:
     spec = SandboxSessionSpec(

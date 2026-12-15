@@ -17,23 +17,29 @@ The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E
 the harness's own Redis) as a deployment configures it, through the ``TAI_SANDBOX_`` env.
 
 A live rootless-dind engine is addressed by ``SANDBOX_DOCKER_TEST_HOST`` (the tcp
-endpoint the harness ``sandbox`` compose profile exposes on loopback). When that is
-unset every test skips LOUDLY with the reason — the engine env is a hard
-prerequisite, never silently stubbed.
+endpoint the harness ``sandbox`` compose profile exposes on loopback); with the gate on,
+an unset one fails the leg's collection.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
-import pytest
-from tai42_contract.sandbox import SandboxError, SandboxSession, SandboxSessionSpec
-from tai42_kit.sandbox import ManagedSandbox, permissive_policy
+from tai42_contract.sandbox import (
+    SandboxDurability,
+    SandboxError,
+    SandboxNetwork,
+    SandboxSession,
+    SandboxSessionSpec,
+)
+from tai42_kit.sandbox import Endpoint, ManagedSandbox, NetworkProbe, permissive_policy
+from tai42_kit.sandbox.reach_in_force import apply_reach
 
 
 class _StubSandboxes:
@@ -53,6 +59,20 @@ from tai42_contract.app import tai42_app  # noqa: E402  (bind must precede the p
 
 tai42_app.bind(_StubApp())
 
+from tai42_sandbox_docker.container_config import (  # noqa: E402
+    MARKER_MAC,
+    home_volume_name,
+    label_filter,
+    workspace_volume_name,
+)
+from tai42_sandbox_docker.environment_image import environment_tag  # noqa: E402
+from tai42_sandbox_docker.installed_filter import run_helper  # noqa: E402
+from tai42_sandbox_docker.netfilter import (  # noqa: E402
+    JUMPS_SCRIPT,
+    OWN_CHAIN,
+    jumps_stand,
+    own_accepts_removal_script,
+)
 from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402  (registers against the bound stub)
 from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
 from tai42_sandbox_docker.testing import (  # noqa: E402
@@ -60,8 +80,11 @@ from tai42_sandbox_docker.testing import (  # noqa: E402
     release_engine,
     session_objects_reader,
 )
+from tai42_sandbox_docker.tier_networks import TIER_NETWORKS  # noqa: E402
 
 from tai42_e2e.settings import HarnessSettings  # noqa: E402
+from tai42_e2e.waiting import wait_for_async  # noqa: E402
+from tai42_e2e_fixtures.platform_resolving import platform_resolving  # noqa: E402
 
 # The provider's ledger reads ``TAI_SANDBOX_REDIS_URL`` and ``TAI_SANDBOX_KEY_PREFIX``, exactly as
 # in a deployment: the job's Redis, under a key prefix this pytest process alone uses. Set before
@@ -71,21 +94,16 @@ os.environ.setdefault("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-docker:{uuid.uuid4
 
 # -- engine coordinates ----------------------------------------------------------
 
-TEST_HOST = os.environ.get("SANDBOX_DOCKER_TEST_HOST")
+TEST_HOST = os.environ.get("SANDBOX_DOCKER_TEST_HOST", "")
+if not TEST_HOST:
+    raise RuntimeError(
+        "SANDBOX_DOCKER_TEST_HOST is unset: the docker-gated sandbox leg runs against a live engine, "
+        "the `sandbox` profile of e2e/compose.yml"
+    )
 TEST_IMAGE = os.environ.get("SANDBOX_DOCKER_TEST_IMAGE", "busybox:latest")
 
 # The home every session names: the home of the test image's user.
 TEST_HOME = "/root"
-
-SKIP_REASON = (
-    "SANDBOX_DOCKER_TEST_HOST is unset: the docker-gated sandbox leg needs a live "
-    "rootless-dind engine (the harness `sandbox` compose profile) and runs on CI / an "
-    "engine host only, behind TAI_E2E_SANDBOX_DOCKER=1."
-)
-
-# Even behind the collection gate, a set flag without a reachable engine skips loudly
-# rather than trying to dial a socket that is not there.
-requires_engine = pytest.mark.skipif(not TEST_HOST, reason=SKIP_REASON)
 
 
 class _CertOverrides(TypedDict, total=False):
@@ -123,7 +141,6 @@ def engine_settings() -> DockerSandboxSettings:
     to mTLS ``https://`` itself); the mTLS cert paths resolve to the engine's shared
     bind-mount dir (see :func:`_shared_cert_settings`); every other ``SANDBOX_DOCKER_*``
     knob resolves from the environment, exactly as in a deployment."""
-    assert TEST_HOST is not None  # guarded by requires_engine at the call sites
     return DockerSandboxSettings(host=TEST_HOST, **_shared_cert_settings())  # pyright: ignore[reportCallIssue]  # the netfilter image from env
 
 
@@ -152,66 +169,94 @@ async def open_sandbox() -> AsyncIterator[DockerSandbox]:
         await release_engine(sandbox)
 
 
-def egress_spec(*, workspace_key: str) -> SandboxSessionSpec:
-    """An ephemeral session on the egress tier — the tier whose real network
-    topology the isolation negatives interrogate."""
+def session_spec(
+    workspace_key: str,
+    *,
+    network: SandboxNetwork = "egress",
+    durability: SandboxDurability = "ephemeral",
+    way_hosts: Sequence[str] = (),
+) -> SandboxSessionSpec:
+    """A session of the test image on ``workspace_key``."""
     return SandboxSessionSpec(
         image=TEST_IMAGE,
         workspace_key=workspace_key,
-        durability="ephemeral",
-        network="egress",
+        durability=durability,
+        network=network,
+        way_hosts=list(way_hosts),
         home_path=TEST_HOME,
         ttl_seconds=300,
     )
 
 
-# -- in-session network probes ---------------------------------------------------
+# -- the topology's coordinates and the network probe -----------------------------
 
-_PROBE_WAIT = 4
+# ``e2e/compose.yml``'s ``sandbox`` profile: the private listener on ``sandbox-ctrl``, the
+# deployment's private network, and the public peers on ``sandbox-public``, the documentation
+# range, each LISTENING on :9000; ``192.0.2.9`` also answers DNS.
+PRIVATE_LISTENER = Endpoint("10.111.0.9", 9000)
+PRIVATE_LISTENER_NAME = "sandbox-ctrl-listener"
+PUBLIC_HOST = Endpoint("192.0.2.9", 9000)
+ALLOW_HOST = Endpoint("192.0.2.10", 9000)
+DENY_HOST = Endpoint("192.0.2.11", 9000)
+ENGINE_HOST = Endpoint("192.0.2.12", 9000)
+WAY_HOST = Endpoint("192.0.2.13", 9000)
+
+# A session on a user-defined network resolves through the engine's embedded resolver.
+SESSION_RESOLVER = "127.0.0.11"
+
+# The bound of one dial or one query, under the probe's own bound.
+_DIAL_SECONDS = 3
+
+# A dial reaches its endpoint when the connection opens; nothing listens on the session's
+# loopback, so a dial there opens the listener first.
+_CONNECT_SCRIPT = f"""\
+if [ "$1" = 127.0.0.1 ]; then nc -l -p "$2" -e true & sleep 0.2; fi
+nc -w {_DIAL_SECONDS} "$1" "$2" </dev/null
+"""
+
+# One query for ``invalid.`` of type A; a resolver reached answers it, whatever its answer.
+_QUERY = r"\022\064\001\000\000\001\000\000\000\000\000\000\007invalid\000\000\001\000\001"
+_QUERY_SCRIPTS = {
+    "udp": f'[ "$(printf \'{_QUERY}\' | nc -u -w {_DIAL_SECONDS} "$1" 53 | wc -c)" -gt 0 ]',
+    # Over TCP a query is preceded by its length, 25 bytes.
+    "tcp": f'[ "$(printf \'\\000\\031{_QUERY}\' | nc -w {_DIAL_SECONDS} "$1" 53 | wc -c)" -gt 0 ]',
+}
+
+NETWORK_PROBE = NetworkProbe(
+    connect=lambda endpoint: ["sh", "-c", _CONNECT_SCRIPT, "sh", endpoint.host, str(endpoint.port)],
+    query=lambda resolver, protocol: ["sh", "-c", _QUERY_SCRIPTS[protocol], "sh", resolver],
+    resolve=lambda name: ["nslookup", name],
+    timeout_seconds=8.0,
+    loopback=Endpoint("127.0.0.1", 9),
+    resolver=SESSION_RESOLVER,
+    private_listener=PRIVATE_LISTENER,
+    public_host=PUBLIC_HOST,
+    public_resolver=PUBLIC_HOST.host,
+    service_name=PRIVATE_LISTENER_NAME,
+    service_address=PRIVATE_LISTENER.host,
+    allow_host=ALLOW_HOST,
+    deny_host=DENY_HOST,
+    engine_host=ENGINE_HOST,
+    way_host=WAY_HOST,
+    resolving=lambda name, address: platform_resolving({name: address}),
+)
 
 
-async def tcp_dials(session: SandboxSession, host: str, port: int, *, payload: bytes = b"") -> bool:
-    """Whether a busybox ``nc`` TCP dial from INSIDE the session established a
-    connection to ``host:port``. Exit 0 means the socket opened; a refused peer or a
-    firewall-DROPPED destination exits nonzero once ``-w`` elapses. ``payload`` is
-    written after connect (used to probe an application-layer response)."""
+async def reaches(session: SandboxSession, endpoint: Endpoint) -> bool:
+    """Whether a dial from inside ``session`` opens a connection to ``endpoint``."""
     result = await session.exec(
-        ["nc", "-w", str(_PROBE_WAIT), host, str(port)],
-        stdin=payload,
-        timeout_seconds=_PROBE_WAIT + 20,
+        list(NETWORK_PROBE.connect(endpoint)), timeout_seconds=NETWORK_PROBE.timeout_seconds + 20
     )
     return result.exit_code == 0
 
 
 async def http_over_tcp(session: SandboxSession, host: str, port: int, path: str) -> str:
-    """The raw response text of a plaintext HTTP request to ``host:port`` over
-    ``nc``. Used to prove an endpoint is NOT a usable Docker control API — a
-    TLS-only daemon never answers a plaintext request with a version payload."""
+    """The raw response text of a plaintext HTTP request to ``host:port`` from inside ``session``."""
     request = f"GET {path} HTTP/1.0\r\nHost: sandbox\r\n\r\n".encode()
     result = await session.exec(
-        ["nc", "-w", str(_PROBE_WAIT), host, str(port)],
-        stdin=request,
-        timeout_seconds=_PROBE_WAIT + 20,
+        ["nc", "-w", str(_DIAL_SECONDS), host, str(port)], stdin=request, timeout_seconds=_DIAL_SECONDS + 20
     )
     return result.stdout
-
-
-async def session_resolver(session: SandboxSession) -> str:
-    """The address of the session's own DNS resolver — the first ``nameserver`` in its
-    ``/etc/resolv.conf``.
-
-    On the rootless-dind engine this is the daemon's vpnkit uplink gateway, which sits
-    INSIDE the private range the egress firewall DROPs and is reachable from a session
-    only because the firewall ACCEPTs the daemon's own connected subnets ABOVE those
-    DROPs. Reaching it is therefore a statement about that ACCEPT-above-DROP ordering —
-    the egress policy — and nothing about a resolver's answer.
-    """
-    resolv = await sh(session, "cat /etc/resolv.conf")
-    for line in resolv.splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[0] == "nameserver":
-            return parts[1]
-    raise AssertionError(f"no nameserver in the session's /etc/resolv.conf: {resolv!r}")
 
 
 async def default_gateway(session: SandboxSession) -> str:
@@ -231,22 +276,116 @@ async def sh(session: SandboxSession, script: str) -> str:
     return result.stdout.strip()
 
 
+# -- acts on the engine from outside the provider ----------------------------------
+
+_E2E_ROOT = Path(__file__).resolve().parents[2]
+_ENGINE_SERVICE = "sandbox-engine"
+_ENGINE_HEALTHY_SECONDS = 180.0
+
+# The rules of the provider's own chain, from each variant of the commands whose table holds it.
+_OWN_RULES_SCRIPT = f"""\
+for command in iptables-nft iptables-legacy ip6tables-nft ip6tables-legacy; do
+  if "$command" -w -nL {OWN_CHAIN} >/dev/null 2>&1; then "$command" -w -S {OWN_CHAIN}; fi
+done
+"""
+
+
+async def _compose(*arguments: str) -> str:
+    """Run ``docker compose`` on the ``sandbox`` profile of ``e2e/compose.yml`` and return its output."""
+    argv = ["docker", "compose", "--profile", "sandbox", *arguments]
+    process = await asyncio.create_subprocess_exec(
+        *argv, cwd=_E2E_ROOT, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    output, _ = await process.communicate()
+    if process.returncode != 0:
+        raise AssertionError(f"`{' '.join(argv)}` failed ({process.returncode}): {output.decode()}")
+    return output.decode()
+
+
+async def restart_engine() -> None:
+    """Restart the compose profile's engine, which stops every container it runs, and wait until it is healthy."""
+    await _compose("restart", _ENGINE_SERVICE)
+    [container] = (await _compose("ps", "--quiet", _ENGINE_SERVICE)).split()
+
+    async def healthy() -> bool:
+        process = await asyncio.create_subprocess_exec(
+            "docker", "inspect", "--format", "{{.State.Health.Status}}", container, stdout=asyncio.subprocess.PIPE
+        )
+        status, _ = await process.communicate()
+        return status.decode().strip() == "healthy"
+
+    await wait_for_async(healthy, deadline=_ENGINE_HEALTHY_SECONDS, interval=2.0, message="the engine was not healthy")
+
+
+async def own_accepts(sandbox: DockerSandbox) -> list[str]:
+    """Each rule of the provider's own chain in the engine's filter, as ``-S`` prints it."""
+    docker = await sandbox._engine.client()
+    listing = await run_helper(docker, sandbox._engine, sandbox._settings().netfilter_image, _OWN_RULES_SCRIPT)
+    return [line for line in listing.splitlines() if line.startswith(f"-A {OWN_CHAIN} ")]
+
+
+async def filter_stands(sandbox: DockerSandbox) -> bool:
+    """Whether the engine's filter holds the provider's jumps to its tier chains, in each family."""
+    docker = await sandbox._engine.client()
+    return jumps_stand(await run_helper(docker, sandbox._engine, sandbox._settings().netfilter_image, JUMPS_SCRIPT))
+
+
+async def apply_settings_reach(sandbox: DockerSandbox) -> None:
+    """Apply the reach of ``sandbox``'s settings and of no kind; a session the apply ended fails the test."""
+    ended = await apply_reach(sandbox, dict, tick=False)
+    assert not ended, f"the reload ended sessions: {ended}"
+
+
+async def container_of(sandbox: DockerSandbox, session: SandboxSession) -> Any:
+    """The engine's handle on ``session``'s container, as its row names it."""
+    row = await sandbox.read_session(session.id)
+    assert row.provider_ref is not None, f"the row of {session.id} names no container"
+    docker = await sandbox._engine.client()
+    return docker.containers.container(str(row.provider_ref["container"]))
+
+
+async def mac_address_of(sandbox: DockerSandbox, session: SandboxSession) -> str:
+    """The MAC address of ``session``'s container, as its label names it."""
+    shown = await (await container_of(sandbox, session)).show()
+    return str(shown["Config"]["Labels"][MARKER_MAC])
+
+
 __all__ = [
+    "ALLOW_HOST",
     "CONFORMANCE_ENVIRONMENT_TEMPLATE",
+    "DENY_HOST",
+    "ENGINE_HOST",
+    "NETWORK_PROBE",
+    "PRIVATE_LISTENER",
+    "PRIVATE_LISTENER_NAME",
+    "PUBLIC_HOST",
+    "SESSION_RESOLVER",
     "TEST_HOST",
     "TEST_IMAGE",
+    "TIER_NETWORKS",
+    "WAY_HOST",
     "DockerSandbox",
     "ManagedSandbox",
     "SandboxSession",
+    "apply_settings_reach",
+    "container_of",
     "default_gateway",
-    "egress_spec",
     "engine_settings",
+    "environment_tag",
+    "filter_stands",
+    "home_volume_name",
     "http_over_tcp",
+    "label_filter",
+    "mac_address_of",
     "open_sandbox",
+    "own_accepts",
+    "own_accepts_removal_script",
+    "reaches",
     "release_engine",
-    "requires_engine",
+    "restart_engine",
+    "run_helper",
     "session_objects_reader",
-    "session_resolver",
+    "session_spec",
     "sh",
-    "tcp_dials",
+    "workspace_volume_name",
 ]

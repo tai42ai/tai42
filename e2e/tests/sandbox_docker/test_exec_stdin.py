@@ -6,8 +6,7 @@ the stream open: the output ends with the command's exit code within the exec's 
 the write in flight raises the closed-stream error.
 
 Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 from tai42_kit.sandbox.sibling_kill_handle import STDIN_STREAM_CLOSED
 
-from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 # A stdin write far past every buffer between the provider and the command: the attach
 # connection's socket and transport buffers, and those of each proxy that forwards the engine's
@@ -31,7 +30,6 @@ _LARGE_STDIN = b"y" * (64 << 20)
 _TIMEOUT_SECONDS = 10.0
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_an_interactive_exec_whose_command_exits_under_a_large_stdin_write_ends_with_its_exit_code() -> None:
     spec = SandboxSessionSpec(

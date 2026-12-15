@@ -919,18 +919,18 @@ jobs:
         env:
           TAI_E2E_STORAGE: github
         run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-github-storage.xml tests/storage
-      - name: Run the docker sandbox isolation leg (default leg)
+      - name: Run the docker sandbox leg (default leg)
         # The one docker-gated sandbox leg (tests/sandbox_docker): the real
         # sandbox-docker provider driven against a REAL rootless-dind engine, for
-        # the kit conformance pass + the four session-isolation negatives that
-        # only a true network-split + egress-firewall + mTLS topology can prove.
-        # The process-based fake sandbox carries the sandbox surface on every
-        # other leg, so — like the isolation topology — this is backend-invariant
-        # and one leg suffices: the default (arq) leg, shard 1.
+        # the kit conformance pass, its network probes on the three tiers, the
+        # provider's own filter through reloads and engine restarts, and the
+        # environment image. The process-based fake sandbox carries the sandbox
+        # surface on every other leg, so this is backend-invariant and one leg
+        # suffices: the default (arq) leg, shard 1.
         # The compose `sandbox` profile self-generates the dind mTLS client certs
         # into the bind-mounted dir; it is pre-created world-writable so the
         # rootless daemon's mapped uid can write into it (the entrypoint then
-        # relaxes the *.pem to world-readable for the host SUT's mTLS dial).
+        # relaxes the *.pem to world-readable for the host's mTLS dial).
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
         working-directory: e2e
         env:
@@ -939,16 +939,14 @@ jobs:
           SANDBOX_DOCKER_TEST_HOST: tcp://127.0.0.1:2376
           # The engine's own image, as e2e/compose.yml pins it, programs the engine's packet filter.
           SANDBOX_DOCKER_NETFILTER_IMAGE: docker:28-dind-rootless@sha256:7c3e797187e43738220462658f4586572cbd3bf009f728b21e34d9c5c06ce431
-          # The genuinely-listening RFC1918 control-plane host on sandbox-ctrl the
-          # RFC1918-drop negative dials (the `sandbox-ctrl-listener` compose service
-          # at its static IP); without it that negative skips instead of asserting.
-          SANDBOX_DOCKER_BLOCKED_ADDR: 10.111.0.9:9000
+          # The deployment's private network the `internal` tier reaches: e2e/compose.yml's `sandbox-ctrl`.
+          TAI_SANDBOX_INTERNAL_CIDRS: 10.111.0.0/24
         run: |
           # Ubuntu-24.04 runners ship kernel.apparmor_restrict_unprivileged_userns=1,
           # which blocks rootlesskit from clone()-ing the user namespace the rootless
           # dind daemon needs — it exits(1) with "fork/exec /proc/self/exe: operation
           # not permitted". Relax it on the runner so the engine boots; the daemon
-          # still runs fully rootless, so the isolation negatives below are unaffected.
+          # still runs fully rootless.
           # Tolerant of kernels without the knob.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
           mkdir -p .sandbox-certs && chmod 0777 .sandbox-certs

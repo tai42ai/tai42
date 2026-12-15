@@ -9,8 +9,7 @@ left such a process leave no zombie behind: the session container's init reaps w
 wrapper keeps in each command's group.
 
 Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ from tai42_kit.sandbox.exec_kill import KILL_TIMEOUT_SECONDS
 
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 # The file the process the command leaves in its group records its pid in.
 _LEFT_PID = "/tmp/left-in-group.pid"
@@ -93,7 +92,6 @@ async def _until_the_command_exited(session: SandboxSession, left_pid: str) -> N
     await wait_for_async(exited, deadline=10, message="the exec's command never exited")
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_one_shot_deadline_kills_the_process_the_command_left_in_its_group() -> None:
     async with open_sandbox() as sandbox:
@@ -111,7 +109,6 @@ async def test_a_one_shot_deadline_kills_the_process_the_command_left_in_its_gro
             await session.destroy()
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_an_interactive_deadline_kills_the_process_the_command_left_in_its_group() -> None:
     async with open_sandbox() as sandbox:
@@ -130,7 +127,6 @@ async def test_an_interactive_deadline_kills_the_process_the_command_left_in_its
             await session.destroy()
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_kill_after_the_command_exited_kills_the_process_it_left_in_its_group() -> None:
     async with open_sandbox() as sandbox:
@@ -152,7 +148,6 @@ async def test_a_kill_after_the_command_exited_kills_the_process_it_left_in_its_
             await session.destroy()
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_execs_that_left_a_process_in_their_group_leave_no_zombie_behind() -> None:
     async with open_sandbox() as sandbox:

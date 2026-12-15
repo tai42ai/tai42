@@ -8,8 +8,7 @@ still delivers, so the deadline's stop does not wait on the engine: once the rea
 on, the exec times out at once, its kill noted as failed nowhere.
 
 Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from collections.abc import AsyncIterator
 import pytest
 from tai42_contract.sandbox import SandboxExecTimeoutError, SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 
-from ._support import TEST_HOME, TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 # The command: it writes to its stdout without pause, more than every buffer between it and
 # the reader holds, and never ends.
@@ -37,7 +36,6 @@ async def _read_to_end(output: AsyncIterator[SandboxStreamChunk | SandboxStreamE
         pass
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_command_writing_past_its_deadline_to_a_paused_reader_times_out_once_read_on() -> None:
     spec = SandboxSessionSpec(

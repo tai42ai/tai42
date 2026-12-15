@@ -2,17 +2,16 @@
 
 Every item of the suite — the session lifecycle, the exec seam and its deadline, the stop of
 what a command left in its group, the files verbs and their bounds, the credential channels,
-the disks, the ledger, the claims and each recovery case, the key's hold and the refusals —
-driven by :func:`tai42_kit.sandbox.run_sandbox_conformance` against
+the disks and their markers, the ledger, the claims and each recovery case, the key's hold, the
+refusals, the prepared environment, and the network items on the three tiers — driven by
+:func:`tai42_kit.sandbox.run_sandbox_conformance` against
 :class:`~tai42_sandbox_docker.provider.DockerSandbox` connected to the rootless-dind engine the
-harness ``sandbox`` compose profile stands up, its ledger on the job's Redis. The verbs the
-provider lacks are asserted refused in their items' places, and the tier items are off. A
-return is the certification that the docker provider gives every consumer the same
-session contract the process-based fake does on every other e2e leg.
+harness ``sandbox`` compose profile stands up, its ledger on the job's Redis. The network probes
+dial the profile's private listener and public peers from inside each session
+(``_support.NETWORK_PROBE``); ``TAI_SANDBOX_INTERNAL_CIDRS`` names the profile's private network.
 
 Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -23,12 +22,12 @@ from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 
 from ._support import (
     CONFORMANCE_ENVIRONMENT_TEMPLATE,
+    NETWORK_PROBE,
     TEST_IMAGE,
     DockerSandbox,
     engine_settings,
     open_sandbox,
     release_engine,
-    requires_engine,
     session_objects_reader,
 )
 
@@ -44,9 +43,8 @@ _SUPPORTS = ProviderCapabilities(
 )
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
-@pytest.mark.timeout(900)
+@pytest.mark.timeout(1800)
 async def test_docker_sandbox_conformance() -> None:
     # The provider-appropriate reject spec: a `vm` isolation floor is above the container
     # boundary this provider can give, so it must be refused loudly at create — the
@@ -77,6 +75,7 @@ async def test_docker_sandbox_conformance() -> None:
                 describe=session_objects_reader(settings),
                 redis_url=ledger_url,
                 supports=_SUPPORTS,
+                network_probe=NETWORK_PROBE,
                 environment_template=CONFORMANCE_ENVIRONMENT_TEMPLATE,
                 reject_specs=(reject_vm,),
             )
