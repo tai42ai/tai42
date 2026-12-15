@@ -5,17 +5,20 @@ These drive the checks of :mod:`tai42_kit.sandbox.conformance_create` against de
 non-conformant fakes: one that leaves or drops a failed create's row, drops the failure of its end,
 recovers nothing, runs a session with no prepared environment in place of the one it lacks,
 leaves standing the compute of a create taken over or the one it found on its key, removes what
-stands on its key without renewing its claim, or answers every end of a compute as made.
+stands on its key without renewing its claim, goes on past a renewal that raised, raises an error of
+its own in place of its renewal's, or answers every end of a compute as made.
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Awaitable, Callable, Sequence
 
 import pytest
 from tai42_contract.sandbox import SandboxEnvironmentNotReadyError, SandboxError, SandboxSessionSpec
 
 from tai42_kit.sandbox import (
+    ClaimLostError,
     ClaimRenewal,
     KitSandboxSession,
     ListedCompute,
@@ -108,6 +111,42 @@ class _RenewalSkippingSandbox(FakeSandbox):
         return await super()._create_compute(row, spec, way_host_addresses, no_claim_to_lose)
 
 
+class _LostClaimSwallowingSandbox(FakeSandbox):
+    """A provider that renews its claim at what stands on its key, swallows the lost claim and comes up beside it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._beside = False
+
+    def objects_of(self, workspace_key: str) -> list[ListedCompute]:
+        return [] if self._beside else super().objects_of(workspace_key)
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+    ) -> ProviderRef:
+        if not self.objects_of(row.workspace_key):
+            return await super()._create_compute(row, spec, way_host_addresses, renew)
+        with contextlib.suppress(ClaimLostError):
+            await renew()
+        self._beside = True
+        try:
+            return await super()._create_compute(row, spec, way_host_addresses, no_claim_to_lose)
+        finally:
+            self._beside = False
+
+
+class _RenewalErrorReplacingSandbox(FakeSandbox):
+    """A provider that raises an error of its own in place of the one its renewal raised."""
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+    ) -> ProviderRef:
+        try:
+            return await super()._create_compute(row, spec, way_host_addresses, renew)
+        except ClaimLostError as lost:
+            raise SandboxError("the create could not go on") from lost
+
+
 async def _drive(
     check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]], sandbox: FakeSandbox
 ) -> None:
@@ -183,3 +222,13 @@ async def test_an_end_of_a_compute_already_gone_answered_as_made_is_caught() -> 
 async def test_a_lapsed_creator_that_removes_the_compute_standing_on_its_key_is_caught() -> None:
     with pytest.raises(AssertionError, match="a creator whose claim lapsed over a compute standing on its key removed"):
         await _drive(check_a_creator_whose_claim_lapsed_removes_nothing, _RenewalSkippingSandbox())
+
+
+async def test_a_lapsed_creator_that_swallows_its_lost_claim_and_comes_up_beside_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a creator whose claim lapsed over a compute standing on its key went on"):
+        await _drive(check_a_creator_whose_claim_lapsed_removes_nothing, _LostClaimSwallowingSandbox())
+
+
+async def test_a_lapsed_creator_that_raises_another_error_in_place_of_its_renewal_s_is_caught() -> None:
+    with pytest.raises(AssertionError, match="did not raise its renewal's error: SandboxError"):
+        await _drive(check_a_creator_whose_claim_lapsed_removes_nothing, _RenewalErrorReplacingSandbox())

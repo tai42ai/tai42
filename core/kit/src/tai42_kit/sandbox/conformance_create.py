@@ -297,16 +297,21 @@ async def check_a_creator_whose_claim_lapsed_removes_nothing(
 ) -> None:
     """A creator whose own claim lapsed stops at a compute standing on its key, before removing it.
 
-    The primitive raises its renewal's error as it is. Where the key's name meets no conflict, the
-    creator's own compute comes up beside the one standing.
+    Every call of its renewal raises, and the primitive raises that error as it is: a primitive that
+    called its renewal and returned did not stop. A primitive that returns without calling its
+    renewal is one whose key's name meets no conflict: the creator's own compute comes up beside the
+    one standing.
     """
     key = "conf-lapsed-creator"
     resolved = resolve_spec(conformance_spec(config, workspace_key=key), permissive_policy())
     holder = creating_row(sandbox, resolved)
     standing = await sandbox._create_compute(holder, resolved, (), no_claim_to_lose)
     lost = ClaimLostError("the claim of a conformance create was lost at its renewal")
+    renewals = 0
 
     async def _lapsed() -> None:
+        nonlocal renewals
+        renewals += 1
         raise lost
 
     what = "a creator whose claim lapsed over a compute standing on its key"
@@ -318,6 +323,8 @@ async def check_a_creator_whose_claim_lapsed_removes_nothing(
                 raise AssertionError(f"{what} did not raise its renewal's error: {stopped!r}") from stopped
         else:
             await sandbox._destroy_compute(made)
+            if renewals:
+                raise AssertionError(f"{what} went on past its renewal's error and made a compute")
         on_the_key = [listed.row_id for listed in await computes_on(sandbox, key)]
         if holder.id not in on_the_key:
             raise AssertionError(f"{what} removed the compute standing there: {on_the_key}")
