@@ -2,17 +2,21 @@
 
 Test modules are exempt: they carry table-driven cases and fixtures that make a
 high line count intrinsic rather than a design smell. The e2e tree is exempt for
-the same reason -- it is test infrastructure, not shipped source.
+the same reason -- it is test infrastructure, not shipped source. A module whose
+first line is a ``# Code generated ... DO NOT EDIT.`` marker is exempt too: its
+line count comes from what it is generated from, not from hand-maintained source.
 """
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from collections.abc import Iterable
 from pathlib import Path
 
 MAX_SOURCE_LINES = 800
+GENERATED_MARKER = re.compile(r"^# Code generated .* DO NOT EDIT\.$")
 
 
 def is_test_file(relative_path: Path) -> bool:
@@ -33,9 +37,9 @@ def is_exempt(relative_path: Path) -> bool:
     return is_test_file(relative_path)
 
 
-def count_lines(path: Path) -> int:
-    """Number of physical lines in a file."""
-    return len(path.read_text(encoding="utf-8").splitlines())
+def is_generated(lines: list[str]) -> bool:
+    """Whether a module's first line marks it as generated code."""
+    return bool(lines) and GENERATED_MARKER.match(lines[0]) is not None
 
 
 def find_oversized(files: Iterable[Path], root: Path, limit: int = MAX_SOURCE_LINES) -> list[tuple[Path, int]]:
@@ -45,9 +49,11 @@ def find_oversized(files: Iterable[Path], root: Path, limit: int = MAX_SOURCE_LI
         relative_path = path.relative_to(root)
         if is_exempt(relative_path):
             continue
-        line_count = count_lines(path)
-        if line_count > limit:
-            oversized.append((relative_path, line_count))
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if is_generated(lines):
+            continue
+        if len(lines) > limit:
+            oversized.append((relative_path, len(lines)))
     return sorted(oversized)
 
 
