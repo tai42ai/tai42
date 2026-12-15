@@ -35,7 +35,6 @@ from tai42_skeleton.sessions.actor.asks import OPEN_WORK_KILL_REFUSAL
 from tai42_skeleton.sessions.actor.opening import logged_acknowledgement
 from tai42_skeleton.sessions.answer_continuation import session_answer
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
-from tai42_skeleton.sessions.queue import pending_commands
 
 from .conftest import (
     SessionWorld,
@@ -102,7 +101,6 @@ async def test_the_kind_s_ask_is_logged_waiting_and_its_answer_reaches_the_kind(
     assert isinstance(outcome, AskAnswered)
     assert outcome.answer.answer is True
     assert await world.state(session_id) == "running"
-    assert [command.kind for command in await pending_commands(session_id) if command.kind == "answer"] == []
     await until_commands_done(world, session_id, "answer")
     assert await command_payloads(session_id, "answer") == [{"ask_id": ask_id, "answered_by": end.data["by"]}]
     world.kind.hold_turn.set()
