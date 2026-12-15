@@ -7,7 +7,7 @@ import secrets
 from typing import Any
 
 from tai42_contract.sandbox import SandboxDurability, SandboxSessionSpec, SandboxSpecRejectedError
-from tai42_kit.sandbox import ComputeMarkers, image_of, workspace_key_of
+from tai42_kit.sandbox import ComputeMarkers, ReadyEnvironment, image_of, workspace_key_of
 
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH
 from tai42_sandbox_docker.tier_networks import TIER_NETWORKS
@@ -56,15 +56,23 @@ def random_mac_address() -> str:
     return ":".join(f"{octet:02x}" for octet in ((first & 0b11111100) | 0b10, *rest))
 
 
+def session_image(spec: SandboxSessionSpec, environment: ReadyEnvironment | None) -> str:
+    """The image a session of ``spec`` runs: its prepared ``environment``'s where it names one, else its own."""
+    if environment is not None:
+        return str(environment.provider_ref["image"])
+    return image_of(spec)
+
+
 def build_container_config(
     spec: SandboxSessionSpec,
     *,
+    image: str,
     markers: ComputeMarkers,
     mac_address: str,
     default_cpu: float | None = None,
     default_memory_mb: int | None = None,
 ) -> dict[str, Any]:
-    """Map a policy-resolved :class:`SandboxSessionSpec` onto the engine ContainerCreate payload, or REJECT it.
+    """Map a policy-resolved :class:`SandboxSessionSpec` onto the engine ContainerCreate payload running ``image``.
 
     Rejects what the provider cannot enforce. Hardening is stamped on EVERY container
     (``no-new-privileges``, all capabilities dropped, never privileged, a writable rootfs only so
@@ -73,7 +81,7 @@ def build_container_config(
     """
     network = TIER_NETWORKS[spec.network].name
     return {
-        "Image": image_of(spec),
+        "Image": image,
         "Cmd": list(IDLE_COMMAND),
         "WorkingDir": WORKSPACE_PATH,
         "Labels": {**spec.labels, **markers.as_text(), MARKER_MAC: mac_address},
@@ -86,7 +94,6 @@ def refuse_unenforceable(
     spec: SandboxSessionSpec, *, default_cpu: float | None = None, default_memory_mb: int | None = None
 ) -> None:
     """Raise the refusal of what in ``spec`` the engine cannot enforce, as :func:`build_container_config` would."""
-    image_of(spec)
     _host_config(spec, workspace_key_of(spec), TIER_NETWORKS[spec.network].name, default_cpu, default_memory_mb)
 
 

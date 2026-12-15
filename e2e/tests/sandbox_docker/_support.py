@@ -55,7 +55,11 @@ tai42_app.bind(_StubApp())
 
 from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402  (registers against the bound stub)
 from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
-from tai42_sandbox_docker.testing import release_engine, session_objects_reader  # noqa: E402
+from tai42_sandbox_docker.testing import (  # noqa: E402
+    CONFORMANCE_ENVIRONMENT_TEMPLATE,
+    release_engine,
+    session_objects_reader,
+)
 
 from tai42_e2e.settings import HarnessSettings  # noqa: E402
 
@@ -228,6 +232,7 @@ async def sh(session: SandboxSession, script: str) -> str:
 
 
 __all__ = [
+    "CONFORMANCE_ENVIRONMENT_TEMPLATE",
     "TEST_HOST",
     "TEST_IMAGE",
     "DockerSandbox",

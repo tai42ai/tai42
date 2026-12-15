@@ -4,7 +4,7 @@ Registers the :class:`DockerSandbox` provider as an import side effect. The kit 
 owns the durable session ledger, TTL bookkeeping, every verb, the recovery's decisions, and
 the session-create policy chokepoint; this module implements only the runtime PRIMITIVES the
 base calls — making and removing a key's two durable volumes, creating and destroying a session's
-container, listing the ones that still stand.
+container, building and removing a prepared environment's image, listing the ones that still stand.
 
 It drives a REMOTE Docker engine over the Docker Engine API (aiodocker over aiohttp):
 it spawns no local process, holds no host socket, and mounts no host path. A session
@@ -16,16 +16,20 @@ identity that speaks the engine control API.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
+import aiohttp  # pyright: ignore[reportMissingImports]
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
+    PreparedEnvironment,
     ProviderCapabilities,
     SandboxDurability,
+    SandboxEnvironmentCapability,
     SandboxError,
     SandboxNetwork,
     SandboxResourceReading,
@@ -34,6 +38,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox import (
     MARKER_DURABILITY,
+    MARKER_ENVIRONMENT,
     MARKER_NETWORK,
     MARKER_ROW,
     MARKER_SANDBOX,
@@ -41,17 +46,18 @@ from tai42_kit.sandbox import (
     ClaimRenewal,
     ComputeMarkers,
     ListedCompute,
+    ListedEnvironment,
     ManagedSandbox,
     ProviderObject,
     ProviderRef,
     ReadyEnvironment,
     SandboxDiskGoneError,
     check_reach,
-    image_of,
     reach_in_force,
     remove_fallen_compute,
     way_hosts_of,
 )
+from tai42_kit.sandbox.create_checks import check_prepare_reach
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
@@ -65,9 +71,19 @@ from tai42_sandbox_docker.container_config import (
     random_mac_address,
     refuse_unenforceable,
     reported_caps,
+    session_image,
     workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection
+from tai42_sandbox_docker.environment_image import (
+    ENVIRONMENT_REPOSITORY,
+    build_context,
+    build_params,
+    environment_dockerfile,
+    environment_mount,
+    environment_tag,
+    read_build_output,
+)
 from tai42_sandbox_docker.installed_filter import forget_installed_filter, installed_filter, run_helper
 from tai42_sandbox_docker.netfilter import own_accepts_removal_script, own_accepts_script
 from tai42_sandbox_docker.sessions import DockerSandboxSession
@@ -132,7 +148,7 @@ class DockerSandbox(ManagedSandbox):
     # -- provider primitives -------------------------------------------------
 
     async def capabilities(self) -> ProviderCapabilities:
-        """Every network tier with the allow-list and the internal ranges, container isolation, the caps, an env."""
+        """Every tier with the allow-list and the internal ranges, container isolation, the caps, an env, an image."""
         return ProviderCapabilities(
             tiers=frozenset(TIER_NETWORKS),
             egress_allow_list=True,
@@ -140,28 +156,35 @@ class DockerSandbox(ManagedSandbox):
             isolation=frozenset({"none", "container"}),
             caps=True,
             create_env=True,
+            environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
         )
 
-    async def _ready_engine_for(self, spec: SandboxSessionSpec) -> None:
-        """Refuse what of ``spec`` the engine cannot enforce, then ensure its tier network and the two images.
-
-        The session's image and the filter's helper image are ensured here, before any hold of the
-        filter's lock, so a pull never holds it.
-        """
+    async def _ready_engine_for(self, spec: SandboxSessionSpec, image: str | None) -> None:
+        """Refuse what of ``spec`` the engine cannot enforce, then ready the engine for ``image`` on its tier."""
         settings = self._settings()
         refuse_unenforceable(spec, default_cpu=settings.default_cpu, default_memory_mb=settings.default_memory_mb)
+        await self._ready_engine(spec.network, image)
+
+    async def _ready_engine(self, tier: SandboxNetwork, image: str | None) -> None:
+        """Ensure ``tier``'s network, ``image`` where one is named, and the filter's helper image.
+
+        Every image is ensured here, before any hold of the filter's lock, so a pull never holds it.
+        """
+        settings = self._settings()
         docker = await self._engine.client()
         async with self._engine.typed_errors():
-            await self._ensure_tier_network(docker, spec.network)
-            await self._ensure_image(docker, image_of(spec), settings.pull_policy)
+            await self._ensure_tier_network(docker, tier)
+            if image is not None:
+                await self._ensure_image(docker, image, settings.pull_policy)
             await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
 
     async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
         """Make the workspace's and the home's volume of ``workspace_key`` where none stand.
 
-        The engine is readied first: a create it would fail leaves no disk without its marker.
+        The engine is readied first: a create it would fail leaves no disk without its marker. A spec
+        naming a prepared environment has its image ensured by the prepare.
         """
-        await self._ready_engine_for(spec)
+        await self._ready_engine_for(spec, spec.image)
         docker = await self._engine.client()
         made: list[str] = []
         try:
@@ -192,7 +215,8 @@ class DockerSandbox(ManagedSandbox):
         hold of the filter's lock, so the container joins the filter this hold found or installed.
         What the create made is removed by its id once the hold is released.
         """
-        await self._ready_engine_for(spec)
+        image = session_image(spec, environment)
+        await self._ready_engine_for(spec, image)
         settings = self._settings()
         docker = await self._engine.client()
         if spec.durability == "persistent":
@@ -203,6 +227,7 @@ class DockerSandbox(ManagedSandbox):
         )
         config = build_container_config(
             spec,
+            image=image,
             markers=markers,
             mac_address=mac_address,
             default_cpu=settings.default_cpu,
@@ -391,6 +416,91 @@ class DockerSandbox(ManagedSandbox):
         listed = await docker.networks.list(filters={"name": name})
         return next((network for network in listed if network["Name"] == name), None)
 
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> ReadyEnvironment:
+        """``definition``'s image as given, or the image built for ``cache_key`` where the engine holds none yet."""
+        settings = self._settings()
+        docker = await self._engine.client()
+        if definition.image is not None:
+            async with self._engine.typed_errors():
+                await self._ensure_image(docker, definition.image, settings.pull_policy)
+            return ReadyEnvironment(mount=None, provider_ref={"image": definition.image})
+        tag = environment_tag(cache_key)
+        image_id = await self._image_id(docker, tag)
+        if image_id is None:
+            await self._build_environment(docker, definition, cache_key, renew)
+            image_id = await self._image_id(docker, tag)
+            if image_id is None:
+                raise SandboxError(
+                    f"the build of the prepared environment {cache_key} ended with no image tagged {tag}"
+                )
+        return ReadyEnvironment(mount=environment_mount(definition), provider_ref={"image": image_id})
+
+    async def _build_environment(
+        self, docker: Any, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> None:
+        """Build ``definition`` on the engine as the image of ``cache_key``, its ``RUN`` steps on the egress tier.
+
+        The filter's check, the reach's second read and the build's post run in one hold of the
+        filter's lock, released once the engine has accepted the build.
+        """
+        settings = self._settings()
+        base_image = str(definition.base_image)
+        await self._ready_engine("egress", base_image)
+        async with self._engine.typed_errors():
+            base_user = (await docker.images.inspect(base_image))["Config"]["User"]
+        context = build_context(environment_dockerfile(definition, base_user))
+        held = await installed_filter(settings.host)
+        async with contextlib.AsyncExitStack() as build:
+            async with held.lock:
+                reach = reach_in_force()
+                await held.ensure_installed(
+                    docker,
+                    self._engine,
+                    settings.netfilter_image,
+                    self.sandbox_settings().internal_cidrs,
+                    reach,
+                    forked=os.getpid() != self._pid,
+                )
+                check_prepare_reach(definition, reach)
+                async with self._engine.typed_errors():
+                    response = await build.enter_async_context(
+                        docker._query(
+                            "build",
+                            "POST",
+                            params=build_params(cache_key, TIER_NETWORKS["egress"].name),
+                            headers={"content-type": "application/x-tar"},
+                            data=context,
+                            timeout=aiohttp.ClientTimeout(total=None, sock_read=None),
+                        )
+                    )
+                    # The engine ends a build whose connection closes; aiodocker leaves the response open.
+                    build.callback(response.close)
+            async with self._engine.typed_errors():
+                await read_build_output(response.content, cache_key, renew)
+
+    async def _image_id(self, docker: Any, name: str) -> str | None:
+        """The id of the engine's image ``name``; ``None`` where none stands under it."""
+        async with self._engine.typed_errors():
+            try:
+                shown = await docker.images.inspect(name)
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+                return None
+        return str(shown["Id"])
+
+    async def _remove_environment(self, cache_key: str) -> None:
+        """Delete the image tag of ``cache_key``; one already gone is removed, and an image no build tagged is left."""
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            try:
+                await docker.images.delete(environment_tag(cache_key))
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+
     async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
         """Write the whole filter for ``reach``; where that fails, every running session's row id.
 
@@ -510,16 +620,21 @@ class DockerSandbox(ManagedSandbox):
                         raise
 
     async def _list_objects(self) -> list[ProviderObject]:
-        """The session containers that still stand, ``created`` or ``running``; never a volume or an unkeyed container.
+        """The session containers that still stand, ``created`` or ``running``, and the built environment images.
 
-        A session container in any other state, as the one list call reads it, no longer stands:
-        it is removed by its id there, logged at warning naming its key where this call removed it,
-        and not listed.
+        Never a volume or an unkeyed container. A session container in any other state, as the one
+        list call reads it, no longer stands: it is removed by its id there, logged at warning naming
+        its key where this call removed it, and not listed.
         """
         docker = await self._engine.client()
         async with self._engine.typed_errors():
+            images = await docker.images.list(
+                filters={"reference": [ENVIRONMENT_REPOSITORY], "label": [MARKER_ENVIRONMENT]}
+            )
             containers = await docker.containers.list(all="true", filters=label_filter(MARKER_WORKSPACE))
-        listed: list[ProviderObject] = []
+        listed: list[ProviderObject] = [
+            ListedEnvironment(cache_key=image["Labels"][MARKER_ENVIRONMENT]) for image in images
+        ]
         for container in containers:
             labels = container["Labels"] or {}
             ref: ProviderRef = {"container": container.id}

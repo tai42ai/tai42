@@ -10,14 +10,14 @@ from __future__ import annotations
 import os
 
 import pytest
-from tai42_contract.sandbox import ProviderCapabilities, SandboxSessionSpec
+from tai42_contract.sandbox import ProviderCapabilities, SandboxEnvironmentCapability, SandboxSessionSpec
 from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.settings import DockerSandboxSettings
-from tai42_sandbox_docker.testing import release_engine, session_objects_reader
+from tai42_sandbox_docker.testing import CONFORMANCE_ENVIRONMENT_TEMPLATE, release_engine, session_objects_reader
 
-# What this provider's capabilities offer: no prepared environment among them.
+# What this provider's capabilities offer.
 _SUPPORTS = ProviderCapabilities(
     tiers=frozenset({"none", "internal", "egress"}),
     egress_allow_list=True,
@@ -25,6 +25,7 @@ _SUPPORTS = ProviderCapabilities(
     isolation=frozenset({"none", "container"}),
     caps=True,
     create_env=True,
+    environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
 )
 
 # The ledger is the in-process Redis every sandbox of a test is given; nothing dials this address.
@@ -70,6 +71,7 @@ async def test_docker_sandbox_conformance() -> None:
         describe=session_objects_reader(settings),
         redis_url=_LEDGER_URL,
         supports=_SUPPORTS,
+        environment_template=CONFORMANCE_ENVIRONMENT_TEMPLATE,
         reject_specs=(reject,),
     )
     try:

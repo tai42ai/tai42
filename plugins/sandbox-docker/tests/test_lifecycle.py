@@ -15,14 +15,13 @@ from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImp
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
-    PreparedEnvironment,
     ProviderCapabilities,
+    SandboxEnvironmentCapability,
     SandboxError,
     SandboxNetwork,
     SandboxResourceReading,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
-    SandboxVerbNotSupportedError,
 )
 from tai42_kit.sandbox import (
     MARKER_DURABILITY,
@@ -328,6 +327,7 @@ async def test_the_capabilities_are_what_a_create_is_honoured_for(fake_docker: F
         isolation=frozenset({"none", "container"}),
         caps=True,
         create_env=True,
+        environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
     )
 
 
@@ -456,25 +456,6 @@ async def test_recover_orphans_destroys_each_rowless_container_keeping_the_persi
     assert persistent.deleted
     assert not fake_docker.store_volumes[workspace_volume_name("old-per")].deleted
     assert len(handled) == 2
-
-
-@pytest.mark.parametrize("verb", ["prepare_environment"])
-async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_as_before(
-    fake_docker: FakeDocker, verb: str
-) -> None:
-    fake_docker.seed_image("img:1")
-    sandbox = docker_sandbox(fake_docker)
-    session = await sandbox.create_session(session_spec(workspace_key="refusing", durability="persistent"))
-    calls = {
-        "prepare_environment": lambda: sandbox.prepare_environment(
-            PreparedEnvironment(image="img:1", home_path="/home/user")
-        ),
-    }
-    with pytest.raises(SandboxVerbNotSupportedError, match=r"not supported by DockerSandbox$") as refused:
-        await calls[verb]()
-    assert refused.value.verb == verb
-    assert (await session.info()).state == "running"
-    assert (await _container_of(fake_docker, session)).running
 
 
 async def test_a_slept_session_wakes_over_its_disks(fake_docker: FakeDocker) -> None:

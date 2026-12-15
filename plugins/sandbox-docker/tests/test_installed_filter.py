@@ -373,7 +373,7 @@ async def test_an_apply_writes_the_reach_with_the_internal_cidrs_and_returns_no_
 
 
 async def test_an_apply_pulls_the_helper_image_the_engine_lacks_before_it_runs(fake_docker: FakeDocker) -> None:
-    fake_docker.store_images.discard(NETFILTER_IMAGE)
+    fake_docker.store_images.pop(NETFILTER_IMAGE)
     sandbox = docker_sandbox(fake_docker)
     assert await sandbox._apply_reach_policy(_OPEN_REACH) == []
     assert fake_docker.pulled == [NETFILTER_IMAGE]
@@ -423,7 +423,7 @@ async def test_a_failed_apply_whose_sessions_cannot_be_listed_raises_the_install
 async def test_an_apply_whose_helper_image_cannot_be_had_returns_the_running_sessions(
     fake_docker: FakeDocker,
 ) -> None:
-    fake_docker.store_images.discard(NETFILTER_IMAGE)
+    fake_docker.store_images.pop(NETFILTER_IMAGE)
     sandbox = docker_sandbox(fake_docker, pull_policy="never")
     _running_session(fake_docker, "row-1")
     assert await sandbox._apply_reach_policy(_OPEN_REACH) == ["row-1"]

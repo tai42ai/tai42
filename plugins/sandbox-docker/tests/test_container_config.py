@@ -7,8 +7,14 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxError, SandboxNetwork, SandboxSessionSpec, SandboxSpecRejectedError
-from tai42_kit.sandbox import ComputeMarkers
+from tai42_contract.sandbox import (
+    PreparedEnvironmentRef,
+    SandboxError,
+    SandboxNetwork,
+    SandboxSessionSpec,
+    SandboxSpecRejectedError,
+)
+from tai42_kit.sandbox import ComputeMarkers, ReadyEnvironment
 
 from tai42_sandbox_docker.container_config import (
     MARKER_MAC,
@@ -17,6 +23,7 @@ from tai42_sandbox_docker.container_config import (
     home_volume_name,
     random_mac_address,
     reported_caps,
+    session_image,
     workspace_volume_name,
 )
 
@@ -35,7 +42,12 @@ def _config(
     spec: SandboxSessionSpec = session_spec(**fields)
     markers = ComputeMarkers.of_session(workspace_key="ws9", row_id="row1", spec=spec, way_hosts=way_hosts)
     return build_container_config(
-        spec, markers=markers, mac_address=_MAC, default_cpu=default_cpu, default_memory_mb=default_memory_mb
+        spec,
+        image=session_image(spec, None),
+        markers=markers,
+        mac_address=_MAC,
+        default_cpu=default_cpu,
+        default_memory_mb=default_memory_mb,
     )
 
 
@@ -156,11 +168,20 @@ def test_a_cap_that_is_not_positive_is_rejected(fields: dict[str, Any], named: s
         _config(**fields)
 
 
-def test_a_spec_with_no_image_is_refused() -> None:
+def test_a_session_runs_its_spec_s_image() -> None:
+    assert _config()["Image"] == "img:1"
+
+
+def test_a_session_on_a_prepared_environment_runs_the_environment_s_image() -> None:
+    spec = session_spec(image=None, prepared_environment=PreparedEnvironmentRef(cache_key="sha256:" + "a" * 64))
+    environment = ReadyEnvironment(mount="/opt/tai-env", provider_ref={"image": "sha256:built"})
+    assert session_image(spec, environment) == "sha256:built"
+
+
+def test_a_spec_with_no_image_and_no_environment_is_refused() -> None:
     spec = session_spec().model_copy(update={"image": None})
-    markers = ComputeMarkers.of_session(workspace_key="ws9", row_id="row1", spec=spec)
     with pytest.raises(SandboxError, match="no image"):
-        build_container_config(spec, markers=markers, mac_address=_MAC)
+        session_image(spec, None)
 
 
 @pytest.mark.parametrize(

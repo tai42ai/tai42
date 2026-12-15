@@ -3,7 +3,8 @@
 :func:`session_objects_reader` gives the suite's ``describe``: the engine's own
 account of a session's container and of every exec in flight in it, as an operator of the
 engine reads them without entering the session. :func:`release_engine` ends what a provider
-holds of its engine on the running loop.
+holds of its engine on the running loop. :data:`CONFORMANCE_ENVIRONMENT_TEMPLATE` is the
+environment the suite builds on the engine.
 """
 
 from __future__ import annotations
@@ -13,9 +14,9 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from aiodocker.execs import Exec  # pyright: ignore[reportMissingImports]
-from tai42_contract.sandbox import SandboxError
+from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPackages, SandboxError
 from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.sandbox import MARKER_WORKSPACE
+from tai42_kit.sandbox import MARKER_WORKSPACE, EnvironmentTemplate
 from tai42_kit.sandbox.ledger import SessionRow
 
 from tai42_sandbox_docker.container_config import label_filter
@@ -24,6 +25,17 @@ from tai42_sandbox_docker.settings import DockerSandboxSettings
 
 if TYPE_CHECKING:
     from tai42_sandbox_docker.provider import DockerSandbox
+
+# One package per list the image form installs, each found by its command. The base image carries
+# ``npm``; ``python`` and its ``venv`` come from the apt packages, installed before the pip ones.
+CONFORMANCE_ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
+    definition=PreparedEnvironment(
+        base_image="node:22-bookworm-slim",
+        packages=PreparedEnvironmentPackages(apt=["python3-venv", "python-is-python3"], pip=["wheel"], npm=["semver"]),
+        home_path="/root",
+    ),
+    probes=(("python", "--version"), ("wheel", "version"), ("semver", "1.2.3")),
+)
 
 
 def session_objects_reader(settings: DockerSandboxSettings) -> Callable[[SessionRow], Awaitable[str]]:

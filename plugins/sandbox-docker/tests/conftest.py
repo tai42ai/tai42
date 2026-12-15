@@ -902,14 +902,34 @@ class _Images:
         self._docker = docker
 
     async def inspect(self, name: str) -> dict[str, Any]:
-        if name in self._docker.store_images:
-            return {"Id": name}
-        raise _not_found("image", name)
+        image = self._docker.store_images.get(name)
+        if image is None:
+            raise _not_found("image", name)
+        return {"Id": image.id, "RepoTags": [name], "Config": {"User": image.user, "Labels": image.labels}}
 
     async def pull(self, *, from_image: str, **_: Any) -> list[dict[str, Any]]:
         self._docker.pulled.append(from_image)
-        self._docker.store_images.add(from_image)
+        self._docker.seed_image(from_image)
         return []
+
+    async def list(self, *, filters: dict[str, list[str]]) -> list[dict[str, Any]]:
+        def selected(name: str, image: FakeImage) -> bool:
+            return all(name.partition(":")[0] == wanted for wanted in filters.get("reference", [])) and all(
+                label in image.labels for label in filters.get("label", [])
+            )
+
+        return [
+            {"Id": image.id, "RepoTags": [name], "Labels": image.labels}
+            for name, image in self._docker.store_images.items()
+            if selected(name, image)
+        ]
+
+    async def delete(self, name: str, *, force: bool = False, noprune: bool = False) -> list[dict[str, Any]]:
+        assert not force
+        if self._docker.store_images.pop(name, None) is None:
+            raise _not_found("image", name)
+        self._docker.deleted_images.append(name)
+        return [{"Untagged": name}]
 
 
 class _Networks:
@@ -928,6 +948,68 @@ class _Networks:
         return object()
 
 
+class FakeImage:
+    """An image the engine holds under one name: its id, its user and its labels."""
+
+    def __init__(self, image_id: str, *, user: str = "", labels: dict[str, str] | None = None) -> None:
+        self.id = image_id
+        self.user = user
+        self.labels = labels or {}
+
+
+def dockerfile_of(context: bytes) -> str:
+    """The Dockerfile a build context holds."""
+    with tarfile.open(fileobj=BytesIO(context)) as tar:
+        member = tar.extractfile("Dockerfile")
+        assert member is not None
+        return member.read().decode()
+
+
+def answer_build(dockerfile: str) -> list[dict[str, Any]]:
+    """The engine's output of a build that succeeds: a step line per instruction."""
+    steps = [line for line in dockerfile.splitlines() if line]
+    return [{"stream": f"Step {n}/{len(steps)} : {line}\n"} for n, line in enumerate(steps, start=1)]
+
+
+class FakeBuild:
+    """A build the provider posted: its query, its headers and its Dockerfile, and its output's progress."""
+
+    def __init__(self, params: dict[str, Any], headers: dict[str, str], dockerfile: str) -> None:
+        self.params = params
+        self.headers = headers
+        self.dockerfile = dockerfile
+        # Set once the build's output has been read to its end, and once its connection is closed.
+        self.read = False
+        self.closed = False
+
+
+class FakeBuildResponse:
+    """The build endpoint's answer: its output as lines, held at :attr:`FakeDocker.build_gate` where one is set."""
+
+    def __init__(self, docker: FakeDocker, build: FakeBuild) -> None:
+        self._docker = docker
+        self._build = build
+        self.content = self._lines()
+
+    async def _lines(self) -> AsyncIterator[bytes]:
+        if self._docker.build_gate is not None:
+            await self._docker.build_gate.wait()
+        messages = self._docker.build_answer(self._build.dockerfile)
+        for message in messages:
+            yield json.dumps(message).encode() + b"\r\n"
+        if self._docker.build_tags and not any("error" in message for message in messages):
+            user = [line for line in self._build.dockerfile.splitlines() if line.startswith("USER ")][-1]
+            self._docker.store_images[self._build.params["t"]] = FakeImage(
+                f"sha256:built-{len(self._docker.builds)}",
+                user=user.removeprefix("USER "),
+                labels=json.loads(self._build.params["labels"]),
+            )
+        self._build.read = True
+
+    def close(self) -> None:
+        self._build.closed = True
+
+
 class FakeDocker:
     """An in-memory stand-in for ``aiodocker.Docker`` covering the surface the
     provider drives."""
@@ -939,7 +1021,14 @@ class FakeDocker:
         self.networks = _Networks(self)
         self.store_containers: list[FakeContainer] = []
         self.store_volumes: dict[str, FakeVolume] = {}
-        self.store_images: set[str] = set()
+        self.store_images: dict[str, FakeImage] = {}
+        self.deleted_images: list[str] = []
+        # Every build the provider posted, how the engine answers one, and, when set, what its output waits for.
+        self.builds: list[FakeBuild] = []
+        self.build_answer: Callable[[str], list[dict[str, Any]]] = answer_build
+        self.build_gate: asyncio.Event | None = None
+        # Whether a build whose output carries no error is tagged; one is not where the engine went away mid-build.
+        self.build_tags = True
         # The networks that stand, by name, as the engine lists each.
         self.store_networks: dict[str, dict[str, Any]] = {}
         self.network_configs: list[dict[str, Any]] = []
@@ -967,8 +1056,23 @@ class FakeDocker:
 
     @asynccontextmanager
     async def _query(
-        self, path: str, method: str = "GET", *, params: dict[str, Any] | None = None, timeout: Any = None
-    ) -> AsyncIterator[FakeEventResponse]:
+        self,
+        path: str,
+        method: str = "GET",
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        data: bytes | None = None,
+        timeout: Any = None,
+    ) -> AsyncIterator[FakeEventResponse | FakeBuildResponse]:
+        if (path, method) == ("build", "POST"):
+            assert params is not None
+            assert headers is not None
+            assert data is not None
+            build = FakeBuild(params, headers, dockerfile_of(data))
+            self.builds.append(build)
+            yield FakeBuildResponse(self, build)
+            return
         assert (path, method, params) == ("events", "GET", {"filters": json.dumps({"type": ["daemon"]})})
         if self.events_error is not None:
             raise self.events_error
@@ -999,8 +1103,8 @@ class FakeDocker:
                 self.store_volumes[source] = volume
         return volume
 
-    def seed_image(self, image: str) -> None:
-        self.store_images.add(image)
+    def seed_image(self, image: str, *, user: str = "") -> None:
+        self.store_images[image] = FakeImage(f"sha256:{image}", user=user)
 
 
 # The engine's own image, as a deployment pins it, for the one-shot container that programs its filter.

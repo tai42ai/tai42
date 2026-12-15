@@ -18,10 +18,11 @@ names no engine.
 from __future__ import annotations
 
 import pytest
-from tai42_contract.sandbox import ProviderCapabilities, SandboxSessionSpec
+from tai42_contract.sandbox import ProviderCapabilities, SandboxEnvironmentCapability, SandboxSessionSpec
 from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
 
 from ._support import (
+    CONFORMANCE_ENVIRONMENT_TEMPLATE,
     TEST_IMAGE,
     DockerSandbox,
     engine_settings,
@@ -31,7 +32,7 @@ from ._support import (
     session_objects_reader,
 )
 
-# What this provider's capabilities offer: no prepared environment among them.
+# What this provider's capabilities offer.
 _SUPPORTS = ProviderCapabilities(
     tiers=frozenset({"none", "internal", "egress"}),
     egress_allow_list=True,
@@ -39,6 +40,7 @@ _SUPPORTS = ProviderCapabilities(
     isolation=frozenset({"none", "container"}),
     caps=True,
     create_env=True,
+    environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
 )
 
 
@@ -75,6 +77,7 @@ async def test_docker_sandbox_conformance() -> None:
                 describe=session_objects_reader(settings),
                 redis_url=ledger_url,
                 supports=_SUPPORTS,
+                environment_template=CONFORMANCE_ENVIRONMENT_TEMPLATE,
                 reject_specs=(reject_vm,),
             )
             await run_sandbox_conformance(sandbox, config)
