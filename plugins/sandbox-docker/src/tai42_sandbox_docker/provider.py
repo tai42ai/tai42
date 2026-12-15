@@ -264,9 +264,9 @@ class DockerSandbox(ManagedSandbox):
 
     @contextlib.asynccontextmanager
     async def _filter_installed(self, docker: Any) -> AsyncIterator[ReachPolicy]:
-        """Hold the filter's lock, the filter installed where it does not stand with the reach in force; yield it.
+        """Hold the filter's lock, the filter installed where not taken to stand with the reach in force; yield it.
 
-        The reach is read inside the hold, so the act under it is checked against the reach its filter holds.
+        The reach is read inside the hold, so the act under it is checked against the reach its filter is taken to hold.
         """
         held = await installed_filter(self._settings().host)
         async with held.lock:

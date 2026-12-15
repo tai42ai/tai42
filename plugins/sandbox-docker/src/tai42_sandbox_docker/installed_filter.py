@@ -2,8 +2,8 @@
 
 The filter lives in the engine daemon's network namespace, which an engine restart recreates
 empty. The engine's event stream is held open, and its end is read as the filter gone. A loop's
-generation holds, per engine, one lock its acts take once each, the stream, and the reach the
-filter stands with as its last install wrote it. The helper is a one-shot container on the daemon's own network
+generation holds, per engine, one lock its acts take once each, the stream, and the reach it takes
+the filter to stand with. The helper is a one-shot container on the daemon's own network
 namespace, root and holding ``NET_ADMIN``, that runs one script.
 """
 
