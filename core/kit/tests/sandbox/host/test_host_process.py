@@ -554,7 +554,7 @@ async def test_a_spawn_cancelled_while_its_bootstrap_waits_for_its_env_signals_t
     monkeypatch.setattr(HostProcess, "kill_group", kill_group_after_a_stall)
     # The cancel lands in the spawn's wait for the report, never in the loop's own start of the child.
     waits_for_the_report = asyncio.Event()
-    read_report = host_process.read_to_eof
+    read_report = anchored_exec.read_to_eof
 
     async def read_report_noted(fd: int) -> bytes:
         waits_for_the_report.set()
