@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from typing import Final
 
-from engine.conversation_files import TRANSCRIPTS_DIRECTORY
+from engine.conversation_files import CLAUDE_CODE_DIRECTORY, projects_directory
 from engine.credentials import CREDENTIALS_DIRECTORY
 from engine.placed_values import PLACED_VALUES_FILE
 
@@ -38,7 +38,7 @@ def leave_owed_transcript(home: Path) -> Path:
     """Leave a kept transcript that holds the placed value, its redaction owed; the transcript."""
     leave_placed_values(home)
     # The engine's own home is the working directory, whose parent a relative path does not name.
-    transcript = home.absolute().parent / TRANSCRIPTS_DIRECTORY / "kept.jsonl"
+    transcript = projects_directory(home.absolute().parent / CLAUDE_CODE_DIRECTORY) / "kept.jsonl"
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text(PLACED_VALUE, encoding="utf-8")
     return transcript
