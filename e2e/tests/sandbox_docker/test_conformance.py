@@ -31,9 +31,6 @@ from ._support import (
     session_objects_reader,
 )
 
-# The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset({"list_dir", "directory_transfer"})
-
 # What this provider's capabilities offer: no prepared environment and no egress allow-list among them.
 _SUPPORTS = ProviderCapabilities(
     tiers=frozenset({"none", "internal", "egress"}),
@@ -77,7 +74,6 @@ async def test_docker_sandbox_conformance() -> None:
                 redis_url=ledger_url,
                 supports=_SUPPORTS,
                 reject_specs=(reject_vm,),
-                refused_verbs=_REFUSED_VERBS,
             )
             await run_sandbox_conformance(sandbox, config)
     finally:

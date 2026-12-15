@@ -363,9 +363,14 @@ class FakeContainer:
         # frames while the exec runs on, as when the engine connection is lost.
         self.attach_drops = False
         self.execs: list[FakeExec] = []
+        # The options of every exec create, beside its command.
+        self.exec_options: list[dict[str, Any]] = []
         # The content of the volume mounted at each target: what outlives the container where the volume does.
         self.mounts: dict[str, dict[str, str]] = {}
         self.files: dict[str, bytes | None] = {}
+        # The entries that are neither a regular file, a directory nor a symbolic link: a fifo, or a hard link with the
+        # path it links to.
+        self.specials: dict[str, tuple[str, str | None]] = {}
         # Symbolic links: a link's path to its own target text, relative to the link's directory or absolute.
         self.links: dict[str, str] = {}
         self.exec_frames: list[tuple[int, bytes]] = [(1, b"")]
@@ -465,7 +470,8 @@ class FakeContainer:
         self.delete_calls.append({"force": force, "v": v})
         self.deleted = True
 
-    async def exec(self, *, cmd: Any = None, **_: Any) -> FakeExec:
+    async def exec(self, *, cmd: Any = None, **options: Any) -> FakeExec:
+        self.exec_options.append(options)
         if self.deleted:
             raise _container_not_found(self._id)
         if self.exec_error is not None:
@@ -634,8 +640,20 @@ class FakeContainer:
             raise DockerError(400, "extraction point is not a directory")
         with tarfile.open(fileobj=BytesIO(data)) as tar:
             for member in tar.getmembers():
-                at = self._kernel_path(f"{base}/{member.name}")
+                at = self._kernel_path(posixpath.normpath(f"{base}/{member.name}"))
                 self.links.pop(at, None)
+                self.specials.pop(at, None)
+                if member.issym():
+                    self.files.pop(at, None)
+                    self.links[at] = member.linkname
+                    continue
+                if member.islnk():
+                    target = self._kernel_path(posixpath.normpath(f"{base}/{member.linkname}"))
+                    self.files[at] = self.files[target]
+                    self.specials[at] = ("hard", target)
+                    continue
+                if member.isfifo():
+                    self.specials[at] = ("fifo", None)
                 extracted = tar.extractfile(member)
                 self.files[at] = None if member.isdir() else extracted.read() if extracted is not None else b""
 
@@ -644,6 +662,8 @@ class FakeContainer:
             raise DockerError(self.get_archive_error, f"archive {path}: engine error")
         if self.deleted:
             raise _container_not_found(self._id)
+        if path.endswith("/."):
+            return self._directory_archive_response(path)
         asked = path
         path = self._kernel_path(path)
         name = path.rsplit("/", 1)[-1]
@@ -661,6 +681,32 @@ class FakeContainer:
         mode = GO_MODE_DIR | 0o755 if data is None else 0o644
         stat = {"name": name, "size": 4096 if data is None else len(data), "mode": mode, "mtime": "", "linkTarget": ""}
         return FakeArchiveResponse(stat, archive)
+
+    def _directory_archive_response(self, path: str) -> FakeArchiveResponse:
+        """The engine's archive of a directory's ``.``: the directory as ``.`` and every entry under it as ``./…``."""
+        directory = self._evaluate(path)
+        if directory != "/workspace" and directory not in self.files:
+            raise _file_not_found(path, self._id)
+        if directory != "/workspace" and self.files[directory] is not None:
+            raise DockerError(500, f"lstat {path}: not a directory")
+        entries: list[tuple[str, str, bytes | str | None]] = [("dir", ".", None)]
+        for at in sorted({*self.files, *self.links}):
+            if not at.startswith(f"{directory}/"):
+                continue
+            name = f"./{posixpath.relpath(at, directory)}"
+            special = self.specials.get(at)
+            if at in self.links:
+                entries.append(("sym", name, self.links[at]))
+            elif special is not None and special[0] == "hard":
+                entries.append(("hard", name, f"./{posixpath.relpath(cast('str', special[1]), directory)}"))
+            elif special is not None:
+                entries.append(("fifo", name, None))
+            elif self.files[at] is None:
+                entries.append(("dir", name, None))
+            else:
+                entries.append(("file", name, self.files[at]))
+        stat = {"name": ".", "size": 4096, "mode": GO_MODE_DIR | 0o755, "mtime": "", "linkTarget": ""}
+        return FakeArchiveResponse(stat, tar_of(*entries))
 
 
 def _link_archive_response(name: str, target: str, evaluated: str) -> FakeArchiveResponse:

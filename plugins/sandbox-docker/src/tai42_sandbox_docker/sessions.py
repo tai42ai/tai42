@@ -1,7 +1,7 @@
 """The Docker session and its interactive exec handle — the provider's runtime I/O.
 
-A :class:`DockerSandboxSession` implements the kit's runtime primitives, execs and file transfers,
-against ONE engine container.
+A :class:`DockerSandboxSession` implements the kit's runtime primitives, execs, file and directory transfers and
+the directory listing, against ONE engine container.
 
 Every ``timeout_seconds`` is enforced HOST-SIDE (an ``asyncio`` deadline around the
 attach/drain), never by trusting the engine: on expiry the exec's command is killed
@@ -30,14 +30,17 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import (
     ExecResult,
+    SandboxDirEntry,
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxNotADirectoryError,
     SandboxRefusedError,
     SandboxStreamChunk,
 )
 from tai42_kit.sandbox import ExecDeadline, ManagedSandboxSession, read_while_feeding
+from tai42_kit.sandbox.dir_listing import list_dir_command, listed_entries
 from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import KillResult, kill_on_failure
 from tai42_kit.sandbox.session import PathEntry, PathEntryKind
@@ -332,9 +335,73 @@ class DockerSandboxSession(ManagedSandboxSession):
         The archive is extracted at ``existing_directory``, carrying entries for the directories still missing, so
         no directory that exists takes a tar entry's owner or mode.
         """
-        archive = _tar_single_member(posixpath.relpath(path, existing_directory), data)
+        await self._put_archive(
+            existing_directory, _tar_single_member(posixpath.relpath(path, existing_directory), data)
+        )
+
+    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+        """Unpack ``tar_stream`` as it is into the resolved directory ``path``, made first where it is missing.
+
+        A missing directory is made, as a file put makes it, by an archive of the directories still missing extracted
+        at the deepest one that stands.
+        """
+        existing_directory = await self._deepest_directory(path)
+        if existing_directory != path:
+            await self._put_archive(existing_directory, _tar_directories(posixpath.relpath(path, existing_directory)))
+        await self._put_archive(path, tar_stream)
+
+    async def _get_directory(self, path: str) -> bytes:
+        """The resolved directory ``path`` as a tar stream of its entries, named ``.`` and ``./…``.
+
+        The engine names an archive's members under the last component of the path it is asked for, so it is asked
+        for the directory's ``.``. A workspace changed since the kit read it is refused as :meth:`_read_archive`
+        refuses it, anything but a directory there now :class:`SandboxNotADirectoryError`.
+        """
+        async with self._archive(posixpath.join(path, ".")) as archive:
+            if archive is _FailedEvaluation.TOO_MANY_LINKS:
+                raise _a_link_again(path)
+            if archive is None or isinstance(archive, _FailedEvaluation):
+                raise SandboxFileNotFoundError(path)
+            mode, response = archive
+            if not mode & _GO_MODE_DIR:
+                response.close()
+                raise SandboxNotADirectoryError(path)
+            return await response.read()
+
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
+        """Every entry of the resolved directory ``path``, by the kit's one listing command run in the container."""
+        settings = self._sandbox.sandbox_settings()
+        result = await self._exec(
+            list_dir_command(path),
+            cwd=WORKSPACE_PATH,
+            timeout_seconds=settings.file_transfer_timeout_seconds,
+            max_output_bytes=settings.exec_output_max_bytes,
+        )
+        return listed_entries(result, path=path)
+
+    async def _deepest_directory(self, path: str) -> str:
+        """The deepest directory that stands on the resolved ``path``, ``path`` itself where it does.
+
+        Anything but a directory where the kit read one or nothing is the workspace changed under the put.
+        """
+        at = path
+        while True:
+            async with self._archive(at) as archive:
+                if archive is _FailedEvaluation.TOO_MANY_LINKS:
+                    raise _a_link_again(at)
+                if archive is None or isinstance(archive, _FailedEvaluation):
+                    at = posixpath.dirname(at)
+                    continue
+                mode, response = archive
+                response.close()
+            if not mode & _GO_MODE_DIR:
+                raise SandboxError(f"sandbox path {at!r} is no directory: the workspace changed under the put")
+            return at
+
+    async def _put_archive(self, directory: str, archive: bytes) -> None:
+        """Extract ``archive`` at the container's ``directory``."""
         try:
-            await self._container.put_archive(existing_directory, archive)
+            await self._container.put_archive(directory, archive)
         except DockerError as exc:
             raise self._engine.engine_error(exc) from exc
 
@@ -520,21 +587,33 @@ def _utf8_link_target(target: bytes, path: str) -> str:
 
 
 def _tar_single_member(name: str, data: bytes) -> bytes:
+    """A tar of the regular file ``name`` holding ``data``, after an entry for each directory on its way."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        # Parent-directory entries first, so extracting a nested member creates its
-        # intermediate dirs (``sub/`` for ``sub/nested.txt``).
-        prefix = ""
-        for part in name.split("/")[:-1]:
-            if not part:
-                continue
-            prefix = f"{prefix}{part}/"
-            directory = tarfile.TarInfo(name=prefix)
-            directory.type = tarfile.DIRTYPE
-            directory.mode = 0o755
-            tar.addfile(directory)
+        _add_directories(tar, posixpath.dirname(name))
         info = tarfile.TarInfo(name=name)
         info.size = len(data)
         info.mode = 0o644
         tar.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
+
+
+def _tar_directories(name: str) -> bytes:
+    """A tar of the directory ``name`` after an entry for each directory on its way."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        _add_directories(tar, name)
+    return buffer.getvalue()
+
+
+def _add_directories(tar: tarfile.TarFile, name: str) -> None:
+    """Add an entry for each directory of the relative path ``name``, outermost first, so the engine makes each."""
+    prefix = ""
+    for part in name.split("/"):
+        if not part:
+            continue
+        prefix = f"{prefix}{part}/"
+        directory = tarfile.TarInfo(name=prefix)
+        directory.type = tarfile.DIRTYPE
+        directory.mode = 0o755
+        tar.addfile(directory)

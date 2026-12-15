@@ -18,8 +18,8 @@ sandbox_module: tai42_sandbox_docker
 ## Session image
 
 A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `dd`, `kill`,
-`readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `/proc`, and a
-writable `/tmp`. The provider runs every command inside a small shell wrapper that records
+`readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `env`, `find` and
+`stat` for a directory's listing, `/proc`, and a writable `/tmp`. The provider runs every command inside a small shell wrapper that records
 what the command's output is connected to, in `/tmp/tai-exec.<id>.out`, then starts the
 command in a process group of its own and writes its process id to a file in `/tmp`; a
 wrapper that cannot record the output's connection, or cannot create the small pipe file it

@@ -27,7 +27,7 @@ from tai42_kit.sandbox import (
     MARKER_WAY_HOSTS,
     MARKER_WORKSPACE,
 )
-from tai42_kit.sandbox.conformance_harness import EMPTY_TAR, moved_clock, no_claim_to_lose, runtime_of
+from tai42_kit.sandbox.conformance_harness import moved_clock, no_claim_to_lose, runtime_of
 from tai42_kit.sandbox.exec_channels import base_env_write_command, block_stdin, env_block
 
 from tai42_sandbox_docker.container_config import (
@@ -439,7 +439,7 @@ async def test_recover_orphans_destroys_each_rowless_container_keeping_the_persi
     assert len(handled) == 2
 
 
-@pytest.mark.parametrize("verb", ["list_dir", "put_file(directory=True)", "prepare_environment"])
+@pytest.mark.parametrize("verb", ["prepare_environment"])
 async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_as_before(
     fake_docker: FakeDocker, verb: str
 ) -> None:
@@ -447,8 +447,6 @@ async def test_each_verb_this_provider_lacks_is_refused_naming_it_with_the_key_a
     sandbox = docker_sandbox(fake_docker)
     session = await sandbox.create_session(session_spec(workspace_key="refusing", durability="persistent"))
     calls = {
-        "list_dir": lambda: session.list_dir("."),
-        "put_file(directory=True)": lambda: session.put_file(".", EMPTY_TAR, directory=True),
         "prepare_environment": lambda: sandbox.prepare_environment(
             PreparedEnvironment(image="img:1", home_path="/home/user")
         ),
