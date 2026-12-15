@@ -312,6 +312,7 @@ with `ModelReplayUnsupportedError`.
 | --- | --- | --- |
 | `TAI_AGENTS_CLAUDE_BASE_IMAGE` | required | The image a session's engine runs on, by digest: `<name>@sha256:<64 hex>`. A bare tag is refused. |
 | `TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL` | unset | Secret. The model credential the deployment pays for, an object `{way, fields}`: one of the sign-in ways of [Providers](#providers) and that way's fields. A turn runs under it where its owner has no connection. |
+| `TAI_AGENTS_CLAUDE_CONNECTIONS` | `[]` | The shared connections the engine receives, a list of objects `{connection_id, env}`. See [Shared connections](#shared-connections). |
 | `TAI_AGENTS_CLAUDE_MODEL` | unset | The model a template that names none runs. Unset, Claude Code's own default. |
 | `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | The most model turns one reply may take: the default of a template that says none, and the bound on one that does. |
 | `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | The most one reply may cost, in USD: the default of a template that says none, and the bound on one that does. Unset, no bound. |
@@ -416,6 +417,25 @@ address in `TAI_AGENTS_CLAUDE_SETTINGS`:
 The way is the only place for a credential or a provider. A Claude Code settings object, the
 deployment's or a template's, is refused when its `env` names a variable of any way, or when it
 holds `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` or `gcpAuthRefresh`.
+
+### Shared connections
+
+`TAI_AGENTS_CLAUDE_CONNECTIONS` gives every session of the kind connections the deployment shares,
+beside its sign-in. Each entry names one shared connection by its id and the environment variable
+the engine reads it as:
+
+```json
+[{"connection_id": "...", "env": "GITHUB_TOKEN"}]
+```
+
+The platform checks the value when it is written, and again before every turn, when it resolves
+each listed connection. A write is refused when the value is not such a list, when it names one
+`env` twice, or when an `env` is a variable of a sign-in way of [Providers](#providers): a turn runs
+under one way. Before a turn, a value the platform refuses, or a listed connection that is not
+one the deployment shares, leaves the turn unrun with the error `credential_unresolved`.
+
+The value of a shared connection is a secret, as the model credential is: when the platform
+`sandbox_scrub_transcript` flag is on, it is redacted from the kept transcript.
 
 ## refine_agent
 
