@@ -57,7 +57,7 @@ from .children import (
     holding_descendant,
     kernel_wait,
     open_the_loops_own_fds,
-    recorded_killpg,
+    recorded_signals,
     spawn,
 )
 
@@ -340,7 +340,7 @@ async def test_a_kill_after_the_anchor_was_killed_from_outside_sends_nothing_to_
         for other in group_members(pid) - {survivor_pid}:
             kill_process(other)
         assert await group_becomes(pid, {survivor_pid})
-        with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+        with recorded_signals(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
             await process.kill()
         assert calls == []
         assert HOLD_ENDED.format(pid=pid) in caplog.messages
@@ -356,17 +356,17 @@ async def test_a_kill_after_the_group_emptied_signals_nothing_by_its_freed_id(mo
     for other in group_members(pid):
         kill_process(other)
     assert await group_becomes(pid, set())
-    with recorded_killpg(monkeypatch) as calls:
+    with recorded_signals(monkeypatch) as calls:
         await handle.kill()
     assert calls == []
 
 
 async def test_a_second_kill_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     process = await spawn("sleep", "30")
-    with recorded_killpg(monkeypatch) as calls:
+    with recorded_signals(monkeypatch) as calls:
         await process.kill()
         await process.kill()
-    assert calls == [process._transport.get_pid()]
+    assert calls == [("killpg", process._transport.get_pid())]
 
 
 async def test_a_kill_still_reaches_what_survived_the_commands_own_group_signal() -> None:
@@ -410,10 +410,10 @@ async def test_a_kill_after_the_anchor_ended_still_kills_the_running_command_alo
     [anchor] = group_members(pid) - {pid}
     kill_process(anchor)
     assert await process_is_gone(anchor)
-    with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+    with recorded_signals(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
         await asyncio.wait_for(process.kill(), timeout=WAIT_TIMEOUT_S)
     assert process.returncode == -signal.SIGKILL
-    assert calls == []
+    assert calls == [("kill", pid)]
     assert HOLD_ENDED.format(pid=pid) in caplog.messages
 
 
@@ -556,12 +556,12 @@ async def test_a_spawn_cancelled_while_its_bootstrap_waits_for_its_env_signals_t
     async with asyncio.timeout(WAIT_TIMEOUT_S):
         await waits_for_the_report.wait()
     [pid] = _bootstrap_pids(marker)
-    with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+    with recorded_signals(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
         spawning.cancel()
         with pytest.raises(asyncio.CancelledError):
             async with asyncio.timeout(WAIT_TIMEOUT_S):
                 await spawning
-    assert calls == [pid], "the cancelled spawn did not signal its bootstrap's group"
+    assert calls == [("killpg", pid)], "the cancelled spawn did not signal its bootstrap's group"
     assert HOLD_ENDED.format(pid=pid) not in caplog.messages
     await _until_the_bootstrap(
         marker,

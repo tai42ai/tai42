@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import os
 import subprocess
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -126,17 +126,23 @@ async def group_becomes(pgid: int, members: set[int]) -> bool:
 
 
 @contextlib.contextmanager
-def recorded_killpg(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
-    """Record the pgid of every ``os.killpg`` that sends a signal while still sending it; signal 0 sends none."""
-    calls: list[int] = []
-    real = os.killpg
+def recorded_signals(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, int]]]:
+    """Record each ``os.killpg`` and ``os.kill`` that sends a signal, as its name and id, while still sending it.
 
-    def _killpg(pgid: int, sig: int) -> None:
-        if sig != 0:
-            calls.append(pgid)
-        real(pgid, sig)
+    Signal 0 sends none.
+    """
+    calls: list[tuple[str, int]] = []
 
-    monkeypatch.setattr(os, "killpg", _killpg)
+    def recording(name: str, real: Callable[[int, int], None]) -> Callable[[int, int], None]:
+        def send(target: int, sig: int) -> None:
+            if sig != 0:
+                calls.append((name, target))
+            real(target, sig)
+
+        return send
+
+    monkeypatch.setattr(os, "killpg", recording("killpg", os.killpg))
+    monkeypatch.setattr(os, "kill", recording("kill", os.kill))
     yield calls
 
 

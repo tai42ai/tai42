@@ -39,7 +39,7 @@ from .children import (
     group_becomes,
     holding_descendant,
     open_the_loops_own_fds,
-    recorded_killpg,
+    recorded_signals,
     running_program,
     spawn,
 )
@@ -483,7 +483,7 @@ async def test_a_completed_run_releases_its_group_so_a_later_kill_sends_nothing(
     survivor_pid = int(result.stdout)
     try:
         assert await group_becomes(pid, {survivor_pid}), "the run's group still holds more than its survivor"
-        with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+        with recorded_signals(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
             await process.kill()
         assert calls == []
         assert caplog.messages == []
