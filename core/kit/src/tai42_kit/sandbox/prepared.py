@@ -2,7 +2,7 @@
 
 Their rows and the claim on a key are :mod:`~tai42_kit.sandbox.environment_ledger`'s. A prepare of a
 ``ready`` key returns its name without work and moves its last use; one that meets a live claim waits
-and reads again; a key with no row, or whose claim lapsed, is prepared, unless its definition fetches
+and reads again; a key read with no row, or whose claim lapsed, is prepared, unless its definition fetches
 packages while an entry of the reach in force's allow-list did not build: that is refused before any
 write. A prepare that fails removes its row and raises.
 
@@ -56,10 +56,10 @@ class PreparedEnvironments:
                 return PreparedEnvironmentRef(cache_key=cache_key)
             if used.outcome is EnvironmentUseOutcome.FREE:
                 check_prepare_reach(environment, reach_in_force())
-            claim = Claim.new(settings.prepare_timeout_seconds)
-            if await self._ledger.take_free(cache_key, claim):
-                await self._build(sandbox, environment, claim)
-                return PreparedEnvironmentRef(cache_key=cache_key)
+                claim = Claim.new(settings.prepare_timeout_seconds)
+                if await self._ledger.take_free(cache_key, claim):
+                    await self._build(sandbox, environment, claim)
+                    return PreparedEnvironmentRef(cache_key=cache_key)
             await asyncio.sleep(settings.prepare_poll_seconds)
 
     async def _build(self, sandbox: ManagedSandbox, environment: PreparedEnvironment, claim: Claim) -> None:

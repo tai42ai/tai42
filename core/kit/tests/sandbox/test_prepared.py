@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import cast
 
@@ -35,7 +35,7 @@ from tai42_kit.sandbox.conformance_harness import (
     with_permissive_policy,
     wrapped_primitive,
 )
-from tai42_kit.sandbox.environment_ledger import EnvironmentRow
+from tai42_kit.sandbox.environment_ledger import EnvironmentRow, EnvironmentUse, EnvironmentUseOutcome
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.time_testing import wait_reached
@@ -61,10 +61,15 @@ def _past_the_retention(sandbox: FakeSandbox) -> None:
     sandbox.clock += timedelta(seconds=sandbox.sandbox_settings().prepared_environment_retention_seconds * 2)
 
 
-async def _take_over(sandbox: FakeSandbox, cache_key: str) -> Claim:
-    """Another worker's claim on ``cache_key``, taken as though its holder's had lapsed."""
+async def _lapse(sandbox: FakeSandbox, cache_key: str) -> None:
+    """Lapse the claim on ``cache_key`` as though its holder had stopped."""
     async with sandbox._store.client() as redis:
         await cast("Awaitable[int]", redis.hset(sandbox._store.key("env", cache_key), "claim_until", "0"))
+
+
+async def _take_over(sandbox: FakeSandbox, cache_key: str) -> Claim:
+    """Another worker's claim on ``cache_key``, taken as though its holder's had lapsed."""
+    await _lapse(sandbox, cache_key)
     taker = Claim.new(60)
     assert await sandbox.environment_ledger.take_free(cache_key, taker)
     return taker
@@ -326,6 +331,98 @@ async def test_a_prepare_that_meets_a_removal_waits_and_then_prepares_the_key_an
         assert await opener == ref
     assert sandbox.prepare_calls == 2
     assert list(sandbox.prepared) == [ref.cache_key]
+
+
+type _Use = Callable[[str], Awaitable[EnvironmentUse]]
+
+
+def _after_a_claimed_use(end: Callable[[], Awaitable[object]]) -> Callable[[_Use], _Use]:
+    """A wrap of the ledger's use that runs ``end`` once, after the first use that read a live claim."""
+    pending = [end]
+
+    def _wrap(original: _Use) -> _Use:
+        async def _use(cache_key: str) -> EnvironmentUse:
+            used = await original(cache_key)
+            if used.outcome is EnvironmentUseOutcome.CLAIMED and pending:
+                await pending.pop()()
+            return used
+
+        return _use
+
+    return _wrap
+
+
+async def test_a_prepare_that_meets_a_live_preparer_under_a_list_with_an_unbuilt_entry_waits_for_its_environment() -> (
+    None
+):
+    sandbox = _sandbox()
+    definition = _packaged("waited", pip=["httpx"])
+    reached, released = asyncio.Event(), asyncio.Event()
+    with (
+        overridden_settings(sandbox, prepare_poll_seconds=0.01),
+        wrapped_primitive(sandbox, "_prepare_environment", held(reached, released)),
+        pytest.MonkeyPatch.context() as patch,
+    ):
+        preparer = asyncio.ensure_future(sandbox.prepare_environment(definition))
+        await wait_reached(reached, "the first prepare")
+        _reach_with_an_unbuilt_entry()
+
+        async def the_preparer_ends() -> None:
+            released.set()
+            await preparer
+
+        replace_method(patch, sandbox.environment_ledger, "use", _after_a_claimed_use(the_preparer_ends))
+        assert await sandbox.prepare_environment(definition) == await preparer
+    assert sandbox.prepare_calls == 1
+
+
+async def test_a_packaged_prepare_that_read_a_removal_s_claim_is_refused_once_it_ended_while_an_entry_is_unbuilt() -> (
+    None
+):
+    sandbox = _sandbox()
+    definition = _packaged("removed", pip=["httpx"])
+    await sandbox.prepare_environment(definition)
+    _past_the_retention(sandbox)
+    reached, released = asyncio.Event(), asyncio.Event()
+    with (
+        overridden_settings(sandbox, prepare_poll_seconds=0.01),
+        wrapped_primitive(sandbox, "_remove_environment", held(reached, released, done=True)),
+        pytest.MonkeyPatch.context() as patch,
+    ):
+        removal = asyncio.ensure_future(sandbox.remove_expired_prepared_environments())
+        await wait_reached(reached, "the removal of the environment")
+        _reach_with_an_unbuilt_entry()
+
+        async def the_removal_ends() -> None:
+            released.set()
+            assert await removal == [definition.cache_key]
+
+        replace_method(patch, sandbox.environment_ledger, "use", _after_a_claimed_use(the_removal_ends))
+        with pytest.raises(SandboxRefusedError) as refused:
+            await sandbox.prepare_environment(definition)
+    assert str(refused.value) == "the network is not available: index.example.test did not resolve"
+    assert (await _rows(sandbox), sandbox.prepare_calls, sandbox.prepared) == ([], 1, {})
+
+
+async def test_a_packaged_prepare_that_read_a_live_claim_is_refused_once_it_lapsed_while_an_entry_did_not_build() -> (
+    None
+):
+    sandbox = _sandbox()
+    definition = _packaged("stopped", pip=["httpx"])
+    stopped = Claim.new(60)
+    assert await sandbox.environment_ledger.take_free(definition.cache_key, stopped)
+    _reach_with_an_unbuilt_entry()
+    with overridden_settings(sandbox, prepare_poll_seconds=0.01), pytest.MonkeyPatch.context() as patch:
+        replace_method(
+            patch,
+            sandbox.environment_ledger,
+            "use",
+            _after_a_claimed_use(lambda: _lapse(sandbox, definition.cache_key)),
+        )
+        with pytest.raises(SandboxRefusedError, match="the network is not available"):
+            await sandbox.prepare_environment(definition)
+    [row] = await _rows(sandbox)
+    assert (row.state, row.claim, sandbox.prepare_calls) == ("preparing", stopped.token, 0)
 
 
 # -- the retention -----------------------------------------------------------
