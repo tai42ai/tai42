@@ -33,7 +33,7 @@ from tai42_kit.sandbox.exec_channels import base_env_write_command, block_stdin,
 from tai42_sandbox_docker.container_config import (
     INTERNAL_NETWORK,
     home_volume_name,
-    volume_name,
+    workspace_volume_name,
 )
 
 from .conftest import FakeContainer, FakeDocker, FakeVolume, docker_sandbox, session_spec
@@ -121,7 +121,7 @@ async def test_persistent_session_creates_its_own_container_and_its_key_s_two_ma
     runtime = await runtime_of(session)
     assert (runtime.id, runtime.home_path) == (container.id, "/home/user")
     assert container.running
-    assert set(fake_docker.store_volumes) == {volume_name("wsK"), home_volume_name("wsK")}
+    assert set(fake_docker.store_volumes) == {workspace_volume_name("wsK"), home_volume_name("wsK")}
     for volume in fake_docker.store_volumes.values():
         assert volume.labels == {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsK", MARKER_DURABILITY: "persistent"}
         assert volume.files == {SESSION_MARKER_NAME: "wsK"}
@@ -188,13 +188,13 @@ async def test_a_create_whose_compute_fails_keeps_the_disks_it_made(
     with pytest.raises(SandboxError, match="docker engine error"):
         await docker_sandbox(fake_docker).create_session(session_spec(workspace_key="wsF", durability="persistent"))
 
-    assert set(fake_docker.store_volumes) == {volume_name("wsF"), home_volume_name("wsF")}
+    assert set(fake_docker.store_volumes) == {workspace_volume_name("wsF"), home_volume_name("wsF")}
     assert not any(volume.deleted for volume in fake_docker.store_volumes.values())
 
 
 async def test_persistent_volume_rejected_when_engine_cannot_create(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    fake_docker.volume_create_failures = {volume_name("wsV")}
+    fake_docker.volume_create_failures = {workspace_volume_name("wsV")}
     sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxSpecRejectedError, match="persistent"):
         await sandbox.create_session(session_spec(workspace_key="wsV", durability="persistent"))
@@ -207,14 +207,14 @@ async def test_a_home_volume_the_engine_cannot_create_takes_the_workspace_volume
     fake_docker.seed_image("img:1")
     fake_docker.volume_create_failures = {home_volume_name("wsH")}
     sandbox = docker_sandbox(fake_docker)
-    with pytest.raises(SandboxSpecRejectedError, match=r"'tai-sbx-wsH\.home'"):
+    with pytest.raises(SandboxSpecRejectedError, match=r"'tai-sbx\.wsH\.home'"):
         await sandbox.create_session(session_spec(workspace_key="wsH", durability="persistent"))
-    assert fake_docker.store_volumes[volume_name("wsH")].deleted
+    assert fake_docker.store_volumes[workspace_volume_name("wsH")].deleted
 
 
 async def test_a_failed_home_volume_leaves_a_workspace_volume_that_stood_before(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    stood = FakeVolume(volume_name("wsS"))
+    stood = FakeVolume(workspace_volume_name("wsS"))
     fake_docker.store_volumes[stood.name] = stood
     fake_docker.volume_create_failures = {home_volume_name("wsS")}
     with pytest.raises(SandboxSpecRejectedError):
@@ -244,7 +244,7 @@ async def test_a_cancellation_between_the_two_volumes_takes_the_made_one_away(
     making.cancel()
     with pytest.raises(asyncio.CancelledError):
         await making
-    assert fake_docker.store_volumes[volume_name("wsC")].deleted
+    assert fake_docker.store_volumes[workspace_volume_name("wsC")].deleted
 
 
 @pytest.mark.parametrize("lost", ["cancelled", "unanswered"])
@@ -273,7 +273,7 @@ async def test_a_volume_the_engine_made_for_a_create_call_that_did_not_return_is
     with pytest.raises(asyncio.CancelledError if lost == "cancelled" else SandboxError):
         await making
     assert [(volume.name, volume.deleted) for volume in fake_docker.store_volumes.values()] == [
-        (volume_name("wsL"), True)
+        (workspace_volume_name("wsL"), True)
     ]
 
 
@@ -375,7 +375,7 @@ async def test_destroy_removes_persistent_volume_unforced(fake_docker: FakeDocke
 
     await sandbox.destroy_session(session.id)
 
-    for name in (volume_name("wsD"), home_volume_name("wsD")):
+    for name in (workspace_volume_name("wsD"), home_volume_name("wsD")):
         volume = fake_docker.store_volumes[name]
         assert volume.deleted
         assert volume.delete_forced is False  # never forced
@@ -385,12 +385,12 @@ async def test_destroy_surfaces_volume_in_use(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
     session = await sandbox.create_session(session_spec(workspace_key="wsU", durability="persistent"))
-    fake_docker.store_volumes[volume_name("wsU")].in_use = True
+    fake_docker.store_volumes[workspace_volume_name("wsU")].in_use = True
 
     with pytest.raises(SandboxError, match="in use"):
         await sandbox.destroy_session(session.id)
     # The referencing worker's volume is left in place, never force-removed.
-    assert not fake_docker.store_volumes[volume_name("wsU")].deleted
+    assert not fake_docker.store_volumes[workspace_volume_name("wsU")].deleted
 
 
 async def test_destroy_is_idempotent_on_missing_container(fake_docker: FakeDocker) -> None:
@@ -428,14 +428,14 @@ async def test_recover_orphans_destroys_each_rowless_container_keeping_the_persi
         config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "persistent", MARKER_WORKSPACE: "old-per"}},
     )
     fake_docker.store_containers.extend([ephemeral, persistent])
-    fake_docker.store_volumes[volume_name("old-per")] = FakeVolume(volume_name("old-per"))
+    fake_docker.store_volumes[workspace_volume_name("old-per")] = FakeVolume(workspace_volume_name("old-per"))
 
     sandbox = docker_sandbox(fake_docker)
     handled = await sandbox.recover_orphans()
 
     assert ephemeral.deleted
     assert persistent.deleted
-    assert not fake_docker.store_volumes[volume_name("old-per")].deleted
+    assert not fake_docker.store_volumes[workspace_volume_name("old-per")].deleted
     assert len(handled) == 2
 
 

@@ -15,7 +15,7 @@ from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_ROW, MARKER_SANDBOX, MAR
 from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
 from tai42_sandbox_docker import engine_connection
-from tai42_sandbox_docker.container_config import INTERNAL_NETWORK, home_volume_name, volume_name
+from tai42_sandbox_docker.container_config import INTERNAL_NETWORK, home_volume_name, workspace_volume_name
 from tai42_sandbox_docker.provider import DockerSandbox
 
 from .conftest import (
@@ -112,7 +112,7 @@ async def test_a_persistent_create_surfaces_an_engine_error_of_its_container_cre
 
     with pytest.raises(SandboxError, match=r"docker engine error.*container create failed"):
         await sandbox.create_session(session_spec(workspace_key="wsCreateFails", durability="persistent"))
-    assert volume_name("wsCreateFails") in fake_docker.store_volumes
+    assert workspace_volume_name("wsCreateFails") in fake_docker.store_volumes
 
 
 # -- ensure helpers --------------------------------------------------------------
@@ -120,7 +120,7 @@ async def test_a_persistent_create_surfaces_an_engine_error_of_its_container_cre
 
 async def test_the_disks_that_stand_are_adopted(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    standing = {name: FakeVolume(name) for name in (volume_name("wsX"), home_volume_name("wsX"))}
+    standing = {name: FakeVolume(name) for name in (workspace_volume_name("wsX"), home_volume_name("wsX"))}
     fake_docker.store_volumes.update(standing)
     sandbox = docker_sandbox(fake_docker)
     await sandbox._ensure_disks("wsX", session_spec(workspace_key="wsX", durability="persistent"))
@@ -252,7 +252,7 @@ async def test_the_explicit_destroy_of_a_container_another_worker_is_removing_go
     await sandbox.destroy_session(session.id)
 
     assert container.delete_calls == []
-    assert fake_docker.store_volumes[volume_name("wsRm")].deleted
+    assert fake_docker.store_volumes[workspace_volume_name("wsRm")].deleted
 
 
 async def test_destroy_reraises_non_404_container_error(fake_docker: FakeDocker) -> None:

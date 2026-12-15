@@ -48,10 +48,10 @@ from tai42_sandbox_docker.attach import ExecAttacher
 from tai42_sandbox_docker.container_config import (
     INTERNAL_NETWORK,
     NETWORK_MODES,
-    build_container_config,
+    build_network_mode_container_config,
     home_volume_name,
     label_filter,
-    volume_name,
+    workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection
 from tai42_sandbox_docker.readiness import EgressFirewallGate
@@ -124,7 +124,7 @@ class DockerSandbox(ManagedSandbox):
         network and the image ensured.
         """
         settings = self._settings()
-        config = build_container_config(
+        config = build_network_mode_container_config(
             spec,
             default_cpu=settings.default_cpu,
             default_memory_mb=settings.default_memory_mb,
@@ -147,7 +147,7 @@ class DockerSandbox(ManagedSandbox):
         made: list[str] = []
         try:
             async with self._engine.typed_errors():
-                for name in (volume_name(workspace_key), home_volume_name(workspace_key)):
+                for name in (workspace_volume_name(workspace_key), home_volume_name(workspace_key)):
                     if not await self._volume_stands(docker, name):
                         made.append(name)
                         await self._create_volume(docker, name, workspace_key)
@@ -273,7 +273,7 @@ class DockerSandbox(ManagedSandbox):
         return deleted
 
     async def _remove_disks(self, workspace_key: str) -> None:
-        await self._remove_volumes([volume_name(workspace_key), home_volume_name(workspace_key)])
+        await self._remove_volumes([workspace_volume_name(workspace_key), home_volume_name(workspace_key)])
 
     async def _remove_volumes(self, names: Sequence[str]) -> None:
         """Remove the durable volumes ``names``; one already gone is removed."""

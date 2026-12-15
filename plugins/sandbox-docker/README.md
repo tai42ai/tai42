@@ -152,8 +152,8 @@ exec-timeout knobs round out the group.
 
 An ephemeral session's workspace is an anonymous volume reaped with the session, its home
 the image's own directory at the spec's `home_path`, if it has one. A persistent session binds
-two durable named volumes, `tai-sbx-<workspace_key>` at `/workspace` and
-`tai-sbx-<workspace_key>.home` at the spec's `home_path` (any path but `/workspace`), that
+two durable named volumes, `tai-sbx.<workspace_key>.workspace` at `/workspace` and
+`tai-sbx.<workspace_key>.home` at the spec's `home_path` (any path but `/workspace`), that
 survive the session, its sleep and its reap, removed only by an explicit unforced teardown.
 
 The environment a session is created with is held in one file in the container's `/tmp`, which

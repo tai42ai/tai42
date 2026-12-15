@@ -15,7 +15,7 @@ from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_SANDBOX, MARKER_WORKSPAC
 from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
-from tai42_sandbox_docker.container_config import volume_name
+from tai42_sandbox_docker.container_config import workspace_volume_name
 from tai42_sandbox_docker.engine_connection import ENGINE_UNREACHABLE_STATUS
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
 from tai42_sandbox_docker.provider import DockerSandbox
@@ -79,7 +79,7 @@ async def test_destroy_when_volume_already_gone(fake_docker: FakeDocker) -> None
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
     session = await sandbox.create_session(session_spec(workspace_key="wsGone", durability="persistent"))
-    del fake_docker.store_volumes[volume_name("wsGone")]  # externally removed
+    del fake_docker.store_volumes[workspace_volume_name("wsGone")]  # externally removed
     await sandbox.destroy_session(session.id)  # a 404 on the volume is a no-op
 
 

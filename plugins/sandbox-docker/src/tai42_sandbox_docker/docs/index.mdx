@@ -173,8 +173,8 @@ cannot express rather than downgrading it.
 - **Ephemeral** sessions get an anonymous workspace volume that is reaped with the
   session — scratch that dies with it — and the image's own directory at the spec's
   `home_path`, if it has one, as their home.
-- **Persistent** sessions bind two named volumes, `tai-sbx-<workspace_key>` at
-  `/workspace` and `tai-sbx-<workspace_key>.home` at the spec's `home_path` (any path
+- **Persistent** sessions bind two named volumes, `tai-sbx.<workspace_key>.workspace` at
+  `/workspace` and `tai-sbx.<workspace_key>.home` at the spec's `home_path` (any path
   but `/workspace`), that survive the session, its sleep and its reap. Only an
   explicit teardown removes them, and even then unforced, so the engine's own "volume
   in use" guard blocks removal while another worker still references one.
