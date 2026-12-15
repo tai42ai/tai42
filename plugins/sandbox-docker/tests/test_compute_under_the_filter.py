@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from ipaddress import ip_network
 from typing import Any
 
@@ -13,7 +14,6 @@ from tai42_kit.sandbox import put_reach_in_force
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 
-from tai42_sandbox_docker import provider as provider_module
 from tai42_sandbox_docker.container_config import MARKER_MAC
 from tai42_sandbox_docker.installed_filter import installed_filter
 from tai42_sandbox_docker.netfilter import (
@@ -98,7 +98,7 @@ async def test_a_create_in_a_forked_process_takes_a_standing_filter_as_it_is(
     fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = _provider(fake_docker)
-    monkeypatch.setattr(provider_module.os, "getpid", lambda: -1)
+    monkeypatch.setattr(os, "getpid", lambda: -1)
     fake_docker.helper_answer = lambda script: (0, f"{_JUMPS_LISTING}--\n{_JUMPS_LISTING}", "")
     await sandbox.create_session(session_spec())
     assert fake_docker.helper_scripts == [JUMPS_SCRIPT]
