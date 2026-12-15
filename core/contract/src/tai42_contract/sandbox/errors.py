@@ -233,7 +233,7 @@ class SandboxPathOutsideWorkspaceError(SandboxRefusedError):
 
 
 class SandboxTarMemberOutsideWorkspaceError(SandboxRefusedError):
-    """A directory ``put_file`` with a tar member that lands outside the workspace, or links a file there.
+    """A directory ``put_file`` with a tar member that lands outside the workspace or is named by an absolute path.
 
     Refused before anything of the tar is unpacked.
     """
