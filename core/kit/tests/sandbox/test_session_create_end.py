@@ -29,6 +29,7 @@ from tai42_kit.time_testing import in_virtual_time, wait_reached
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .ledger_cases import stored_entries
+from .replaced_method import replace_method
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
 
 type _Act = Callable[..., Awaitable[Any]]
@@ -59,10 +60,6 @@ def _unanswered(reached: asyncio.Event, *, done: bool = False) -> Callable[[_Act
     return _wrap
 
 
-def _replace(patch: pytest.MonkeyPatch, owner: object, name: str, wrap: Callable[[_Act], _Act]) -> None:
-    patch.setattr(owner, name, wrap(getattr(owner, name)))
-
-
 async def _assert_left_as_found(sandbox: FakeSandbox, way: CreateOutcome, found: SessionRow | None) -> None:
     """No compute stands, the disks and their record do, and the key's row is the one ``way`` found."""
     assert sandbox.objects_of(KEY) == []
@@ -90,7 +87,7 @@ async def test_a_create_whose_step_raises_ends_its_compute_and_leaves_the_key_as
     owner, computed = _STEPS[step]
     failure = SandboxError("the step failed")
     with monkeypatch.context() as patch:
-        _replace(patch, owner(sandbox), step, raising(failure))
+        replace_method(patch, owner(sandbox), step, raising(failure))
         with pytest.raises(SandboxError) as raised:
             await sandbox.create_session(persistent_spec())
     assert raised.value is failure
@@ -109,7 +106,7 @@ async def test_a_create_cancelled_at_a_step_ends_its_compute_and_leaves_the_key_
     owner, computed = _STEPS[step]
     reached = asyncio.Event()
     with monkeypatch.context() as patch, overridden_settings(sandbox, create_timeout_seconds=0.2):
-        _replace(patch, owner(sandbox), step, _unanswered(reached))
+        replace_method(patch, owner(sandbox), step, _unanswered(reached))
         create = asyncio.create_task(sandbox.create_session(persistent_spec()))
         await wait_reached(reached, step)
         create.cancel()
@@ -125,7 +122,7 @@ async def test_a_first_create_whose_disks_fail_leaves_no_row_and_no_compute(
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     owner = sandbox if step == "_ensure_disks" else sandbox.session_ledger
-    _replace(monkeypatch, owner, step, raising(SandboxError("the step failed")))
+    replace_method(monkeypatch, owner, step, raising(SandboxError("the step failed")))
     with pytest.raises(SandboxError, match=r"^the step failed$"):
         await sandbox.create_session(persistent_spec())
     assert await row_of(sandbox) is None
@@ -135,7 +132,7 @@ async def test_a_first_create_whose_disks_fail_leaves_no_row_and_no_compute(
 async def test_an_ephemeral_create_that_fails_leaves_its_key_free(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     with monkeypatch.context() as patch:
-        _replace(patch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
+        replace_method(patch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
         with pytest.raises(SandboxError, match=r"^the step failed$"):
             await sandbox.create_session(session_spec(workspace_key=KEY))
     assert sandbox.objects_of(KEY) == []
@@ -148,7 +145,7 @@ async def test_a_step_that_raises_no_sandbox_error_leaves_the_create_as_one_with
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     failure = OSError("the runtime does not answer")
-    _replace(monkeypatch, sandbox, "_create_compute", raising(failure))
+    replace_method(monkeypatch, sandbox, "_create_compute", raising(failure))
     with pytest.raises(SandboxError, match=r"^the runtime does not answer$") as raised:
         await sandbox.create_session(persistent_spec())
     assert type(raised.value) is SandboxError
@@ -166,8 +163,8 @@ async def test_an_end_whose_compute_does_not_end_frees_the_key_all_the_same_and_
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way)
     with monkeypatch.context() as patch:
-        _replace(patch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
-        _replace(patch, sandbox, "_destroy_compute", raising(OSError("no end")))
+        replace_method(patch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
+        replace_method(patch, sandbox, "_destroy_compute", raising(OSError("no end")))
         with pytest.raises(SandboxError, match=r"^the step failed") as raised:
             await sandbox.create_session(persistent_spec())
     [note] = raised.value.__notes__
@@ -179,9 +176,9 @@ async def test_an_end_whose_compute_does_not_end_frees_the_key_all_the_same_and_
 
 async def test_an_end_whose_two_acts_fail_notes_both(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
-    _replace(monkeypatch, sandbox, "_destroy_compute", raising(OSError("no end")))
-    _replace(monkeypatch, sandbox.session_ledger, "remove_claimed", raising(OSError("no ledger")))
+    replace_method(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
+    replace_method(monkeypatch, sandbox, "_destroy_compute", raising(OSError("no end")))
+    replace_method(monkeypatch, sandbox.session_ledger, "remove_claimed", raising(OSError("no ledger")))
     with pytest.raises(SandboxError, match=r"^the step failed") as raised:
         await sandbox.create_session(persistent_spec())
     [note] = raised.value.__notes__
@@ -194,8 +191,8 @@ async def test_an_end_that_never_answers_is_cut_at_the_create_timeout_and_noted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
-    _replace(monkeypatch, sandbox, "_destroy_compute", _unanswered(asyncio.Event()))
+    replace_method(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
+    replace_method(monkeypatch, sandbox, "_destroy_compute", _unanswered(asyncio.Event()))
     loop = asyncio.get_running_loop()
     started = loop.time()
     with (
@@ -222,8 +219,8 @@ async def test_a_cancellation_during_the_end_lets_it_finish_and_is_raised_naming
 
         return _destroy
 
-    _replace(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
-    _replace(monkeypatch, sandbox, "_destroy_compute", _held)
+    replace_method(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
+    replace_method(monkeypatch, sandbox, "_destroy_compute", _held)
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(ending, "the create's end")
     for _ in range(2):
@@ -263,7 +260,7 @@ async def test_a_create_cancelled_while_its_take_lands_gives_the_key_back_and_ma
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way)
     reached, go_on = asyncio.Event(), asyncio.Event()
-    _replace(monkeypatch, sandbox.session_ledger, "take_for_create", _held_after(reached, go_on))
+    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", _held_after(reached, go_on))
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(reached, "the take")
     create.cancel()
@@ -282,7 +279,7 @@ async def test_a_create_cancelled_while_its_take_is_refused_raises_the_cancellat
     await sandbox.create_session(persistent_spec())
     holder = await row_of(sandbox)
     reached, go_on = asyncio.Event(), asyncio.Event()
-    _replace(monkeypatch, sandbox.session_ledger, "take_for_create", _held_after(reached, go_on))
+    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", _held_after(reached, go_on))
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(reached, "the take")
     create.cancel()
@@ -323,7 +320,7 @@ async def test_a_take_that_never_answers_ends_at_the_create_timeout(
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     reached = asyncio.Event()
-    _replace(monkeypatch, sandbox.session_ledger, "take_for_create", _unanswered(reached))
+    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", _unanswered(reached))
     loop = asyncio.get_running_loop()
     started = loop.time()
     with overridden_settings(sandbox, create_timeout_seconds=0.2):
@@ -367,7 +364,7 @@ async def test_a_create_whose_running_write_finds_another_claimant_ends_its_comp
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     await arrange(sandbox, way)
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", _taken_first(sandbox))
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", _taken_first(sandbox))
     with pytest.raises(
         SandboxCreateTakenOverError, match=f"^the create of workspace {KEY} was taken over by another worker$"
     ):
@@ -382,7 +379,7 @@ async def test_a_create_that_finds_another_claimant_once_its_disks_are_made_make
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "record_kept_disks", _taken_first(sandbox))
+    replace_method(monkeypatch, sandbox.session_ledger, "record_kept_disks", _taken_first(sandbox))
     with pytest.raises(SandboxCreateTakenOverError):
         await sandbox.create_session(persistent_spec())
     assert sandbox.acts == [("ensure disks", KEY)]
@@ -397,7 +394,7 @@ async def test_a_create_whose_claim_is_lost_while_it_works_stops_ends_its_comput
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     reached = asyncio.Event()
-    _replace(monkeypatch, sandbox, "_materialise_environment", _unanswered(reached))
+    replace_method(monkeypatch, sandbox, "_materialise_environment", _unanswered(reached))
     with overridden_settings(sandbox, create_timeout_seconds=0.3):
         create = asyncio.create_task(sandbox.create_session(persistent_spec()))
         await reached.wait()
@@ -428,7 +425,7 @@ async def test_a_create_whose_landed_running_write_gives_no_answer_takes_the_ses
         "is-cancelled": asyncio.CancelledError,
     }[ending]
     with monkeypatch.context() as patch, overridden_settings(sandbox, create_timeout_seconds=0.2):
-        _replace(patch, sandbox.session_ledger, "write_running", wrap)
+        replace_method(patch, sandbox.session_ledger, "write_running", wrap)
         create = asyncio.create_task(sandbox.create_session(persistent_spec(image="img:2")))
         if ending == "is-cancelled":
             await wait_reached(reached, "the running write")
@@ -476,7 +473,7 @@ async def test_a_create_cancelled_at_each_step_after_its_running_write_takes_the
 
         return _write
 
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", _cancelling)
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", _cancelling)
     create = asyncio.create_task(sandbox.create_session(session_spec(workspace_key=KEY, durability=durability)))
     try:
         session = await create
@@ -492,7 +489,7 @@ async def test_an_ephemeral_create_whose_landed_running_write_gives_no_answer_le
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
     with pytest.raises(SandboxError, match=r"^no reply$"):
         await sandbox.create_session(session_spec(workspace_key=KEY))
     assert await row_of(sandbox) is None
@@ -526,7 +523,7 @@ async def test_a_create_whose_landed_running_write_fails_is_no_lost_compute_to_a
     found = await arrange(sandbox, way) if isinstance(way, CreateOutcome) else None
     spec = session_spec(workspace_key=KEY) if way == "ephemeral" else persistent_spec(image="img:2")
     tasks: list[asyncio.Task[Any]] = []
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", _landed_then(ending, lambda: tasks[0]))
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", _landed_then(ending, lambda: tasks[0]))
 
     async def _create() -> None:
         tasks.append(asyncio.create_task(sandbox.create_session(spec)))
@@ -554,7 +551,7 @@ async def test_a_create_whose_compute_end_takes_a_while_is_no_lost_compute_to_a_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
 
     async def _create() -> None:
         with pytest.raises(SandboxError):
@@ -572,8 +569,8 @@ async def test_a_create_whose_mark_of_its_landed_row_fails_ends_its_compute_and_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
-    _replace(monkeypatch, sandbox.session_ledger, "begin_end", raising(OSError("no mark")))
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
+    replace_method(monkeypatch, sandbox.session_ledger, "begin_end", raising(OSError("no mark")))
 
     with pytest.raises(SandboxError) as raised:
         await sandbox.create_session(persistent_spec())
@@ -592,8 +589,8 @@ async def test_a_create_whose_release_of_its_landed_row_fails_leaves_no_entry_an
     failing: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
-    _replace(monkeypatch, sandbox.session_ledger, failing, raising(OSError("no answer")))
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
+    replace_method(monkeypatch, sandbox.session_ledger, failing, raising(OSError("no answer")))
 
     with pytest.raises(SandboxError):
         await sandbox.create_session(persistent_spec())
@@ -615,7 +612,7 @@ async def test_a_create_whose_release_of_its_landed_row_writes_nothing_leaves_no
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
+    replace_method(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
     monkeypatch.setattr(sandbox.session_ledger, "remove_ended", _answering(ActOutcome.CHANGED))
 
     with pytest.raises(SandboxError, match=r"^no reply$"):
@@ -657,7 +654,7 @@ async def test_a_create_whose_landed_row_is_touched_before_its_release_leaves_th
 
         return _end
 
-    _replace(monkeypatch, ledger, "write_running", _landed_unanswered)
+    replace_method(monkeypatch, ledger, "write_running", _landed_unanswered)
     with (
         wrapped_primitive(sandbox, "_destroy_compute", _touched_once_ended),
         pytest.raises(SandboxError, match=r"^no reply$"),
@@ -741,7 +738,7 @@ async def test_a_create_met_by_another_s_bring_up_is_refused_and_leaves_it_alone
     sandbox = with_permissive_policy(FakeSandbox())
     peer = with_permissive_policy(sandbox.peer())
     reached, go_on = asyncio.Event(), asyncio.Event()
-    _replace(monkeypatch, sandbox, "_materialise_environment", _held_after(reached, go_on))
+    replace_method(monkeypatch, sandbox, "_materialise_environment", _held_after(reached, go_on))
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(reached, "the bring-up")
     before = await row_of(sandbox)

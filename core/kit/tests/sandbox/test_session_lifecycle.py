@@ -42,6 +42,7 @@ from tai42_kit.sandbox.ledger import CreateOutcome, LapsedTakeOutcome, SessionRo
 
 from .fakes import FakeSandbox
 from .ledger_cases import a_creating_row, stored_entries
+from .replaced_method import replace_method
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, row_of
 
 type _Primitive = Callable[..., Awaitable[Any]]
@@ -178,7 +179,7 @@ async def test_a_touch_whose_session_goes_before_its_write_never_writes_the_row_
 ) -> None:
     sandbox, session = await _up()
     destroy = _once_before(lambda: _peer(sandbox).destroy_session(session.id))
-    monkeypatch.setattr(sandbox.session_ledger, "touch", destroy(sandbox.session_ledger.touch))
+    replace_method(monkeypatch, sandbox.session_ledger, "touch", destroy)
 
     with pytest.raises(SandboxSessionNotFoundError):
         await session.touch()
@@ -199,7 +200,7 @@ async def test_a_touch_goes_by_the_ttl_of_the_session_woken_before_its_write(
         await peer.create_session(persistent_spec(ttl_seconds=ttl_seconds))
 
     ledger = sandbox.session_ledger
-    monkeypatch.setattr(ledger, "touch", _once_before(_sleep_and_wake)(ledger.touch))
+    replace_method(monkeypatch, ledger, "touch", _once_before(_sleep_and_wake))
 
     if ttl_seconds is None:
         with pytest.raises(SandboxSessionHasNoTtlError):
@@ -626,7 +627,7 @@ async def test_an_end_whose_act_after_the_compute_end_raises_leaves_the_session_
 ) -> None:
     sandbox, session = await _up(durability, ttl_seconds=10)
     owner = sandbox if failing == "_remove_disks" else sandbox.session_ledger
-    monkeypatch.setattr(owner, failing, raising(OSError("no answer"))(getattr(owner, failing)))
+    replace_method(monkeypatch, owner, failing, raising(OSError("no answer")))
 
     await _end_failing(sandbox, session.id, verb)
     monkeypatch.undo()
@@ -664,7 +665,7 @@ async def test_an_end_whose_mark_cannot_be_ended_raises_its_own_failure_noting_t
 ) -> None:
     sandbox, session = await _up()
     ledger = sandbox.session_ledger
-    monkeypatch.setattr(ledger, "end_mark", raising(OSError("no redis"))(ledger.end_mark))
+    replace_method(monkeypatch, ledger, "end_mark", raising(OSError("no redis")))
 
     with (
         wrapped_primitive(sandbox, "_destroy_compute", raising_once_done(SandboxError(_FAILED_ONCE_ENDED))),
@@ -784,7 +785,7 @@ async def test_an_end_that_wrote_whose_entry_cannot_be_ended_raises_that_failure
 ) -> None:
     sandbox, session = await _up()
     ledger = sandbox.session_ledger
-    monkeypatch.setattr(ledger, "end_mark", raising(OSError("no redis"))(ledger.end_mark))
+    replace_method(monkeypatch, ledger, "end_mark", raising(OSError("no redis")))
 
     with pytest.raises(SandboxError, match=r"^no redis$") as raised:
         await sandbox.sleep_session(session.id)
@@ -798,7 +799,7 @@ async def test_an_end_that_wrote_whose_entry_cannot_be_ended_raises_that_failure
 async def test_an_end_whose_entry_lands_unanswered_ends_it_and_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox, session = await _up()
     ledger = sandbox.session_ledger
-    monkeypatch.setattr(ledger, "begin_end", raising_once_done(OSError("no reply"))(ledger.begin_end))
+    replace_method(monkeypatch, ledger, "begin_end", raising_once_done(OSError("no reply")))
 
     with pytest.raises(SandboxError, match=r"^no reply$"):
         await sandbox.sleep_session(session.id)
@@ -929,7 +930,7 @@ async def test_a_destroy_of_a_lapsed_create_that_comes_up_before_its_take_destro
             replace(creating, state="running", provider_ref={"id": "up"}), claim, updated_at=ledger.stamp()
         )
 
-    monkeypatch.setattr(ledger, "take_lapsed_create", _once_before(_comes_up)(ledger.take_lapsed_create))
+    replace_method(monkeypatch, ledger, "take_lapsed_create", _once_before(_comes_up))
     await sandbox.destroy_session(creating.id)
 
     assert await row_of(sandbox) is None
@@ -1045,7 +1046,7 @@ async def test_a_destroy_of_a_lapsed_create_the_recovery_removes_first_is_done(
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     ledger = sandbox.session_ledger
     recover = _once_before(lambda: _peer(sandbox).recover_orphans())
-    monkeypatch.setattr(ledger, "take_lapsed_create", recover(ledger.take_lapsed_create))
+    replace_method(monkeypatch, ledger, "take_lapsed_create", recover)
 
     await sandbox.destroy_session(row.id)
 
@@ -1185,7 +1186,7 @@ async def test_a_reap_leaves_a_session_another_verb_reached_since_the_rows_were_
     peer = _peer(sandbox)
     act = {"touched": peer.touch_session, "slept": peer.sleep_session, "destroyed": peer.destroy_session}[meanwhile]
     ledger = sandbox.session_ledger
-    monkeypatch.setattr(ledger, "read_row", _once_before(lambda: act(session.id))(ledger.read_row))
+    replace_method(monkeypatch, ledger, "read_row", _once_before(lambda: act(session.id)))
 
     assert await sandbox.reap() == []
 

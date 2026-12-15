@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
+
+from .replaced_method import replace_method
 
 # How long each call of a slowed method waits before it runs.
 _SLOWED_CALL_SECONDS = 0.05
@@ -12,13 +16,15 @@ _SLOWED_CALL_SECONDS = 0.05
 
 def slowed_call(patch: pytest.MonkeyPatch, owner: object, name: str) -> asyncio.Event:
     """Make ``owner``'s coroutine method ``name`` wait a moment before each call; the event is set as one starts."""
-    original = getattr(owner, name)
     started = asyncio.Event()
 
-    async def _slowed(*args: object, **kwargs: object) -> object:
-        started.set()
-        await asyncio.sleep(_SLOWED_CALL_SECONDS)
-        return await original(*args, **kwargs)
+    def _slowed(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _call(*args: object, **kwargs: object) -> object:
+            started.set()
+            await asyncio.sleep(_SLOWED_CALL_SECONDS)
+            return await original(*args, **kwargs)
 
-    patch.setattr(owner, name, _slowed)
+        return _call
+
+    replace_method(patch, owner, name, _slowed)
     return started
