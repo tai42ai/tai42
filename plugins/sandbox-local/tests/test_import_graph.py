@@ -1,7 +1,7 @@
 """The import roots the shipped ``tai42_sandbox_local`` may reach.
 
 The shared platform substrate, its dependency closure and the standard library -- no third-party
-runtime root of its own, since the direct/host provider drives the host with the standard library.
+runtime root of its own, since the provider drives the host with the standard library.
 """
 
 from __future__ import annotations

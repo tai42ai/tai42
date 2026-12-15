@@ -2,19 +2,20 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-A direct/host sandbox provider for the TAI ecosystem. It implements the
-`tai42_contract.sandbox.Sandbox` surface over plain host subprocesses and the host
-filesystem: it runs a session's code **directly on the host**, with no container
-and no isolation. Exactly one sandbox provider is active per deployment, and the
-operator picks direct/host execution by installing this provider instead of a
-container provider — the consumers are provider-agnostic and acquire whichever is
-installed.
+A host sandbox provider for the TAI ecosystem. It implements the
+`tai42_contract.sandbox.Sandbox` surface over host processes and the host
+filesystem: it runs a session's code **on the host**, with no container, in a user,
+network, mount and pid namespace of its own, so the session's network tier is
+enforced and it sees its own disks and processes. Exactly one sandbox provider is
+active per deployment, and the operator picks host execution by installing this
+provider instead of a container provider — the consumers are provider-agnostic and
+acquire whichever is installed.
 
 ## The TAI ecosystem
 
 TAI is an open-source runtime for MCP tools, agents, and workflows. A `Sandbox` is
 "where a session's code runs" — a pluggable provider the runtime acquires through
-one seam. This package is one such provider (direct/host execution); any package
+one seam. This package is one such provider (host execution); any package
 can back the same contract, so this repo is this provider's own full doc home, and
 the documentation site covers the platform-level story:
 
@@ -31,57 +32,64 @@ host with the standard library only.
 
 ## Security model
 
-This provider gives **no isolation**: `isolation="none"` means arbitrary session
-code runs on the host with the host's filesystem, network, and secrets in reach.
+`isolation="none"`: a session's code runs on the host as the server's own user and
+shares the host's filesystem outside the provider's root. Its namespaces confine the
+rest:
+
+- its network tier (`none`, `internal`, `egress`, and the `egress` allow-list),
+  enforced by rules in its own network namespace that nothing it runs can lift: every
+  command enters with no capability and `no_new_privs`;
+- its processes, which see only each other and end with the session;
+- its view of the provider's root: its own two disks at `/workspace` and its home
+  path, its prepared environment read-only, and its own `/tmp`.
+
 It is for a **trusted, single-tenant box**, not untrusted workloads. It accepts only
 what it can honestly enforce and rejects the rest loudly:
 
 - `isolation="none"` accepted; `container` / `vm` rejected. The operator isolation
   floor defaults to `container`, so a deployment installing this provider **must**
   set `TAI_MCP_SANDBOX_ISOLATION=none` or every session create rejects.
-- `network="egress"` accepted; `none` / `internal` rejected.
 - a `cpu` / `memory_mb` cap rejected.
-- `home_path` rejected, for a persistent and an ephemeral session alike: a bare host
-  process sees the host's own filesystem, so the provider cannot give a session a home
-  of its own. **Every session spec names a `home_path`, so this provider creates no
-  session**: a deployment that runs sessions installs a container provider.
-- `image` is inert — the host is the execution environment; the operator installs
-  the runtime on the host.
+- `image` is inert — the host is the runtime; the operator installs it on the host.
+  A prepared environment's `pip` and `npm` packages are installed in a directory; a
+  custom `image` or `apt` packages are refused.
 
-For enforced isolation or network lockdown, install a container provider instead.
+The host provides `unshare`, `nsenter`, `setpriv`, `pivot_root`, `ip`,
+`iptables-restore`, `ip6tables-restore` and `pasta`, and allows unprivileged user
+namespaces; a create on a host that lacks a tool is refused naming it. For enforced
+isolation, install a container provider instead.
 
 ## Configuration
 
-The `SANDBOX_LOCAL_` env group: `SANDBOX_LOCAL_ROOT` (the host workspace root) and
-`SANDBOX_LOCAL_BASE_PATH` (the clean-env `PATH`), plus the shared dispatch knobs
+The `SANDBOX_LOCAL_` env group: `SANDBOX_LOCAL_ROOT` (the host directory of the disks,
+the compute directories and the prepared environments) and `SANDBOX_LOCAL_BASE_PATH`
+(the clean-env `PATH`), plus the shared dispatch knobs
 (`SANDBOX_LOCAL_REAP_INTERVAL_SECONDS` sets the platform reaper's sweep interval,
 `SANDBOX_LOCAL_EXEC_DEFAULT_TIMEOUT_SECONDS` the timeout of a short exec that names
 none). See
-[`docs/index.mdx`](src/tai42_sandbox_local/docs/index.mdx) for the full table and
-the durability model.
+[`docs/index.mdx`](src/tai42_sandbox_local/docs/index.mdx) for the full table, the
+host prerequisites, the disks and the prepared environments.
 
 ## Stopping a command
 
 The provider starts every command in a process group of its own and keeps a small
 shell process in that group, so the group keeps its id after the command itself has
 exited. Stopping a command (a `kill()`, a timeout, a one-shot call that fails or is
-cancelled, an interactive start that is cancelled, or the session's teardown, which
-stops every command the worker making it started) kills its whole process group: the
+cancelled, or an interactive start that is cancelled) kills its whole process group: the
 command stops, and so does every process it started that is still in its group, even
 when the command itself has already exited. After a `kill()`, an interactive command's
 output still gives every chunk the provider had received from the command before the
-kill, read or not, in order, before it ends. The teardown stops
-a one-shot call too, whose caller gets a `SandboxError` naming the ended compute. A
-command another worker started runs on until that worker next lists the sandbox's
-computes, or reaches its timeout. For an interactive command the provider keeps that hold — one
+kill, read or not, in order, before it ends. The session's teardown, made by any
+worker, ends every process of the session; a one-shot call this worker still runs is
+cancelled, its caller getting a `SandboxError` naming the ended compute. For an interactive command the provider keeps that hold — one
 shell process and one descriptor — until `kill()` or the session's teardown, so a
 finished interactive command's group stays reachable until then; a consumer done
 with a handle calls `kill()`. A stop never signals anything outside the command's
 process group: the group is signalled only while the provider's shell process still
 holds it, so a group id the host has since given to other processes is never
 signalled. A process that left the command's group (a `setsid` daemon, for example)
-is not stopped. Once a one-shot command has completed, the provider lets go of its
-group, and processes the command left running keep running. Should the provider's
+is not stopped by a `kill()`. Once a one-shot command has completed, the provider lets go of its
+group, and processes the command left running keep running. Both end with the session. Should the provider's
 shell process have been ended from outside, a stop kills the command alone and logs
 a warning that processes it started may still be running. The small shell process
 the provider keeps in each command's process group ends when the provider lets the

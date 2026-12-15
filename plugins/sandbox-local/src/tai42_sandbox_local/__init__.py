@@ -1,4 +1,4 @@
-"""Direct/host sandbox provider for the TAI ecosystem.
+"""Host sandbox provider for the TAI ecosystem.
 
 The provider is :mod:`tai42_sandbox_local.provider`: the host names that module in its manifest's
 ``sandbox_module`` field, and its import registers the provider on the global ``tai42_app`` handle;
