@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Hashable
 
 import pytest
 
@@ -11,25 +10,7 @@ from tai42_agents.claude_code.engine.platform_waits import PlatformWaits
 from tai42_agents.claude_code.engine.protocol import ABSENT
 
 from ._asynchronous import asynchronous
-
-
-class Clock:
-    """The clock's two calls, recorded, each raising where the test says."""
-
-    def __init__(self) -> None:
-        self.told: list[tuple[Hashable, int | None]] = []
-        self.stop_failure: Exception | None = None
-        self.go_on_failure: Exception | None = None
-
-    def wait_on_platform(self, wait: Hashable, *, turn: int) -> None:
-        if self.stop_failure is not None:
-            raise self.stop_failure
-        self.told.append((wait, turn))
-
-    def platform_answered(self, wait: Hashable) -> None:
-        if self.go_on_failure is not None:
-            raise self.go_on_failure
-        self.told.append((wait, None))
+from ._turn_clock_fake import Clock
 
 
 @pytest.fixture

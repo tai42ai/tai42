@@ -41,6 +41,7 @@ from ._claude_sdk_fake import Connected
 from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS, start_frame
 from ._engine_life import CANCELLED, Holder, Life, a_first_turn, a_life, credentials
+from ._session_home import enter_session_home
 
 STATUS = ReachTool(name="status", description="Read a status")
 EVENTS = ReachTool(name="events", description="List the events")
@@ -49,8 +50,7 @@ EVENTS = ReachTool(name="events", description="List the events")
 @pytest.fixture(autouse=True)
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A socket's path is bounded by the kernel: it is named from the home, as the engine names it.
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    enter_session_home(tmp_path, monkeypatch)
 
 
 def turn(number: int, *reach: ReachTool) -> TurnFrame:

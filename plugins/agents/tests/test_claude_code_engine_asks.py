@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Hashable
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,22 +15,7 @@ from tai42_agents.claude_code.engine.platform_waits import PlatformWaits
 from tai42_agents.claude_code.engine.protocol import ABSENT, Absent, AnswerFrame, AskFrame, AskRaisedFrame
 
 from ._asynchronous import asynchronous
-
-
-class Clock:
-    """The clock's two calls, recorded."""
-
-    def __init__(self) -> None:
-        self.told: list[tuple[Hashable, int | None]] = []
-        self.failure: Exception | None = None
-
-    def wait_on_platform(self, wait: Hashable, *, turn: int) -> None:
-        if self.failure is not None:
-            raise self.failure
-        self.told.append((wait, turn))
-
-    def platform_answered(self, wait: Hashable) -> None:
-        self.told.append((wait, None))
+from ._turn_clock_fake import Clock
 
 
 def ask_frame(*, work_id: str | Absent = ABSENT) -> Callable[[int], AskFrame]:
@@ -115,6 +100,6 @@ def test_an_answer_to_no_ask_of_this_life_is_not_taken(asks: Asks) -> None:
 
 @asynchronous
 async def test_what_the_clock_raises_is_the_askers(asks: Asks, clock: Clock) -> None:
-    clock.failure = OSError("no clock")
+    clock.stop_failure = OSError("no clock")
     with pytest.raises(OSError, match=r"^no clock$"):
         await asks.ask(ask_frame())

@@ -23,13 +23,13 @@ from ._asynchronous import asynchronous
 from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS
 from ._engine_life import Holder, Life, a_life
+from ._session_home import enter_session_home
 
 
 @pytest.fixture(autouse=True)
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A socket's path is bounded by the kernel: it is named from the home, as the engine names it.
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    enter_session_home(tmp_path, monkeypatch)
 
 
 def started(holder: Holder) -> list[tuple[int, Any]]:

@@ -47,6 +47,7 @@ from ._claude_turn_engine import turn_frame
 from ._engine_home import DEADLINE_SECONDS, ENGINE_ID, SDK_VERSION, EngineHome, ended, start_frame, wait_until
 from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
 from ._refused_removal import refuse_to_remove
+from ._session_home import enter_session_home
 
 IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 PEER = {"kind": "peer", "name": "main"}
@@ -55,8 +56,7 @@ PEER = {"kind": "peer", "name": "main"}
 @pytest.fixture(autouse=True)
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A socket's path is bounded by the kernel: it is named from the home, as the engine names it.
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    enter_session_home(tmp_path, monkeypatch)
 
 
 # --- A turn ---------------------------------------------------------------------------------
@@ -76,7 +76,7 @@ async def test_a_turn_runs_on_a_claude_code_started_with_what_was_placed(capsys:
         assert options.model == "one"
         assert options.cwd == Path.cwd()
         assert options.env["A_TOKEN"] == "a-value"
-        assert options.env["HOME"] == str(Path.cwd())
+        assert options.env["HOME"] == str(Path.home())
         assert str(options.cli_path).endswith("claude_agent_sdk/_bundled/claude")
         assert options.resume is None
         life.claude.write_stderr("a line of its own")
@@ -625,8 +625,8 @@ async def test_a_disconnect_that_fails_at_the_shutdown_is_the_engines_end() -> N
 
 
 @pytest.fixture
-def home(tmp_path: Path) -> Iterator[EngineHome]:
-    home = EngineHome(tmp_path, entry="engine.tai_engine")
+def home() -> Iterator[EngineHome]:
+    home = EngineHome(Path.cwd(), entry="engine.tai_engine")
     yield home
     home.end()
 
