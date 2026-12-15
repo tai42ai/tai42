@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import compute
@@ -428,7 +429,7 @@ async def test_a_kind_s_failure_written_after_a_call_s_exit_is_left_pending_by_i
     exited = asyncio.Event()
 
     async def fail_once_exited() -> None:
-        await exited.wait()
+        await wait_reached(exited, "the start step's exit")
         await holder.fail_from_kind("engine_lost", "x")
 
     async def start() -> None:
