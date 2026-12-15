@@ -58,6 +58,7 @@ provides:
       - key: TAI_AGENTS_CLAUDE_SETTINGS
       - key: TAI_AGENTS_CLAUDE_SDK_BUFFER_BYTES
       - key: TAI_AGENTS_CLAUDE_LOG_TAIL_LINES
+    signin_fallback_setting: TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL
     connector:
       id: claude_code
       ways:

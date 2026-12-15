@@ -392,7 +392,7 @@ def test_a_variable_that_configures_the_engine_is_a_settings_value(name: str):
 def test_a_spec_whose_item_ships_no_connector_is_refused():
     raw = _declared_spec()
     (item,) = [item for item in raw["provides"] if item["kind"] == "agent-kind"]
-    del item["connector"]
+    del item["connector"], item["signin_fallback_setting"]
     with pytest.raises(ValueError, match="agent kind claude_code: the plugin tai42/agents ships no connector"):
         shipped_connector(PluginSpec.model_validate(raw))
 

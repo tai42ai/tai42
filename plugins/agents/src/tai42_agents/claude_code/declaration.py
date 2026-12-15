@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from tai42_contract.agent_kinds import KindCapabilities
+from tai42_contract.agent_kinds import ConnectionsSetting, KindCapabilities
 from tai42_contract.sandbox.models import PreparedEnvironment, PreparedEnvironmentPackages
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
@@ -12,6 +12,7 @@ from tai42_agents.claude_code.connector import CONNECTOR, KIND_NAME
 from tai42_agents.claude_code.settings import (
     CONNECTIONS_SETTING,
     SIGNIN_FALLBACK_SETTING,
+    ClaudeConnectionEntries,
     deployment_settings,
 )
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
@@ -41,7 +42,9 @@ class ClaudeCodeDeclaration:
     capabilities: KindCapabilities = KindCapabilities(images=True, structured_output=True, custom_image=True)
     kind_settings_schema: type[ClaudeCodeKindSettings] = ClaudeCodeKindSettings
     skills_path: str = ".claude/skills"
-    connections_setting: str | None = CONNECTIONS_SETTING
+    connections_setting: ConnectionsSetting | None = ConnectionsSetting(
+        name=CONNECTIONS_SETTING, entries=ClaudeConnectionEntries
+    )
     signin_connector: str | None = CONNECTOR.id
     signin_fallback_setting: str | None = SIGNIN_FALLBACK_SETTING
     remove: Callable[[SessionRecord], Awaitable[None]] | None = None
