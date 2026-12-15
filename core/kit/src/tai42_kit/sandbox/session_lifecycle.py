@@ -2,15 +2,16 @@
 
 No verb excludes another on a created row: each write goes by the row as it was read. A touch, a
 sleep or a destroy that finds it changed starts again from the row as it now is; a reap leaves such
-a row to the next one. A ``running`` row is marked while a verb ends its compute, for the recovery
-alone, which would read the compute gone as lost. A ``creating`` row is its create's: a touch moves
-its expiry alone, and only a destroy or the recovery ends one, once the create's claim lapsed. An act
-that raises leaves the session so that the verb can be run again.
+a row to the next one. Each verb that ends a ``running`` row's compute holds its own entry on the row
+while it does, for the recovery alone, which would read the compute gone as lost. A ``creating`` row
+is its create's: a touch moves its expiry alone, and only a destroy or the recovery ends one, once
+the create's claim lapsed. An act that raises leaves the session so that the verb can be run again.
 """
 
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import TYPE_CHECKING
@@ -141,28 +142,36 @@ async def _end_compute_and_write(
 ) -> ActOutcome:
     """End the compute ``row`` records, its disks kept, then run the verb's write; idempotent where it already ended.
 
-    A ``running`` row is first marked as ending. Where it is no longer the row as read nothing is
-    ended, and what was found is returned; else what ``write`` returns. Where the end or ``write``
-    raises, the mark is ended before the failure is raised.
+    On a ``running`` row the end first writes its own entry (:meth:`SessionLedger.begin_end`);
+    where the row is no longer the row as read nothing is ended, and what was found is returned,
+    else what ``write`` returns. The end ends its entry whatever its way out, the entry's own write
+    among it: on a raise or a cancellation before the failure is raised, a failure to end it noted
+    on it; on a return before it returns, a failure to end it raised.
     """
     ledger = sandbox.session_ledger
+    if row.state != "running":
+        return await _end_compute_then(sandbox, row, write)
     timeout_seconds = sandbox.sandbox_settings().create_timeout_seconds
-    mark = None
-    if row.state == "running":
-        begun = await ledger.begin_end(row, timeout_seconds=timeout_seconds)
-        if begun.outcome is not ActOutcome.WRITTEN:
-            return begun.outcome
-        mark = begun.mark
+    token = uuid.uuid4().hex
     try:
-        if row.provider_ref is not None:
-            await sandbox._destroy_compute(row.provider_ref)
-        return await write()
+        begun = await ledger.begin_end(row, token=token, timeout_seconds=timeout_seconds)
+        if begun is not ActOutcome.WRITTEN:
+            return begun
+        written = await _end_compute_then(sandbox, row, write)
     except (asyncio.CancelledError, Exception) as failed:
-        if mark is None:
-            raise
         await finish_after_failure(
-            ledger.end_mark(row.id, mark), failed, timeout_seconds=timeout_seconds, what=f"the end of {row.id}'s mark"
+            ledger.end_mark(row.id, token), failed, timeout_seconds=timeout_seconds, what=f"the end of {row.id}'s entry"
         )
+    await ledger.end_mark(row.id, token)
+    return written
+
+
+async def _end_compute_then(
+    sandbox: ManagedSandbox, row: SessionRow, write: Callable[[], Awaitable[ActOutcome]]
+) -> ActOutcome:
+    if row.provider_ref is not None:
+        await sandbox._destroy_compute(row.provider_ref)
+    return await write()
 
 
 async def remove_workspace(sandbox: ManagedSandbox, workspace_key: str) -> None:

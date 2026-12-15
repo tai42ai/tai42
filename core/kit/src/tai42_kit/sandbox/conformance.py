@@ -176,6 +176,7 @@ _ITEMS: tuple[_Item, ...] = (
     _Item(conformance_holds.check_a_recovery_and_a_create_on_one_key),
     _Item(conformance_holds.check_a_sleep_and_a_recovery_on_one_key, needs="persistent"),
     _Item(conformance_holds.check_a_reap_and_a_recovery_on_one_key),
+    _Item(conformance_holds.check_a_sleep_and_a_recovery_beside_a_destroy_that_fails, needs="persistent"),
     _Item(conformance_holds.check_a_destroy_overtaken_by_one_that_keeps_the_disks, needs="persistent"),
     _Item(conformance_session.check_two_sessions_at_once),
     _Item(conformance_refusals.check_refusals),

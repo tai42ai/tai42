@@ -24,11 +24,11 @@ from tai42_kit.sandbox.conformance_harness import (
     with_permissive_policy,
     wrapped_primitive,
 )
-from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
+from tai42_kit.sandbox.ledger import ActOutcome, CreateOutcome, SessionRow
 from tai42_kit.time_testing import in_virtual_time, wait_reached
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
-from .ledger_cases import stored_mark
+from .ledger_cases import stored_entries
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
 
 type _Act = Callable[..., Awaitable[Any]]
@@ -588,7 +588,7 @@ async def test_a_create_whose_mark_of_its_landed_row_fails_ends_its_compute_and_
 
 # The key's release, by the claim and, the claim gone with the landed write, by the row as read.
 @pytest.mark.parametrize("failing", ["remove_claimed", "remove_ended"])
-async def test_a_create_whose_release_of_its_landed_row_fails_leaves_no_mark_and_the_row_to_a_recovery(
+async def test_a_create_whose_release_of_its_landed_row_fails_leaves_no_entry_and_the_row_to_a_recovery(
     failing: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
@@ -602,13 +602,33 @@ async def test_a_create_whose_release_of_its_landed_row_fails_leaves_no_mark_and
     row = await row_of(sandbox)
     assert row is not None
     assert row.state == "running"
-    assert await stored_mark(sandbox._store, row.id) is None
+    assert await stored_entries(sandbox._store, row.id) == {}
     assert sandbox.objects_of(KEY) == []
     [act] = await with_permissive_policy(sandbox.peer()).recover_orphans()
     assert act.startswith(f"the provider lists no compute for the running row {row.id} on workspace {KEY}")
     recovered = await row_of(sandbox)
     assert recovered is not None
     assert (recovered.state, recovered.state_cause) == ("asleep", "recovered")
+
+
+async def test_a_create_whose_release_of_its_landed_row_writes_nothing_leaves_no_entry_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
+    monkeypatch.setattr(sandbox.session_ledger, "remove_ended", _answering(ActOutcome.CHANGED))
+
+    with pytest.raises(SandboxError, match=r"^no reply$"):
+        await sandbox.create_session(persistent_spec())
+    monkeypatch.undo()
+
+    row = await row_of(sandbox)
+    assert row is not None
+    assert row.state == "running"
+    assert await stored_entries(sandbox._store, row.id) == {}
+    assert sandbox.objects_of(KEY) == []
+    [act] = await with_permissive_policy(sandbox.peer()).recover_orphans()
+    assert act.startswith(f"the provider lists no compute for the running row {row.id} on workspace {KEY}")
 
 
 @pytest.mark.parametrize("way", [CreateOutcome.FIRST, CreateOutcome.WAKE])
@@ -658,7 +678,7 @@ async def test_the_end_leaves_a_session_a_peer_slept_and_woke_in_its_gap_alone(
 
 
 def _answering(answer: object) -> _Act:
-    async def _act(*_args: object) -> object:
+    async def _act(*_args: object, **_kwargs: object) -> object:
         return answer
 
     return _act

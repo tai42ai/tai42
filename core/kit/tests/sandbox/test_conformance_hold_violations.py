@@ -6,12 +6,14 @@ non-conformant fakes: one that refuses a create over a held key with another tex
 another key, keeps a compute too many, wakes a session as another row, drops a session's expiry,
 reaps what a touch moved or reaps nothing, reports a touch on a gone row or an unmade one done,
 leaves a session being created unrefused, reports a failed act done, raises another failure for it
-or drops its row, ends a create under way, marks no end of a compute, or leaves removed disks recorded kept.
+or drops its row, ends a create under way, marks no end of a compute, ends another end's entry with
+its own, or leaves removed disks recorded kept.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, cast
 
 import pytest
 from tai42_contract.sandbox import (
@@ -30,6 +32,7 @@ from tai42_kit.sandbox.conformance_holds import (
     check_a_reap_and_a_recovery_on_one_key,
     check_a_recovery_and_a_create_on_one_key,
     check_a_remove_workspace_whose_primitive_raises,
+    check_a_sleep_and_a_recovery_beside_a_destroy_that_fails,
     check_a_sleep_and_a_recovery_on_one_key,
     check_a_sleep_whose_primitive_raises,
     check_a_slept_row_woken_on_another_worker,
@@ -42,7 +45,7 @@ from tai42_kit.sandbox.conformance_holds import (
     check_two_creates_on_one_new_key,
     check_two_wakes_of_one_asleep_row,
 )
-from tai42_kit.sandbox.ledger import ActOutcome, BegunEnd, SessionRow
+from tai42_kit.sandbox.ledger import ActOutcome, SessionRow
 
 from .broken_fakes import (
     CreateEndingRecoverySandbox,
@@ -128,6 +131,24 @@ class _EveryRowTellingSandbox(FakeSandbox):
     async def recover_orphans(self) -> list[str]:
         acts = await super().recover_orphans()
         return [*acts, *(f"slept {row.workspace_key}" for row in await self.session_ledger.list_rows())]
+
+
+class _EveryEntryEndingSandbox(FakeSandbox):
+    """A provider whose end of one end's entry on a row ends every end's entry there."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        store = self._store
+
+        async def _end_every_entry(row_id: str, _token: str) -> bool:
+            async with store.client() as redis:
+                row = store.key("session", row_id)
+                entries = [name for name in await cast("Any", redis.hkeys(row)) if name.startswith("ending:")]
+                if entries:
+                    await cast("Any", redis.hdel(row, *entries))
+            return bool(entries)
+
+        setattr(self.session_ledger, "end_mark", _end_every_entry)  # noqa: B010
 
 
 async def _drive(check: _Check, sandbox: FakeSandbox) -> None:
@@ -228,8 +249,8 @@ async def test_a_recovery_that_ends_a_create_under_way_is_caught() -> None:
         await _drive(check_a_recovery_and_a_create_on_one_key, CreateEndingRecoverySandbox())
 
 
-# A mark answered as written that the ledger never stored.
-_MARK_WRITTEN = BegunEnd(ActOutcome.WRITTEN, "0")
+# An end's entry answered as written that the ledger never stored.
+_MARK_WRITTEN = ActOutcome.WRITTEN
 
 
 def _ledger_answering(sandbox: FakeSandbox, write: str, answer: object) -> FakeSandbox:
@@ -261,6 +282,13 @@ async def test_a_reap_that_marks_no_end_is_caught() -> None:
 async def test_a_recovery_that_tells_of_a_session_a_verb_is_ending_is_caught(check: _Check) -> None:
     with pytest.raises(AssertionError, match="a recovery acted on a session being"):
         await _drive(check, _EveryRowTellingSandbox())
+
+
+async def test_an_end_whose_failure_ends_another_end_s_entry_is_caught() -> None:
+    with pytest.raises(
+        AssertionError, match="a session slept beside a failed destroy and a recovery does not read as slept"
+    ):
+        await _drive(check_a_sleep_and_a_recovery_beside_a_destroy_that_fails, _EveryEntryEndingSandbox())
 
 
 async def test_a_destroy_that_leaves_removed_disks_recorded_kept_is_caught() -> None:

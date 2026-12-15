@@ -41,7 +41,7 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.ledger import CreateOutcome, LapsedTakeOutcome, SessionRow
 
 from .fakes import FakeSandbox
-from .ledger_cases import a_creating_row
+from .ledger_cases import a_creating_row, stored_entries
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, row_of
 
 type _Primitive = Callable[..., Awaitable[Any]]
@@ -700,8 +700,6 @@ async def test_an_end_that_fails_leaves_the_mark_of_a_later_end_and_a_recovery_l
     def _ends_then_raises_once_the_later_end_marked(original: _Primitive) -> _Primitive:
         async def _run(*args: Any, **kwargs: Any) -> Any:
             await original(*args, **kwargs)
-            # Past the first mark's millisecond, so the later end writes a mark of its own.
-            await asyncio.sleep(0.01)
             destroys.append(asyncio.create_task(later.destroy_session(session.id, remove_workspace=False)))
             await later_marked.wait()
             raise SandboxError(_FAILED_ONCE_ENDED)
@@ -720,6 +718,94 @@ async def test_an_end_that_fails_leaves_the_mark_of_a_later_end_and_a_recovery_l
     assert recovered == []
     assert await row_of(sandbox) is None
     assert await kept_disks_recorded(sandbox)
+
+
+@pytest.mark.parametrize("later_end", ["raises", "cancelled"])
+@pytest.mark.parametrize("verb", ["sleep", "reap"])
+async def test_a_later_end_that_fails_leaves_an_earlier_end_in_flight_to_finish_as_the_platform_s(
+    verb: str, later_end: str
+) -> None:
+    sandbox, session = await _up(ttl_seconds=10)
+    later, peer = _peer(sandbox), _peer(sandbox)
+    first_ended, release, later_in = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    def _held_once_ended(original: _Primitive) -> _Primitive:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
+            answer = await original(*args, **kwargs)
+            first_ended.set()
+            await release.wait()
+            return answer
+
+        return _run
+
+    def _refused_or_held(_original: _Primitive) -> _Primitive:
+        async def _run(*_args: Any, **_kwargs: Any) -> Any:
+            if later_end == "raises":
+                raise SandboxError("the engine refused the delete")
+            later_in.set()
+            await asyncio.Event().wait()
+
+        return _run
+
+    async def _first_end() -> list[str]:
+        if verb == "sleep":
+            await sandbox.sleep_session(session.id)
+            return [session.id]
+        sandbox.clock += timedelta(seconds=10)
+        return await sandbox.reap()
+
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", _held_once_ended),
+        wrapped_primitive(later, "_destroy_compute", _refused_or_held),
+    ):
+        first = asyncio.create_task(_first_end())
+        await first_ended.wait()
+        destroy = asyncio.create_task(later.destroy_session(session.id, remove_workspace=False))
+        if later_end == "raises":
+            with pytest.raises(SandboxError, match=r"^the engine refused the delete$"):
+                await destroy
+        else:
+            await later_in.wait()
+            destroy.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await destroy
+        recovered = await peer.recover_orphans()
+        release.set()
+        ended = await first
+
+    assert recovered == []
+    assert ended == [session.id]
+    info = await session.info()
+    assert (info.state, info.state_cause, info.state_detail) == ("asleep", "sleep", None)
+
+
+async def test_an_end_that_wrote_whose_entry_cannot_be_ended_raises_that_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox, session = await _up()
+    ledger = sandbox.session_ledger
+    monkeypatch.setattr(ledger, "end_mark", raising(OSError("no redis"))(ledger.end_mark))
+
+    with pytest.raises(SandboxError, match=r"^no redis$") as raised:
+        await sandbox.sleep_session(session.id)
+
+    assert isinstance(raised.value.__cause__, OSError)
+    monkeypatch.undo()
+    info = await session.info()
+    assert (info.state, info.state_cause) == ("asleep", "sleep")
+
+
+async def test_an_end_whose_entry_lands_unanswered_ends_it_and_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    sandbox, session = await _up()
+    ledger = sandbox.session_ledger
+    monkeypatch.setattr(ledger, "begin_end", raising_once_done(OSError("no reply"))(ledger.begin_end))
+
+    with pytest.raises(SandboxError, match=r"^no reply$"):
+        await sandbox.sleep_session(session.id)
+
+    monkeypatch.undo()
+    assert await stored_entries(sandbox._store, session.id) == {}
+    assert (await session.info()).state == "running"
 
 
 # -- the destroy of a session being created --------------------------------------------------------

@@ -107,7 +107,8 @@ class _Create:
         self._found = found
         self._provider_ref: ProviderRef | None = None
         self._running: SessionRow | None = None
-        self._mark: str | None = None
+        # The token of this create's entry on its landed row, made before the entry's write.
+        self._entry_token: str | None = None
         self._what = f"the create of {self._row.id}"
 
     async def run(self) -> SessionRow:
@@ -187,9 +188,9 @@ class _Create:
     async def _end(self) -> None:
         """End the compute this create made, its disks kept, and leave the key as the take found it.
 
-        A ``running`` row this create wrote is first marked as ending, as a verb marks it, and that
-        mark is ended where an act raised. Each act runs whatever the one before raised: an end of
-        the compute that raises leaves it to the recovery.
+        On a ``running`` row this create wrote it first writes its own entry, as a verb does, and
+        ends that entry once its acts ran, whatever each did. Each act runs whatever the one before
+        raised: an end of the compute that raises leaves it to the recovery.
         """
         errors: list[Exception] = []
         for act in (self._mark_ending, self._end_compute, self._free_key):
@@ -197,9 +198,9 @@ class _Create:
                 await act()
             except Exception as error:
                 errors.append(error)
-        if errors and self._mark is not None:
+        if self._entry_token is not None:
             try:
-                await self._ledger.end_mark(self._row.id, self._mark)
+                await self._ledger.end_mark(self._row.id, self._entry_token)
             except Exception as error:
                 errors.append(error)
         if len(errors) == 1:
@@ -217,8 +218,8 @@ class _Create:
     async def _mark_ending(self) -> None:
         landed = await self._landed()
         if landed is not None:
-            begun = await self._ledger.begin_end(landed, timeout_seconds=self._claim.timeout_seconds)
-            self._mark = begun.mark
+            self._entry_token = uuid.uuid4().hex
+            await self._ledger.begin_end(landed, token=self._entry_token, timeout_seconds=self._claim.timeout_seconds)
 
     async def _end_compute(self) -> None:
         if self._provider_ref is not None:

@@ -1,4 +1,4 @@
-"""The ledger's cases and the recovery's against a real Redis: its Lua and its clock.
+"""The ledger's cases, the recovery's and a sleep beside a failing end against a real Redis: its Lua and its clock.
 
 Selected by the ``integration`` marker and run by the kit's integration leg, which names the
 server in ``TAI42_KIT_REAL_REDIS_URL``; a run of this set with the URL unset fails, never skips.
@@ -14,11 +14,12 @@ import pytest
 from tai42_contract.sandbox import SandboxSessionSpec
 
 from tai42_kit.sandbox.conformance_harness import ledger_on, with_permissive_policy
+from tai42_kit.sandbox.conformance_holds import check_a_sleep_and_a_recovery_beside_a_destroy_that_fails
 from tai42_kit.sandbox.ledger import LedgerStore
 from tai42_kit.sandbox.settings import SandboxSettings
 
 from .environment_ledger_cases import ENVIRONMENT_LEDGER_CASES
-from .fakes import FakeSandbox
+from .fakes import FakeSandbox, fake_config
 from .ledger_cases import LEDGER_CASES
 
 pytestmark = pytest.mark.integration
@@ -73,3 +74,10 @@ async def test_the_recovery_sleeps_a_running_row_whose_object_is_gone(real_setti
     assert (info.state, info.state_cause) == ("asleep", "recovered")
     assert info.state_detail is not None
     assert acts == [f"{info.state_detail}: slept it, its disks kept"]
+
+
+async def test_a_sleep_beside_another_worker_s_failing_destroy_and_a_recovery_reads_slept(
+    real_settings: SandboxSettings,
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox(settings=real_settings))
+    await check_a_sleep_and_a_recovery_beside_a_destroy_that_fails(sandbox, fake_config(sandbox))

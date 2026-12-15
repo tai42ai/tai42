@@ -5,9 +5,10 @@ and an ephemeral create never comes up on a key with durable disks, asleep or ke
 being created is neither slept nor destroyed. Creates racing on one key, new or ``asleep``, make one
 session, and an ``asleep`` row wakes on any worker. A touch that races an act never brings the row
 it ended back. A session slept or reaped while another worker recovers is not recovered as lost
-while its end runs within ``create_timeout_seconds``, and a destroy that removed the disks leaves
-none recorded kept, though another destroy removed the row keeping them. An act whose primitive
-raises leaves the row and the record of the disks as they were, and can be run again.
+while its end runs within ``create_timeout_seconds``, though another worker's end of it failed
+meanwhile, and a destroy that removed the disks leaves none recorded kept, though another destroy
+removed the row keeping them. An act whose primitive raises leaves the row and the record of the
+disks as they were, and can be run again.
 """
 
 from __future__ import annotations
@@ -305,6 +306,39 @@ async def check_a_reap_and_a_recovery_on_one_key(sandbox: ManagedSandbox, config
         raise AssertionError(f"a reap during a recovery did not name the session it ended: {reaped}")
     if any(key in act for act in acts):
         raise AssertionError(f"a recovery acted on a session being reaped: {acts}")
+
+
+async def check_a_sleep_and_a_recovery_beside_a_destroy_that_fails(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """A session slept beside another worker's failing destroy reads slept, and a recovery meanwhile acts on nothing."""
+    key = "conf-sleep-failed-destroy"
+    later, peer = peer_of(config), peer_of(config)
+    acts: list[str] = []
+    try:
+        session = await sandbox.create_session(persistent_spec(config, key))
+
+        async def _failed_destroy_then_recovery() -> None:
+            failure = SandboxError("the conformance suite made this primitive raise")
+            with wrapped_primitive(later, "_destroy_compute", raising(failure)):
+                await expect_failure(
+                    later.destroy_session(session.id, remove_workspace=False),
+                    "a destroy whose primitive raised",
+                    failure,
+                )
+            acts.extend(await peer.recover_orphans())
+
+        with wrapped_primitive(sandbox, "_destroy_compute", followed_by(_failed_destroy_then_recovery)):
+            await sandbox.sleep_session(session.id)
+        info = await session.info()
+        if (info.state, info.state_cause, info.state_detail) != ("asleep", "sleep", None):
+            raise AssertionError(
+                f"a session slept beside a failed destroy and a recovery does not read as slept: {info}"
+            )
+        if any(key in act for act in acts):
+            raise AssertionError(f"a recovery acted on a session being slept beside a failed destroy: {acts}")
+    finally:
+        await drop_key(sandbox, key)
 
 
 async def check_a_destroy_overtaken_by_one_that_keeps_the_disks(

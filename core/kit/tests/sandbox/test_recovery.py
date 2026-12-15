@@ -26,7 +26,7 @@ from tai42_kit.sandbox.ledger import LapsedTakeOutcome, SessionRow
 from tai42_kit.time_testing import park_until, wait_reached
 
 from .fakes import FakeSandbox, session_spec
-from .ledger_cases import a_creating_row
+from .ledger_cases import a_creating_row, stored_entries
 
 # The silence bound of a claim a test leaves to lapse, and a wait past it.
 _SHORT_SECONDS = 0.05
@@ -213,8 +213,9 @@ async def test_a_row_whose_compute_a_verb_ended_and_never_wrote_is_lost_once_its
     assert left.state == "running"
     assert await _row(sandbox, session.id) == left
 
+    [token] = await stored_entries(sandbox._store, session.id)
     async with sandbox._store.client() as redis:
-        await cast("Any", redis.hset(sandbox._store.key("session", session.id), "ending_until", "0"))
+        await cast("Any", redis.hset(sandbox._store.key("session", session.id), f"ending:{token}", "0"))
     [act] = await sandbox.recover_orphans()
     assert act.startswith(f"the provider lists no compute for the running row {session.id} on workspace unfinished")
     after = await _row(sandbox, session.id)
