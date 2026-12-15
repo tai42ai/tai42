@@ -402,3 +402,21 @@ async def test_a_kill_that_fails_fails_the_destroy_with_the_others_made_and_is_t
 
     assert await sandbox._destroy_compute(ref) is True
     await _assert_killed(stuck)
+
+
+async def test_a_kill_that_fails_names_its_error_in_the_destroy_s_text(
+    sandbox: LocalSandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ref = await _compute(sandbox)
+    stuck = await _start_sleep(await _runtime(sandbox, ref))
+
+    async def _fail() -> None:
+        raise SandboxError("the host refused the kill")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(stuck, "kill", _fail)
+        with pytest.raises(SandboxActsFailedError) as failed:
+            await sandbox._destroy_compute(ref)
+    assert "failed: [SandboxError('the host refused the kill')]" in str(failed.value)
+
+    assert await sandbox._destroy_compute(ref) is True

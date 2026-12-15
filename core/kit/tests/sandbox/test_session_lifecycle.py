@@ -647,6 +647,20 @@ async def test_a_destroy_of_a_lapsed_create_that_failed_can_be_run_again_at_once
     assert not await kept_disks_recorded(sandbox)
 
 
+async def test_a_destroy_of_a_lapsed_create_whose_compute_does_not_end_says_why() -> None:
+    sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
+    refused = raising(SandboxError("the engine refused the delete: device busy"))
+
+    with wrapped_primitive(sandbox, "_destroy_compute", refused), pytest.raises(SandboxActsFailedError) as failed:
+        await sandbox.destroy_session(row.id)
+
+    assert str(failed.value) == (
+        f"the end of {row.id}: 1 act(s) failed; the first, the end of the compute "
+        f'{{"id": "half-made"}} on workspace {KEY}: '
+        "SandboxError('the engine refused the delete: device busy') (1 sub-exception)"
+    )
+
+
 async def test_a_destroy_of_a_lapsed_create_tries_each_compute_and_keeps_the_disks_under_one_that_stands() -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     sandbox.orphans.append(

@@ -70,7 +70,7 @@ class ComputeExecs:
             else:
                 self._handles.discard(handle)
         if errors:
-            raise SandboxActsFailedError(f"killing the execs of the compute {self._compute} failed", errors)
+            raise SandboxActsFailedError(f"killing the execs of the compute {self._compute} failed: {errors!r}", errors)
 
     def _check_standing(self) -> None:
         if self._ended:
