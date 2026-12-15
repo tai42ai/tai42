@@ -267,9 +267,18 @@ async def test_a_definition_the_provider_s_form_does_not_honour_is_refused_befor
     assert (await _rows(sandbox), sandbox.prepare_calls) == ([], 0)
 
 
-async def test_a_form_that_honours_a_definition_prepares_it() -> None:
-    sandbox = with_permissive_policy(_VolumeSandbox())
-    definition = _packaged("pip", pip=["httpx"], npm=["left-pad"])
+@pytest.mark.parametrize(
+    ("provider", "definition"),
+    [
+        (_VolumeSandbox, _packaged("pip", pip=["httpx"], npm=["left-pad"])),
+        (_ImageSandbox, _packaged("apt", apt=["git"], pip=["httpx"])),
+    ],
+    ids=["volume", "image"],
+)
+async def test_a_form_that_honours_a_definition_prepares_it(
+    provider: type[FakeSandbox], definition: PreparedEnvironment
+) -> None:
+    sandbox = with_permissive_policy(provider())
     assert (await sandbox.prepare_environment(definition)).cache_key == definition.cache_key
     assert sandbox.prepare_calls == 1
 
