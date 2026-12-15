@@ -234,6 +234,15 @@ class _VolumeSandbox(FakeSandbox):
         return super().facets.model_copy(update={"environment": SandboxEnvironmentCapability(form="volume")})
 
 
+class _ImageSandbox(FakeSandbox):
+    """A provider of the image form, honouring apt packages and a custom image."""
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        environment = SandboxEnvironmentCapability(form="image", apt=True, custom_image=True)
+        return super().facets.model_copy(update={"environment": environment})
+
+
 @pytest.mark.parametrize(
     ("definition", "refusal"),
     [
@@ -270,11 +279,15 @@ def _reach_with_an_unbuilt_entry() -> None:
     put_reach_in_force(ReachPolicy(allow_list=(unbuilt,), engine_hosts=(), unread_kinds=()))
 
 
-@pytest.mark.parametrize("packages", [{"pip": ["httpx"]}, {"npm": ["left-pad"]}])
+@pytest.mark.parametrize(
+    ("provider", "packages"),
+    [(FakeSandbox, {"pip": ["httpx"]}), (FakeSandbox, {"npm": ["left-pad"]}), (_ImageSandbox, {"apt": ["git"]})],
+    ids=["pip", "npm", "apt"],
+)
 async def test_a_prepare_fetching_packages_is_refused_before_any_write_while_an_entry_of_the_list_did_not_build(
-    packages: dict[str, list[str]],
+    provider: type[FakeSandbox], packages: dict[str, list[str]]
 ) -> None:
-    sandbox = _sandbox()
+    sandbox = with_permissive_policy(provider())
     _reach_with_an_unbuilt_entry()
     with pytest.raises(SandboxRefusedError) as refused:
         await sandbox.prepare_environment(_packaged("refused", **packages))
