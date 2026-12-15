@@ -247,10 +247,8 @@ class _RecordingSandbox(PreparingSandbox):
         return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
-# The names a held session's create resolves, each to one public address; no other name resolves.
-_EXAMPLE_ADDRESSES = {
-    name: ["93.184.216.34"] for name in ("engine.example.test", "api.eu.example.test", "eu-auth.example.test")
-}
+# The way hosts a held session's create resolves, each to one public address; no other name resolves.
+_EXAMPLE_ADDRESSES = {name: ["93.184.216.34"] for name in ("api.eu.example.test", "eu-auth.example.test")}
 
 
 def _held(monkeypatch: pytest.MonkeyPatch, kind: ScriptedKind) -> tuple[HeldSession, _RecordingSandbox]:
