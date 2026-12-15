@@ -37,7 +37,7 @@ type _Inputs = tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, KindHost
 class _Holder:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     reach: ReachPolicy | None = None
-    # What the reach in force was built from, once an act applied it and ended its untaken sessions.
+    # The inputs the last act applied, set once it applied the reach and ended its untaken sessions.
     applied: _Inputs | None = None
 
 
@@ -70,12 +70,14 @@ def put_reach_in_force(reach: ReachPolicy | None) -> None:
 async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, *, tick: bool) -> list[str]:
     """Build the reach from the allow-list and the kinds' engine hosts, hold it in force and apply it to ``sandbox``.
 
-    Nothing is done where the inputs equal those the last completed act applied and every entry of
-    the reach in force built, nor, on a ``tick``, where the last act completed and every entry built;
-    after a completed act a tick applies a build only where it changed an entry. Returns the text of
-    each session ended because its compute did not take the reach, each logged; the errors of the
-    ends that failed are raised together after the last. An act that raises leaves the new reach in
-    force, and the next act, a tick's included, applies it again.
+    The apply writes the internal CIDRs beside the reach. Nothing is done where the inputs (the
+    allow-list, the internal CIDRs and the kinds' engine hosts) equal those the last completed act
+    applied and every entry of the reach in force built, nor, on a ``tick``, where the last act
+    completed and every entry built; after a completed act a tick applies a build only where it
+    changed an entry. Returns the text of each session ended because its compute did not take the
+    reach, each logged; the errors of the ends that failed are raised together after the last. An
+    act that raises leaves the new reach in force, and the next act, a tick's included, applies it
+    again.
     """
     holder = _holder
     async with holder.lock:
