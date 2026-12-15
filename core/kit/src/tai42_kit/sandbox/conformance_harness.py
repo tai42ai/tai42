@@ -113,8 +113,8 @@ class SandboxConformanceConfig:
     the suite asserts that refusal in each such item's place. ``network_probe`` turns the items that
     probe a session's reach on, and is how they probe it. A provider that cannot
     put a home at the path its spec names, every process of it on the host's own filesystem, sets
-    ``check_home_path`` False. ``environment_template`` turns the items that find a prepared
-    environment's packages on ``PATH`` on, and is the environment they prepare.
+    ``check_home_path`` False. ``environment_template`` is the environment the items that find a
+    prepared environment's packages on ``PATH`` prepare: a provider that prepares environments names one.
     """
 
     image: str

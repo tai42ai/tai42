@@ -228,7 +228,7 @@ async def check_the_environment_is_rebuilt_on_a_wake(sandbox: ManagedSandbox, co
 
 def _template(config: SandboxConformanceConfig) -> EnvironmentTemplate:
     if config.environment_template is None:
-        raise AssertionError("the config names no environment template")
+        raise AssertionError("the provider prepares environments and the config names no environment template")
     return config.environment_template
 
 
