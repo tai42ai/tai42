@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxError
+from tai42_contract.sandbox import SandboxError, SandboxRefusedError
 from tai42_kit.sandbox import HostProcess, KitSandboxSession
 
 from .conftest import fake_spec, fixture_module
@@ -92,13 +92,16 @@ async def test_a_cancelled_one_shot_exec_kills_its_process(fake_sandbox: Any, mo
 
 
 @pytest.mark.parametrize("door", ["exec", "exec_start"])
-async def test_an_env_the_host_cannot_hold_raises_a_typed_error_naming_no_value(fake_sandbox: Any, door: str) -> None:
+async def test_an_env_no_shell_can_hold_is_refused_naming_no_value(
+    fake_sandbox: Any, door: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     session = await _session(fake_sandbox)
+    spawned, _ = _record_spawns(monkeypatch)
     try:
         start = session.exec if door == "exec" else session.exec_start
-        with pytest.raises(SandboxError) as raised:
+        with pytest.raises(SandboxRefusedError) as raised:
             await start(["true"], env={"ACME": SecretStr("secret\0value")}, timeout_seconds=30)
-        assert str(raised.value) == "sandbox exec could not spawn 'true': embedded null byte"
-        assert isinstance(raised.value.__cause__, ValueError)
+        assert str(raised.value) == "the value of env name ACME is not UTF-8 text free of NUL bytes"
+        assert spawned == []
     finally:
         await session.destroy()

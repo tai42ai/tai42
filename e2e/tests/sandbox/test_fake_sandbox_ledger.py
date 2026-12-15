@@ -204,7 +204,7 @@ async def test_a_worker_refuses_a_session_whose_facts_name_no_home(fake_sandbox:
     created = await fake_sandbox.create_session(fake_spec("homeless", "persistent"))
     [compute] = fake_sandbox.compute_dirs("homeless")
     Path(compute, FACTS_NAME).unlink()
-    write_session_facts(Path(compute), SessionFacts(workspace_path=fake_sandbox.workspace_disk("homeless"), env={}))
+    write_session_facts(Path(compute), SessionFacts(workspace_path=fake_sandbox.workspace_disk("homeless")))
     try:
         with pytest.raises(SandboxError, match="name no home, or an image that is no string"):
             await _peer(fake_sandbox).get_session(created.id)
@@ -218,7 +218,6 @@ async def test_a_worker_refuses_a_session_whose_facts_name_an_image_that_is_no_s
     Path(compute, FACTS_NAME).unlink()
     facts = SessionFacts(
         workspace_path=fake_sandbox.workspace_disk("imageless"),
-        env={},
         fields={"home_path": fake_sandbox.home_disk("imageless"), "image": 5},
     )
     write_session_facts(Path(compute), facts)
@@ -350,7 +349,7 @@ async def test_a_session_s_env_is_in_no_row_ref_record_or_listing_and_its_one_fi
         assert all(value not in text for text in (described, repr(row), repr(await session.info())))
         [compute] = fake_sandbox.compute_dirs("secret")
         holding = [path for path in Path(fake_sandbox.root).rglob("*") if path.is_file() and value in path.read_text()]
-        assert holding == [Path(compute, "session.json")]
+        assert holding == [Path(compute, "scratch", "tai-env")]
         assert stat.S_IMODE(holding[0].stat().st_mode) == 0o600
     finally:
         await session.destroy()

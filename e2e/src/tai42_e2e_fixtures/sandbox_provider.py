@@ -17,13 +17,14 @@ stack share as they share the ledger:
   compute record with the creating worker's process as the holder and the spec's ``engine_hosts`` and
   ``way_hosts`` as its provider fields, and the session's facts
   (:mod:`~tai42_kit.sandbox.host_session_facts`), its home and its environment's image among their
-  fields, from which any worker builds the runtime session; an ephemeral session's workspace is a
-  fresh directory made inside it and its home ``home`` inside it, both dying with the compute;
+  fields, from which any worker builds the runtime session, and its ``scratch`` directory, where the
+  kit writes the session's base-env file; an ephemeral session's workspace is a fresh directory made
+  inside it and its home ``home`` inside it, both dying with the compute;
 * a prepared environment is a directory of its own (:mod:`~tai42_e2e_fixtures.sandbox_environments`),
   whose home seeds a new home.
 
-A host process mounts nothing, so the home reaches an exec as its ``HOME``, the home's directory on
-the host. A host process is uncapped and unconfined, so the capabilities offer no cap, no isolation
+A host process mounts nothing, so the home is a directory of the host, which the kit gives every
+exec as its ``HOME``. A host process is uncapped and unconfined, so the capabilities offer no cap, no isolation
 and no ``internal`` tier; a ``none`` spec is taken, its process left on the host network (a tier the
 e2e sets open sessions on, never confined). An image's name may order a prepare, a create or a
 session's sleep to be refused or to fail, a create to be held until the test releases it, or a
@@ -34,11 +35,10 @@ REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton 
 operator-resolved policy onto the instance), so a manifest activates it by naming this module in
 the scalar ``sandbox_module`` slot.
 
-SECURITY INVARIANTS (mirroring the real host provider): a subprocess is spawned with a CLEAN env
-(a fixed ``PATH`` base, the home, the session's ``spec.env`` and any per-exec overlay, never the
-host ``os.environ``); a ``SecretStr`` value is unwrapped ONLY at the spawn call and in the session's
-facts; every kill goes through the kit's :class:`HostProcess`, which signals a group only while its
-own anchor holds it.
+SECURITY INVARIANTS (mirroring the real host provider): a subprocess is spawned with a CLEAN env,
+the compute's own (a fixed ``PATH`` base, never the host ``os.environ``); the session's env reaches
+an exec through the kit's channels alone; every kill goes through the kit's :class:`HostProcess`,
+which signals a group only while its own anchor holds it.
 """
 
 from __future__ import annotations
@@ -51,7 +51,6 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     ExecResult,
@@ -59,7 +58,6 @@ from tai42_contract.sandbox import (
     PreparedEnvironmentRef,
     ProviderCapabilities,
     SandboxDirEntry,
-    SandboxDirEntryKind,
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxExecHandle,
@@ -95,11 +93,12 @@ from tai42_kit.sandbox import (
     run_host_process,
     write_session_facts,
 )
+from tai42_kit.sandbox.dir_listing import dir_entry_kind
+from tai42_kit.sandbox.exec_channels import unwrap_exec, wrap_exec
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.session import PathEntry
-from tai42_kit.sandbox.session_marker import marker_refusing_filter
 
 from tai42_e2e_fixtures.sandbox_computes import compute_parent
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, make_dir, remove_tree, workspace_disk
@@ -125,12 +124,14 @@ from tai42_e2e_fixtures.sandbox_switches import (
     read_hold,
 )
 
-# A fixed PATH base so a spawned subprocess never inherits the host environment; the home, the
-# session's ``spec.env`` and any per-exec overlay are layered on top of it.
+# The compute's own PATH, so a spawned subprocess never inherits the host environment.
 _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 
 # The home of an ephemeral session, inside its compute directory.
 _EPHEMERAL_HOME = "home"
+
+# The compute's scratch directory, inside its compute directory.
+_SCRATCH = "scratch"
 
 # Why the provider reports no cpu and no memory reading.
 _UNCAPPED_REASON = "a host process is uncapped"
@@ -150,24 +151,12 @@ def _root_from_env() -> str:
     return root
 
 
-def _entry_kind(entry: os.DirEntry[str]) -> SandboxDirEntryKind:
-    if entry.is_symlink():
-        return "symlink"
-    if entry.is_dir():
-        return "directory"
-    if entry.is_file():
-        return "file"
-    return "other"
-
-
-def _unpack_tar(tar_stream: bytes, path: str, *, root: str) -> None:
-    refuse = marker_refusing_filter(root)
+def _unpack_tar(tar_stream: bytes, path: str) -> None:
+    """Land every member of ``tar_stream`` in ``path`` as it is, its mode, its kind and its link's target kept."""
     try:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
-            for member in archive.getmembers():
-                refuse(member, path)
             make_dir(path)
-            archive.extractall(path, filter=refuse)  # noqa: S202 — the kit's filter is tarfile's data filter and more
+            archive.extractall(path, filter="fully_trusted")  # noqa: S202 — the kit judged every member's landing
     except (tarfile.TarError, OSError) as exc:
         raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
 
@@ -213,87 +202,69 @@ class FakeSandboxSession(ManagedSandboxSession):
     def home_path(self) -> str:
         return self._home_path
 
+    @property
+    def scratch_path(self) -> str:
+        return os.path.join(self.id, _SCRATCH)
+
     def command_lines(self) -> list[str]:
         """The command line of every process of the compute this worker started that is still running."""
         return self._held.command_lines()
 
-    # -- env --------------------------------------------------------------------------------
-
-    def _build_env(self, env: dict[str, SecretStr] | None, extra: dict[str, str]) -> dict[str, str]:
-        """The CLEAN subprocess env: ``PATH``, the home as ``HOME``, ``spec.env``, the per-exec
-        ``env`` (per-exec keys win) and the runner seam's ``extra``. ``SecretStr`` values are
-        unwrapped ONLY here, never logged."""
-        merged: dict[str, str] = {"PATH": _BASE_PATH, "HOME": self._home_path}
-        for key, value in self._facts.env.items():
-            merged[key] = value.get_secret_value()
-        for key, value in (env or {}).items():
-            merged[key] = value.get_secret_value()
-        merged.update(extra)
-        return merged
-
-    async def _spawn(
-        self, argv: Sequence[str], *, cwd: str, env: dict[str, SecretStr] | None, stdin: bool
-    ) -> HostProcess:
-        """Spawn a subprocess in its own process group, anchored by the kit, and hold it.
-
-        A spawn failure (a missing binary, an unwritable cwd, an env the host cannot hold)
-        raises a typed error NAMING the binary, never any env value.
-        """
-        self._held.check_standing()
-        launch, extra = resolve_launch(argv)
-        if not launch:
-            raise SandboxError("sandbox exec requires a non-empty argv")
-        child_env = self._build_env(env, extra)
-        try:
-            process = await HostProcess.spawn(launch, cwd=cwd, env=child_env, stdin=stdin)
-        except (OSError, ValueError) as exc:
-            raise SandboxError(f"sandbox exec could not spawn {launch[0]!r}: {exc}") from exc
-        await self._held.hold(process, argv)
-        return process
-
     # -- exec -------------------------------------------------------------------------------
 
-    async def exec(
+    async def _spawn(self, argv: Sequence[str], *, cwd: str, stdin: bool) -> HostProcess:
+        """Spawn a subprocess in its own process group, anchored by the kit, and hold it.
+
+        The command the kit's wrapper runs is launched as the runner seam resolves it, the seam's extra env the
+        compute's own. A spawn failure (a missing binary, an unwritable cwd) raises a typed error NAMING the binary.
+        """
+        self._held.check_standing()
+        wrapped = unwrap_exec(argv)
+        command = list(argv) if wrapped is None else wrapped.argv
+        launch, extra = resolve_launch(command)
+        if wrapped is not None:
+            launch = wrap_exec(launch, env_file=wrapped.env_file, block_length=wrapped.block_length)
+        try:
+            process = await HostProcess.spawn(launch, cwd=cwd, env={"PATH": _BASE_PATH, **extra}, stdin=stdin)
+        except (OSError, ValueError) as exc:
+            raise SandboxError(f"sandbox exec could not spawn {command[0]!r}: {exc}") from exc
+        # The wrapper becomes its command, so the process list shows the command.
+        await self._held.hold(process, command)
+        return process
+
+    async def _exec(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> ExecResult:
-        process = await self._spawn(argv, cwd=cwd, env=env, stdin=stdin is not None)
+        process = await self._spawn(argv, cwd=cwd, stdin=stdin is not None)
         try:
             return await run_host_process(
-                process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+                process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=max_output_bytes
             )
         finally:
             self._held.drop(process)
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
         deadline = ExecDeadline.from_now(timeout_seconds)
-        process = await self._spawn(argv, cwd=cwd, env=env, stdin=True)
+        process = await self._spawn(argv, cwd=cwd, stdin=True)
         handle = HostExecHandle(process, deadline=deadline)
         self._held.hold_handle(handle)
         return handle
 
     # -- files ------------------------------------------------------------------------------
 
-    async def stat_path(self, path: str) -> PathEntry | None:
+    async def _stat(self, path: str) -> PathEntry | None:
         return stat_host_path(path)
 
-    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+    async def _put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
         await write_host_file(path, data)
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         hold = read_hold(self._image, path)
         if hold is not None:
             await hold_until_released(self._provider.root, hold)
@@ -303,14 +274,14 @@ class FakeSandboxSession(ManagedSandboxSession):
             raise SandboxError(f"the compute {self.id} ended under the transfer of {path!r}")
         return await read_host_file(path)
 
-    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
         try:
             with os.scandir(path) as scan:
                 entries = sorted(scan, key=lambda entry: entry.name)
                 listed = [
                     SandboxDirEntry(
                         name=entry.name,
-                        kind=_entry_kind(entry),
+                        kind=dir_entry_kind(entry.stat(follow_symlinks=False).st_mode),
                         bytes=entry.stat(follow_symlinks=False).st_size if entry.is_file() else 0,
                         modified_at=datetime.fromtimestamp(entry.stat(follow_symlinks=False).st_mtime, tz=UTC),
                     )
@@ -322,17 +293,11 @@ class FakeSandboxSession(ManagedSandboxSession):
             raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
         return listed
 
-    async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        """Unpack ``tar_stream`` into ``path``, its entries landing through the kit's marker-refusing filter.
+    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+        await asyncio.to_thread(_unpack_tar, tar_stream, path)
 
-        An entry the ``data`` filter refuses (one that would land outside ``path``, a device, a link out
-        of it) or that lands at the platform's marker fails the put: refused before anything lands where
-        the workspace as it stands shows it, as it is reached where a link an earlier entry made does.
-        """
-        await asyncio.to_thread(_unpack_tar, tar_stream, path, root=self.workspace_path)
-
-    async def get_directory(self, path: str) -> bytes:
-        """The directory ``path`` as a tar stream rooted at its content."""
+    async def _get_directory(self, path: str) -> bytes:
+        """The directory ``path`` as a tar stream of its members named from inside it, ``.`` and ``./…``."""
         return await asyncio.to_thread(_pack_tar, path)
 
 
@@ -458,9 +423,9 @@ class FakeSandbox(ManagedSandbox):
             else:
                 workspace, home = str(made.scratch), str(made.directory / _EPHEMERAL_HOME)
                 make_home(self._root, home, spec.prepared_environment)
+            make_dir(str(made.directory / _SCRATCH))
             facts = SessionFacts(
                 workspace_path=os.path.realpath(workspace),
-                env=dict(spec.env),
                 fields={"home_path": os.path.realpath(home), "image": image},
             )
             write_session_facts(made.directory, facts)
