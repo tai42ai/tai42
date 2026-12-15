@@ -38,6 +38,9 @@ def test_sandbox_info_prints_the_read_whole_as_json(monkeypatch: pytest.MonkeyPa
 def test_sandbox_info_prints_the_tiers_the_allow_list_fact_and_the_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run_cli(monkeypatch, _serving(_INFO), ["sandbox", "info"])
     assert result.exit_code == 0, result.output
-    for field in ("tiers_enforced", "egress_allow_list", "prepared_environments", "sessions"):
-        assert field in result.output
-    assert "internal" in result.output
+    _header, _rule, *lines = result.output.splitlines()
+    rows = dict(line.rstrip().split(maxsplit=1) for line in lines)
+    assert rows["tiers_enforced"] == '["none", "internal", "egress"]'
+    assert rows["egress_allow_list"] == "true"
+    assert rows["prepared_environments"] == "3"
+    assert rows["sessions"] == "2"
