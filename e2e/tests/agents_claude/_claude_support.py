@@ -24,6 +24,7 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk
 from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot, put_case
 from tai42_e2e_fixtures.scripted_engine.wire import protocol
+from tai42_e2e_fixtures.scripted_engine.written_down import written_down as scripted_written_down
 
 #: The kind's name, and its sign-in connector's id.
 CLAUDE_CODE = "claude_code"
@@ -188,16 +189,7 @@ def engine_home(stack: TaiStack, session_id: str) -> Path:
 
 async def written_down(home: Path, record: str, count: int) -> list[dict[str, Any]]:
     """The lines of ``record`` a script wrote on the engine's ``home``, in order, once ``count`` are written."""
-
-    async def written() -> list[str] | None:
-        path = home / record
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        lines = text.splitlines() if text.endswith("\n") else []
-        return lines if len(lines) >= count else None
-
-    lines = await wait_for_async(written, deadline=SESSION_DEADLINE, message=f"{home} never had {count} {record}")
-    assert len(lines) == count, lines
-    return [json.loads(line) for line in lines]
+    return await scripted_written_down(home, record, count, deadline=SESSION_DEADLINE)
 
 
 async def starts(home: Path, count: int) -> list[dict[str, Any]]:

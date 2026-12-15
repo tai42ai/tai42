@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -20,16 +20,11 @@ from tai42_contract.agent_kinds import (
     BackgroundStartedEvent,
     BridgeCallResult,
     BridgeTool,
-    BridgeToolDefinition,
     ErrorEvent,
     FailureText,
-    FinalMessage,
     KindEvent,
-    MessageFinalEvent,
     ResolvedAttachment,
     ResolvedInput,
-    TurnUsage,
-    UsageEvent,
     WorkStarted,
 )
 from tai42_contract.interactions.models.media import MediaKind
@@ -47,26 +42,11 @@ from tai42_agents.claude_code.engine.protocol import (
 )
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED, DeliveryEndedError
 
-from ._kind_engine import HELLO, REFUSED, next_relay, read, send, started
-from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeToolBridge, FakeWorkRuntime
+from ._kind_engine import HELLO, REFUSED, TOOL, final, final_event, next_relay, read, send, started, usage
+from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeToolBridge, FakeWorkRuntime, HeldBridge
 from ._waits import DEADLINE_SECONDS, let_run, until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
-
-TOOL = BridgeToolDefinition(name="relay_send", description="Send an event", schema={"type": "object"})
-
-
-class HeldBridge(FakeToolBridge):
-    """A bridge whose calls end once ``release`` is set."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.release = asyncio.Event()
-
-    async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
-        result = await super().call(call_id, tool, arguments)
-        await self.release.wait()
-        return result
 
 
 def run(scenario: Callable[[ClaudeCodeKind, FakeSessionRuntime], Coroutine[Any, Any, None]]) -> None:
@@ -74,18 +54,6 @@ def run(scenario: Callable[[ClaudeCodeKind, FakeSessionRuntime], Coroutine[Any, 
         await scenario(ClaudeCodeKind(), FakeSessionRuntime(tools=[TOOL]))
 
     asyncio.run(asyncio.wait_for(main(), DEADLINE_SECONDS))
-
-
-def final(seq: int, text: str, turn: int = 3) -> EventFrame:
-    return EventFrame(seq=seq, turn=turn, event=EngineEvent(name="message.final", data={"text": text}))
-
-
-def final_event(text: str, frame_id: str) -> MessageFinalEvent:
-    return MessageFinalEvent(data=FinalMessage(text=text), frame_id=frame_id)
-
-
-def usage(frame_id: str | None, tokens: int | None = None, cost: float | None = None) -> UsageEvent:
-    return UsageEvent(data=TurnUsage(input_tokens=tokens, output_tokens=tokens, cost_usd=cost), frame_id=frame_id)
 
 
 def error(code: str, message: str) -> ErrorEvent:
@@ -135,7 +103,7 @@ def test_a_turn_sends_its_input_and_gives_its_events_each_acknowledged_once_the_
         }
         send(
             relay,
-            final(1, "Seen"),
+            final(1, 3, "Seen"),
             FiguresFrame(seq=2, turn=3, input_tokens=5, output_tokens=5, cost_usd=0.5),
             TurnDoneFrame(seq=3, turn=3),
         )
@@ -160,7 +128,7 @@ def test_the_turn_an_attach_found_running_is_gone_on_with_and_a_turn_after_it_is
         relay = await next_relay(rt)
         hello = replace(HELLO, state="mid_turn", turn=4)
         # Its frames come before the platform asks for the turn.
-        send(relay, hello, final(10, "Done", turn=4), TurnDoneFrame(seq=11, turn=4))
+        send(relay, hello, final(10, 4, "Done"), TurnDoneFrame(seq=11, turn=4))
         assert await attaching == "mid_turn"
         assert (await read(relay))["type"] == "attach"
         events = [event async for event in kind.turn(rt, ResolvedInput(turn=4))]
@@ -181,7 +149,7 @@ def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_rea
         assert isinstance(events, AsyncGenerator)
         first = asyncio.ensure_future(anext(events))
         assert (await read(relay))["type"] == "turn"
-        send(relay, final(1, "Half"))
+        send(relay, final(1, 3, "Half"))
         assert await first == final_event("Half", "life/1")
         await events.aclose()
         assert await acks(relay, 1) == [1]
@@ -190,7 +158,7 @@ def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_rea
         next_turn = aiter(kind.turn(rt, ResolvedInput(turn=4, text="Next")))
         waiting = asyncio.ensure_future(anext(next_turn))
         assert (await read(relay))["turn"] == 4
-        send(relay, final(3, "Done", turn=4))
+        send(relay, final(3, 4, "Done"))
         assert await waiting == final_event("Done", "life/3")
 
     run(scenario)
@@ -261,7 +229,7 @@ def test_a_works_events_go_through_its_binding_kept_from_its_first_frame(caplog:
 def test_frames_of_a_turn_that_is_not_running_are_acknowledged_and_logged(caplog: pytest.LogCaptureFixture) -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(kind, rt)
-        send(relay, final(1, "Late", turn=7), TurnDoneFrame(seq=2, turn=7))
+        send(relay, final(1, 7, "Late"), TurnDoneFrame(seq=2, turn=7))
         assert await acks(relay, 2) == [1, 2]
 
     with caplog.at_level(logging.WARNING):
@@ -368,7 +336,7 @@ def test_the_engines_end_is_reported_and_then_ends_the_turn_with_its_usage(figur
         events = await turn(kind, rt, relay)
         if figures:
             send(relay, FiguresFrame(seq=1, turn=3, input_tokens=2, output_tokens=2, cost_usd=None))
-        send(relay, final(2, "Half"))
+        send(relay, final(2, 3, "Half"))
         assert await anext(events) == final_event("Half", "life/2")
         ending = asyncio.ensure_future(anext(events))
         relay.exit(1)
@@ -402,7 +370,7 @@ def test_a_killed_relay_is_the_turns_error_and_the_next_relay_carries_the_turn_o
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(kind, rt)
         events = await turn(kind, rt, relay)
-        send(relay, final(1, "Half"))
+        send(relay, final(1, 3, "Half"))
         assert await anext(events) == final_event("Half", "life/1")
         killed = asyncio.ensure_future(anext(events))
         assert await acks(relay, 1) == [1]
@@ -412,7 +380,7 @@ def test_a_killed_relay_is_the_turns_error_and_the_next_relay_carries_the_turn_o
         assert (await read(relay))["acknowledged"] == "life/1"
         send(relay, HELLO)
         assert (await read(relay))["type"] == "turn"
-        send(relay, final(2, "Done"), TurnDoneFrame(seq=3, turn=3))
+        send(relay, final(2, 3, "Done"), TurnDoneFrame(seq=3, turn=3))
         assert [event async for event in events] == [final_event("Done", "life/2"), usage("life/3")]
         assert rt.failures == []
 

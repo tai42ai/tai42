@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import (
     BridgeCallResult,
-    BridgeToolDefinition,
     EngineOrigin,
     SessionRuntime,
     SessionRuntimeRefusedError,
@@ -23,34 +22,20 @@ from tai42_agents.claude_code.kind.engine_requests import EngineRequests
 from tai42_agents.claude_code.kind.life import NOTHING_ACKNOWLEDGED
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
-from ._kind_engine import HELLO, read, send
+from ._kind_engine import HELLO, TOOL, read, send
 from ._session_runtime_fake import (
     BridgeCall,
     FakeExecHandle,
     FakeSessionRuntime,
-    FakeToolBridge,
     FakeTurnRuntime,
     FakeWorkRuntime,
+    HeldBridge,
     RaisedAsk,
 )
 from ._waits import DEADLINE_SECONDS, let_run, until
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
-TOOL = BridgeToolDefinition(name="relay_send", description="Send an event", schema={"type": "object"})
 SCHEMA = {"type": "object", "properties": {"decision": {"type": "string"}}}
-
-
-class HeldBridge(FakeToolBridge):
-    """A bridge whose calls end once ``release`` is set."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.release = asyncio.Event()
-
-    async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
-        result = await super().call(call_id, tool, arguments)
-        await self.release.wait()
-        return result
 
 
 class HeldWork(FakeWorkRuntime):

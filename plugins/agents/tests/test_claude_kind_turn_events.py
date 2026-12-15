@@ -28,6 +28,8 @@ from tai42_agents.claude_code.engine.codec import ProtocolFault
 from tai42_agents.claude_code.engine.protocol import EngineEvent, EventFrame, FiguresFrame
 from tai42_agents.claude_code.kind.turn_events import TurnFigures, kind_event
 
+from ._kind_engine import usage
+
 
 def event(name: str, data: dict[str, Any]) -> EventFrame:
     return EventFrame(seq=4, turn=2, event=EngineEvent(name=name, data=data))
@@ -95,24 +97,19 @@ def figures(seq: int, turn: int = 2, *, tokens: int | None = None, cost: float |
     return FiguresFrame(seq=seq, turn=turn, input_tokens=tokens, output_tokens=tokens, cost_usd=cost)
 
 
-def usage(input_tokens: int | None, output_tokens: int | None, cost_usd: float | None, frame_id: str | None) -> Any:
-    figures = TurnUsage(input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost_usd)
-    return UsageEvent(data=figures, frame_id=frame_id)
-
-
 def test_the_usage_at_turn_done_sums_each_figure_its_frames_carry_under_turn_dones_id() -> None:
     held = TurnFigures()
     held.hold(figures(3, tokens=10, cost=0.25), "life/3")
     held.hold(figures(5, tokens=None, cost=0.5), "life/5")
     held.hold(figures(6, tokens=4), "life/6")
-    assert held.usage_at_done(2, "life/7") == usage(14, 14, 0.75, "life/7")
+    assert held.usage_at_done(2, "life/7") == usage("life/7", 14, 0.75)
 
 
 def test_a_figure_no_frame_carries_is_none() -> None:
     held = TurnFigures()
     held.hold(figures(3, cost=0.25), "life/3")
-    assert held.usage_at_done(2, "life/4") == usage(None, None, 0.25, "life/4")
-    assert held.usage_at_done(3, "life/9") == usage(None, None, None, "life/9")
+    assert held.usage_at_done(2, "life/4") == usage("life/4", None, 0.25)
+    assert held.usage_at_done(3, "life/9") == usage("life/9")
 
 
 def test_a_frame_presented_again_is_summed_once_and_the_turns_figures_are_let_go_at_its_end() -> None:
@@ -120,14 +117,14 @@ def test_a_frame_presented_again_is_summed_once_and_the_turns_figures_are_let_go
     for _ in range(3):
         held.hold(figures(3, tokens=10, cost=0.25), "life/3")
     held.hold(figures(8, turn=9, tokens=1), "life/8")
-    assert held.usage_at_done(2, "life/4") == usage(10, 10, 0.25, "life/4")
-    assert held.usage_at_done(2, "life/5") == usage(None, None, None, "life/5")
-    assert held.usage_at_done(9, "life/10") == usage(1, 1, None, "life/10")
+    assert held.usage_at_done(2, "life/4") == usage("life/4", 10, 0.25)
+    assert held.usage_at_done(2, "life/5") == usage("life/5")
+    assert held.usage_at_done(9, "life/10") == usage("life/10", 1)
 
 
 def test_the_usage_at_an_end_with_no_turn_done_carries_the_newest_figures_frames_id_or_none() -> None:
     held = TurnFigures()
     held.hold(figures(6, tokens=2), "life/6")
     held.hold(figures(3, tokens=1), "life/3")
-    assert held.usage_at_end(2) == usage(3, 3, None, "life/6")
-    assert held.usage_at_end(2) == usage(None, None, None, None)
+    assert held.usage_at_end(2) == usage("life/6", 3)
+    assert held.usage_at_end(2) == usage(None)

@@ -20,24 +20,20 @@ from tai42_contract.agent_kinds import (
     MessageFinalEvent,
     SessionRuntimeRefusedError,
     TurnRuntime,
-    TurnUsage,
-    UsageEvent,
 )
 from tai42_contract.sandbox import SandboxError
 
 from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.protocol import (
     CallFrame,
-    EngineEvent,
     EngineTurnFrame,
-    EventFrame,
     FiguresFrame,
     TakenFrame,
     TurnDoneFrame,
 )
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED
 
-from ._kind_engine import HELLO, REFUSED, next_relay, read, send, started
+from ._kind_engine import HELLO, REFUSED, final, next_relay, read, send, started, usage
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeTurnRuntime
 from ._waits import DEADLINE_SECONDS, until
 
@@ -49,14 +45,6 @@ def run(scenario: Callable[[ClaudeCodeKind, FakeSessionRuntime], Coroutine[Any, 
         await scenario(ClaudeCodeKind(), FakeSessionRuntime())
 
     asyncio.run(asyncio.wait_for(main(), DEADLINE_SECONDS))
-
-
-def final(seq: int, turn: int, text: str = "Done") -> EventFrame:
-    return EventFrame(seq=seq, turn=turn, event=EngineEvent(name="message.final", data={"text": text}))
-
-
-def usage(frame_id: str | None, tokens: int | None = None) -> UsageEvent:
-    return UsageEvent(data=TurnUsage(input_tokens=tokens, output_tokens=tokens, cost_usd=None), frame_id=frame_id)
 
 
 async def opened(rt: FakeSessionRuntime, relay: FakeExecHandle, kind: str | None = "timer") -> FakeTurnRuntime:

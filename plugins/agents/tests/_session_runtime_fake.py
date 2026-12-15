@@ -314,6 +314,19 @@ class FakeToolBridge:
         return found[:max_results]
 
 
+class HeldBridge(FakeToolBridge):
+    """A bridge whose calls end once ``release`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+
+    async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
+        result = await super().call(call_id, tool, arguments)
+        await self.release.wait()
+        return result
+
+
 class _FakeAsker:
     """The asks and the bridge every runtime has."""
 

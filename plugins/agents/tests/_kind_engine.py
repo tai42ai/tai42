@@ -1,4 +1,4 @@
-"""One hold of a ``claude_code`` session, and the engine a test plays on each relay the holder starts."""
+"""One hold of a ``claude_code`` session, the engine a test plays on each relay the holder starts, and its frames."""
 
 from __future__ import annotations
 
@@ -7,11 +7,25 @@ import json
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import (
+    BridgeToolDefinition,
+    FinalMessage,
+    MessageFinalEvent,
+    SessionRuntime,
+    TurnUsage,
+    UsageEvent,
+)
 
 from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.codec import write_up_frame
-from tai42_agents.claude_code.engine.protocol import CLAUDE_AGENT_SDK_VERSION, FailFrame, HelloFrame, UpFrame
+from tai42_agents.claude_code.engine.protocol import (
+    CLAUDE_AGENT_SDK_VERSION,
+    EngineEvent,
+    EventFrame,
+    FailFrame,
+    HelloFrame,
+    UpFrame,
+)
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
 
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
@@ -22,6 +36,8 @@ HELLO = HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state
 LOOK = ["sh", "-c", "test -S /home/sandbox/.tai42/engine.sock"]
 #: The exit of a relay whose join no engine accepts.
 REFUSED = 3
+#: The one tool of a session's reach.
+TOOL = BridgeToolDefinition(name="relay_send", description="Send an event", schema={"type": "object"})
 
 
 class Hold:
@@ -118,3 +134,18 @@ def run(runtime: FakeSessionRuntime, scenario: Callable[[Hold], Coroutine[Any, A
             await hold.delivery.close()
 
     asyncio.run(main())
+
+
+def final(seq: int, turn: int, text: str = "Done") -> EventFrame:
+    """The engine's ``message.final`` of ``turn``."""
+    return EventFrame(seq=seq, turn=turn, event=EngineEvent(name="message.final", data={"text": text}))
+
+
+def final_event(text: str, frame_id: str) -> MessageFinalEvent:
+    """The ``message.final`` the kind reads of a ``final`` frame."""
+    return MessageFinalEvent(data=FinalMessage(text=text), frame_id=frame_id)
+
+
+def usage(frame_id: str | None, tokens: int | None = None, cost: float | None = None) -> UsageEvent:
+    """A turn's ``usage``, ``tokens`` its input's and its output's."""
+    return UsageEvent(data=TurnUsage(input_tokens=tokens, output_tokens=tokens, cost_usd=cost), frame_id=frame_id)

@@ -11,17 +11,19 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.scripted_engine.left_on_home import (
     leave_endless_placed_values,
     leave_irremovable_credentials,
     leave_unwritable_transcript,
 )
 from tai42_e2e_fixtures.scripted_engine.wire import error_codes, protocol
+from tai42_e2e_fixtures.scripted_engine.written_down import written_down
 
 from ._engine_home import EngineHome, start_frame, start_input
 
 _SCRIPTS = Path(__file__).parents[1] / "agents_claude" / "engine_scripts"
+#: How long a case waits for what a script writes down.
+_DEADLINE = 20
 
 
 async def _shutdown_errors(home: EngineHome) -> object:
@@ -163,18 +165,6 @@ def _input_turn(turn: int, steps: Mapping[str, object]) -> protocol.TurnFrame:
     return protocol.TurnFrame(id=f"turn-{turn}", turn=turn, input=text, reach=[])
 
 
-async def _written_down(home: EngineHome, record: str, count: int = 1) -> list[dict[str, object]]:
-    """The lines of the home's ``record``, once it holds ``count`` whole ones."""
-
-    async def written() -> list[dict[str, object]] | None:
-        path = home.path / record
-        text = path.read_text(encoding="utf-8") if path.exists() else ""
-        lines = text.splitlines() if text.endswith("\n") else []
-        return [json.loads(line) for line in lines] if len(lines) >= count else None
-
-    return await wait_for_async(written, deadline=20, interval=0.02, message=f"the home never held {record}")
-
-
 async def test_the_engine_that_plays_each_input_sends_the_turn_s_frames_then_the_steps_after_its_end(
     home: EngineHome,
 ) -> None:
@@ -199,7 +189,7 @@ async def test_the_engine_that_plays_each_input_sends_the_turn_s_frames_then_the
     failed = await relay.read_a(protocol.FailFrame)
     assert (failed.code, failed.message) == ("relay_killed", "the relay was killed")
     assert relay.hello is not None
-    (written,) = await _written_down(home, "turns")
+    (written,) = await written_down(home.path, "turns", 1, deadline=_DEADLINE)
     assert written == {
         "engine_id": relay.hello.engine_id,
         "frame": {"id": "turn-1", "turn": 1, "input": {"text": json.dumps(steps), "attachments": []}, "reach": []},
@@ -225,10 +215,10 @@ async def test_the_engine_that_plays_each_input_writes_down_each_request_s_end_a
     assert described.name == "acme_echo"
     assert relay.hello is not None
     engine_id = relay.hello.engine_id
-    assert await _written_down(home, "requests") == [
+    assert await written_down(home.path, "requests", 1, deadline=_DEADLINE) == [
         {"engine_id": engine_id, "describe": {"name": "acme_echo", "error": "no tool acme_echo"}}
     ]
-    assert await _written_down(home, "engine-turns") == [
+    assert await written_down(home.path, "engine-turns", 1, deadline=_DEADLINE) == [
         {"engine_id": engine_id, "seq": asked.seq, "error": "a turn is running"}
     ]
 
@@ -245,7 +235,7 @@ async def test_the_engine_that_plays_each_input_writes_down_each_credentials_fra
     await relay.send(protocol.CredentialsFrame(id="creds-1", signin=signin, secret=["ANTHROPIC_API_KEY"], options={}))
     assert await relay.read_a(protocol.TakenFrame) == protocol.TakenFrame(id="creds-1")
     assert relay.hello is not None
-    assert await _written_down(home, "credentials") == [
+    assert await written_down(home.path, "credentials", 1, deadline=_DEADLINE) == [
         {
             "engine_id": relay.hello.engine_id,
             "frame": {
@@ -282,12 +272,12 @@ async def test_the_engine_that_plays_each_input_keeps_the_secret_values_and_reda
     signin = protocol.ConnectionSignin(way="api_key", label="API key")
     await relay.send(protocol.CredentialsFrame(id="creds-1", signin=signin, secret=["ANTHROPIC_API_KEY"], options={}))
     await relay.read_a(protocol.TakenFrame)
-    await _written_down(home, "credentials")
+    await written_down(home.path, "credentials", 1, deadline=_DEADLINE)
     await relay.send(_input_turn(1, {"turn": [{"kept": True}]}))
     await relay.read_a(protocol.TakenFrame)
     done = await relay.read_a(protocol.TurnDoneFrame)
     await relay.ack(done.seq)
-    (kept,) = await _written_down(home, "kept")
+    (kept,) = await written_down(home.path, "kept", 1, deadline=_DEADLINE)
     store = home.path.parent / str(kept["path"])
     assert json.loads(store.read_text(encoding="utf-8")) == {"ANTHROPIC_API_KEY": "acme-secret"}
     assert (home.path / "placed-values").exists() is scrub
