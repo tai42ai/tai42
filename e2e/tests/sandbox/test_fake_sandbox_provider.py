@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import io
 import os
 import subprocess
+import tarfile
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -33,14 +35,19 @@ from tai42_kit.sandbox import (
     ListedCompute,
     ListedEnvironment,
     SandboxConformanceConfig,
+    SessionFacts,
     permissive_policy,
     run_sandbox_conformance,
     write_compute_record,
 )
 from tai42_kit.sandbox.conformance_harness import conformance_spec, moved_clock, overridden_settings, runtime_of
+from tai42_kit.sandbox.host_files import stat_host_path
+from tai42_kit.sandbox.tar_members import check_tar_members
+from tai42_kit.sandbox.tar_stream import tar_members
 
 from tai42_e2e import wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
+from tai42_e2e_fixtures.sandbox_processes import ComputeProcesses
 from tai42_e2e_fixtures.sandbox_switches import (
     HELD_TRANSFER_FILE,
     HELD_TRANSFER_SECONDS,
@@ -478,3 +485,53 @@ async def test_the_fake_with_no_root_configured_refuses_to_start(monkeypatch: py
     monkeypatch.delenv(ROOT_SETTING, raising=False)
     with pytest.raises(SandboxError, match=r"^SANDBOX_FAKE_ROOT is unset"):
         fixture_module().FakeSandbox()
+
+
+def _runtime_over(tmp_path: Path) -> FakeSandboxSession:
+    """A runtime session of the fake over a workspace and a home under ``tmp_path``, with no ledger behind it."""
+    compute = tmp_path / "compute"
+    (compute / "ws").mkdir(parents=True)
+    (compute / "home").mkdir()
+    facts = SessionFacts(workspace_path=str(compute / "ws"), fields={"home_path": str(compute / "home"), "image": None})
+    module = fixture_module()
+    return module.FakeSandboxSession(
+        sandbox=module.FakeSandbox(root=str(tmp_path / "sandbox-fake")),
+        session_id=str(compute),
+        facts=facts,
+        processes=ComputeProcesses(str(compute)),
+    )
+
+
+def _one_member_tar(name: str, kind: bytes, data: bytes) -> bytes:
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        member = tarfile.TarInfo(name)
+        member.type = kind
+        member.size = len(data)
+        archive.addfile(member, io.BytesIO(data))
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize(("kind", "data"), [(tarfile.REGTYPE, b"mine"), (tarfile.FIFOTYPE, b"")], ids=["file", "fifo"])
+async def test_a_directory_put_lays_a_member_that_is_no_directory_in_place_of_the_link_at_its_name(
+    tmp_path: Path, kind: bytes, data: bytes
+) -> None:
+    runtime = _runtime_over(tmp_path)
+    workspace = Path(runtime.workspace_path)
+    beside = tmp_path / "beside"
+    beside.mkdir()
+    (workspace / "out").symlink_to(beside / "secret")
+    stream = _one_member_tar("out", kind, data)
+
+    async def _stat(path: str) -> Any:
+        return stat_host_path(path)
+
+    await check_tar_members(tar_members(stream), path=str(workspace), root=str(workspace), stat=_stat)
+    await runtime._put_directory(str(workspace), stream)
+    landed = workspace / "out"
+    assert not landed.is_symlink()
+    if kind == tarfile.REGTYPE:
+        assert landed.read_bytes() == b"mine"
+    else:
+        assert landed.is_fifo()
+    assert os.listdir(beside) == []

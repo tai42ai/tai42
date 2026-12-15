@@ -46,10 +46,12 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import stat
 import tarfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
@@ -124,6 +126,9 @@ from tai42_e2e_fixtures.sandbox_switches import (
     read_hold,
 )
 
+if TYPE_CHECKING:
+    from _typeshed import StrOrBytesPath
+
 # The compute's own PATH, so a spawned subprocess never inherits the host environment.
 _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 
@@ -151,10 +156,35 @@ def _root_from_env() -> str:
     return root
 
 
+class _PlacingTarFile(tarfile.TarFile):
+    """A tar whose file or fifo member takes the place of the file, link or fifo standing at its name.
+
+    A symbolic-link member already does: the extraction removes what stands at its name first.
+    """
+
+    def makefile(self, tarinfo: tarfile.TarInfo, targetpath: StrOrBytesPath) -> None:
+        _remove_what_stands_at(targetpath)
+        super().makefile(tarinfo, targetpath)
+
+    def makefifo(self, tarinfo: tarfile.TarInfo, targetpath: StrOrBytesPath) -> None:
+        _remove_what_stands_at(targetpath)
+        super().makefifo(tarinfo, targetpath)
+
+
+def _remove_what_stands_at(path: StrOrBytesPath) -> None:
+    """Remove the file, link or fifo standing at ``path``, a link not followed; a directory there stays."""
+    try:
+        standing = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(standing.st_mode):
+        os.unlink(path)
+
+
 def _unpack_tar(tar_stream: bytes, path: str) -> None:
     """Land every member of ``tar_stream`` in ``path`` as it is, its mode, its kind and its link's target kept."""
     try:
-        with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
+        with _PlacingTarFile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             make_dir(path)
             archive.extractall(path, filter="fully_trusted")  # noqa: S202 — the kit judged every member's landing
     except (tarfile.TarError, OSError) as exc:
