@@ -345,41 +345,14 @@ async def test_a_kind_whose_declaration_raised_is_read_again_at_the_next_tick() 
     assert reach_in_force().unbuilt == ()
 
 
-async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_its_inputs_after(
-    names: dict[str, list[str]],
-) -> None:
-    put_reach_in_force(None)
-    sandbox = _sandbox()
-    applying = asyncio.Event()
-    release = asyncio.Event()
-    apply = sandbox._apply_reach_policy
-
-    async def _slow_apply(reach: ReachPolicy) -> list[str]:
-        applying.set()
-        await release.wait()
-        return await apply(reach)
-
-    sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
-    first = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
-    await applying.wait()
-    second = asyncio.create_task(apply_reach(sandbox, _NO_KINDS, tick=False))
-    await asyncio.sleep(0)
-    assert not second.done()
-    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
-
-    release.set()
-    await asyncio.gather(first, second)
-
-    assert [reach.public_reach.is_list for reach in sandbox.applied_reaches] == [False, True]
-    assert reach_in_force() is sandbox.applied_reaches[-1]
-
-
-async def test_a_trigger_that_finds_a_build_in_flight_reads_the_kinds_declarations_after_it(
+async def test_a_trigger_that_finds_a_build_in_flight_waits_for_it_and_reads_every_input_after(
     names: dict[str, list[str]],
 ) -> None:
     put_reach_in_force(None)
     names["engine.example.com"] = ["192.0.2.10"]
+    names["arriving.example.com"] = ["192.0.2.20"]
     declared: list[str] = []
+    installed: list[Mapping[str, Callable[[], object]]] = [{"moving": lambda: list(declared)}]
     sandbox = _sandbox()
     applying = asyncio.Event()
     release = asyncio.Event()
@@ -391,21 +364,22 @@ async def test_a_trigger_that_finds_a_build_in_flight_reads_the_kinds_declaratio
         return await apply(reach)
 
     sandbox._apply_reach_policy = _slow_apply  # type: ignore[method-assign]
-    kinds = _kinds(moving=lambda: list(declared))
-    first = asyncio.create_task(apply_reach(sandbox, kinds, tick=False))
+    first = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1], tick=False))
     await applying.wait()
-    second = asyncio.create_task(apply_reach(sandbox, kinds, tick=False))
+    second = asyncio.create_task(apply_reach(sandbox, lambda: installed[-1], tick=False))
     await asyncio.sleep(0)
     assert not second.done()
+    sandbox._sandbox_settings_override = SandboxSettings(egress_allow=["192.0.2.0/24"])
     declared.append("engine.example.com")
+    installed.append({**installed[-1], "arriving": lambda: ["arriving.example.com"]})
 
     release.set()
     await asyncio.gather(first, second)
 
-    assert [[entry.name for entry in reach.engine_hosts] for reach in sandbox.applied_reaches] == [
-        [],
-        ["engine.example.com"],
-    ]
+    assert [
+        (reach.public_reach.is_list, sorted(entry.name for entry in reach.engine_hosts))
+        for reach in sandbox.applied_reaches
+    ] == [(False, []), (True, ["arriving.example.com", "engine.example.com"])]
     assert reach_in_force() is sandbox.applied_reaches[-1]
 
 
