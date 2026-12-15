@@ -16,9 +16,10 @@ from typing import Final
 
 from .codec import ProtocolFault, frame_bytes, read_body, write_up_frame
 from .engine_socket import SOCKET_NAME
+from .env_prefix import ENV_PREFIX
 from .protocol import RelayEndFrame
 
-OUTPUT_BOUND_VARIABLE: Final = "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES"
+OUTPUT_BOUND_VARIABLE: Final = f"{ENV_PREFIX}EXEC_OUTPUT_BYTES"
 
 #: The exit status of a relay no daemon accepted: no engine lives on the home.
 EXIT_NO_DAEMON: Final = 3

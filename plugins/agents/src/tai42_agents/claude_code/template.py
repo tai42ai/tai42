@@ -34,7 +34,8 @@ from tai42_kit.utils.data.json_schema_util import (
 
 from tai42_agents.claude_code.connector import engine_settings_refusals
 from tai42_agents.claude_code.engine.bridge_names import BRIDGE_SERVER_NAME
-from tai42_agents.claude_code.settings import ENV_PREFIX, deployment_settings
+from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
+from tai42_agents.claude_code.settings import deployment_settings
 
 _COMMAND_NAME = "[A-Za-z0-9_-]{1,64}"
 

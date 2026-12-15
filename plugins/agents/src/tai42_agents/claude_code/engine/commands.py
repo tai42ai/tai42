@@ -5,11 +5,13 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Final
 
+from .env_prefix import ENV_PREFIX
+
 #: What every command starts with, run from the engine's home, where the engine's code is.
 ENGINE_COMMAND: Final = ("python3", "-m", "engine.tai_engine")
 
 #: The variable every command is given the session's workspace in: the sandbox's absolute root of it.
-WORKSPACE_VARIABLE: Final = "TAI_AGENTS_CLAUDE_WORKSPACE"
+WORKSPACE_VARIABLE: Final = f"{ENV_PREFIX}WORKSPACE"
 
 
 class Command(StrEnum):

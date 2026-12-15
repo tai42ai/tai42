@@ -532,7 +532,8 @@ def _fresh_graph_cache() -> Iterator[None]:
 @pytest.fixture
 def claude_deployment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A deployment that sets the ``claude_code`` kind's base image and no other setting of it."""
-    from tai42_agents.claude_code.settings import ENV_PREFIX, claude_code_settings
+    from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
+    from tai42_agents.claude_code.settings import claude_code_settings
 
     for name in [name for name in os.environ if name.upper().startswith(ENV_PREFIX)]:
         monkeypatch.delenv(name)

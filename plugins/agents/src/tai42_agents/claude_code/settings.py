@@ -24,8 +24,8 @@ from tai42_contract.errors import UnavailableError
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 from tai42_agents.claude_code.connector import KIND_NAME, engine_settings_refusals, variable_refusal
+from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
 
-ENV_PREFIX = "TAI_AGENTS_CLAUDE_"
 CONNECTIONS_SETTING = f"{ENV_PREFIX}CONNECTIONS"
 SIGNIN_FALLBACK_SETTING = f"{ENV_PREFIX}DEPLOYMENT_CREDENTIAL"
 
@@ -229,7 +229,6 @@ def deployment_settings() -> ClaudeCodeSettings:
 
 __all__ = [
     "CONNECTIONS_SETTING",
-    "ENV_PREFIX",
     "SIGNIN_FALLBACK_SETTING",
     "ClaudeCodeSettings",
     "ClaudeConnectionEntries",

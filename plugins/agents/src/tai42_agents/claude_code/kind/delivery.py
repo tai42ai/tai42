@@ -19,6 +19,7 @@ from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
 from tai42_contract.sandbox import SandboxError, SessionSandbox
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_id, write_down_frame
+from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import (
     AckFrame,
@@ -50,7 +51,6 @@ from tai42_agents.claude_code.engine.protocol import (
     UpFrame,
 )
 from tai42_agents.claude_code.kind.relay import Relay, RelayEnd, RelaySettings
-from tai42_agents.claude_code.settings import ENV_PREFIX
 
 logger = logging.getLogger(__name__)
 
