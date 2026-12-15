@@ -16,7 +16,8 @@ def materialisation_commands(definition: PreparedEnvironment, mount: str) -> lis
 
     ``mount`` is the absolute path a session finds the environment at: a virtual environment holds its own path.
     The commands need ``python`` with its ``venv`` for ``pip`` packages and ``npm`` for ``npm`` ones; a definition
-    with neither gives none. A ``mount`` that ``PATH`` cannot carry is refused.
+    with neither gives none, whatever its ``mount``. A ``mount`` that ``PATH`` cannot carry is refused where there
+    are packages to install under it.
     """
     packages = definition.packages
     commands: list[list[str]] = []
