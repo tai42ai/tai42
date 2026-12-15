@@ -4,7 +4,8 @@ A run that returns is the certification of every item it does not name left out:
 :class:`ManagedSandbox` base gives the fake, which writes only its primitives, the whole session
 lifecycle. The fake runs it offering every facet, and again naming each ephemeral compute its own;
 taking no cap and preparing no environment; and keeping no persistent session, lacking the verbs a
-config may name refused and its home path unchecked. Each run names the items it left out.
+config may name refused and its home path unchecked. Each run names the items it left out. The
+environment items run too on a directory form that runs no custom image.
 """
 
 from __future__ import annotations
@@ -12,14 +13,22 @@ from __future__ import annotations
 import importlib
 import inspect
 import pkgutil
+from collections.abc import Awaitable, Callable
 
 import pytest
-from tai42_contract.sandbox import ProviderCapabilities
+from tai42_contract.sandbox import ProviderCapabilities, SandboxEnvironmentCapability
 
 import tai42_kit.sandbox
 from tai42_kit.sandbox import run_sandbox_conformance
+from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance import _ITEMS
-from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS
+from tai42_kit.sandbox.conformance_disks import check_a_wake_applies_each_facet_of_the_new_spec
+from tai42_kit.sandbox.conformance_env import check_prepared_environment
+from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS, SandboxConformanceConfig, with_permissive_policy
+from tai42_kit.sandbox.conformance_ledger import (
+    check_recovery_leaves_an_environment_prepared_since_it_read_the_rows,
+    check_recovery_removes_an_environment_no_prepare_holds,
+)
 
 from .fakes import (
     EphemeralOwnNameSandbox,
@@ -73,6 +82,30 @@ async def test_a_provider_that_takes_no_cap_and_prepares_no_environment_is_certi
     without = _left_out("environment", "the provider prepares no environment")
     assert len(without) == 4
     assert await run_sandbox_conformance(sandbox, config) == [*without, *_NETWORK_OFF]
+
+
+class _DirectoryFormSandbox(FakeSandbox):
+    """A provider whose environments are directories built on the platform's images: it runs no custom image."""
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"environment": SandboxEnvironmentCapability(form="directory")})
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        check_prepared_environment,
+        check_a_wake_applies_each_facet_of_the_new_spec,
+        check_recovery_leaves_an_environment_prepared_since_it_read_the_rows,
+        check_recovery_removes_an_environment_no_prepare_holds,
+    ],
+)
+async def test_the_environment_items_pass_on_a_provider_that_runs_no_custom_image(
+    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]],
+) -> None:
+    sandbox = _DirectoryFormSandbox()
+    await check(with_permissive_policy(sandbox), fake_config(sandbox))
 
 
 async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_and_names_what_is_left_out() -> None:

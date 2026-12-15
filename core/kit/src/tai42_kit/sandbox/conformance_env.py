@@ -33,12 +33,14 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
+    KEY_ONLY_ENVIRONMENT,
     EnvironmentTemplate,
     SandboxConformanceConfig,
-    conformance_environment,
     conformance_spec,
     delayed,
+    environment_template_of,
     expect_refused,
+    free_environment_key,
     moved_clock,
     overridden_settings,
     persistent_spec,
@@ -55,59 +57,62 @@ _PREPARE_FAILURE = SandboxError("the conformance suite failed this prepare")
 async def check_prepared_environment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """The cache, ``last_used_at`` moved by a use, the ``preparing`` claim renewed and lapsed, the retention."""
     if config.supports.environment is None:
-        refused = conformance_environment(config, "x")
-        await expect_refused(sandbox, "prepare_environment", sandbox.prepare_environment(refused))
+        await expect_refused(sandbox, "prepare_environment", sandbox.prepare_environment(KEY_ONLY_ENVIRONMENT))
         await expect_refused(
-            sandbox, "prepare_environment", asyncio.wait_for(sandbox.prepare_environment(refused), timeout=5)
+            sandbox,
+            "prepare_environment",
+            asyncio.wait_for(sandbox.prepare_environment(KEY_ONLY_ENVIRONMENT), timeout=5),
         )
         return
-    await _check_a_prepare_that_raises_after_its_claim(sandbox, config)
-    cached = conformance_environment(config, "cached")
+    environment = environment_template_of(config).definition
+    await _check_a_prepare_that_raises_after_its_claim(sandbox, environment)
+    await free_environment_key(sandbox, environment)
     prepares: list[tuple[Any, ...]] = []
     with wrapped_primitive(sandbox, "_prepare_environment", recorded(prepares)):
-        first = await sandbox.prepare_environment(cached)
-        if await sandbox.prepare_environment(cached) != first or len(prepares) != 1:
+        first = await sandbox.prepare_environment(environment)
+        if await sandbox.prepare_environment(environment) != first or len(prepares) != 1:
             raise AssertionError("a second prepare of one definition prepared it again")
     if first not in await sandbox.list_prepared_environments():
         raise AssertionError("a prepared environment was not listed")
-    await _check_a_use_moves_last_used_at(sandbox, config, cached, first)
+    await _check_a_use_moves_last_used_at(sandbox, config, environment, first)
 
-    slow = conformance_environment(config, "slow")
+    await free_environment_key(sandbox, environment)
     prepares.clear()
     with (
         overridden_settings(sandbox, prepare_timeout_seconds=_SHORT_TIMEOUT_SECONDS),
         wrapped_primitive(sandbox, "_prepare_environment", delayed(_SHORT_TIMEOUT_SECONDS * 2)),
         wrapped_primitive(sandbox, "_prepare_environment", recorded(prepares)),
     ):
-        await asyncio.gather(sandbox.prepare_environment(slow), sandbox.prepare_environment(slow))
+        await asyncio.gather(sandbox.prepare_environment(environment), sandbox.prepare_environment(environment))
     if len(prepares) != 1:
         raise AssertionError("two callers preparing one key at once did not share one prepare")
 
-    lapsing = conformance_environment(config, "lapsing")
-    if not await sandbox.environment_ledger.take_free(lapsing.cache_key, Claim.new(0.1)):
+    await free_environment_key(sandbox, environment)
+    if not await sandbox.environment_ledger.take_free(environment.cache_key, Claim.new(0.1)):
         raise AssertionError("the suite could not plant a stopped preparer's claim")
-    ref = await asyncio.wait_for(sandbox.prepare_environment(lapsing), timeout=30)
-    if ref.cache_key != lapsing.cache_key:
+    ref = await asyncio.wait_for(sandbox.prepare_environment(environment), timeout=30)
+    if ref.cache_key != environment.cache_key:
         raise AssertionError("a prepare after a lapsed claim did not prepare the definition")
 
-    session = await sandbox.create_session(_spec_on(config, first, workspace_key="conf-env"))
+    retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
+    past_retention = sandbox._now() + timedelta(seconds=retention * 2)
+    session = await sandbox.create_session(_spec_on(config, ref, workspace_key="conf-env"))
     try:
-        retention = sandbox.sandbox_settings().prepared_environment_retention_seconds
-        with moved_clock(sandbox, sandbox._now() + timedelta(seconds=retention * 2)):
-            removed = await sandbox.remove_expired_prepared_environments()
-        if first.cache_key in removed:
-            raise AssertionError("the retention removed an environment a row names")
-        if ref.cache_key not in removed:
-            raise AssertionError("the retention kept an environment past it that no row names")
+        with moved_clock(sandbox, past_retention):
+            if ref.cache_key in await sandbox.remove_expired_prepared_environments():
+                raise AssertionError("the retention removed an environment a row names")
     finally:
         await session.destroy()
+    with moved_clock(sandbox, past_retention):
+        if ref.cache_key not in await sandbox.remove_expired_prepared_environments():
+            raise AssertionError("the retention did not return as removed an environment past it that no row names")
 
 
 async def _check_a_prepare_that_raises_after_its_claim(
-    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+    sandbox: ManagedSandbox, environment: PreparedEnvironment
 ) -> None:
     """A prepare refused, then one failed, after its claim was taken: each raises its class, the claim removed."""
-    environment = conformance_environment(config, "raising")
+    await free_environment_key(sandbox, environment)
     for error in (SandboxSpecRejectedError("the conformance suite refused this prepare"), _PREPARE_FAILURE):
         with wrapped_primitive(sandbox, "_prepare_environment", raising(error)):
             try:
@@ -201,7 +206,7 @@ async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, confi
 
 async def check_a_package_on_path(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """An exec in a session naming the template's environment finds each of its packages on ``PATH``."""
-    template = _template(config)
+    template = environment_template_of(config)
     ref = await sandbox.prepare_environment(template.definition)
     session = await sandbox.create_session(_spec_on(config, ref, workspace_key="conf-env-path"))
     try:
@@ -212,7 +217,7 @@ async def check_a_package_on_path(sandbox: ManagedSandbox, config: SandboxConfor
 
 async def check_the_environment_is_rebuilt_on_a_wake(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """The compute a wake brings up over a slept session finds its environment's packages on ``PATH`` again."""
-    template = _template(config)
+    template = environment_template_of(config)
     ref = await sandbox.prepare_environment(template.definition)
     key = "conf-env-wake"
     spec = persistent_spec(config, key).model_copy(update={"image": None, "prepared_environment": ref})
@@ -224,12 +229,6 @@ async def check_the_environment_is_rebuilt_on_a_wake(sandbox: ManagedSandbox, co
         await _expect_packages_found(woken, template, "an exec after the wake")
     finally:
         await drop_key(sandbox, key)
-
-
-def _template(config: SandboxConformanceConfig) -> EnvironmentTemplate:
-    template = config.environment_template
-    assert template is not None  # noqa: S101 (the config names a template wherever the provider prepares environments)
-    return template
 
 
 async def _expect_packages_found(session: SandboxSession, template: EnvironmentTemplate, what: str) -> None:

@@ -114,6 +114,14 @@ class _RetainingEnvironments(PreparedEnvironments):
         return []
 
 
+class _UnreportingEnvironments(PreparedEnvironments):
+    """A store whose retention removes what is past it and returns none of it."""
+
+    async def remove_expired(self, sandbox: ManagedSandbox) -> list[str]:
+        await super().remove_expired(sandbox)
+        return []
+
+
 class _FailureSwallowingEnvironments(PreparedEnvironments):
     """A store whose prepare reports done when its primitive raised."""
 
@@ -145,8 +153,13 @@ async def test_a_prepared_environment_that_is_not_listed_is_caught() -> None:
 
 
 async def test_a_retention_that_keeps_an_environment_no_row_names_is_caught() -> None:
-    with pytest.raises(AssertionError, match="the retention kept an environment past it that no row names"):
+    with pytest.raises(AssertionError, match="the retention past its last use did not remove the prepared environment"):
         await check_prepared_environment(_with_environments(_RetainingEnvironments), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_retention_that_does_not_return_what_it_removed_is_caught() -> None:
+    with pytest.raises(AssertionError, match="the retention did not return as removed an environment past it"):
+        await check_prepared_environment(_with_environments(_UnreportingEnvironments), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_a_prepare_whose_primitive_raised_reported_done_is_caught() -> None:

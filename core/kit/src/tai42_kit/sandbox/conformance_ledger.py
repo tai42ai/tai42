@@ -25,12 +25,14 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
+    KEY_ONLY_ENVIRONMENT,
     SandboxConformanceConfig,
-    conformance_environment,
     conformance_spec,
     delayed,
+    environment_template_of,
     expect_exec_works,
     expect_file_as_put,
+    free_environment_key,
     has_file,
     moved_clock,
     overridden_settings,
@@ -334,7 +336,8 @@ async def check_recovery_leaves_an_environment_prepared_since_it_read_the_rows(
 ) -> None:
     """An environment another worker prepared after the recovery read the rows, before it listed, is left alone."""
     peer = peer_of(config)
-    definition = conformance_environment(config, "since")
+    definition = environment_template_of(config).definition
+    await free_environment_key(sandbox, definition)
 
     async def _prepare() -> PreparedEnvironmentRef:
         return await peer.prepare_environment(definition)
@@ -363,11 +366,11 @@ async def check_recovery_removes_an_environment_no_prepare_holds(
 ) -> None:
     """An environment with no row, and a ``preparing`` row whose claim lapsed, are each removed."""
     environments = sandbox.environment_ledger
-    rowless = (await sandbox.prepare_environment(conformance_environment(config, "rowless"))).cache_key
+    rowless = (await sandbox.prepare_environment(environment_template_of(config).definition)).cache_key
     async with sandbox._store.client() as redis:
         await cast("Any", redis.delete(environments._row_key(rowless)))
         await cast("Any", redis.srem(environments._rows_key(), rowless))
-    lapsed = conformance_environment(config, "stopped").cache_key
+    lapsed = KEY_ONLY_ENVIRONMENT.cache_key
     if not await environments.take_free(lapsed, Claim.new(_LAPSING_SECONDS)):
         raise AssertionError("the suite could not plant a stopped preparer's claim")
     await asyncio.sleep(_LAPSING_SECONDS * 2)

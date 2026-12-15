@@ -30,8 +30,8 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.claims import ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
+    KEY_ONLY_ENVIRONMENT,
     SandboxConformanceConfig,
-    conformance_environment,
     conformance_spec,
     expect_exec_works,
     expect_failure,
@@ -228,10 +228,9 @@ async def check_a_wake_on_an_environment_not_ready(sandbox: ManagedSandbox, conf
 async def _expect_environment_refused(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig, spec: SandboxSessionSpec, create: str
 ) -> None:
-    environment = conformance_environment(config, "never-prepared")
-    ref = PreparedEnvironmentRef(cache_key=environment.cache_key)
+    ref = PreparedEnvironmentRef(cache_key=KEY_ONLY_ENVIRONMENT.cache_key)
     refusal: type[SandboxRefusedError] = SandboxEnvironmentNotReadyError
-    text = f"prepared environment {environment.cache_key} is not ready"
+    text = f"prepared environment {ref.cache_key} is not ready"
     if config.supports.environment is None:
         refusal = SandboxSpecRejectedError
         text = "provider cannot honor prepared_environment: it prepares no environment"

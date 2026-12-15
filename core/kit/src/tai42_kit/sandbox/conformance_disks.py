@@ -24,9 +24,10 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
+    KEY_ONLY_ENVIRONMENT,
     SandboxConformanceConfig,
-    conformance_environment,
     conformance_spec,
+    environment_template_of,
     expect_exec_works,
     expect_file_as_put,
     expect_refusal,
@@ -171,11 +172,12 @@ async def check_a_wake_applies_each_facet_of_the_new_spec(
             reads=lambda row: (row.cpu, row.memory_mb) == (_CPU, _MEMORY_MB),
             refused=None if supports.caps else "this provider does not enforce the resource caps cpu, memory_mb",
         )
-        environment = conformance_environment(config, "wake")
         if supports.environment is None:
+            environment = KEY_ONLY_ENVIRONMENT
             ref = {"cache_key": environment.cache_key}
             refused = "provider cannot honor prepared_environment: it prepares no environment"
         else:
+            environment = environment_template_of(config).definition
             ref = (await sandbox.prepare_environment(environment)).model_dump()
             refused = None
         await _check_wake(

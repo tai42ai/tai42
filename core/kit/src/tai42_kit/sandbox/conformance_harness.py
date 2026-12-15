@@ -17,7 +17,7 @@ import io
 import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import SecretStr
@@ -72,6 +72,9 @@ EMPTY_TAR = bytes(1024)
 # The kinds of entry :func:`tar_of` writes with no value, to the type each has in a tar.
 _VALUELESS_TYPES = {"dir": tarfile.DIRTYPE, "fifo": tarfile.FIFOTYPE, "chr": tarfile.CHRTYPE}
 
+# The suite's definition whose key alone a case uses: valid, with no packages, and never built.
+KEY_ONLY_ENVIRONMENT = PreparedEnvironment(base_image="conformance:unbuilt", home_path="/home/conformance")
+
 # The files verbs a provider may answer with the refusal of a verb it lacks, as a config names them.
 REFUSABLE_VERBS: frozenset[str] = frozenset({"list_dir", "directory_transfer"})
 
@@ -113,8 +116,8 @@ class SandboxConformanceConfig:
     the suite asserts that refusal in each such item's place. ``network_probe`` turns the items that
     probe a session's reach on, and is how they probe it. A provider that cannot
     put a home at the path its spec names, every process of it on the host's own filesystem, sets
-    ``check_home_path`` False. ``environment_template`` is the environment the items that find a
-    prepared environment's packages on ``PATH`` prepare: a provider that prepares environments names one.
+    ``check_home_path`` False. ``environment_template`` is the one environment every item that
+    prepares one prepares: a provider that prepares environments names one.
     """
 
     image: str
@@ -225,9 +228,27 @@ def persistent_spec(config: SandboxConformanceConfig, workspace_key: str, **fiel
     return conformance_spec(config, workspace_key=workspace_key, durability="persistent", **fields)
 
 
-def conformance_environment(config: SandboxConformanceConfig, tag: str) -> PreparedEnvironment:
-    """A prepared environment's definition of its own ``cache_key`` per ``tag``."""
-    return PreparedEnvironment(image=f"{config.image}#{tag}", home_path="/home/conformance")
+def environment_template_of(config: SandboxConformanceConfig) -> EnvironmentTemplate:
+    """The config's environment template, which it names wherever the provider prepares environments."""
+    template = config.environment_template
+    assert template is not None  # noqa: S101 (the config names a template wherever the provider prepares environments)
+    return template
+
+
+async def free_environment_key(sandbox: ManagedSandbox, definition: PreparedEnvironment) -> None:
+    """Free ``definition``'s key through the retention run past its last use; a key still holding a row raises."""
+    environments = sandbox.environment_ledger
+    row = next((row for row in await environments.list_rows() if row.cache_key == definition.cache_key), None)
+    if row is None:
+        return
+    retention = timedelta(seconds=sandbox.sandbox_settings().prepared_environment_retention_seconds)
+    used = [datetime.fromisoformat(row.last_used_at)] if row.last_used_at else []
+    with moved_clock(sandbox, max([sandbox._now(), *used]) + retention * 2):
+        await sandbox.remove_expired_prepared_environments()
+    if definition.cache_key in {row.cache_key for row in await environments.list_rows()}:
+        raise AssertionError(
+            f"the retention past its last use did not remove the prepared environment {definition.cache_key}"
+        )
 
 
 async def stop_descendant(session: SandboxSession, argv: Sequence[str], case: str) -> None:
