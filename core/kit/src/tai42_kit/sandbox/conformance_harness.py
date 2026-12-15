@@ -251,13 +251,20 @@ def output_bound_out_of_reach(sandbox: ManagedSandbox) -> contextlib.AbstractCon
 def wrapped_primitive(
     sandbox: ManagedSandbox, name: str, wrap: Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]
 ) -> Iterator[None]:
-    """Run the block with the provider primitive ``name`` of ``sandbox`` replaced by ``wrap`` of it."""
+    """Run the block with the provider primitive ``name`` of ``sandbox`` replaced by ``wrap`` of it.
+
+    A block inside another's wrap of the same primitive wraps that one, and gives it back.
+    """
     original = getattr(sandbox, name)
+    wrapped_already = name in vars(sandbox)
     setattr(sandbox, name, wrap(original))
     try:
         yield
     finally:
-        delattr(sandbox, name)
+        if wrapped_already:
+            setattr(sandbox, name, original)
+        else:
+            delattr(sandbox, name)
 
 
 def raising(error: BaseException) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
@@ -268,6 +275,19 @@ def raising(error: BaseException) -> Callable[[Callable[..., Awaitable[Any]]], C
             raise error
 
         return _raise
+
+    return _wrap
+
+
+def raising_once_done(error: BaseException) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap whose primitive does its act, then raises ``error``."""
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _done_then_raise(*args: Any, **kwargs: Any) -> Any:
+            await original(*args, **kwargs)
+            raise error
+
+        return _done_then_raise
 
     return _wrap
 

@@ -17,11 +17,12 @@ from tai42_contract.sandbox import SandboxCreateTakenOverError, SandboxError, Sa
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
-    followed_by,
     overridden_settings,
     raising,
+    raising_once_done,
     recovered_beside,
     with_permissive_policy,
+    wrapped_primitive,
 )
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.time_testing import in_virtual_time, wait_reached
@@ -41,17 +42,6 @@ _STEPS: dict[str, tuple[Callable[[FakeSandbox], object], bool]] = {
     "_materialise_environment": (lambda sandbox: sandbox, True),
     "write_running": (lambda sandbox: sandbox.session_ledger, True),
 }
-
-
-def _raising_once_done(failure: BaseException) -> Callable[[_Act], _Act]:
-    def _wrap(original: _Act) -> _Act:
-        async def _act(*args: object, **kwargs: object) -> None:
-            await original(*args, **kwargs)
-            raise failure
-
-        return _act
-
-    return _wrap
 
 
 def _unanswered(reached: asyncio.Event, *, done: bool = False) -> Callable[[_Act], _Act]:
@@ -431,7 +421,7 @@ async def test_a_create_whose_landed_running_write_gives_no_answer_takes_the_ses
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way)
     reached = asyncio.Event()
-    wrap = _raising_once_done(SandboxError("no reply")) if ending == "raises" else _unanswered(reached, done=True)
+    wrap = raising_once_done(SandboxError("no reply")) if ending == "raises" else _unanswered(reached, done=True)
     raised = {
         "raises": SandboxError,
         "never-answers": ClaimExitUnansweredError,
@@ -502,7 +492,7 @@ async def test_an_ephemeral_create_whose_landed_running_write_gives_no_answer_le
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", _raising_once_done(SandboxError("no reply")))
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
     with pytest.raises(SandboxError, match=r"^no reply$"):
         await sandbox.create_session(session_spec(workspace_key=KEY))
     assert await row_of(sandbox) is None
@@ -564,17 +554,14 @@ async def test_a_create_whose_compute_end_takes_a_while_is_no_lost_compute_to_a_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    peer = with_permissive_policy(sandbox.peer())
-    recovered: list[str] = []
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
 
-    async def _recover() -> None:
-        recovered.extend(await peer.recover_orphans())
+    async def _create() -> None:
+        with pytest.raises(SandboxError):
+            await sandbox.create_session(persistent_spec())
 
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", _raising_once_done(SandboxError("no reply")))
-    _replace(monkeypatch, sandbox, "_destroy_compute", lambda original: followed_by(_recover)(delayed(0.5)(original)))
-
-    with pytest.raises(SandboxError):
-        await sandbox.create_session(persistent_spec())
+    with wrapped_primitive(sandbox, "_destroy_compute", delayed(0.5)):
+        recovered = await recovered_beside(sandbox, with_permissive_policy(sandbox.peer()), _create)
 
     assert recovered == []
     assert await row_of(sandbox) is None
@@ -585,7 +572,7 @@ async def test_a_create_whose_mark_of_its_landed_row_fails_ends_its_compute_and_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", _raising_once_done(SandboxError("no reply")))
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
     _replace(monkeypatch, sandbox.session_ledger, "begin_end", raising(OSError("no mark")))
 
     with pytest.raises(SandboxError) as raised:
@@ -605,7 +592,7 @@ async def test_a_create_whose_release_of_its_landed_row_fails_leaves_no_mark_and
     failing: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
-    _replace(monkeypatch, sandbox.session_ledger, "write_running", _raising_once_done(SandboxError("no reply")))
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", raising_once_done(SandboxError("no reply")))
     _replace(monkeypatch, sandbox.session_ledger, failing, raising(OSError("no answer")))
 
     with pytest.raises(SandboxError):

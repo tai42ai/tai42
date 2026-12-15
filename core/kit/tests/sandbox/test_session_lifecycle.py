@@ -33,6 +33,7 @@ from tai42_kit.sandbox.conformance_harness import (
     followed_by,
     overridden_settings,
     raising,
+    raising_once_done,
     recovered_beside,
     with_permissive_policy,
     wrapped_primitive,
@@ -523,17 +524,9 @@ async def test_a_session_slept_beside_a_recovery_reads_slept_and_is_no_lost_comp
 
 async def test_a_session_whose_end_takes_a_while_is_no_lost_compute_to_a_recovery_after_it() -> None:
     sandbox, session = await _up()
-    peer = _peer(sandbox)
-    recovered: list[str] = []
 
-    async def _recover() -> None:
-        recovered.extend(await peer.recover_orphans())
-
-    def _slow_then_recovered(original: _Primitive) -> _Primitive:
-        return followed_by(_recover)(delayed(0.5)(original))
-
-    with wrapped_primitive(sandbox, "_destroy_compute", _slow_then_recovered):
-        await sandbox.sleep_session(session.id)
+    with wrapped_primitive(sandbox, "_destroy_compute", delayed(0.5)):
+        recovered = await recovered_beside(sandbox, _peer(sandbox), lambda: sandbox.sleep_session(session.id))
 
     info = await session.info()
     assert (info.state, info.state_cause) == ("asleep", "sleep")
@@ -564,14 +557,7 @@ async def test_a_session_destroyed_beside_a_recovery_is_no_lost_compute(
 # -- an end that fails, and the recovery after it ---------------------------------------------------
 
 
-def _ends_then_raises(original: _Primitive) -> _Primitive:
-    """A primitive that does its act, then raises as a provider that failed after it."""
-
-    async def _run(*args: Any, **kwargs: Any) -> Any:
-        await original(*args, **kwargs)
-        raise SandboxError("the provider failed after the compute ended")
-
-    return _run
+_FAILED_ONCE_ENDED = "the provider failed after the compute ended"
 
 
 async def _end_failing(sandbox: FakeSandbox, session_id: str, verb: str) -> None:
@@ -618,7 +604,7 @@ async def test_an_end_whose_compute_end_raises_once_done_leaves_the_session_to_a
 ) -> None:
     sandbox, session = await _up(durability, ttl_seconds=10)
 
-    with wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises):
+    with wrapped_primitive(sandbox, "_destroy_compute", raising_once_done(SandboxError(_FAILED_ONCE_ENDED))):
         await _end_failing(sandbox, session.id, verb)
 
     await _assert_recovered_as_lost(sandbox, session.id, durability)
@@ -681,8 +667,8 @@ async def test_an_end_whose_mark_cannot_be_ended_raises_its_own_failure_noting_t
     monkeypatch.setattr(ledger, "end_mark", raising(OSError("no redis"))(ledger.end_mark))
 
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises),
-        pytest.raises(SandboxError, match="the provider failed after the compute ended") as raised,
+        wrapped_primitive(sandbox, "_destroy_compute", raising_once_done(SandboxError(_FAILED_ONCE_ENDED))),
+        pytest.raises(SandboxError, match=_FAILED_ONCE_ENDED) as raised,
     ):
         await sandbox.sleep_session(session.id)
 
@@ -718,7 +704,7 @@ async def test_an_end_that_fails_leaves_the_mark_of_a_later_end_and_a_recovery_l
             await asyncio.sleep(0.01)
             destroys.append(asyncio.create_task(later.destroy_session(session.id, remove_workspace=False)))
             await later_marked.wait()
-            raise SandboxError("the provider failed after the compute ended")
+            raise SandboxError(_FAILED_ONCE_ENDED)
 
         return _run
 
@@ -726,7 +712,7 @@ async def test_an_end_that_fails_leaves_the_mark_of_a_later_end_and_a_recovery_l
         wrapped_primitive(sandbox, "_destroy_compute", _ends_then_raises_once_the_later_end_marked),
         wrapped_primitive(later, "_destroy_compute", _waits_for_the_first_to_fail),
     ):
-        with pytest.raises(SandboxError, match="the provider failed after the compute ended"):
+        with pytest.raises(SandboxError, match=_FAILED_ONCE_ENDED):
             await sandbox.sleep_session(session.id)
         first_failed.set()
         await destroys[0]
