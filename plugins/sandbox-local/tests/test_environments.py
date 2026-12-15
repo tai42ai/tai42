@@ -29,6 +29,7 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import poll_until
 
 from tai42_sandbox_local import provider
 from tai42_sandbox_local.computes import HostComputes
@@ -252,9 +253,7 @@ async def test_a_prepare_cancelled_during_a_command_kills_it_and_leaves_nothing(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:
     prepare = asyncio.create_task(sandbox._prepare_environment(_definition(pip=["hanging"]), K1, no_claim_to_lose))
-    async with asyncio.timeout(30):
-        while fake_host.hanging_install() is None:
-            await asyncio.sleep(0.05)
+    await poll_until(lambda: fake_host.hanging_install() is not None)
     prepare.cancel()
     with pytest.raises(asyncio.CancelledError):
         await prepare

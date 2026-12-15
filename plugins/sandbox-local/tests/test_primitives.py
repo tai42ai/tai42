@@ -8,7 +8,6 @@ import json
 import logging
 import os
 import shutil
-import time
 from ipaddress import ip_network
 from pathlib import Path
 from typing import Any
@@ -31,6 +30,7 @@ from tai42_kit.sandbox import (
     put_reach_in_force,
 )
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.time_testing import poll_until, poll_until_blocking
 
 from tai42_sandbox_local import holder_start
 from tai42_sandbox_local.computes import HostComputes
@@ -295,9 +295,7 @@ async def test_a_create_cancelled_as_its_holder_starts_leaves_no_holder_and_no_c
 ) -> None:
     fake_host.holder_hangs()
     create = asyncio.create_task(create_compute(sandbox))
-    async with asyncio.timeout(15):
-        while not fake_host.holder_pids():
-            await asyncio.sleep(0.05)
+    await poll_until(lambda: bool(fake_host.holder_pids()))
     create.cancel()
     with pytest.raises(asyncio.CancelledError):
         await create
@@ -312,9 +310,7 @@ async def test_a_holder_gone_before_it_is_kept_fails_the_create_and_nothing_is_l
 
     def keep_a_dead_one(self: holder_start.StartedHolder) -> None:
         os.kill(self.pid, 9)
-        deadline = time.monotonic() + 10
-        while standing(self.process.pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
+        poll_until_blocking(lambda: not standing(self.process.pid))
         keep(self)
 
     monkeypatch.setattr(holder_start.StartedHolder, "keep", keep_a_dead_one)
@@ -445,9 +441,7 @@ async def test_the_destroy_of_a_compute_whose_holder_was_killed_outside_removes_
     pid = ref["holder_pid"]
     assert isinstance(pid, int)
     os.kill(pid, 9)
-    async with asyncio.timeout(10):
-        while standing(pid):
-            await asyncio.sleep(0.05)
+    await poll_until(lambda: not standing(pid))
     assert await sandbox._destroy_compute(ref) is True
     assert _computes_left(local_root) == []
 
@@ -460,9 +454,7 @@ async def test_the_listing_names_each_held_compute_and_removes_a_dead_one(
     pid = dead["holder_pid"]
     assert isinstance(pid, int)
     os.kill(pid, 9)
-    async with asyncio.timeout(10):
-        while standing(pid):
-            await asyncio.sleep(0.05)
+    await poll_until(lambda: not standing(pid))
 
     with caplog.at_level(logging.WARNING):
         listed = await sandbox._list_objects()

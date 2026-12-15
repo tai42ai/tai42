@@ -9,7 +9,6 @@ so a session's compute is a holder that makes no namespace and every exec runs o
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -22,6 +21,7 @@ from tai42_kit.sandbox import ClaimRenewal, ProviderRef, put_reach_in_force
 from tai42_kit.sandbox.conformance_harness import ledger_on, no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.time_testing import poll_until
 
 
 class StubSandboxes:
@@ -184,6 +184,4 @@ def standing(pid: int) -> bool:
 
 async def all_ended(pids: list[int]) -> None:
     """Return once none of ``pids`` stands: a holder killed with the process it was started by ends after it."""
-    async with asyncio.timeout(10):
-        while any(standing(pid) for pid in pids):
-            await asyncio.sleep(0.05)
+    await poll_until(lambda: not any(standing(pid) for pid in pids))

@@ -19,6 +19,7 @@ from tai42_kit.sandbox.exec_channels import (
     env_block,
     wrap_exec,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_sandbox_local.computes import end_compute
 from tai42_sandbox_local.execs import ComputeExecs
@@ -46,14 +47,12 @@ async def _start_running_sleep(runtime: LocalSandboxSession, ref: ProviderRef) -
     handle = await runtime._exec_start(argv, cwd=runtime.workspace_path, timeout_seconds=60)
     assert isinstance(handle, HostExecHandle)
     running = compute_directory_of(ref) / "scratch" / "workspace" / ".running"
-    async with asyncio.timeout(10):
-        while not running.exists():
-            await asyncio.sleep(0.01)
+    await poll_until(running.exists)
     return handle
 
 
 async def _assert_killed(handle: HostExecHandle) -> None:
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         items = [item async for item in handle.output]
     assert items == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
 

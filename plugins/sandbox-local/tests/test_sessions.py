@@ -38,6 +38,7 @@ from tai42_kit.process_testing import kill_process, process_is_gone
 from tai42_kit.sandbox import HostProcess
 from tai42_kit.sandbox.conformance_harness import output_bound_out_of_reach, runtime_of
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.sessions import LocalSandboxSession
@@ -129,7 +130,9 @@ async def test_interactive_exec_deadline_runs_from_its_start_not_its_first_read(
         with pytest.raises(SandboxExecTimeoutError) as excinfo:
             async for _item in handle.output:
                 pass
-        assert loop.time() - read_at < 0.5, "the deadline started at the first read, not at the exec's start"
+        assert loop.time() - read_at < excinfo.value.timeout_seconds, (
+            "the deadline started at the first read, not at the exec's start"
+        )
         assert excinfo.value.timeout_seconds == 1.0
         child_pid = int((await session.get_file("child.pid")).decode())
         assert await process_is_gone(child_pid), "the timed-out exec's process group was not killed"
@@ -177,7 +180,7 @@ async def test_session_destroy_ends_a_live_interactive_exec(sandbox: LocalSandbo
     output = aiter(handle.output)
     assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"up\n")
     await session.destroy()
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         items = [item async for item in output]
     assert items == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
 

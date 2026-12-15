@@ -32,7 +32,7 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, wait_reached
 
 from tai42_sandbox_local import computes as computes_module
 from tai42_sandbox_local.computes import HostComputes, RecordedHolder, end_compute, record_holder
@@ -665,7 +665,7 @@ async def test_an_end_cancelled_after_the_kill_leaves_the_directory_to_the_next_
     with monkeypatch.context() as patch:
         patch.setattr(computes_module, "_kill_process", lambda _process_fd: killing.set())
         ending = asyncio.create_task(end_compute(ref))
-        await killing.wait()
+        await wait_reached(killing, "the compute's kill")
         ending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await ending

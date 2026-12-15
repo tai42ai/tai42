@@ -9,12 +9,12 @@ import signal
 import subprocess
 import sys
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import SandboxError
+from tai42_kit.time_testing import poll_until_blocking
 
 from tai42_sandbox_local import holder
 from tai42_sandbox_local.holder import HolderPlan, RuleAnswer, RuleLists, holder_argv, holder_pid
@@ -196,7 +196,7 @@ def served(plan: HolderPlan, compute: Path, monkeypatch: pytest.MonkeyPatch) -> 
     thread.start()
     yield compute
     os.write(wake, b"\0")
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
     for descriptor in (rules, result, woken, wake):
         os.close(descriptor)
 
@@ -241,13 +241,6 @@ def test_an_answer_reads_back_as_it_was_written() -> None:
         assert RuleAnswer.of_line(line) == answer
 
 
-def _until(what: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + 20
-    while not what():
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
-
-
 def test_what_a_command_leaves_behind_is_reaped(plan: HolderPlan, compute: Path) -> None:
     """The process adopts its orphans here, as the first process of a pid namespace does."""
     make_rule_door(compute)
@@ -266,10 +259,10 @@ def test_what_a_command_leaves_behind_is_reaped(plan: HolderPlan, compute: Path)
         assert serving.stdout.readline() == b"serving\n"
         children = Path(f"/proc/{serving.pid}/task/{serving.pid}/children")
         assert len(children.read_text().split()) == 3
-        _until(lambda: len(children.read_text().split()) == 1)
+        poll_until_blocking(lambda: len(children.read_text().split()) == 1)
         asyncio.run(write_rule_lists(compute, RuleLists("still", "served")))
         os.kill(int(children.read_text()), signal.SIGKILL)
-        _until(lambda: children.read_text() == "")
+        poll_until_blocking(lambda: children.read_text() == "")
         serving.kill()
 
 

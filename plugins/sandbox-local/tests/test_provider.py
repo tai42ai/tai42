@@ -34,6 +34,7 @@ from tai42_kit.sandbox import (
     write_compute_record,
 )
 from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_sandbox_local.provider import LocalSandbox
 
@@ -50,7 +51,7 @@ async def _dead_holder_compute(root: Path, key: str) -> Path:
     """A compute directory whose record names a holder that ran and ended: a crashed worker's leftover."""
     holder = subprocess.Popen(["/bin/true"])
     identity = ComputeHolder(pid=holder.pid, start_time=stat_start_time(holder.pid))
-    holder.wait()
+    holder.wait(WAIT_TIMEOUT_S)
     directory = root / ".tai-sandbox" / f"{key}.0123"
     directory.mkdir(parents=True)
     markers = ComputeMarkers(workspace_key=key, row_id=f"sbx-{key}", durability="ephemeral", network="egress")
