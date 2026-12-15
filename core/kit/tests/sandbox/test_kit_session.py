@@ -103,7 +103,7 @@ async def test_a_directory_put_carrying_the_marker_as_an_entry_is_refused_and_la
         (("file", "../../out.txt", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member ../../out.txt leaves"),
         (("file", "/etc/x", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member /etc/x leaves the workspace"),
         (("file", "outside/x", b"x"), SandboxTarMemberOutsideWorkspaceError, "tar member outside/x leaves"),
-        (("hard", "h", "kept.txt"), SandboxRefusedError, "tar member h is a hard link, which a directory transfer"),
+        (("hard", "h", "kept.txt"), SandboxRefusedError, "tar member h is a hard link, which a directory put"),
     ],
     ids=["stepping-out", "absolute", "through-a-link-out", "a-hard-link"],
 )
