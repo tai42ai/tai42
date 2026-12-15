@@ -4,6 +4,8 @@ network provisioning, teardown/reap volume behaviour, and orphan recovery."""
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 from datetime import timedelta
 from typing import Any
 
@@ -16,6 +18,8 @@ from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
     SandboxError,
+    SandboxNetwork,
+    SandboxSessionSpec,
     SandboxSpecRejectedError,
     SandboxVerbNotSupportedError,
 )
@@ -26,15 +30,18 @@ from tai42_kit.sandbox import (
     MARKER_SANDBOX,
     MARKER_WAY_HOSTS,
     MARKER_WORKSPACE,
+    ClaimLostError,
+    SandboxDiskGoneError,
 )
 from tai42_kit.sandbox.conformance_harness import moved_clock, no_claim_to_lose, runtime_of
 from tai42_kit.sandbox.exec_channels import base_env_write_command, block_stdin, env_block
+from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.settings import SandboxSettings
 
-from tai42_sandbox_docker.container_config import (
-    INTERNAL_NETWORK,
-    home_volume_name,
-    workspace_volume_name,
-)
+from tai42_sandbox_docker.container_config import MARKER_MAC, home_volume_name, workspace_volume_name
+from tai42_sandbox_docker.netfilter import own_accepts_removal_script
+from tai42_sandbox_docker.provider import DockerSandbox
+from tai42_sandbox_docker.tier_networks import TIER_NETWORKS, build_network_config
 
 from .conftest import FakeContainer, FakeDocker, FakeVolume, docker_sandbox, session_spec
 
@@ -53,7 +60,6 @@ async def test_create_ephemeral_session(fake_docker: FakeDocker) -> None:
     assert session.workspace_path == "/workspace"
     assert len(fake_docker.store_containers) == 1
     container = fake_docker.store_containers[0]
-    assert container.name is None  # no tai-sbx-* name for an ephemeral session
     assert container.running
 
 
@@ -101,13 +107,37 @@ async def test_missing_image_under_never_policy_raises(fake_docker: FakeDocker) 
     assert fake_docker.pulled == []
 
 
-async def test_internal_network_is_provisioned(fake_docker: FakeDocker) -> None:
+@pytest.mark.parametrize("tier", ["none", "internal", "egress"])
+async def test_a_container_joins_its_tier_s_network_made_where_none_stands(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, tier: SandboxNetwork
+) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)
-    await sandbox.create_session(session_spec(workspace_key="wsI", network="internal"))
-    assert INTERNAL_NETWORK in fake_docker.store_networks
-    created = fake_docker.network_configs[0]
-    assert created["Internal"] is True
+    monkeypatch.setattr(sandbox, "sandbox_settings", lambda: SandboxSettings(internal_cidrs=["10.10.0.0/16"]))
+    session = await sandbox.create_session(session_spec(network=tier))
+
+    network = TIER_NETWORKS[tier].name
+    assert fake_docker.network_configs == [build_network_config(tier)]
+    container = await _container_of(fake_docker, session)
+    assert container.config["HostConfig"]["NetworkMode"] == network
+    mac_address = container.config["Labels"][MARKER_MAC]
+    assert container.config["NetworkingConfig"] == {"EndpointsConfig": {network: {"MacAddress": mac_address}}}
+
+
+async def test_a_persistent_container_is_named_from_its_key_and_an_ephemeral_one_anew_each_create(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox.create_session(session_spec(workspace_key="wsN", durability="persistent"))
+    first = await sandbox.create_session(session_spec(workspace_key="wsE"))
+    await first.destroy()
+    await sandbox.create_session(session_spec(workspace_key="wsE"))
+
+    persistent, *ephemeral = fake_docker.store_containers
+    assert persistent.name == "tai-sbx.wsN"
+    assert [re.fullmatch(r"tai-sbx\.wsE\.[0-9a-f]{8}", c.name or "") is not None for c in ephemeral] == [True, True]
+    assert len({c.config["Labels"][MARKER_MAC] for c in fake_docker.store_containers}) == 3
 
 
 async def test_persistent_session_creates_its_own_container_and_its_key_s_two_marked_volumes(
@@ -135,6 +165,7 @@ async def test_the_container_carries_the_markers_of_its_session_beside_the_spec_
     session = await sandbox.create_session(session_spec(workspace_key="wsM", labels={"team": "relay"}))
 
     container = await _container_of(fake_docker, session)
+    [endpoint] = container.config["NetworkingConfig"]["EndpointsConfig"].values()
     assert container.config["Labels"] == {
         "team": "relay",
         MARKER_SANDBOX: "1",
@@ -142,6 +173,7 @@ async def test_the_container_carries_the_markers_of_its_session_beside_the_spec_
         MARKER_ROW: session.id,
         MARKER_DURABILITY: "ephemeral",
         MARKER_NETWORK: "egress",
+        MARKER_MAC: endpoint["MacAddress"],
     }
 
 
@@ -158,24 +190,6 @@ async def test_the_container_carries_the_way_host_addresses_it_was_given(fake_do
     assert made.config["Labels"][MARKER_WAY_HOSTS] == "192.0.2.1,192.0.2.2"
 
 
-async def test_a_create_makes_its_own_container_beside_one_left_standing_on_its_key(fake_docker: FakeDocker) -> None:
-    fake_docker.seed_image("img:1")
-    leftover = FakeContainer(
-        container_id="leftover",
-        name=None,
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsA", MARKER_DURABILITY: "persistent"}},
-    )
-    fake_docker.store_containers.append(leftover)
-    sandbox = docker_sandbox(fake_docker)
-
-    session = await sandbox.create_session(session_spec(workspace_key="wsA", durability="persistent"))
-
-    made = await _container_of(fake_docker, session)
-    assert made is not leftover
-    assert made.running
-    assert not leftover.running
-
-
 async def test_a_create_whose_compute_fails_keeps_the_disks_it_made(
     fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -188,6 +202,8 @@ async def test_a_create_whose_compute_fails_keeps_the_disks_it_made(
     with pytest.raises(SandboxError, match="docker engine error"):
         await docker_sandbox(fake_docker).create_session(session_spec(workspace_key="wsF", durability="persistent"))
 
+    [container] = fake_docker.store_containers
+    assert container.delete_calls == [{"force": True, "v": True}]
     assert set(fake_docker.store_volumes) == {workspace_volume_name("wsF"), home_volume_name("wsF")}
     assert not any(volume.deleted for volume in fake_docker.store_volumes.values())
 
@@ -306,6 +322,8 @@ async def test_a_vm_isolation_floor_is_refused_before_anything_is_made(fake_dock
 async def test_the_capabilities_are_what_a_create_is_honoured_for(fake_docker: FakeDocker) -> None:
     assert await docker_sandbox(fake_docker).capabilities() == ProviderCapabilities(
         tiers=frozenset({"none", "internal", "egress"}),
+        egress_allow_list=True,
+        internal_cidrs=True,
         isolation=frozenset({"none", "container"}),
         caps=True,
         create_env=True,
@@ -498,3 +516,117 @@ async def test_a_worker_that_did_not_create_the_session_destroys_it_with_its_dis
     assert container.deleted
     assert all(volume.deleted for volume in fake_docker.store_volumes.values())
     assert await sandbox.session_ledger.read_row(session.id) is None
+
+
+# -- a leftover under a persistent key's name -----------------------------------------
+
+
+async def _slept_row(sandbox: DockerSandbox, spec: SandboxSessionSpec) -> SessionRow:
+    """The row of a persistent session of ``spec``, slept: its disks stand and no container of it."""
+    session = await sandbox.create_session(spec)
+    await sandbox.sleep_session(session.id)
+    return await sandbox.read_session(session.id)
+
+
+def _leftover(fake_docker: FakeDocker, key: str) -> FakeContainer:
+    """A container a creator that stopped left standing under ``key``'s persistent name."""
+    labels = {MARKER_SANDBOX: "1", MARKER_WORKSPACE: key, MARKER_DURABILITY: "persistent", MARKER_ROW: "gone"}
+    leftover = FakeContainer(container_id="leftover", name=f"tai-sbx.{key}", config={"Labels": labels})
+    leftover.running = True
+    fake_docker.store_containers.append(leftover)
+    return leftover
+
+
+async def test_a_leftover_under_the_key_s_name_is_removed_by_its_id_after_the_renewal_and_the_create_goes_on(
+    fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    spec = session_spec(workspace_key="wsL", durability="persistent")
+    row = await _slept_row(sandbox, spec)
+    leftover = _leftover(fake_docker, "wsL")
+    renewals: list[bool] = []
+
+    async def _renew() -> None:
+        renewals.append(leftover.deleted)
+
+    with caplog.at_level(logging.WARNING, logger="tai42_sandbox_docker.provider"):
+        ref = await sandbox._create_compute(row, spec, (), None, _renew)
+
+    assert renewals == [False]
+    assert leftover.delete_calls == [{"force": True, "v": True}]
+    [made] = [c for c in fake_docker.store_containers if c.id == ref["container"]]
+    assert (made.name, made.running) == ("tai-sbx.wsL", True)
+    assert caplog.messages == [
+        "removed the container leftover left standing under the name tai-sbx.wsL, then created the session's anew"
+    ]
+
+
+async def test_a_leftover_s_accepts_are_removed_inside_the_create_s_one_hold(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    spec = session_spec(workspace_key="wsA", durability="persistent")
+    row = await _slept_row(sandbox, spec)
+    leftover = _leftover(fake_docker, "wsA")
+    leftover.config["Labels"] |= {MARKER_WAY_HOSTS: "192.0.2.1", MARKER_MAC: "02:00:00:00:00:01"}
+
+    await asyncio.wait_for(sandbox._create_compute(row, spec, (), None, no_claim_to_lose), timeout=5)
+
+    assert leftover.deleted
+    assert fake_docker.helper_scripts[-1] == own_accepts_removal_script("02:00:00:00:00:01", ["192.0.2.1"])
+
+
+async def test_a_creator_whose_claim_is_lost_at_the_renewal_removes_no_leftover(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    spec = session_spec(workspace_key="wsX", durability="persistent")
+    row = await _slept_row(sandbox, spec)
+    leftover = _leftover(fake_docker, "wsX")
+
+    async def _lost() -> None:
+        raise ClaimLostError("the claim of wsX was lost at its renewal")
+
+    with pytest.raises(ClaimLostError):
+        await sandbox._create_compute(row, spec, (), None, _lost)
+    assert not leftover.deleted
+    assert [c.id for c in fake_docker.store_containers if not c.deleted] == ["leftover"]
+
+
+async def test_a_name_still_taken_after_the_leftover_s_removal_fails_the_create(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    spec = session_spec(workspace_key="wsT", durability="persistent")
+    row = await _slept_row(sandbox, spec)
+    leftover = _leftover(fake_docker, "wsT")
+    leftover.removing = True
+
+    with pytest.raises(SandboxError, match=r"docker engine error \[409\]: Conflict"):
+        await sandbox._create_compute(row, spec, (), None, no_claim_to_lose)
+    assert [c.id for c in fake_docker.store_containers if not c.deleted] == ["leftover"]
+
+
+# -- a disk gone before the compute ------------------------------------------------
+
+
+@pytest.mark.parametrize("disk", ["workspace", "home"])
+async def test_a_compute_over_a_disk_that_does_not_stand_raises_the_disk_gone_and_makes_nothing(
+    fake_docker: FakeDocker, disk: str
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    spec = session_spec(workspace_key="wsG", durability="persistent")
+    session = await sandbox.create_session(spec)
+    row = await sandbox.read_session(session.id)
+    await sandbox.sleep_session(session.id)
+    gone = workspace_volume_name("wsG") if disk == "workspace" else home_volume_name("wsG")
+    del fake_docker.store_volumes[gone]
+    made = len(fake_docker.store_containers)
+
+    with pytest.raises(SandboxDiskGoneError) as raised:
+        await sandbox._create_compute(row, spec, (), None, no_claim_to_lose)
+
+    assert raised.value.disk == disk
+    assert len(fake_docker.store_containers) == made
+    assert gone not in fake_docker.store_volumes

@@ -11,13 +11,14 @@ from typing import Any
 import aiohttp  # pyright: ignore[reportMissingImports]
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError
+from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxNetwork
 from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_ROW, MARKER_SANDBOX, MARKER_WORKSPACE, ListedCompute
 from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
 from tai42_sandbox_docker import engine_connection
-from tai42_sandbox_docker.container_config import INTERNAL_NETWORK, home_volume_name, workspace_volume_name
+from tai42_sandbox_docker.container_config import home_volume_name, workspace_volume_name
 from tai42_sandbox_docker.provider import DockerSandbox
+from tai42_sandbox_docker.tier_networks import build_network_config
 
 from .conftest import (
     FakeContainer,
@@ -183,31 +184,60 @@ async def test_ensure_image_pull_error_is_loud(fake_docker: FakeDocker) -> None:
         await sandbox._ensure_image(fake_docker, "absent:1", "missing")
 
 
-async def test_ensure_internal_network_adopts_existing(fake_docker: FakeDocker) -> None:
-    fake_docker.store_networks.add(INTERNAL_NETWORK)
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
-    await sandbox._ensure_internal_network(fake_docker)
-    assert fake_docker.network_configs == []  # nothing created
+@pytest.mark.parametrize("tier", ["none", "internal", "egress"])
+async def test_a_tier_network_that_stands_on_its_bridge_is_joined_as_it_is(
+    fake_docker: FakeDocker, tier: SandboxNetwork
+) -> None:
+    config = build_network_config(tier)
+    fake_docker.store_networks[config["Name"]] = {"Name": config["Name"], "Options": config["Options"]}
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox._ensure_tier_network(fake_docker, tier)
+    assert fake_docker.network_configs == []
 
 
-async def test_ensure_internal_network_loses_create_race(fake_docker: FakeDocker) -> None:
-    async def _conflict(config):
-        raise DockerError(409, "network already exists")
+async def test_a_tier_network_another_create_made_first_is_joined(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = build_network_config("egress")
+    create = fake_docker.networks.create
 
-    fake_docker.networks.create = _conflict  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
-    await sandbox._ensure_internal_network(fake_docker)  # adopts, no raise
+    async def _made_meanwhile(asked: dict[str, Any]) -> Any:
+        await create(asked)
+        raise DockerError(409, "network with name tai-sbx-egress already exists")
+
+    monkeypatch.setattr(fake_docker.networks, "create", _made_meanwhile)
+    await docker_sandbox(fake_docker)._ensure_tier_network(fake_docker, "egress")
+    assert fake_docker.network_configs == [config]
 
 
-async def test_ensure_internal_network_create_error_is_loud(fake_docker: FakeDocker) -> None:
-    async def _boom(config):
+@pytest.mark.parametrize("options", [{}, {"com.docker.network.bridge.name": "br-0123456789ab"}])
+async def test_a_network_under_a_tier_s_name_on_another_bridge_is_refused(
+    fake_docker: FakeDocker, options: dict[str, str]
+) -> None:
+    fake_docker.store_networks["tai-sbx-internal"] = {"Name": "tai-sbx-internal", "Options": options}
+    sandbox = docker_sandbox(fake_docker)
+    with pytest.raises(SandboxError, match=r"network 'tai-sbx-internal' is not the internal tier's: its bridge is"):
+        await sandbox._ensure_tier_network(fake_docker, "internal")
+
+
+async def test_a_network_whose_name_holds_a_tier_s_name_is_not_taken_for_it(fake_docker: FakeDocker) -> None:
+    fake_docker.store_networks["tai-sbx-none-old"] = {"Name": "tai-sbx-none-old", "Options": {}}
+    await docker_sandbox(fake_docker)._ensure_tier_network(fake_docker, "none")
+    assert fake_docker.network_configs == [build_network_config("none")]
+
+
+@pytest.mark.parametrize("act", ["list", "create"])
+async def test_a_tier_network_the_engine_fails_to_read_or_make_is_loud(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, act: str
+) -> None:
+    async def _boom(*_: Any, **__: Any) -> Any:
         raise DockerError(500, "network driver failure")
 
-    fake_docker.networks.create = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
-    # A non-409 create failure is a genuine engine error, not a lost race: surfaced loudly.
+    monkeypatch.setattr(fake_docker.networks, act, _boom)
+    fake_docker.seed_image("img:1")
     with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._ensure_internal_network(fake_docker)
+        await docker_sandbox(fake_docker).create_session(session_spec())
+    assert fake_docker.store_containers == []
 
 
 # -- connection loudness on the primitives --------------------------------------

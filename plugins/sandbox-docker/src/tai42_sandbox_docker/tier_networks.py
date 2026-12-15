@@ -5,6 +5,7 @@ A session's container joins its tier's network and no other.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +20,9 @@ class TierNetwork:
     name: str
     bridge: str
 
+
+# The driver option naming a bridge network's interface.
+_BRIDGE_NAME_OPTION = "com.docker.network.bridge.name"
 
 # The kernel admits an interface name of at most 15 characters.
 TIER_NETWORKS: dict[SandboxNetwork, TierNetwork] = {
@@ -38,6 +42,11 @@ def build_network_config(tier: SandboxNetwork) -> dict[str, Any]:
     return {
         "Name": network.name,
         "Driver": "bridge",
-        "Options": {"com.docker.network.bridge.name": network.bridge},
+        "Options": {_BRIDGE_NAME_OPTION: network.bridge},
         "Labels": {MARKER_SANDBOX: "1"},
     }
+
+
+def bridge_of(listed: Mapping[str, Any]) -> str | None:
+    """The interface name a network, as the engine lists it, fixes for its bridge; ``None`` where it fixes none."""
+    return (listed.get("Options") or {}).get(_BRIDGE_NAME_OPTION)

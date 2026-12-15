@@ -440,6 +440,8 @@ class FakeContainer:
     def __getitem__(self, key: str) -> Any:
         if key == "Labels":
             return self.config.get("Labels", {})
+        if key == "Config":
+            return {"Labels": self.config.get("Labels", {})}
         if key == "Created":
             return int(self.created)
         if key == "Names":
@@ -454,6 +456,7 @@ class FakeContainer:
         return {
             "State": {"Running": self.running},
             "Config": {"Labels": self.config.get("Labels", {})},
+            "HostConfig": self.config.get("HostConfig", {}),
             "Name": f"/{self.name}" if self.name else "",
         }
 
@@ -814,6 +817,10 @@ class _Containers:
             raise OSError("connection reset by the engine")
         if self._docker.create_error is not None:
             raise DockerError(self._docker.create_error, "container create failed")
+        if name is not None and (standing := self._named(name)) is not None:
+            raise DockerError(
+                409, f'Conflict. The container name "/{name}" is already in use by container "{standing.id}"'
+            )
         container = FakeContainer(container_id=self._docker.next_id(), name=name, config=config)
         # A newly-created container inherits the engine's configured exec behaviour.
         container.block_reads = self._docker.default_block_reads
@@ -837,6 +844,15 @@ class _Containers:
 
         return [c for c in self._docker.store_containers if not c.deleted and carries(c)]
 
+    async def get(self, name: str) -> FakeContainer:
+        standing = self._named(name)
+        if standing is None:
+            raise _container_not_found(name)
+        return standing
+
+    def _named(self, name: str) -> FakeContainer | None:
+        return next((c for c in self._docker.store_containers if c.name == name and not c.deleted), None)
+
     def container(self, container_id: str) -> FakeContainer | _GoneContainer:
         for container in self._docker.store_containers:
             if container.id == container_id and not container.deleted:
@@ -851,6 +867,9 @@ class _GoneContainer:
         self.id = container_id
 
     async def delete(self, *, force: bool = False, v: bool = False) -> None:
+        raise _container_not_found(self.id)
+
+    async def show(self) -> dict[str, Any]:
         raise _container_not_found(self.id)
 
     async def exec(self, **_: Any) -> FakeExec:
@@ -897,13 +916,14 @@ class _Networks:
     def __init__(self, docker: FakeDocker) -> None:
         self._docker = docker
 
-    async def get(self, name: str) -> Any:
-        if name in self._docker.store_networks:
-            return object()
-        raise _not_found("network", name)
+    async def list(self, *, filters: dict[str, str]) -> list[dict[str, Any]]:
+        # The engine's name filter matches a part of the name.
+        return [network for name, network in self._docker.store_networks.items() if filters["name"] in name]
 
     async def create(self, config: dict[str, Any]) -> Any:
-        self._docker.store_networks.add(config["Name"])
+        if config["Name"] in self._docker.store_networks:
+            raise DockerError(409, f"network with name {config['Name']} already exists")
+        self._docker.store_networks[config["Name"]] = {"Name": config["Name"], "Options": config.get("Options", {})}
         self._docker.network_configs.append(config)
         return object()
 
@@ -920,7 +940,8 @@ class FakeDocker:
         self.store_containers: list[FakeContainer] = []
         self.store_volumes: dict[str, FakeVolume] = {}
         self.store_images: set[str] = set()
-        self.store_networks: set[str] = set()
+        # The networks that stand, by name, as the engine lists each.
+        self.store_networks: dict[str, dict[str, Any]] = {}
         self.network_configs: list[dict[str, Any]] = []
         self.pulled: list[str] = []
         # The names of the volumes the engine's driver fails to create.
@@ -982,16 +1003,19 @@ class FakeDocker:
         self.store_images.add(image)
 
 
+# The engine's own image, as a deployment pins it, for the one-shot container that programs its filter.
+NETFILTER_IMAGE = "docker:28-dind-rootless@sha256:" + "0" * 64
+
+
 @pytest.fixture
 def fake_docker() -> FakeDocker:
-    return FakeDocker()
+    """An engine holding its own image, as a deployment's does."""
+    docker = FakeDocker()
+    docker.seed_image(NETFILTER_IMAGE)
+    return docker
 
 
 # -- The provider and its sessions over the fakes ----------------------------------
-
-
-# The engine's own image, as a deployment pins it, for the one-shot container that programs its filter.
-NETFILTER_IMAGE = "docker:28-dind-rootless@sha256:" + "0" * 64
 
 
 def docker_settings(**fields: Any) -> DockerSandboxSettings:

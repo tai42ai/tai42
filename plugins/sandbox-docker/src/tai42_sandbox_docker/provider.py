@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -26,6 +27,7 @@ from tai42_contract.sandbox import (
     ProviderCapabilities,
     SandboxDurability,
     SandboxError,
+    SandboxNetwork,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
 )
@@ -42,24 +44,33 @@ from tai42_kit.sandbox import (
     ProviderObject,
     ProviderRef,
     ReadyEnvironment,
+    SandboxDiskGoneError,
+    check_reach,
+    image_of,
+    reach_in_force,
     remove_fallen_compute,
+    way_hosts_of,
 )
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_sandbox_docker.attach import ExecAttacher
 from tai42_sandbox_docker.container_config import (
-    INTERNAL_NETWORK,
-    NETWORK_MODES,
-    build_network_mode_container_config,
+    MARKER_MAC,
+    build_container_config,
+    container_name,
     home_volume_name,
     label_filter,
+    random_mac_address,
+    refuse_unenforceable,
     workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection
-from tai42_sandbox_docker.installed_filter import forget_installed_filter, installed_filter
+from tai42_sandbox_docker.installed_filter import forget_installed_filter, installed_filter, run_helper
+from tai42_sandbox_docker.netfilter import own_accepts_removal_script, own_accepts_script
 from tai42_sandbox_docker.sessions import DockerSandboxSession
 from tai42_sandbox_docker.settings import DockerSandboxSettings, docker_sandbox_settings
+from tai42_sandbox_docker.tier_networks import TIER_NETWORKS, bridge_of, build_network_config
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox import ManagedSandboxSession
@@ -103,6 +114,8 @@ class DockerSandbox(ManagedSandbox):
         self._engine = EngineConnection(
             self._settings, docker=docker, attach=attach, on_engine_gone=self._forget_installed_filter
         )
+        # A process forked from this one holds the reach as it was at its fork.
+        self._pid = os.getpid()
 
     def _settings(self) -> DockerSandboxSettings:
         return self._settings_override or docker_sandbox_settings()
@@ -117,31 +130,29 @@ class DockerSandbox(ManagedSandbox):
     # -- provider primitives -------------------------------------------------
 
     async def capabilities(self) -> ProviderCapabilities:
-        """Every network tier, container isolation, the resource caps and a create-time env; no prepared environment."""
+        """Every network tier with the allow-list and the internal ranges, container isolation, the caps, an env."""
         return ProviderCapabilities(
-            tiers=frozenset(NETWORK_MODES),
+            tiers=frozenset(TIER_NETWORKS),
+            egress_allow_list=True,
+            internal_cidrs=True,
             isolation=frozenset({"none", "container"}),
             caps=True,
             create_env=True,
         )
 
-    async def _ready_engine_for(self, spec: SandboxSessionSpec) -> dict[str, Any]:
-        """Ready the engine for a container of ``spec`` and return its config; nothing of the session is made.
+    async def _ready_engine_for(self, spec: SandboxSessionSpec) -> None:
+        """Refuse what of ``spec`` the engine cannot enforce, then ensure its tier network and the two images.
 
-        A spec the engine cannot enforce is refused, and the network and the image ensured.
+        The session's image and the filter's helper image are ensured here, before any hold of the
+        filter's lock, so a pull never holds it.
         """
         settings = self._settings()
-        config = build_network_mode_container_config(
-            spec,
-            default_cpu=settings.default_cpu,
-            default_memory_mb=settings.default_memory_mb,
-        )
+        refuse_unenforceable(spec, default_cpu=settings.default_cpu, default_memory_mb=settings.default_memory_mb)
         docker = await self._engine.client()
         async with self._engine.typed_errors():
-            if spec.network == "internal":
-                await self._ensure_internal_network(docker)
-            await self._ensure_image(docker, config["Image"], settings.pull_policy)
-        return config
+            await self._ensure_tier_network(docker, spec.network)
+            await self._ensure_image(docker, image_of(spec), settings.pull_policy)
+            await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
 
     async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
         """Make the workspace's and the home's volume of ``workspace_key`` where none stand.
@@ -173,16 +184,103 @@ class DockerSandbox(ManagedSandbox):
         environment: ReadyEnvironment | None,
         renew: ClaimRenewal,
     ) -> ProviderRef:
-        config = await self._ready_engine_for(spec)
+        """Bring up the session's container on its tier's network, its way hosts' accepts written before its start.
+
+        The filter's check, the reach's second read, the create, the accepts and the start run in one
+        hold of the filter's lock, so the container joins the filter this hold found or installed.
+        What the create made is removed by its id once the hold is released.
+        """
+        await self._ready_engine_for(spec)
+        settings = self._settings()
+        docker = await self._engine.client()
+        if spec.durability == "persistent":
+            await self._refuse_gone_disks(docker, row.workspace_key)
+        mac_address = random_mac_address()
         markers = ComputeMarkers.of_session(
             workspace_key=row.workspace_key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)
         )
-        config["Labels"] |= markers.as_text()
-        docker = await self._engine.client()
-        async with self._engine.typed_errors():
-            container = await docker.containers.create(config)
-            await container.start()
+        config = build_container_config(
+            spec,
+            markers=markers,
+            mac_address=mac_address,
+            default_cpu=settings.default_cpu,
+            default_memory_mb=settings.default_memory_mb,
+        )
+        held = await installed_filter(settings.host)
+        container: Any = None
+        try:
+            async with held.lock:
+                reach = reach_in_force()
+                await held.ensure_installed(
+                    docker,
+                    self._engine,
+                    settings.netfilter_image,
+                    self.sandbox_settings().internal_cidrs,
+                    reach,
+                    forked=os.getpid() != self._pid,
+                )
+                check_reach(spec, reach)
+                async with self._engine.typed_errors():
+                    container = await self._create_container(
+                        docker, config, container_name(row.workspace_key, spec.durability), renew
+                    )
+                    if way_host_addresses:
+                        await run_helper(
+                            docker,
+                            self._engine,
+                            settings.netfilter_image,
+                            own_accepts_script(mac_address, way_host_addresses),
+                        )
+                    await container.start()
+        except (asyncio.CancelledError, Exception) as failed:
+            if container is None:
+                raise
+            await finish_after_failure(
+                self._destroy_compute({"container": container.id}),
+                failed,
+                timeout_seconds=self.sandbox_settings().create_timeout_seconds,
+                what=f"the removal of the half-made container {container.id}",
+            )
         return {"container": container.id}
+
+    async def _create_container(self, docker: Any, config: dict[str, Any], name: str, renew: ClaimRenewal) -> Any:
+        """Create the container ``name`` of ``config``; one standing under the name is removed, once, after ``renew``.
+
+        Only a persistent key's name is drawn twice, so the one standing is that key's, left by a
+        creator that stopped. The caller holds the filter's lock, inside which the leftover's accepts
+        are removed.
+        """
+        try:
+            return await docker.containers.create(config, name=name)
+        except DockerError as exc:
+            if exc.status != 409:
+                raise
+        await renew()
+        try:
+            leftover = await docker.containers.get(name)
+        except DockerError as exc:
+            if exc.status != 404:
+                raise
+        else:
+            await self._delete_container(docker, leftover.id)
+            await self._remove_own_accepts(docker, leftover.id, leftover["Config"]["Labels"] or {})
+            logger.warning(
+                "removed the container %s left standing under the name %s, then created the session's anew",
+                leftover.id,
+                name,
+            )
+        return await docker.containers.create(config, name=name)
+
+    async def _refuse_gone_disks(self, docker: Any, workspace_key: str) -> None:
+        """Raise :class:`SandboxDiskGoneError` for the first of ``workspace_key``'s volumes that does not stand.
+
+        The engine makes a missing named volume anew at a create that mounts it, so each is read first.
+        """
+        async with self._engine.typed_errors():
+            if not await self._volume_stands(docker, workspace_volume_name(workspace_key)):
+                raise SandboxDiskGoneError("workspace")
+            if not await self._volume_stands(docker, home_volume_name(workspace_key)):
+                raise SandboxDiskGoneError("home")
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         container_id = str(provider_ref["container"])
@@ -244,21 +342,35 @@ class DockerSandbox(ManagedSandbox):
         except DockerError as exc:
             raise self._engine.engine_error(exc) from exc
 
-    async def _ensure_internal_network(self, docker: Any) -> None:
-        try:
-            await docker.networks.get(INTERNAL_NETWORK)
-        except DockerError as exc:
-            if exc.status != 404:
-                raise self._engine.engine_error(exc) from exc
-        else:
-            return
-        try:
-            await docker.networks.create({"Name": INTERNAL_NETWORK, "Internal": True, "Labels": {MARKER_SANDBOX: "1"}})
-        except DockerError as exc:
-            if exc.status == 409:
-                # A concurrent create won the name: adopt it.
+    async def _ensure_tier_network(self, docker: Any, tier: SandboxNetwork) -> None:
+        """Make ``tier``'s network where none stands; one that stands is the tier's only where it fixes its bridge.
+
+        The filter matches the tier's bridge by name, so a network of that name on another bridge
+        is refused, never joined.
+        """
+        config = build_network_config(tier)
+        name, bridge = config["Name"], TIER_NETWORKS[tier].bridge
+        standing = await self._listed_network(docker, name)
+        if standing is None:
+            try:
+                await docker.networks.create(config)
+            except DockerError as exc:
+                if exc.status != 409:
+                    raise
+                standing = await self._listed_network(docker, name)
+            else:
                 return
-            raise self._engine.engine_error(exc) from exc
+        if standing is None or bridge_of(standing) != bridge:
+            found = None if standing is None else bridge_of(standing)
+            raise SandboxError(
+                f"the engine's network {name!r} is not the {tier} tier's: its bridge is {found!r}, not {bridge!r}, "
+                "which the provider's filter matches; remove that network from the engine"
+            )
+
+    async def _listed_network(self, docker: Any, name: str) -> dict[str, Any] | None:
+        """The engine's listing of the network ``name``; ``None`` where none stands under it."""
+        listed = await docker.networks.list(filters={"name": name})
+        return next((network for network in listed if network["Name"] == name), None)
 
     async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
         """Write the whole filter for ``reach``; where that fails, every running session's row id.
@@ -304,22 +416,62 @@ class DockerSandbox(ManagedSandbox):
         ]
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
-        """Delete the session's container with its anonymous volume; the named volumes are kept.
+        """Delete the session's container with its anonymous volume, then its way hosts' accepts; its volumes stay.
 
         A container gone, or one another delete is already removing, is the act done. Returns
         whether this call deleted it.
         """
         container_id = str(provider_ref["container"])
         docker = await self._engine.client()
-        deleted = True
+        async with self._engine.typed_errors():
+            try:
+                shown = await docker.containers.container(container_id).show()
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+                return False
+        labels = shown["Config"]["Labels"] or {}
+        deleted = await self._delete_container(docker, container_id)
+        if way_hosts_of(labels):
+            held = await installed_filter(self._settings().host)
+            async with held.lock:
+                await self._remove_own_accepts(docker, container_id, labels)
+        return deleted
+
+    async def _delete_container(self, docker: Any, container_id: str) -> bool:
         async with self._engine.typed_errors():
             try:
                 await docker.containers.container(container_id).delete(force=True, v=True)
             except DockerError as exc:
                 if not _container_gone(exc):
                     raise
-                deleted = False
-        return deleted
+                return False
+        return True
+
+    async def _remove_own_accepts(self, docker: Any, container_id: str, labels: dict[str, str]) -> None:
+        """Remove the accepts of the gone container ``container_id``, as its ``labels`` name them, where they name any.
+
+        The caller holds the filter's lock. A failure is logged and the end stands: the engine gives
+        no later container that MAC address, so accepts left standing grant nothing.
+        """
+        addresses = way_hosts_of(labels)
+        if not addresses:
+            return
+        mac_address = labels[MARKER_MAC]
+        try:
+            await run_helper(
+                docker,
+                self._engine,
+                self._settings().netfilter_image,
+                own_accepts_removal_script(mac_address, addresses),
+            )
+        except SandboxError:
+            logger.exception(
+                "the accepts of the removed container %s (MAC address %s) stand in the engine's filter: %s",
+                container_id,
+                mac_address,
+                ", ".join(addresses),
+            )
 
     async def _remove_disks(self, workspace_key: str) -> None:
         await self._remove_volumes([workspace_volume_name(workspace_key), home_volume_name(workspace_key)])

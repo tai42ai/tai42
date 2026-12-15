@@ -17,9 +17,11 @@ from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 from tai42_sandbox_docker.testing import release_engine, session_objects_reader
 
-# What this provider's capabilities offer: no prepared environment and no egress allow-list among them.
+# What this provider's capabilities offer: no prepared environment among them.
 _SUPPORTS = ProviderCapabilities(
     tiers=frozenset({"none", "internal", "egress"}),
+    egress_allow_list=True,
+    internal_cidrs=True,
     isolation=frozenset({"none", "container"}),
     caps=True,
     create_env=True,

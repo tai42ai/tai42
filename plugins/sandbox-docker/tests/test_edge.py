@@ -65,16 +65,6 @@ async def test_settings_read_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     reset_all_settings()
 
 
-async def test_internal_network_get_error_reraised(fake_docker: FakeDocker) -> None:
-    async def _boom(name):
-        raise DockerError(500, "network subsystem down")
-
-    fake_docker.networks.get = _boom  # type: ignore[method-assign]
-    sandbox = docker_sandbox(fake_docker)
-    with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._ensure_internal_network(fake_docker)
-
-
 async def test_destroy_when_volume_already_gone(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)

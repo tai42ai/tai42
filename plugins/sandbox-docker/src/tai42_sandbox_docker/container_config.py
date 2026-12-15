@@ -6,7 +6,7 @@ import json
 import secrets
 from typing import Any
 
-from tai42_contract.sandbox import SandboxDurability, SandboxNetwork, SandboxSessionSpec, SandboxSpecRejectedError
+from tai42_contract.sandbox import SandboxDurability, SandboxSessionSpec, SandboxSpecRejectedError
 from tai42_kit.sandbox import ComputeMarkers, image_of, workspace_key_of
 
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH
@@ -24,15 +24,6 @@ _NAME_PREFIX = "tai-sbx."
 # process, so the command the engine's init starts just sleeps and keeps the session container
 # alive.
 IDLE_COMMAND = ("sleep", "infinity")
-
-# The isolated inner bridge a ``network="internal"`` session joins — a docker network
-# created with the ``internal`` flag has no gateway to the outside.
-INTERNAL_NETWORK = "tai-sbx-internal"
-
-# The neutral network tier → engine NetworkMode. ``egress`` joins the engine's default
-# NAT'd bridge (the deployment's egress firewall NATs it out); ``internal`` joins an isolated
-# bridge with no external routing; ``none`` attaches no network beyond loopback.
-NETWORK_MODES: dict[SandboxNetwork, str] = {"none": "none", "egress": "bridge", "internal": INTERNAL_NETWORK}
 
 _NANO = 1_000_000_000
 _MEBI = 1024 * 1024
@@ -91,25 +82,12 @@ def build_container_config(
     }
 
 
-def build_network_mode_container_config(
-    spec: SandboxSessionSpec,
-    *,
-    default_cpu: float | None = None,
-    default_memory_mb: int | None = None,
-) -> dict[str, Any]:
-    """The ContainerCreate payload of ``spec`` on the network :data:`NETWORK_MODES` names for its tier, or REJECT it.
-
-    Its hardening and mounts are :func:`build_container_config`'s; its labels are the spec's alone.
-    """
-    return {
-        "Image": image_of(spec),
-        "Cmd": list(IDLE_COMMAND),
-        "WorkingDir": WORKSPACE_PATH,
-        "Labels": dict(spec.labels),
-        "HostConfig": _host_config(
-            spec, workspace_key_of(spec), NETWORK_MODES[spec.network], default_cpu, default_memory_mb
-        ),
-    }
+def refuse_unenforceable(
+    spec: SandboxSessionSpec, *, default_cpu: float | None = None, default_memory_mb: int | None = None
+) -> None:
+    """Raise the refusal of what in ``spec`` the engine cannot enforce, as :func:`build_container_config` would."""
+    image_of(spec)
+    _host_config(spec, workspace_key_of(spec), TIER_NETWORKS[spec.network].name, default_cpu, default_memory_mb)
 
 
 def label_filter(label: str) -> str:
