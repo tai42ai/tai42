@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.routing import Route
 from tai42_contract.app import tai42_app
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.storage import Storage
@@ -22,15 +27,17 @@ from tai42_contract.tools import TemplateRef
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
-from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.ownership import StoredFileOwnership, StoredFileRecordHomeRefusalError
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
 from tai42_skeleton.storage.stored_files import StoredFileRecordsRemovalError, stored_files_under
 from tai42_skeleton.template import ResourceManager
@@ -252,7 +259,7 @@ async def test_a_boot_whose_provider_refuses_a_record_under_the_reserved_prefix_
     monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "false")
     reset_all_settings()
 
-    with pytest.raises(RuntimeError) as refused:
+    with pytest.raises(StoredFileRecordHomeRefusalError) as refused:
         await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
 
     assert str(refused.value) == (
@@ -298,6 +305,50 @@ async def test_a_store_making_no_directories_whose_operator_made_the_records_dir
     assert (await router.delete_resource(path_params_request(resource_id="a.txt"))).status_code == 200
     assert await _listed() == []
     assert (await _upload("a.txt", "hello")).status_code == 200
+
+
+async def _served_upload(resource_id: str, text: str) -> httpx.Response:
+    """POST the upload of ``resource_id`` on an app serving the storage route with the error envelope."""
+    app = Starlette(
+        routes=[Route("/api/storage/resources", router.upload_resource, methods=["POST"])],
+        middleware=[Middleware(WriterExitMiddleware)],
+    )
+    install_error_handlers(app)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        return await client.post("/api/storage/resources", json={"id": resource_id, "content_text": text})
+
+
+async def test_an_upload_whose_record_s_directory_a_store_making_no_directories_lacks_is_a_500_storing_nothing(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "false")
+    reset_all_settings()
+    (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/")).mkdir()
+    (tmp_path / "notes").mkdir()
+    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+
+    with caplog.at_level(logging.ERROR):
+        refused = await _served_upload("notes/a.txt", "hello")
+
+    assert refused.status_code == 500
+    assert set(refused.json()) == {"error", "error_id"}
+    assert refused.json()["error"] == "Internal Server Error"
+    assert not (tmp_path / "notes" / "a.txt").exists()
+    assert await _listed() == []
+    assert await provider.list(f"{STORED_FILE_RECORDS_PREFIX}notes") == []
+    assert (
+        f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
+        "(no skeleton database is configured), and the provider refuses to hold the record of 'notes/a.txt' at "
+        f"'{STORED_FILE_RECORDS_PREFIX}notes/a.txt': No directory for {STORED_FILE_RECORDS_PREFIX}notes/a.txt: "
+        "a parent is missing and the store does not create directories"
+    ) in caplog.text
+
+    (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/") / "notes").mkdir()
+    stored = await _served_upload("notes/a.txt", "hello")
+
+    assert (stored.status_code, stored.json()) == (200, {"data": {"id": "notes/a.txt", "stored": True}})
+    assert await _listed() == ["notes/a.txt"]
 
 
 _NESTED = "a.txt/x"

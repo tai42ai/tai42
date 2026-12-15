@@ -175,8 +175,9 @@ class LifespanMixin(LifecycleState):
             # Start the async-park expiry reaper so a parked ask's continuation
             # fires once its expiry passes even with no blocking waiter to trip it.
             self._spawn_interactions_reaper()
-            # Prove the stored files' records home holds a record before anything is stored on its
-            # strength; a home that cannot fails the start loudly.
+            # Prove the stored files' records home holds a record at its root before anything is
+            # stored on its strength, failing the start loudly where it cannot; a directory beneath
+            # the root the home refuses is refused at the act, nothing stored.
             await prove_stored_file_records_home()
             # Reconcile the registered sandbox provider's ledger with its objects before its
             # reaper starts; a failed recovery fails the start loudly.

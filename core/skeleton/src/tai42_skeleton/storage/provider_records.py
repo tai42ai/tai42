@@ -19,7 +19,11 @@ from typing import Final
 from tai42_contract.storage import Storage
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.storage.ownership import HeldStoredFileRecords, StoredFileOwnership
+from tai42_skeleton.storage.ownership import (
+    HeldStoredFileRecords,
+    StoredFileOwnership,
+    StoredFileRecordHomeRefusalError,
+)
 
 #: The prefix of the storage provider's keys reserved for the stored files' records.
 STORED_FILE_RECORDS_PREFIX: Final = ".tai42-stored-file-records/"
@@ -37,6 +41,14 @@ def is_reserved_key(key: str) -> bool:
 
 def _record_key(resource_id: str) -> str:
     return f"{STORED_FILE_RECORDS_PREFIX}{resource_id}"
+
+
+def _home_refusal(held: str, refused: ValueError) -> StoredFileRecordHomeRefusalError:
+    """The provider's refusal to hold ``held`` under the prefix, in its words."""
+    return StoredFileRecordHomeRefusalError(
+        f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
+        f"(no skeleton database is configured), and the provider refuses to hold {held}: {refused}"
+    )
 
 
 def _provider() -> Storage:
@@ -175,8 +187,9 @@ class ProviderStoredFileOwnership:
         """Write one record's bytes under the prefix and delete them, at the key no record takes.
 
         The delete before the write removes a proof an interrupted start left. A provider refusing
-        the key (``ValueError``) is the deployment's configuration, raised as ``RuntimeError`` in
-        its words; any other failure propagates as raised.
+        the key (``ValueError``) is :class:`StoredFileRecordHomeRefusalError` in its words; any
+        other failure propagates as raised. A directory beneath the prefix the provider refuses is
+        met at the landing of a record there.
         """
         provider = _provider()
         await provider.delete_objects([_HOME_PROOF_KEY])
@@ -184,25 +197,25 @@ class ProviderStoredFileOwnership:
         try:
             await provider.upload_bytes(_HOME_PROOF_KEY, record, _RECORD_CONTENT_TYPE)
         except ValueError as refused:
-            raise RuntimeError(
-                f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
-                f"(no skeleton database is configured), and the provider refuses to hold a record there: {refused}"
-            ) from refused
+            raise _home_refusal("a record there", refused) from refused
         await provider.delete_objects([_HOME_PROOF_KEY])
 
 
 async def _land(landing: Mapping[str, StoredFileOwnership | None]) -> None:
     """Write each record of ``landing`` in key order, then delete each ``None``'s in one set delete.
 
-    A record already absent is deleted already.
+    A record already absent is deleted already. A record's key the provider refuses
+    (``ValueError``) is :class:`StoredFileRecordHomeRefusalError` naming it, nothing after it landed.
     """
     provider = _provider()
     for resource_id in sorted(landing):
         record = landing[resource_id]
         if record is not None:
-            await provider.upload_bytes(
-                _record_key(resource_id), record.model_dump_json().encode("utf-8"), _RECORD_CONTENT_TYPE
-            )
+            key = _record_key(resource_id)
+            try:
+                await provider.upload_bytes(key, record.model_dump_json().encode("utf-8"), _RECORD_CONTENT_TYPE)
+            except ValueError as refused:
+                raise _home_refusal(f"the record of {resource_id!r} at {key!r}", refused) from refused
     removed = [_record_key(resource_id) for resource_id in sorted(landing) if landing[resource_id] is None]
     if removed:
         await provider.delete_objects(removed)

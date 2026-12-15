@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequ
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
-from tai42_contract.storage import StoragePathConflictError, directory_prefix
+from tai42_contract.storage import Storage, StoragePathConflictError, directory_prefix
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.ownership import check_act, owned_writes, owners_upsert, records_in_reach
@@ -22,6 +22,7 @@ from tai42_skeleton.storage.ownership import (
     FILE_KIND,
     HeldStoredFileRecords,
     StoredFileOwnership,
+    StoredFileRecordHomeRefusalError,
     file_in_reach,
     reached_file,
     stored_file_ownership,
@@ -98,13 +99,17 @@ async def store_refusal_as_bad_request() -> AsyncIterator[None]:
         raise BadRequestError(str(exc)) from exc
 
 
-async def _holds_object(resource_id: str) -> bool:
+def _provider() -> Storage:
     # The provider's module reads the app instance, which imports this module.
     from tai42_skeleton.operations.storage_provider import require_storage_provider
 
+    return require_storage_provider()
+
+
+async def _holds_object(resource_id: str) -> bool:
     try:
         async with store_refusal_as_bad_request():
-            await require_storage_provider().stat(resource_id)
+            await _provider().stat(resource_id)
     except FileNotFoundError:
         return False
     return True
@@ -128,14 +133,20 @@ async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitab
 async def _claimed_or_held(resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldStoredFileRecords]:
     """The store's ``claim_or_hold`` of ``resource_id``, a claim landing at the block's clean exit.
 
-    A block that ends without raising on a key it claimed has written the key's object; a landing
-    that then raises is :class:`StoredFileRecordLandingError`, the object left as written.
+    A block that ends without raising on a key it claimed has written the key's object. A landing
+    the records' home refuses wrote no record: the object is removed and the refusal raised,
+    nothing stored. A landing that raises otherwise is :class:`StoredFileRecordLandingError`, the
+    object left as written.
     """
     object_written = False
     try:
         async with stored_file_ownership().claim_or_hold(resource_id, ownership) as claim:
             yield claim
             object_written = resource_id not in claim.records
+    except StoredFileRecordHomeRefusalError:
+        if object_written:
+            await _provider().delete_objects([resource_id])
+        raise
     except Exception as exc:
         if not object_written:
             raise
@@ -159,6 +170,8 @@ async def create_stored_file[T](
     ``standing`` is entered before the claim and held through it and the object's write. A key
     under the platform's reserved prefix is a ``400``, nothing entered; a key or content the
     provider refuses is a ``400`` in the provider's words, writing nothing and leaving no record.
+    A record's key the provider refuses is a ``500``, the object removed, nothing stored, the
+    refusal in the log.
     """
     _refuse_reserved_key(resource_id)
     async with standing, _claimed_or_held(resource_id, ownership) as claim:
@@ -180,6 +193,8 @@ async def put_stored_file(
     that would leave a file a configuration holds not shared with ``*``. Runs under no standing:
     the administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written;
     a key or content the provider refuses is a ``400`` in the provider's words, the record as it was.
+    A record's key the provider refuses is a ``500``, the object removed, nothing stored, the
+    refusal in the log.
     """
     _refuse_reserved_key(resource_id)
     async with _claimed_or_held(resource_id, ownership) as claim:

@@ -79,6 +79,10 @@ class HeldStoredFileRecords(Protocol):
         ...
 
 
+class StoredFileRecordHomeRefusalError(RuntimeError):
+    """The records' home refuses to hold a record at a key; the store wrote nothing there."""
+
+
 class StoredFileOwnershipStore(Protocol):
     """The ownership records of the stored files, keyed by ``resource_id``."""
 
@@ -105,7 +109,9 @@ class StoredFileOwnershipStore(Protocol):
     def held(self, resource_ids: Collection[str]) -> AbstractAsyncContextManager[HeldStoredFileRecords]:
         """Lock the records of ``resource_ids`` as they stand, in key order, through the block; land its writes at exit.
 
-        An id with no record is absent from ``records``; a block that raises lands nothing.
+        An id with no record is absent from ``records``; a block that raises lands nothing. A
+        landing the home refuses raises :class:`StoredFileRecordHomeRefusalError` and lands nothing
+        of that record.
         """
         ...
 
@@ -117,12 +123,16 @@ class StoredFileOwnershipStore(Protocol):
         ``records`` holds the record that stood there, locked — none where the key was claimed. A
         second claim of the key, and a hold of a key whose record the block locked, wait for the
         block to land or roll back; a hold of a key the block claimed sees no record and does not
-        wait. A block that raises lands nothing.
+        wait. A block that raises lands nothing. A landing the home refuses raises
+        :class:`StoredFileRecordHomeRefusalError` and lands nothing of that record.
         """
         ...
 
     async def prove_home(self) -> None:
-        """Prove the records' home holds a record; raise where the deployment cannot keep them."""
+        """Prove the records' home holds a record at its root; :class:`StoredFileRecordHomeRefusalError` where not.
+
+        A directory beneath the root the home refuses is met at the act that writes there.
+        """
         ...
 
 
@@ -360,7 +370,10 @@ def stored_file_ownership() -> StoredFileOwnershipStore:
 
 
 async def prove_stored_file_records_home() -> None:
-    """Prove, as the process starts, that the chosen store's home holds a record; raise where it cannot.
+    """Prove, as the process starts, that the chosen store's home holds a record at its root; raise where not.
+
+    A directory beneath the root the home refuses is refused at the act that writes there, nothing
+    stored.
 
     Nothing to prove where the process chose no store, or where no storage provider is registered
     (every stored-file door is a ``501`` then).
@@ -438,6 +451,7 @@ __all__ = [
     "PostgresStoredFileOwnership",
     "StoredFileOwnership",
     "StoredFileOwnershipStore",
+    "StoredFileRecordHomeRefusalError",
     "choose_stored_file_store",
     "file_in_reach",
     "prove_stored_file_records_home",
