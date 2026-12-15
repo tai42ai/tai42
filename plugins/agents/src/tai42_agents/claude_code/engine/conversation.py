@@ -13,7 +13,7 @@ from pathlib import Path
 from claude_agent_sdk import ClaudeSDKClient, ConversationResetMessage, Message, ResultError, SystemMessage
 
 from .conversation_files import CONVERSATION_ID_FILE
-from .cut_point import AsItStands, Cleared, EndsAt, read_conversation_end
+from .cut_point import Cleared, EndsAt, read_conversation_end
 from .error_codes import ErrorCode
 from .file_replacement import replace_file
 from .protocol import FrameError
@@ -127,18 +127,17 @@ class Conversation:
     def _connect_point(self) -> ConnectPoint:
         stored = self.stored_id()
         transcript = read_transcript(self._workspace, stored)
-        match read_conversation_end(self._turns.read().cut, transcript):
-            case Cleared():
-                # The id first: an end of the engine in between must not leave it without its cut.
-                self._path.unlink(missing_ok=True)
-                self._turns.drop_cut()
-                return ConnectPoint(None, None, read_transcript(self._workspace, None))
-            case EndsAt(entry=entry):
-                return ConnectPoint(stored, entry, transcript)
-            case AsItStands(is_cut_spent=is_cut_spent):
-                if is_cut_spent:
-                    self._turns.drop_cut()
-                return ConnectPoint(stored, None, transcript)
+        end = read_conversation_end(self._turns.read().cut, transcript)
+        if isinstance(end, Cleared):
+            # The id first: an end of the engine in between must not leave it without its cut.
+            self._path.unlink(missing_ok=True)
+            self._turns.drop_cut()
+            return ConnectPoint(None, None, read_transcript(self._workspace, None))
+        if isinstance(end, EndsAt):
+            return ConnectPoint(stored, end.entry, transcript)
+        if end.is_cut_spent:
+            self._turns.drop_cut()
+        return ConnectPoint(stored, None, transcript)
 
     def _end(self) -> None:
         self._path.unlink(missing_ok=True)

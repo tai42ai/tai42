@@ -50,11 +50,11 @@ def read_transcript(workspace: Path, conversation_id: str | None) -> Transcript:
 
     It has no entry where Claude Code has written none, nor where there is no conversation, whose id is ``None``.
 
-    A line that is no JSON object is skipped, as the SDK's reader skips it.
+    A line that is not UTF-8 or is no JSON object is no entry, as Claude Code skips a torn or corrupt line.
 
     Raises:
         OSError: the file is there and could not be read.
-        UnicodeDecodeError: the file is not UTF-8.
+        UnicodeDecodeError: a line is not UTF-8: the SDK's read of the newest message decodes the file whole.
     """
     if conversation_id is None:
         return Transcript((), frozenset())
@@ -72,15 +72,15 @@ def point_before(entry: Entry) -> str | None:
 
 def _read_entries(path: Path) -> tuple[Entry, ...]:
     try:
-        text = path.read_text(encoding="utf-8")
+        content = path.read_bytes()
     except FileNotFoundError:
         return ()
     entries = []
-    # Not ``splitlines``: a JSON string may hold a line separator of Unicode's as it is.
-    for line in text.split("\n"):
+    # Each line on its own: a write cut short tears its line alone, inside a character too.
+    for line in content.split(b"\n"):
         try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
+            entry = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(entry, dict):
             entries.append(entry)

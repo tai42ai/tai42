@@ -70,12 +70,26 @@ def test_a_file_that_cannot_be_read_raises(workspace: Path, script: ScriptedTran
         read(workspace, script)
 
 
-def test_a_file_that_is_not_utf8_raises(workspace: Path, script: ScriptedTranscript) -> None:
+def test_a_line_that_is_not_utf8_raises_from_the_sdks_read(workspace: Path, script: ScriptedTranscript) -> None:
     script.user("one")
     with script.path.open("ab") as file:
         file.write(b"\xff\n")
     with pytest.raises(UnicodeDecodeError):
         read(workspace, script)
+
+
+def test_a_line_torn_inside_a_character_is_skipped(script: ScriptedTranscript) -> None:
+    torn = '{"type":"user","message":"a \N{EM DASH}'.encode()[:-1]
+    first = script.user("one \N{EM DASH}")
+    with script.path.open("ab") as file:
+        file.write(torn + b"\n")
+    last = script.assistant("two")
+    with script.path.open("ab") as file:
+        file.write(torn)
+
+    entries = transcript_module._read_entries(script.path)
+
+    assert [entry["uuid"] for entry in entries] == [first, last]
 
 
 def test_a_torn_or_corrupt_line_is_skipped(workspace: Path, script: ScriptedTranscript) -> None:
