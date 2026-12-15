@@ -414,8 +414,10 @@ reason and the blocked path where Claude Code gives them. A denial reads "the pe
 `<tool>`".
 
 **Write confinement.** Claude Code's file tools write under `/workspace` and nowhere else, in every
-mode: the platform sets `permissions.blockWritesOutsideWorkingDirectories`, which no setting lifts.
-Claude Code's own files of the session under the home, such as its plan files and memory, stay
+mode, unless the settings add folders: the platform sets
+`permissions.blockWritesOutsideWorkingDirectories`, which no setting lifts, and
+`permissions.additionalDirectories`, in a template's or the deployment's settings, adds writable
+folders. Claude Code's own files of the session under the home, such as its plan files and memory, stay
 writable. `Bash` is not confined: the sandbox is its boundary.
 
 ### Background work and the engine's own turns
