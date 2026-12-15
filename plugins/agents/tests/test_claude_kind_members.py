@@ -276,3 +276,14 @@ def test_an_act_that_raises_fails_the_session_with_its_cause(
     assert record.getMessage() == "session session-1: an act on the engine's frames failed"
     assert record.exc_info is not None
     assert record.exc_info[1] is raised
+
+
+def test_credentials_in_a_session_whose_exec_holds_no_home_fail_the_session() -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt = session()
+        rt.sandbox.home = None
+        await kind.place_credentials(rt)
+        assert rt.failures == [("home_write_failed", "the session's exec holds no HOME")]
+        assert rt.sandbox.execs == []
+
+    run(scenario)

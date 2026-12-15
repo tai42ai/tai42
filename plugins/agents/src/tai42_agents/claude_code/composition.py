@@ -29,10 +29,10 @@ def _is_said(value: Any) -> bool:
     return value is not None and value not in ("", [], {})
 
 
-def compose_options(said: ClaudeCodeKindSettings, kind_folders: Sequence[StoredFolder]) -> dict[str, Any]:
+def compose_options(said: ClaudeCodeKindSettings, kind_folders: Sequence[StoredFolder], *, home: str) -> dict[str, Any]:
     """The options a template and the deployment decide, as JSON, each under its ``ClaudeAgentOptions`` name.
 
-    ``said`` is the template's stored settings and ``kind_folders`` its plugins.
+    ``said`` is the template's stored settings, ``kind_folders`` its plugins and ``home`` the session's home.
 
     ``agents`` and ``settings`` are objects the engine's side turns into the SDK's own forms. An option neither
     the template nor the deployment says is left out. Of the options the platform fixes, ``client_app`` is here, since
@@ -54,7 +54,7 @@ def compose_options(said: ClaudeCodeKindSettings, kind_folders: Sequence[StoredF
         "agents": written.get("agents"),
         "mcp_servers": written.get("mcp_servers"),
         "settings": _overlaid(said.settings or {}, deployment.settings or {}),
-        "plugins": [{"type": "local", "path": plugin_directory(folder.name)} for folder in kind_folders],
+        "plugins": [{"type": "local", "path": plugin_directory(home, folder.name)} for folder in kind_folders],
         "output_format": output_format
         and {"type": output_format.type, "schema": to_portable_schema(output_format.json_schema)},
         "betas": said.betas,

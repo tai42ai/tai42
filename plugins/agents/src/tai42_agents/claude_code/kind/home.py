@@ -1,8 +1,8 @@
 """Commands run in the session, and the writes under its home, which the sandbox's file verbs never reach.
 
-Each write is a command of its own, run through the handle the caller gives; one that fails raises
-``SessionCommandError``. A failure of the sandbox's own, the exec's deadline among them, raises as the sandbox
-raised it.
+The home is the ``HOME`` the session's execs hold, read by ``read_session_home``. Each write is a command of its
+own, run through the handle the caller gives; one that fails raises ``SessionCommandError``. A failure of the
+sandbox's own, the exec's deadline among them, raises as the sandbox raised it.
 """
 
 from __future__ import annotations
@@ -15,35 +15,47 @@ import tarfile
 import time
 from collections.abc import Mapping, Sequence
 from importlib.resources import files
+from typing import Final
 
 from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SessionSandbox
 
-from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
+from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, WORKSPACE_VARIABLE, Command
+
+_READ_HOME: Final = ("printenv", "HOME")
 
 
 class SessionCommandError(Exception):
-    """A command run in the session ended with a non-zero exit."""
+    """A command run in the session ended with a non-zero exit, or the session's exec holds no ``HOME``."""
+
+
+async def read_session_home(sandbox: SessionSandbox, *, timeout_seconds: float) -> str:
+    """The ``HOME`` an exec in the session holds: the home every path of the kind there lies under."""
+    result = await sandbox.exec(_READ_HOME, timeout_seconds=timeout_seconds)
+    home = result.stdout.removesuffix("\n")
+    if result.exit_code != 0 or not home:
+        raise SessionCommandError("the session's exec holds no HOME")
+    return home
 
 
 async def run_session_command(
     sandbox: SessionSandbox, argv: Sequence[str], *, stdin: bytes | None = None, timeout_seconds: float
 ) -> None:
     """Run ``argv`` in the session to its end, with ``stdin`` as its input."""
-    result = await sandbox.exec(argv, env={"HOME": SecretStr(HOME_PATH)}, stdin=stdin, timeout_seconds=timeout_seconds)
+    result = await sandbox.exec(argv, stdin=stdin, timeout_seconds=timeout_seconds)
     if result.exit_code != 0:
         raise SessionCommandError(f"{shlex.join(argv)} failed ({result.exit_code}): {result.stderr.strip()}")
 
 
 async def run_engine_command(
-    sandbox: SessionSandbox, command: Command, *, stdin: bytes | None = None, timeout_seconds: float
+    sandbox: SessionSandbox, home: str, command: Command, *, stdin: bytes | None = None, timeout_seconds: float
 ) -> ExecResult:
     """Run a command of the engine's code, written before by ``write_engine_code``, to its end, whatever its exit."""
     return await sandbox.exec(
         [*ENGINE_COMMAND, command],
-        cwd=ENGINE_HOME,
-        env={"HOME": SecretStr(HOME_PATH), WORKSPACE_VARIABLE: SecretStr(sandbox.workspace_path)},
+        cwd=engine_home(home),
+        env={WORKSPACE_VARIABLE: SecretStr(sandbox.workspace_path)},
         stdin=stdin,
         timeout_seconds=timeout_seconds,
     )
@@ -88,13 +100,13 @@ async def replace_home_tree(
     await run_session_command(sandbox, ["sh", "-c", command], stdin=_tar_stream(tree), timeout_seconds=timeout_seconds)
 
 
-async def write_engine_code(sandbox: SessionSandbox, *, timeout_seconds: float) -> None:
-    """Write the engine's modules, as the installed package ships them, into the engine's home."""
+async def write_engine_code(sandbox: SessionSandbox, home: str, *, timeout_seconds: float) -> None:
+    """Write the engine's modules, as the installed package ships them, into the engine's home under ``home``."""
     shipped = files("tai42_agents.claude_code").joinpath("engine")
     modules = {
         entry.name: entry.read_bytes() for entry in shipped.iterdir() if entry.is_file() and entry.name.endswith(".py")
     }
-    await write_home_tree(sandbox, f"{ENGINE_HOME}/engine", modules, timeout_seconds=timeout_seconds)
+    await write_home_tree(sandbox, f"{engine_home(home)}/engine", modules, timeout_seconds=timeout_seconds)
 
 
 def _unpack_command(directory: str) -> str:

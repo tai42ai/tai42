@@ -17,7 +17,7 @@ from tai42_agents.claude_code.engine.options import COMPOSED_OPTIONS, build_opti
 from ._claude_sdk_fake import Connected, ScriptedClaude
 
 WORKSPACE = Path("/srv/sessions/a-workspace")
-HOME = Path("/home/sandbox")
+HOME = Path("/session/home")
 CLI = "/opt/claude"
 
 SYSTEM_PROMPT = {
@@ -26,7 +26,7 @@ SYSTEM_PROMPT = {
     "append": (
         "You run inside a hosted session of this platform. The project is /srv/sessions/a-workspace, shared with the "
         "person through the\n"
-        "platform; your own home is /home/sandbox and is private to this session. The platform's tools are the "
+        "platform; your own home is /session/home and is private to this session. The platform's tools are the "
         "MCP server\n"
         '"tai42": call them as any tool. Files the person sends you are under '
         "/srv/sessions/a-workspace/.inbox/<turn>/. To ask the person\n"
@@ -36,7 +36,7 @@ SYSTEM_PROMPT = {
     ),
 }
 FIXED_ENVIRONMENT = {
-    "HOME": "/home/sandbox",
+    "HOME": "/session/home",
     "DISABLE_TELEMETRY": "1",
     "DISABLE_ERROR_REPORTING": "1",
     "DISABLE_AUTOUPDATER": "1",
@@ -57,7 +57,7 @@ COMPOSED: dict[str, Any] = {
     "agents": {"reviewer": {"description": "Reviews a change.", "prompt": "Review it."}},
     "mcp_servers": {"docs": {"type": "http", "url": "https://mcp.example"}},
     "settings": {"permissions": {"deny": ["Bash(rm:*)"]}, "language": "en"},
-    "plugins": [{"type": "local", "path": "/home/sandbox/.tai42/plugins/linter"}],
+    "plugins": [{"type": "local", "path": "/session/home/.tai42/plugins/linter"}],
     "output_format": {"type": "json_schema", "schema": {"type": "object"}},
     "betas": ["context-1m-2025-08-07"],
     "task_budget": {"total": 5000},

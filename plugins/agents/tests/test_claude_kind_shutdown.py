@@ -26,7 +26,14 @@ from tai42_agents.claude_code.kind.shutdown import shut_down_engine
 from tai42_agents.claude_code.settings import claude_code_settings
 
 from ._kind_engine import HELLO, LOOK, REFUSED, Hold, read, run, send
-from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox, exited
+from ._session_runtime_fake import (
+    SESSION_HOME,
+    ExecCall,
+    FakeExecHandle,
+    FakeSessionRuntime,
+    FakeSessionSandbox,
+    exited,
+)
 from ._waits import DEADLINE_SECONDS, let_run
 
 REWRITE = FrameError(code="transcript_redaction_failed", message="OSError: full at /home/sandbox/.claude/a")
@@ -42,7 +49,7 @@ REMOVAL_TEXT = (
 VALUES = "; the engine's credential values may stay on the session's home disk"
 TRANSCRIPT = "; its kept transcript may hold unredacted values"
 DEADLINE = "the engine did not exit within 1 seconds; it ends with the compute"
-WRITE = "sh -c 'mkdir -p /home/sandbox/.tai42/engine && tar -x -C /home/sandbox/.tai42/engine' failed (1): no space"
+WRITE = "sh -c 'mkdir -p /session/home/.tai42/engine && tar -x -C /session/home/.tai42/engine' failed (1): no space"
 SETTLE = ["python3", "-m", "engine.tai_engine", "settle"]
 
 
@@ -315,11 +322,11 @@ def test_the_code_is_written_and_settle_run_at_every_call() -> None:
         assert await settled(hold) is None
         look, write, settle = hold.sandbox.execs
         assert look.argv == LOOK
-        assert write.argv[2] == ("mkdir -p /home/sandbox/.tai42/engine && tar -x -C /home/sandbox/.tai42/engine")
+        assert write.argv[2] == ("mkdir -p /session/home/.tai42/engine && tar -x -C /session/home/.tai42/engine")
         assert (settle.argv, settle.cwd, settle.env) == (
             SETTLE,
-            "/home/sandbox/.tai42",
-            {"HOME": "/home/sandbox", WORKSPACE_VARIABLE: FakeSessionSandbox.root},
+            "/session/home/.tai42",
+            {WORKSPACE_VARIABLE: FakeSessionSandbox.root},
         )
         assert (settle.stdin, settle.timeout_seconds) == (None, 1)
         assert await settled(hold) is None
@@ -396,8 +403,8 @@ def home_reader(home: Path) -> Callable[[ExecCall], ExecResult]:
     """Runs the exec that reads the home as a real process over ``home``."""
 
     def read_home(call: ExecCall) -> ExecResult:
-        assert (call.cwd, call.env, call.timeout_seconds) == (None, {"HOME": "/home/sandbox"}, 1)
-        argv = [word.replace("/home/sandbox", str(home)) for word in call.argv]
+        assert (call.cwd, call.env, call.timeout_seconds) == (None, {}, 1)
+        argv = [word.replace(SESSION_HOME, str(home)) for word in call.argv]
         done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=DEADLINE_SECONDS)
         return ExecResult(exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr)
 
@@ -471,3 +478,15 @@ def test_a_home_that_cannot_be_read_may_hold_both(owed: Callable[[ExecCall], Exe
         assert await settled(hold) == f"gone{VALUES}{TRANSCRIPT}"
 
     run(runtime(), scenario)
+
+
+@pytest.mark.parametrize(("scrubs", "clauses"), [(True, VALUES + TRANSCRIPT), (False, VALUES)])
+def test_a_session_whose_exec_holds_no_home_is_the_results(scrubs: bool, clauses: str) -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.sandbox.home = None
+        assert await failure_of(hold) == f"the session's exec holds no HOME{clauses}"
+        assert hold.sandbox.execs == []
+        assert hold.reports == []
+        assert hold.runtime.failures == []
+
+    run(runtime(scrubs=scrubs), scenario)

@@ -17,13 +17,21 @@ from tai42_agents.claude_code.composition import compose_options
 from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import FatalFrame, HelloFrame
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED
+from tai42_agents.claude_code.kind.home import SessionCommandError
 from tai42_agents.claude_code.kind.life import attach_engine, relay_settings, start_engine
 from tai42_agents.claude_code.kind.relay import RelaySettings
 from tai42_agents.claude_code.settings import claude_code_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 from ._kind_engine import HELLO, LOOK, REFUSED, Hold, read, run, send
-from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template, exited
+from ._session_runtime_fake import (
+    SESSION_HOME,
+    ExecCall,
+    FakeSessionRuntime,
+    FakeSessionSandbox,
+    agent_template,
+    exited,
+)
 
 EMPTY_ATTACH = {"type": "attach", "acknowledged": None, "turn": None, "asks": [], "held": []}
 REPLAY_TEXT = (
@@ -123,7 +131,7 @@ def test_an_engine_that_answers_is_joined_and_nothing_is_written() -> None:
         assert await read(await hold.relay(HELLO)) == EMPTY_ATTACH
         await starting
         [look] = hold.sandbox.execs
-        assert (look.argv, look.cwd, look.env, look.timeout_seconds) == (LOOK, None, {"HOME": "/home/sandbox"}, 7)
+        assert (look.argv, look.cwd, look.env, look.timeout_seconds) == (LOOK, None, {}, 7)
         assert hold.delivery.is_open
         await start_engine(hold.runtime, hold.delivery)
         assert hold.sandbox.started.empty()
@@ -143,13 +151,14 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
         assert await read(await hold.relay(HELLO)) == EMPTY_ATTACH
         await starting
         look, write, start = hold.sandbox.execs
+        assert hold.sandbox.home_reads == 1
         assert look.argv == LOOK
-        assert write.argv[2] == ("mkdir -p /home/sandbox/.tai42/engine && tar -x -C /home/sandbox/.tai42/engine")
+        assert write.argv[2] == ("mkdir -p /session/home/.tai42/engine && tar -x -C /session/home/.tai42/engine")
         assert write.timeout_seconds == 7
         assert (start.argv, start.cwd, start.env) == (
             START,
-            "/home/sandbox/.tai42",
-            {"HOME": "/home/sandbox", WORKSPACE_VARIABLE: FakeSessionSandbox.root},
+            "/session/home/.tai42",
+            {WORKSPACE_VARIABLE: FakeSessionSandbox.root},
         )
         assert start.timeout_seconds == 7
         length, body = (start.stdin or b"").split(b"\n", 1)
@@ -157,7 +166,9 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
         assert json.loads(body) == {
             "v": 2,
             "type": "start",
-            "options": compose_options(ClaudeCodeKindSettings.of_stored(template.kind_settings), template.kind_folders),
+            "options": compose_options(
+                ClaudeCodeKindSettings.of_stored(template.kind_settings), template.kind_folders, home=SESSION_HOME
+            ),
             "frame_max_bytes": 10000,
             "scrub_transcript": scrubs,
             "log_tail_lines": 3,
@@ -223,7 +234,7 @@ def test_a_silent_engine_is_waited_for_no_longer_than_a_command() -> None:
             exited(2, "tar: no space left\n"),
             (
                 "home_write_failed",
-                "sh -c 'mkdir -p /home/sandbox/.tai42/engine && tar -x -C /home/sandbox/.tai42/engine' failed (2): "
+                "sh -c 'mkdir -p /session/home/.tai42/engine && tar -x -C /session/home/.tai42/engine' failed (2): "
                 "tar: no space left",
             ),
         ),
@@ -474,5 +485,27 @@ def test_an_attach_with_no_hello_to_read_fails_the_session(said: bytes | None) -
         assert code == "engine_protocol"
         assert ("the engine gave no hello: nothing within 1 seconds" if said is None else "not a frame") in message
         assert not hold.delivery.is_open
+
+    run(FakeSessionRuntime(), scenario)
+
+
+def test_a_start_in_a_session_whose_exec_holds_no_home_fails_with_that_cause() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.sandbox.home = None
+        await start_engine(hold.runtime, hold.delivery)
+        assert hold.runtime.failures == [("engine_start_failed", "the session's exec holds no HOME")]
+        assert hold.sandbox.execs == []
+        assert hold.sandbox.started.empty()
+
+    run(FakeSessionRuntime(), scenario)
+
+
+def test_an_attach_in_a_session_whose_exec_holds_no_home_raises_that_cause() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.sandbox.home = ""
+        with pytest.raises(SessionCommandError, match=r"^the session's exec holds no HOME$"):
+            await attach_engine(hold.runtime, hold.delivery, Acknowledged(frame_id=None, turn=None))
+        assert hold.sandbox.execs == []
+        assert hold.sandbox.started.empty()
 
     run(FakeSessionRuntime(), scenario)

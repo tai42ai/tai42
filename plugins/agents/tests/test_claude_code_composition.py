@@ -28,7 +28,9 @@ def _options(kind_settings: dict[str, Any] | None = None, *folders: str) -> dict
         kind_settings=kind_settings or {},
         kind_folders=[StoredFolder(name=name, source=f"plugins/{name}") for name in folders],
     )
-    return compose_options(template.ClaudeCodeKindSettings.of_stored(stored.kind_settings), stored.kind_folders)
+    return compose_options(
+        template.ClaudeCodeKindSettings.of_stored(stored.kind_settings), stored.kind_folders, home="/session/home"
+    )
 
 
 def test_a_template_that_says_nothing_on_a_deployment_that_says_nothing():
@@ -89,8 +91,8 @@ def test_every_option_a_template_says():
         "mcp_servers": servers,
         "settings": {"permissions": {"deny": ["Bash(rm:*)"]}, "statusLine": None},
         "plugins": [
-            {"type": "local", "path": "/home/sandbox/.tai42/plugins/linter"},
-            {"type": "local", "path": "/home/sandbox/.tai42/plugins/my plugin"},
+            {"type": "local", "path": "/session/home/.tai42/plugins/linter"},
+            {"type": "local", "path": "/session/home/.tai42/plugins/my plugin"},
         ],
         "output_format": {"type": "json_schema", "schema": {"anyOf": [{"type": "object"}, {"type": "null"}]}},
         "betas": ["context-1m-2025-08-07"],

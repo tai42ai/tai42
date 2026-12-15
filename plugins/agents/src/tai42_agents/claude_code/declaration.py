@@ -20,9 +20,6 @@ from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 #: The image user's home, where the home disk mounts: one path for the base image and a template's own.
 HOME_PATH = "/home/sandbox"
 
-#: The engine's own directory in the home.
-ENGINE_HOME = f"{HOME_PATH}/.tai42"
-
 #: The hosts the engine dials whatever the credential: the model service, the sign-in, and the token
 #: hosts of the ways whose host follows no field.
 FIXED_ENGINE_HOSTS = (
@@ -35,9 +32,14 @@ FIXED_ENGINE_HOSTS = (
 )
 
 
-def plugin_directory(name: str) -> str:
-    """Where the engine reads the plugin that the template's kind folder ``name`` is."""
-    return f"{ENGINE_HOME}/plugins/{name}"
+def engine_home(home: str) -> str:
+    """The engine's own directory in the session's ``home``."""
+    return f"{home}/.tai42"
+
+
+def plugin_directory(home: str, name: str) -> str:
+    """Where the engine reads the plugin that the template's kind folder ``name`` is, under the session's ``home``."""
+    return f"{engine_home(home)}/plugins/{name}"
 
 
 class ClaudeCodeDeclaration:
@@ -75,4 +77,4 @@ class ClaudeCodeDeclaration:
         )
 
 
-__all__ = ["ENGINE_HOME", "FIXED_ENGINE_HOSTS", "HOME_PATH", "ClaudeCodeDeclaration", "plugin_directory"]
+__all__ = ["FIXED_ENGINE_HOSTS", "HOME_PATH", "ClaudeCodeDeclaration", "engine_home", "plugin_directory"]

@@ -12,19 +12,23 @@ import shlex
 from typing import Final
 from uuid import uuid4
 
-from pydantic import SecretStr
 from tai42_contract.agent_kinds import SessionRuntime, ShutdownResult
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, SessionSandbox
 
-from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
+from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.codec import ProtocolFault
 from tai42_agents.claude_code.engine.commands import Command
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.placed_values import PLACED_VALUES_FILE
 from tai42_agents.claude_code.engine.protocol import ABSENT, FrameError, ShutdownFrame, ShutdownResultFrame
-from tai42_agents.claude_code.kind.credentials import CREDENTIALS_HOME
+from tai42_agents.claude_code.kind.credentials import credentials_home
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
-from tai42_agents.claude_code.kind.home import SessionCommandError, run_engine_command, write_engine_code
+from tai42_agents.claude_code.kind.home import (
+    SessionCommandError,
+    read_session_home,
+    run_engine_command,
+    write_engine_code,
+)
 from tai42_agents.claude_code.kind.life import join_engine
 from tai42_agents.claude_code.settings import deployment_settings
 
@@ -38,38 +42,49 @@ _STEP_FAILURES: Final = {
     ErrorCode.CREDENTIAL_REMOVAL_FAILED.value: ("credential files not removed", _VALUES_STAY),
 }
 
-_RECORD: Final = shlex.quote(f"{ENGINE_HOME}/{PLACED_VALUES_FILE}")
-_CREDENTIALS: Final = shlex.quote(CREDENTIALS_HOME)
-# Prints a word for each thing the home is known not to hold; a folder that cannot be read prints none.
-_READ_ABSENT: Final = f"""\
-test -e {_RECORD} || echo record
-if test ! -e {_CREDENTIALS}; then echo credentials
-elif files=$(find {_CREDENTIALS} ! -type d) && test -z "$files"; then echo credentials
+
+def _read_absent(home: str) -> str:
+    """The script printing a word for each thing ``home`` is known not to hold; an unreadable folder prints none."""
+    record = shlex.quote(f"{engine_home(home)}/{PLACED_VALUES_FILE}")
+    credentials = shlex.quote(credentials_home(home))
+    return f"""\
+test -e {record} || echo record
+if test ! -e {credentials}; then echo credentials
+elif files=$(find {credentials} ! -type d) && test -z "$files"; then echo credentials
 fi
 """
 
 
 async def shut_down_engine(rt: SessionRuntime, delivery: Delivery) -> ShutdownResult:
     """Bring the engine down, or settle what the last one left where none is up."""
+    try:
+        home = await read_session_home(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
+    except (SessionCommandError, SandboxError) as error:
+        return ShutdownResult(failure=f"{error}{_unknown(rt.sandbox)}")
     with delivery.end_unreported():
         try:
-            failures = await _end_engine(rt, delivery)
+            failures = await _end_engine(rt, delivery, home)
         finally:
             await delivery.close()
     if failures is None:
-        failures = await _settle(rt.sandbox)
+        failures = await _settle(rt.sandbox, home)
     return ShutdownResult(failure="; and ".join(failures) or None)
 
 
-async def _end_engine(rt: SessionRuntime, delivery: Delivery) -> list[str] | None:
+def _unknown(sandbox: SessionSandbox) -> str:
+    """What the home may hold where nothing of it is known."""
+    return _VALUES_MAY_STAY + (_TRANSCRIPT_MAY_HOLD_VALUES if sandbox.policy.scrub_transcript else "")
+
+
+async def _end_engine(rt: SessionRuntime, delivery: Delivery, home: str) -> list[str] | None:
     """Have the engine end, and wait for its process's end; the failures, or ``None`` where no engine is up."""
     seconds = deployment_settings().exec_timeout_seconds
-    unknown = _VALUES_MAY_STAY + (_TRANSCRIPT_MAY_HOLD_VALUES if rt.sandbox.policy.scrub_transcript else "")
+    unknown = _unknown(rt.sandbox)
     failures: list[str] = []
     try:
         async with asyncio.timeout(seconds):
             if not delivery.is_open:
-                await join_engine(rt, delivery)
+                await join_engine(rt, delivery, home)
             reply = await delivery.request(ShutdownFrame(id=uuid4().hex))
             assert isinstance(reply, ShutdownResultFrame)  # noqa: S101 - the one reply to a shutdown on a relay
             unknown = ""
@@ -90,15 +105,15 @@ async def _end_engine(rt: SessionRuntime, delivery: Delivery) -> list[str] | Non
     return failures
 
 
-async def _settle(sandbox: SessionSandbox) -> list[str]:
-    """Pay what the last engine left owed on the home; the failures."""
+async def _settle(sandbox: SessionSandbox, home: str) -> list[str]:
+    """Pay what the last engine left owed on ``home``; the failures."""
     seconds = deployment_settings().exec_timeout_seconds
     try:
-        await write_engine_code(sandbox, timeout_seconds=seconds)
+        await write_engine_code(sandbox, home, timeout_seconds=seconds)
     except (SessionCommandError, SandboxError) as error:
-        return [f"{error}{await _read_owed(sandbox, timeout_seconds=seconds)}"]
+        return [f"{error}{await _read_owed(sandbox, home, timeout_seconds=seconds)}"]
     try:
-        result = await run_engine_command(sandbox, Command.SETTLE, timeout_seconds=seconds)
+        result = await run_engine_command(sandbox, home, Command.SETTLE, timeout_seconds=seconds)
     except SandboxExecTimeoutError:
         cause = f"the engine's shutdown did not end within {seconds} seconds"
     except SandboxError as error:
@@ -109,7 +124,7 @@ async def _settle(sandbox: SessionSandbox) -> list[str]:
         if errors := _read_errors(result.stderr):
             return [_step_failure(error) for error in errors]
         cause = f"the engine's shutdown failed ({result.exit_code}): {result.stderr.strip()}"
-    return [f"{cause}{await _read_owed(sandbox, timeout_seconds=seconds)}"]
+    return [f"{cause}{await _read_owed(sandbox, home, timeout_seconds=seconds)}"]
 
 
 def _read_errors(stderr: str) -> list[FrameError]:
@@ -130,12 +145,10 @@ def _step_failure(error: FrameError) -> str:
     return f"{step}: {error.message}{left}"
 
 
-async def _read_owed(sandbox: SessionSandbox, *, timeout_seconds: float) -> str:
-    """What the home may hold of each owed step; what cannot be read may be there."""
+async def _read_owed(sandbox: SessionSandbox, home: str, *, timeout_seconds: float) -> str:
+    """What ``home`` may hold of each owed step; what cannot be read may be there."""
     try:
-        result = await sandbox.exec(
-            ["sh", "-c", _READ_ABSENT], env={"HOME": SecretStr(HOME_PATH)}, timeout_seconds=timeout_seconds
-        )
+        result = await sandbox.exec(["sh", "-c", _read_absent(home)], timeout_seconds=timeout_seconds)
         absent = result.stdout.split()
     except SandboxError:
         absent = []

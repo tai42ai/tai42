@@ -109,7 +109,7 @@ def build_options(
         "resume": resume,
         "settings": json.dumps(settings) if settings else None,
         "stderr": write_log_line,
-        "system_prompt": {"type": "preset", "preset": "claude_code", "append": appended_text(workspace)},
+        "system_prompt": {"type": "preset", "preset": "claude_code", "append": appended_text(workspace, home)},
         "verbatim_prompts": False,
     }
     return ClaudeAgentOptions(**options)

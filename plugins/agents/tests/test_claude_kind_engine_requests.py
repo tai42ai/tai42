@@ -24,6 +24,7 @@ from tai42_agents.claude_code.kind.relay import RelaySettings
 
 from ._kind_engine import HELLO, TOOL, read, send
 from ._session_runtime_fake import (
+    SESSION_HOME,
     BridgeCall,
     FakeExecHandle,
     FakeSessionRuntime,
@@ -94,7 +95,7 @@ class Hold:
         return None
 
     async def open(self) -> None:
-        opening = asyncio.create_task(self.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS))
+        opening = asyncio.create_task(self.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS, home=SESSION_HOME))
         self.handle = await asyncio.wait_for(self.runtime.sandbox.started.get(), DEADLINE_SECONDS)
         await self.answer()
         self.send(HELLO)

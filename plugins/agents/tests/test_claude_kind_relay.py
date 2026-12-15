@@ -13,7 +13,7 @@ from tai42_agents.claude_code.engine.codec import ProtocolFault, write_up_frame
 from tai42_agents.claude_code.engine.protocol import EngineEvent, EventFrame, RelayEndFrame, TakenFrame, UpFrame
 from tai42_agents.claude_code.kind.relay import Relay, RelayEnd, RelaySettings
 
-from ._session_runtime_fake import FakeExecHandle, FakeSessionSandbox
+from ._session_runtime_fake import ENGINE_HOME, SESSION_HOME, FakeExecHandle, FakeSessionSandbox
 
 SETTINGS = RelaySettings(frame_max_bytes=200, exec_output_bytes=5000, exec_timeout_seconds=60)
 PAST = datetime(2000, 1, 1, tzinfo=UTC)
@@ -24,7 +24,7 @@ def _bytes(frame: UpFrame) -> bytes:
 
 
 async def _started(sandbox: FakeSessionSandbox, expires_at: datetime = PAST) -> tuple[Relay, FakeExecHandle]:
-    relay = await Relay.start(sandbox, SETTINGS, expires_at=expires_at)
+    relay = await Relay.start(sandbox, SESSION_HOME, SETTINGS, expires_at=expires_at)
     return relay, sandbox.started.get_nowait()
 
 
@@ -32,8 +32,8 @@ def test_the_exec_joins_the_engine_with_the_output_bound_and_the_sessions_deadli
     async def scenario() -> None:
         relay, handle = await _started(FakeSessionSandbox(), datetime.now(UTC) + timedelta(hours=1))
         assert handle.call.argv == ["python3", "-m", "engine.tai_engine", "attach"]
-        assert handle.call.cwd == "/home/sandbox/.tai42"
-        assert handle.call.env == {"HOME": "/home/sandbox", "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": "5000"}
+        assert handle.call.cwd == ENGINE_HOME
+        assert handle.call.env == {"TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": "5000"}
         assert 3590 < handle.call.timeout_seconds <= 3600
         await relay.close()
         assert handle.killed
@@ -154,6 +154,6 @@ def test_an_exec_the_sandbox_does_not_start_raises_its_error() -> None:
         sandbox = FakeSessionSandbox()
         sandbox.start_error = SandboxError("no exec")
         with pytest.raises(SandboxError, match=r"^no exec$"):
-            await Relay.start(sandbox, SETTINGS, expires_at=PAST)
+            await Relay.start(sandbox, SESSION_HOME, SETTINGS, expires_at=PAST)
 
     asyncio.run(scenario())

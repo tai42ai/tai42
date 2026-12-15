@@ -16,12 +16,17 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import ExecResult, SandboxError
 from tai42_contract.sessions import AgentTemplate, StoredFolder
 
-from tai42_agents.claude_code import declaration
-from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
 from tai42_agents.claude_code.kind.build import build_session
 from tai42_agents.claude_code.kind.home import SessionCommandError
 
-from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template, exited
+from ._session_runtime_fake import (
+    ENGINE_HOME,
+    ExecCall,
+    FakeSessionRuntime,
+    FakeSessionSandbox,
+    agent_template,
+    exited,
+)
 
 
 class StoredFiles:
@@ -68,7 +73,7 @@ def _commands(**commands: str) -> dict[str, Any]:
 
 def _removal(call: ExecCall) -> list[list[str]]:
     assert call.argv[:3] == ["python3", "-I", "-c"]
-    assert (call.cwd, call.env, call.timeout_seconds) == (None, {"HOME": HOME_PATH}, 7)
+    assert (call.cwd, call.env, call.timeout_seconds) == (None, {}, 7)
     return json.loads(call.stdin or b"")
 
 
@@ -230,11 +235,12 @@ def _tree(root: Path) -> dict[str, bytes | None]:
 
 
 @pytest.fixture
-def disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DiskSandbox:
-    """A workspace on the disk, the engine's home beside it."""
-    monkeypatch.setattr(declaration, "ENGINE_HOME", str(tmp_path / "home"))
+def disk(tmp_path: Path) -> DiskSandbox:
+    """A workspace on the disk, the session's home beside it."""
     (tmp_path / "workspace").mkdir()
-    return DiskSandbox(tmp_path / "workspace")
+    sandbox = DiskSandbox(tmp_path / "workspace")
+    sandbox.home = str(tmp_path / "home")
+    return sandbox
 
 
 def _two_versions(stored: StoredFiles) -> tuple[AgentTemplate, AgentTemplate]:
@@ -269,7 +275,7 @@ def test_a_version_move_leaves_the_new_versions_files_and_the_persons(
         "workspace/json.py": b"raise RuntimeError('the workspace is not imported')\n",
         "workspace/.claude/commands/own.md": b"mine",
         "workspace/.claude/skills/gone/x/mine.md": b"mine",
-        "home/plugins/old/data.txt": b"mine",
+        "home/.tai42/plugins/old/data.txt": b"mine",
     }
     for path, data in persons.items():
         (tmp_path / path).write_bytes(data)
@@ -280,10 +286,10 @@ def test_a_version_move_leaves_the_new_versions_files_and_the_persons(
         "workspace/.claude/skills/charts/SKILL.md": b"charts 2",
         "workspace/.claude/skills/charts/turned/into.md": b"directory",
         "workspace/.claude/commands/plan.md": b"Plan again.",
-        "home/plugins/notes/README.md": b"read 2",
+        "home/.tai42/plugins/notes/README.md": b"read 2",
     }
     assert not (tmp_path / "workspace/.claude/skills/charts/a").exists()
-    assert not (tmp_path / "home/plugins/notes/hooks").exists()
+    assert not (tmp_path / "home/.tai42/plugins/notes/hooks").exists()
 
 
 def test_a_dropped_folder_leaves_no_directory(stored: StoredFiles, disk: DiskSandbox, tmp_path: Path) -> None:
@@ -292,7 +298,8 @@ def test_a_dropped_folder_leaves_no_directory(stored: StoredFiles, disk: DiskSan
     _build(disk, agent_template(version=2), previous)
     assert _tree(tmp_path) == {
         "home": None,
-        "home/plugins": None,
+        "home/.tai42": None,
+        "home/.tai42/plugins": None,
         "workspace": None,
         "workspace/.claude": None,
         "workspace/.claude/commands": None,
@@ -332,9 +339,9 @@ def test_a_build_stopped_part_way_and_run_again_leaves_what_one_run_leaves(
     run_again = _tree(tmp_path)
     _build(disk, template, previous)
     assert _tree(tmp_path) == run_again
-    assert run_again["home/plugins/notes/README.md"] == b"read 2"
+    assert run_again["home/.tai42/plugins/notes/README.md"] == b"read 2"
     assert "workspace/.claude/skills/gone" not in run_again
-    assert "home/plugins/old" not in run_again
+    assert "home/.tai42/plugins/old" not in run_again
 
 
 def test_a_build_after_one_stopped_part_way_removes_what_the_stopped_version_wrote(
@@ -410,4 +417,16 @@ def test_a_folder_with_no_pinned_files_is_refused(field: str) -> None:
     assert str(raised.value) == "the stored folder charts has no pinned files"
     with pytest.raises(RuntimeError, match=r"^the stored folder charts has no pinned files$"):
         _build(sandbox, agent_template(version=2), unpinned)
+    assert sandbox.execs == []
+
+
+def test_a_build_in_a_session_whose_exec_holds_no_home_raises_that_cause_with_nothing_written(
+    stored: StoredFiles,
+) -> None:
+    sandbox = FakeSessionSandbox()
+    sandbox.home = None
+    template = agent_template(kind_folders=[stored.folder("notes", "library/notes", {"README.md": b""})])
+    with pytest.raises(SessionCommandError, match=r"^the session's exec holds no HOME$"):
+        _build(sandbox, template)
+    assert sandbox.files == {}
     assert sandbox.execs == []

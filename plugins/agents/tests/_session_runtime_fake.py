@@ -50,6 +50,11 @@ from tai42_contract.sessions import AgentTemplate, SessionRecord
 #: The moment every record and file of the doubles carries.
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 
+#: The ``HOME`` every exec of a ``FakeSessionSandbox`` holds unless the test sets another.
+SESSION_HOME = "/session/home"
+#: The engine's home in ``SESSION_HOME``.
+ENGINE_HOME = f"{SESSION_HOME}/.tai42"
+
 _KILLED = -9
 
 
@@ -136,7 +141,12 @@ class FakeSessionSandbox(SessionSandbox):
 
     ``on_exec`` raises to fail the exec. Each interactive exec is put on ``started`` for the test to play;
     ``start_error`` set, the next ones fail to start with it.
+
+    Every exec holds ``home`` as its ``HOME``, ``None`` for none: ``printenv HOME`` prints it, as the session's own
+    does, and is counted in ``home_reads`` rather than kept in ``execs``.
     """
+
+    home: str | None = SESSION_HOME
 
     def __init__(self, *, scrub_transcript: bool = False, files: Mapping[str, bytes] | None = None) -> None:
         self.execs: list[ExecCall] = []
@@ -144,6 +154,7 @@ class FakeSessionSandbox(SessionSandbox):
         self.started: asyncio.Queue[FakeExecHandle] = asyncio.Queue()
         self.start_error: SandboxError | None = None
         self.files: dict[str, bytes] = dict(files or {})
+        self.home_reads = 0
         self._policy = SandboxPolicy(egress="egress", isolation="none", scrub_transcript=scrub_transcript, durable=True)
 
     @property
@@ -167,6 +178,11 @@ class FakeSessionSandbox(SessionSandbox):
         stdin: bytes | None = None,
         timeout_seconds: float,
     ) -> ExecResult:
+        if list(argv) == ["printenv", "HOME"]:
+            self.home_reads += 1
+            if self.home is None:
+                return exited(1)
+            return ExecResult(exit_code=0, stdout=f"{self.home}\n", stderr="")
         call = _exec_call(argv, cwd, env, stdin, timeout_seconds)
         self.execs.append(call)
         return self.on_exec(call)

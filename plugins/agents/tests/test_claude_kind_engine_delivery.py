@@ -33,7 +33,7 @@ from tai42_agents.claude_code.kind.relay import RelaySettings
 
 from ._engine_home import ENGINE_ID, SDK_VERSION, EngineHome
 from ._kind_engine import Hold
-from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
+from ._session_runtime_fake import SESSION_HOME, FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
 from ._waits import DEADLINE_SECONDS, until
 
 FRAME_MAX_BYTES = 20_000
@@ -157,7 +157,7 @@ def test_calls_nobody_answers_are_handed_over_once_and_the_last_relay_stays(
             )
             for _ in range(7)
         ]
-        await hold.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS)
+        await hold.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS, home=SESSION_HOME)
         await until(lambda: len(hold.acted) >= len(calls))
         assert hold.acted == calls
         assert relays.started == 3
@@ -223,7 +223,7 @@ def test_frames_that_fill_many_relays_are_each_acted_on_once_and_answered_whatev
 ) -> None:
     async def scenario(hold: Hold, engine: Engine, relays: Relays) -> None:
         frames = [engine.delivery.send(builds[place % len(builds)]) for place in range(12)]
-        await hold.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS)
+        await hold.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS, home=SESSION_HOME)
         async with asyncio.TaskGroup() as answering:
             for place, frame in enumerate(frames):
                 await until(lambda place=place: len(hold.acted) > place)

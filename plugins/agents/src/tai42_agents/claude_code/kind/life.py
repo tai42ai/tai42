@@ -12,14 +12,14 @@ import shlex
 from collections.abc import Awaitable
 from typing import Final
 
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError
 from tai42_kit.llm.settings import model_replay_settings
 
 from tai42_agents.claude_code.composition import compose_options
 from tai42_agents.claude_code.connector import KIND_NAME
-from tai42_agents.claude_code.declaration import ENGINE_HOME, HOME_PATH
+from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.codec import ProtocolFault, write_down_frame
 from tai42_agents.claude_code.engine.commands import Command
 from tai42_agents.claude_code.engine.engine_socket import SOCKET_NAME
@@ -33,7 +33,12 @@ from tai42_agents.claude_code.engine.protocol import (
     StartFrame,
 )
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, Delivery, EngineGoneError
-from tai42_agents.claude_code.kind.home import SessionCommandError, run_engine_command, write_engine_code
+from tai42_agents.claude_code.kind.home import (
+    SessionCommandError,
+    read_session_home,
+    run_engine_command,
+    write_engine_code,
+)
 from tai42_agents.claude_code.kind.relay import RelaySettings
 from tai42_agents.claude_code.settings import deployment_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
@@ -42,8 +47,6 @@ logger = logging.getLogger(__name__)
 
 #: The ``attach`` to an engine the log holds nothing of, or that this hold has already told what the log holds.
 NOTHING_ACKNOWLEDGED: Final = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
-
-_HAS_SOCKET: Final = f"test -S {shlex.quote(f'{ENGINE_HOME}/{SOCKET_NAME}')}"
 
 
 class _StartFailedError(Exception):
@@ -64,23 +67,24 @@ def relay_settings() -> RelaySettings:
     )
 
 
-async def join_engine(rt: SessionRuntime, delivery: Delivery, attach: AttachFrame = NOTHING_ACKNOWLEDGED) -> HelloFrame:
-    """``Delivery.open`` to an engine that may never have been: with no socket on the home, it raises as a refused join.
+async def join_engine(
+    rt: SessionRuntime, delivery: Delivery, home: str, attach: AttachFrame = NOTHING_ACKNOWLEDGED
+) -> HelloFrame:
+    """``Delivery.open`` to an engine that may never have been: with no socket on ``home``, it raises as a refused join.
 
     The relay is a command of the engine's code, which only a start or a settle writes: on a home that has none the
     relay fails, and would tell nothing of the engine.
     """
     try:
         looked = await rt.sandbox.exec(
-            ["sh", "-c", _HAS_SOCKET],
-            env={"HOME": SecretStr(HOME_PATH)},
+            ["sh", "-c", f"test -S {shlex.quote(f'{engine_home(home)}/{SOCKET_NAME}')}"],
             timeout_seconds=deployment_settings().exec_timeout_seconds,
         )
     except SandboxError as error:
         raise ProtocolFault("the engine's socket could not be looked for", str(error).encode()) from error
     if looked.exit_code == 1:
         raise EngineGoneError(ENGINE_ENDED)
-    return await delivery.open(attach, relay_settings())
+    return await delivery.open(attach, relay_settings(), home=home)
 
 
 async def start_engine(rt: SessionRuntime, delivery: Delivery) -> None:
@@ -91,7 +95,8 @@ async def start_engine(rt: SessionRuntime, delivery: Delivery) -> None:
         await rt.fail(ErrorCode.ENGINE_START_FAILED, refusal)
         return
     try:
-        _refuse_other_sdk(await _running_engine(rt, delivery) or await _new_engine(rt, delivery))
+        home = await _home_to_start_in(rt)
+        _refuse_other_sdk(await _running_engine(rt, delivery, home) or await _new_engine(rt, delivery, home))
     except _StartFailedError as failed:
         await delivery.close()
         await rt.fail(failed.code, str(failed))
@@ -106,8 +111,9 @@ async def attach_engine(rt: SessionRuntime, delivery: Delivery, acknowledged: Ac
         asks=[RaisedAsk(frame_id=ask.frame_id, ask_id=ask.ask_id) for ask in acknowledged.asks],
         held=[],
     )
+    home = await read_session_home(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
     try:
-        hello = await _in_time(join_engine(rt, delivery, attach))
+        hello = await _in_time(join_engine(rt, delivery, home, attach))
     except EngineGoneError:
         return "gone"
     except ProtocolFault as fault:
@@ -133,10 +139,17 @@ async def _in_time(hello: Awaitable[HelloFrame]) -> HelloFrame:
         raise ProtocolFault("the engine gave no hello", f"nothing within {seconds} seconds".encode()) from None
 
 
-async def _running_engine(rt: SessionRuntime, delivery: Delivery) -> HelloFrame | None:
+async def _home_to_start_in(rt: SessionRuntime) -> str:
+    try:
+        return await read_session_home(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
+    except (SessionCommandError, SandboxError) as error:
+        raise _StartFailedError(ErrorCode.ENGINE_START_FAILED, str(error)) from error
+
+
+async def _running_engine(rt: SessionRuntime, delivery: Delivery, home: str) -> HelloFrame | None:
     """The ``hello`` of the engine that is up, or ``None`` where none answers one."""
     try:
-        return await _in_time(join_engine(rt, delivery))
+        return await _in_time(join_engine(rt, delivery, home))
     except EngineGoneError:
         return None
     except ProtocolFault as fault:
@@ -145,16 +158,16 @@ async def _running_engine(rt: SessionRuntime, delivery: Delivery) -> HelloFrame 
         return None
 
 
-async def _new_engine(rt: SessionRuntime, delivery: Delivery) -> HelloFrame:
-    """Write the engine's code, start its daemon and join it."""
+async def _new_engine(rt: SessionRuntime, delivery: Delivery, home: str) -> HelloFrame:
+    """Write the engine's code under ``home``, start its daemon and join it."""
     seconds = deployment_settings().exec_timeout_seconds
     try:
-        await write_engine_code(rt.sandbox, timeout_seconds=seconds)
+        await write_engine_code(rt.sandbox, home, timeout_seconds=seconds)
     except (SessionCommandError, SandboxError) as error:
         raise _StartFailedError(ErrorCode.HOME_WRITE_FAILED, str(error)) from error
-    stdin = write_down_frame(_start_frame(rt))
+    stdin = write_down_frame(_start_frame(rt, home))
     try:
-        result = await run_engine_command(rt.sandbox, Command.START, stdin=stdin, timeout_seconds=seconds)
+        result = await run_engine_command(rt.sandbox, home, Command.START, stdin=stdin, timeout_seconds=seconds)
     except SandboxExecTimeoutError as error:
         message = f"the engine's start did not end within {seconds} seconds"
         raise _StartFailedError(ErrorCode.ENGINE_START_FAILED, message) from error
@@ -165,7 +178,7 @@ async def _new_engine(rt: SessionRuntime, delivery: Delivery) -> HelloFrame:
         message = result.stderr.strip() or f"the engine's start ended ({result.exit_code}) and gave no cause"
         raise _StartFailedError(ErrorCode.ENGINE_START_FAILED, message)
     try:
-        return await _in_time(delivery.open(NOTHING_ACKNOWLEDGED, relay_settings()))
+        return await _in_time(delivery.open(NOTHING_ACKNOWLEDGED, relay_settings(), home=home))
     except EngineGoneError as gone:
         raise _StartFailedError(ErrorCode.ENGINE_START_FAILED, str(gone)) from gone
     except ProtocolFault as fault:
@@ -186,11 +199,11 @@ def _replay_refusal() -> str | None:
     )
 
 
-def _start_frame(rt: SessionRuntime) -> StartFrame:
+def _start_frame(rt: SessionRuntime, home: str) -> StartFrame:
     settings = deployment_settings()
     asked = ClaudeCodeKindSettings.of_stored(rt.template.kind_settings)
     return StartFrame(
-        options=compose_options(asked, rt.template.kind_folders),
+        options=compose_options(asked, rt.template.kind_folders, home=home),
         frame_max_bytes=settings.frame_max_bytes,
         scrub_transcript=rt.sandbox.policy.scrub_transcript,
         log_tail_lines=settings.log_tail_lines,

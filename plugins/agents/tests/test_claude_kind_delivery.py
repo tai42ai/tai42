@@ -56,7 +56,7 @@ from tai42_agents.claude_code.kind.delivery import (
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
 from ._kind_engine import REFUSED, read, send
-from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime
+from ._session_runtime_fake import SESSION_HOME, FakeExecHandle, FakeSessionRuntime
 from ._waits import DEADLINE_SECONDS, let_run, until
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
@@ -144,7 +144,7 @@ class Hold:
         return handle
 
     async def opened(self, *frames: UpFrame) -> FakeExecHandle:
-        opening = asyncio.create_task(self.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(self.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         handle = await self.relay(HELLO, *frames)
         assert await opening == HELLO
         return handle
@@ -205,14 +205,14 @@ async def cause_of(waiting: asyncio.Task[Any]) -> BaseException:
 def test_the_attach_is_the_relays_first_frame_and_the_hello_is_given() -> None:
     async def scenario(hold: Hold) -> None:
         assert not hold.delivery.is_open
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         handle = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
         assert await read(handle) == {"type": "attach", "acknowledged": "life/3", "turn": None, "asks": [], "held": []}
         send(handle, HELLO)
         assert await opening == HELLO
         assert hold.delivery.is_open
         with pytest.raises(RuntimeError, match=r"^the session's relay is open$"):
-            await hold.delivery.open(ATTACH, SETTINGS)
+            await hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME)
 
     run(scenario)
 
@@ -331,7 +331,7 @@ def test_an_answer_to_an_engine_that_ended_goes_nowhere() -> None:
         await hold.refuse()
         await hold.wait_closed()
         await hold.delivery.answer(asked(old_call), CallResultFrame(call_id="old", ok=True, result=None))
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         second = await hold.relay(
             HelloFrame(engine_id="next", sdk_version="1", state="idle", unanswered=[]), new_call, new_ask
         )
@@ -567,7 +567,7 @@ def test_a_relay_that_ends_after_a_frame_is_started_again_on_the_sandbox_as_it_n
 
 def test_a_deadline_before_the_hello_starts_the_next_relay() -> None:
     async def scenario(hold: Hold) -> None:
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         (await hold.relay()).fail(DEADLINE)
         await hold.relay(HELLO)
         assert await opening == HELLO
@@ -595,7 +595,7 @@ def test_a_refused_join_inside_the_hold_is_the_engines_end(fatal: str | None) ->
         assert hold.sandbox.started.empty()
         # What went to the engine that ended is sent to no other.
         assert await hold.delivery.request(InterruptFrame(id="2", turn=2)) is None
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle", unanswered=[]))
         await opening
         assert (await read(second))["id"] == "2"
@@ -644,7 +644,7 @@ def test_a_relay_the_sandbox_does_not_start_is_the_fault_with_its_text() -> None
 @pytest.mark.parametrize("fatal", [[], [FatalFrame(message="ValueError: no")]], ids=["silent", "fatal"])
 def test_a_connection_closed_before_the_hello_is_joined_again(fatal: list[UpFrame]) -> None:
     async def scenario(hold: Hold) -> None:
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         (await hold.relay(*fatal)).exit(0)
         await hold.relay(HELLO)
         assert await opening == HELLO
@@ -655,7 +655,7 @@ def test_a_connection_closed_before_the_hello_is_joined_again(fatal: list[UpFram
 def test_an_open_whose_join_is_refused_raises_and_reports_nothing() -> None:
     async def scenario(hold: Hold) -> None:
         await hold.delivery.post(InterruptFrame(id="1", turn=1))
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         (await hold.relay(FatalFrame(message="ValueError: no"))).exit(0)
         await hold.refuse()
         with pytest.raises(EngineGoneError, match=r"^ValueError: no$"):
@@ -679,7 +679,7 @@ def test_an_open_answered_with_no_hello_raises_the_fault() -> None:
                 f"the relay was killed before the engine's hello: {RELAY_KILLED}",
             ),
         ]:
-            opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+            opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
             handle = await hold.relay(*frames)
             end(handle)
             with pytest.raises(ProtocolFault) as raised:
@@ -865,7 +865,7 @@ def test_an_act_beside_the_reading_that_fails_ends_the_relays_as_an_act_that_rai
         assert handle.killed
         assert await hold.delivery.wait_unreported_end() is None
         # Unanswered, the frame is not held: the engine presents it again.
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         second = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
         assert (await read(second))["held"] == []
         send(second, HELLO, call(1))
@@ -926,7 +926,7 @@ def test_an_act_that_fails_after_a_rejoin_to_its_engine_ends_that_opens_relays()
         frame_of = await _acting_on(hold, first, call(1))
         hold.delivery.act_beside(frame_of, _when(failing))
         await hold.delivery.close()
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         second = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
         assert (await read(second))["held"] == [frame_of]
         send(second, hello(frame_of))
@@ -1244,7 +1244,7 @@ def test_a_sandbox_the_platform_dropped_ends_the_relays_and_releases_who_waits()
         await hold.wait_closed()
         assert hold.kind.ends == []
         with pytest.raises(HoldDroppedError):
-            await hold.delivery.open(ATTACH, SETTINGS)
+            await hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME)
 
     run(scenario)
 
@@ -1272,7 +1272,7 @@ def test_a_close_right_after_the_open_ends_the_relay() -> None:
     async def scenario(hold: Hold) -> None:
         assert await hold.delivery.wait_end() is None
         engine = asyncio.create_task(hold.relay(HELLO))
-        await hold.delivery.open(ATTACH, SETTINGS)
+        await hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME)
         await hold.delivery.close()
         assert (await engine).killed
         assert not hold.delivery.is_open
@@ -1306,7 +1306,7 @@ def test_a_cancelled_close_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_an_open_that_is_cancelled_leaves_no_relay() -> None:
     async def scenario(hold: Hold) -> None:
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         handle = await hold.relay()
         opening.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -1330,7 +1330,7 @@ def test_a_hold_that_ends_ends_its_relays_unreported_and_releases_who_waits() ->
         assert hold.kind.ends == []
         assert hold.sandbox.started.empty()
         with pytest.raises(HoldDroppedError, match=r"^the session's hold ended$"):
-            await hold.delivery.open(ATTACH, SETTINGS)
+            await hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME)
         assert hold.sandbox.started.empty()
 
     run(scenario)
@@ -1351,7 +1351,7 @@ def test_a_relay_that_ends_once_the_hold_ended_is_not_started_again() -> None:
 
 def test_an_open_waiting_for_the_hello_ends_with_the_hold() -> None:
     async def scenario(hold: Hold) -> None:
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         handle = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
         hold.runtime.end_hold()
         with pytest.raises(HoldDroppedError, match=r"^the session's hold ended$"):
@@ -1454,7 +1454,7 @@ def test_an_answer_given_before_its_act_failed_goes_on_the_next_relay() -> None:
         hold.kind.hold.set()
         await hold.wait_closed()
         assert hold.kind.ends == [("act_failed", "the log refused it")]
-        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS, home=SESSION_HOME))
         second = await hold.relay(hello("life/5"))
         await opening
         assert (await read(second))["type"] == "call_result"

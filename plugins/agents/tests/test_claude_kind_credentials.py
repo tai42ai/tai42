@@ -34,11 +34,11 @@ from tai42_agents.claude_code.settings import ClaudeConnectionEntry, claude_code
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 from ._kind_engine import REFUSED, read, send
-from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, exited
+from ._session_runtime_fake import ENGINE_HOME, SESSION_HOME, ExecCall, FakeExecHandle, FakeSessionRuntime, exited
 from ._waits import DEADLINE_SECONDS
 
 DEPLOYMENT = "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL"
-KEY_PATH = "/home/sandbox/.tai42/creds/key-files/GOOGLE_APPLICATION_CREDENTIALS"
+KEY_PATH = f"{ENGINE_HOME}/creds/key-files/GOOGLE_APPLICATION_CREDENTIALS"
 #: Every way: the fields a credential of it holds, the files placed, and the secret ones' names.
 WAYS: dict[str, tuple[dict[str, str], dict[str, str], list[str]]] = {
     "api_key": ({"anthropic_api_key": "s"}, {"ANTHROPIC_API_KEY": "s"}, ["ANTHROPIC_API_KEY"]),
@@ -257,7 +257,7 @@ class Hold:
     async def opened(self) -> FakeExecHandle:
         attach = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
         settings = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
-        opening = asyncio.create_task(self.delivery.open(attach, settings))
+        opening = asyncio.create_task(self.delivery.open(attach, settings, home=SESSION_HOME))
         handle = await asyncio.wait_for(self.runtime.sandbox.started.get(), DEADLINE_SECONDS)
         send(handle, HelloFrame(engine_id="life", sdk_version="1", state="idle", unanswered=[]))
         await opening
@@ -429,7 +429,7 @@ def test_the_files_are_one_exec_that_removes_the_others_before_the_engine_is_tol
         send(handle, TakenFrame(id=frame["id"]))
         await placing
         [call] = hold.runtime.sandbox.execs
-        creds = "/home/sandbox/.tai42/creds"
+        creds = f"{ENGINE_HOME}/creds"
         assert call.argv == [
             "sh",
             "-c",
@@ -450,7 +450,7 @@ def test_the_options_are_composed_as_the_settings_now_read(monkeypatch: pytest.M
         _, frame = await hold.placed()
         template = hold.runtime.template
         said = ClaudeCodeKindSettings.of_stored(template.kind_settings)
-        assert frame["options"] == compose_options(said, template.kind_folders)
+        assert frame["options"] == compose_options(said, template.kind_folders, home=SESSION_HOME)
         assert frame["options"]["model"] == "a-model"
 
     run(SIGNED_IN, scenario)

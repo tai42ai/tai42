@@ -17,7 +17,7 @@ from tai42_contract.sandbox import SessionSandbox
 from tai42_contract.sessions import AgentTemplate, StoredFolder
 
 from tai42_agents.claude_code.declaration import ClaudeCodeDeclaration, plugin_directory
-from tai42_agents.claude_code.kind.home import run_session_command, write_home_tree
+from tai42_agents.claude_code.kind.home import read_session_home, run_session_command, write_home_tree
 from tai42_agents.claude_code.settings import deployment_settings
 
 _AGENT_FILE: Final = "CLAUDE.md"
@@ -65,8 +65,8 @@ def _skills(template: AgentTemplate) -> list[_WrittenFolder]:
     return [_written_folder(f"{ClaudeCodeDeclaration.skills_path}/{skill.name}", skill) for skill in template.skills]
 
 
-def _plugins(template: AgentTemplate) -> list[_WrittenFolder]:
-    return [_written_folder(plugin_directory(folder.name), folder) for folder in template.kind_folders]
+def _plugins(template: AgentTemplate, home: str) -> list[_WrittenFolder]:
+    return [_written_folder(plugin_directory(home, folder.name), folder) for folder in template.kind_folders]
 
 
 def _slash_commands(template: AgentTemplate) -> dict[str, str]:
@@ -78,9 +78,9 @@ def _slash_commands(template: AgentTemplate) -> dict[str, str]:
     return {f"{_COMMANDS_DIRECTORY}/{name}.md": text for name, text in commands.items()}
 
 
-def _written_paths(template: AgentTemplate) -> set[str]:
+def _written_paths(template: AgentTemplate, home: str) -> set[str]:
     """Every file a build of ``template`` writes: the workspace's by relative path, the home's by absolute path."""
-    folders = [*_skills(template), *_plugins(template)]
+    folders = [*_skills(template), *_plugins(template, home)]
     return {_AGENT_FILE, *_slash_commands(template)}.union(*(folder.paths() for folder in folders))
 
 
@@ -97,13 +97,19 @@ def _directories_of(folder: _WrittenFolder, removed: set[str]) -> set[str]:
 
 
 async def _remove_dropped_files(
-    sandbox: SessionSandbox, template: AgentTemplate, previous: list[AgentTemplate], *, timeout_seconds: float
+    sandbox: SessionSandbox,
+    home: str,
+    template: AgentTemplate,
+    previous: list[AgentTemplate],
+    *,
+    timeout_seconds: float,
 ) -> None:
     """Remove each file only the documents of ``previous`` name, and each folder's directory this leaves empty."""
-    dropped = set[str]().union(*(_written_paths(document) for document in previous)) - _written_paths(template)
+    named = set[str]().union(*(_written_paths(document, home) for document in previous))
+    dropped = named - _written_paths(template, home)
     if not dropped:
         return
-    folders = [folder for document in previous for folder in [*_skills(document), *_plugins(document)]]
+    folders = [folder for document in previous for folder in [*_skills(document), *_plugins(document, home)]]
     directories = set[str]().union(*(_directories_of(folder, dropped) for folder in folders))
     # A directory sorts before what is under it, so the reverse order empties the inner ones first.
     paths = [sorted(dropped), sorted(directories, reverse=True)]
@@ -124,14 +130,15 @@ async def build_session(rt: SessionRuntime, template: AgentTemplate, previous: l
     """
     sandbox = rt.sandbox
     timeout_seconds = deployment_settings().exec_timeout_seconds
-    await _remove_dropped_files(sandbox, template, previous, timeout_seconds=timeout_seconds)
+    home = await read_session_home(sandbox, timeout_seconds=timeout_seconds)
+    await _remove_dropped_files(sandbox, home, template, previous, timeout_seconds=timeout_seconds)
     await sandbox.put_file(_AGENT_FILE, template.instructions.encode())
     for skill in _skills(template):
         for path, file_id in skill.files.items():
             await sandbox.put_file(f"{skill.directory}/{path}", await _stored_bytes(file_id))
     for path, text in _slash_commands(template).items():
         await sandbox.put_file(path, text.encode())
-    for plugin in _plugins(template):
+    for plugin in _plugins(template, home):
         tree = {path: await _stored_bytes(file_id) for path, file_id in plugin.files.items()}
         await write_home_tree(sandbox, plugin.directory, tree, timeout_seconds=timeout_seconds)
 

@@ -13,7 +13,8 @@ those shell-derived file ops. Modeled on the direct-host provider but permissive
 
 Deterministic and dependency-free: no docker, no real SDK. Persistent workspaces
 survive a reap under a stable ``workspace_key`` (so a two-turn durability test can
-reattach the same volume); ephemeral ones die with the session.
+reattach the same volume); ephemeral ones die with the session. Every exec holds
+``HOME``, the session's own temp home, which dies with the session.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 
 
 class FakeSandboxSession(ManagedSandboxSession):
-    """One host-subprocess session over a temp workspace directory."""
+    """One host-subprocess session over a temp workspace directory, its execs under a temp home."""
 
     def __init__(
         self,
@@ -62,10 +63,12 @@ class FakeSandboxSession(ManagedSandboxSession):
         sandbox: FakeSandbox,
         session_id: str,
         workspace_path: str,
+        home_path: str,
         spec_env: dict[str, SecretStr],
     ) -> None:
         super().__init__(sandbox=sandbox, session_id=session_id)
         self._workspace_path = workspace_path
+        self.home_path = home_path
         self._spec_env = dict(spec_env)
         self._handles: list[HostExecHandle] = []
 
@@ -74,7 +77,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         return self._workspace_path
 
     def _build_env(self, env: dict[str, SecretStr] | None) -> dict[str, str]:
-        merged: dict[str, str] = {"PATH": _BASE_PATH}
+        merged: dict[str, str] = {"PATH": _BASE_PATH, "HOME": self.home_path}
         for key, value in self._spec_env.items():
             merged[key] = value.get_secret_value()
         for key, value in (env or {}).items():
@@ -182,6 +185,8 @@ class FakeSandbox(ManagedSandbox):
         else:
             os.makedirs(os.path.join(self._root, "ephemeral"), exist_ok=True)
             workspace = tempfile.mkdtemp(dir=os.path.join(self._root, "ephemeral"))
+        os.makedirs(os.path.join(self._root, "home"), exist_ok=True)
+        home = tempfile.mkdtemp(dir=os.path.join(self._root, "home"))
         session_id = uuid.uuid4().hex
         self._standing[session_id] = LabelledObject(
             workspace_key=workspace_key_of(spec), durability=spec.durability, descriptor=session_id
@@ -190,6 +195,7 @@ class FakeSandbox(ManagedSandbox):
             sandbox=self,
             session_id=session_id,
             workspace_path=os.path.realpath(workspace),
+            home_path=os.path.realpath(home),
             spec_env=dict(spec.env),
         )
 
@@ -197,6 +203,7 @@ class FakeSandbox(ManagedSandbox):
         assert isinstance(session, FakeSandboxSession)
         await session.terminate_handles()
         standing = self._standing.pop(session.id)
+        shutil.rmtree(session.home_path)
         if standing.durability == "ephemeral" or remove_workspace:
             with contextlib.suppress(FileNotFoundError):
                 shutil.rmtree(session.workspace_path)

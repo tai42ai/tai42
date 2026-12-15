@@ -195,8 +195,10 @@ class Delivery:
         """Whether relays are kept up, each started again where the one before it ended."""
         return self._reading is not None
 
-    async def open(self, attach: AttachFrame, settings: RelaySettings) -> HelloFrame:
+    async def open(self, attach: AttachFrame, settings: RelaySettings, *, home: str) -> HelloFrame:
         """Join the engine and keep a relay to it until the relays end for good; the engine's ``hello``.
+
+        ``home`` is the session's home, the engine's under it.
 
         Raises ``EngineGoneError`` where no engine accepts the join, ``ProtocolFault`` where no ``hello`` can be
         read, the relay's own failure among it, and ``HoldDroppedError`` where the hold ends first; none is reported
@@ -204,14 +206,16 @@ class Delivery:
         """
         if self.is_open:
             raise RuntimeError("the session's relay is open")
-        relay, hello = await self._join_within_hold(attach, settings)
+        relay, hello = await self._join_within_hold(attach, settings, home)
         self._ended = self._loop.create_future()
-        reading = self._reading = asyncio.create_task(self._keep_reading(relay, attach, settings))
+        reading = self._reading = asyncio.create_task(self._keep_reading(relay, attach, settings, home))
         self._watching = asyncio.create_task(self._end_at_hold_end(reading))
         return hello
 
-    async def _join_within_hold(self, attach: AttachFrame, settings: RelaySettings) -> tuple[Relay, HelloFrame]:
-        joining = asyncio.ensure_future(self._join(attach, settings))
+    async def _join_within_hold(
+        self, attach: AttachFrame, settings: RelaySettings, home: str
+    ) -> tuple[Relay, HelloFrame]:
+        joining = asyncio.ensure_future(self._join(attach, settings, home))
         ending = asyncio.ensure_future(self._runtime.wait_hold_end())
         try:
             await asyncio.wait([joining, ending], return_when=asyncio.FIRST_COMPLETED)
@@ -314,12 +318,12 @@ class Delivery:
     async def _fetch(self, path: str) -> bytes:
         return await self._sandbox().get_file(path)
 
-    async def _join(self, attach: AttachFrame, settings: RelaySettings) -> tuple[Relay, HelloFrame]:
+    async def _join(self, attach: AttachFrame, settings: RelaySettings, home: str) -> tuple[Relay, HelloFrame]:
         """Start relays until one gives the engine's ``hello``, and send the kept frames on it."""
         while True:
             sandbox, expires_at = self._sandbox(), self._runtime.session.expires_at
             try:
-                relay = await Relay.start(sandbox, settings, expires_at=expires_at)
+                relay = await Relay.start(sandbox, home, settings, expires_at=expires_at)
             except SandboxError as error:
                 raise _no_relay(str(error)) from error
             try:
@@ -464,14 +468,14 @@ class Delivery:
 
     # --- Up frames --------------------------------------------------------------------------
 
-    async def _keep_reading(self, relay: Relay, attach: AttachFrame, settings: RelaySettings) -> None:
+    async def _keep_reading(self, relay: Relay, attach: AttachFrame, settings: RelaySettings, home: str) -> None:
         """Read one relay after another until they end for good, and report that end."""
         try:
             try:
                 while await self._read(relay):
                     self._relay = None
                     await relay.close()
-                    relay, _ = await self._join(attach, settings)
+                    relay, _ = await self._join(attach, settings, home)
             finally:
                 self._relay = None
                 await relay.close()
