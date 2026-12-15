@@ -25,7 +25,7 @@ from tai42_e2e.engine_code import bridge_names, protocol
 from tai42_e2e.engine_home_files import engine_home_in
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.real_claude_code import CLAUDE_CODE
+from tai42_e2e.manifests import CLAUDE_CODE
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,

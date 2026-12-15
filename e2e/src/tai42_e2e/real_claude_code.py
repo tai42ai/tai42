@@ -13,12 +13,10 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.manifests import CLAUDE_CODE
 from tai42_e2e.session_driving import opened, template
 from tai42_e2e.settings import LLM_PROVIDERS, HarnessSettings
 from tai42_e2e_fixtures.scripted_engine.wire import protocol
-
-#: The kind's name, and its sign-in connector's id.
-CLAUDE_CODE = "claude_code"
 
 #: How long a real turn is waited for, its engine's start included.
 REAL_TURN_DEADLINE = 180.0

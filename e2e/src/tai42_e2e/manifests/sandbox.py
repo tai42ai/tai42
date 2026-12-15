@@ -59,6 +59,10 @@ _DEEP_AGENT_ENTRY = {
 }
 
 
+#: The ``claude_code`` kind's name, and its sign-in connector's id.
+CLAUDE_CODE = "claude_code"
+
+
 # The ``claude_code`` agent kind: the module its ``agents`` row loads, and the plugin directory its connector ships in.
 _CLAUDE_CODE_MODULE = "tai42_agents.claude_code"
 _CLAUDE_CODE_PLUGIN = "agents"
