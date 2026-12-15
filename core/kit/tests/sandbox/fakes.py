@@ -659,6 +659,13 @@ class FakeSandbox(ManagedSandbox):
         """The computes the hosting layer holds for ``workspace_key``, in the order they were made."""
         return [obj for obj in self.objects.values() if obj.workspace_key == workspace_key]
 
+    def computes_under_the_name_of(self, workspace_key: str, durability: str) -> list[ListedCompute]:
+        """The computes a create of ``durability`` on ``workspace_key`` meets as a conflict on its name.
+
+        Every compute of a key stands under the key's name.
+        """
+        return self.objects_of(workspace_key)
+
     def disks_of(self, workspace_key: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
         """The workspace's and the home's file maps of a persistent ``workspace_key``."""
         return self._persistent[workspace_key], self.homes[workspace_key]
@@ -716,7 +723,7 @@ class FakeSandbox(ManagedSandbox):
         else:
             # A broken variant may share the map for an ephemeral session too, so the suite catches it.
             files = self._persistent.setdefault(key, {}) if self.ephemeral_persists else {}
-        leftovers = self.objects_of(key)
+        leftovers = self.computes_under_the_name_of(key, spec.durability)
         if leftovers:
             await renew()
         for leftover in leftovers:
@@ -805,6 +812,18 @@ class VerbLackingSandbox(FakeSandbox):
     @property
     def facets(self) -> ProviderCapabilities:
         return super().facets.model_copy(update={"environment": None})
+
+
+class EphemeralOwnNameSandbox(FakeSandbox):
+    """A provider that names each ephemeral compute its own and a persistent one by its key.
+
+    An ephemeral create meets no conflict on its name, so a compute left on its key stands beside its session.
+    """
+
+    def computes_under_the_name_of(self, workspace_key: str, durability: str) -> list[ListedCompute]:
+        if durability == "ephemeral":
+            return []
+        return [obj for obj in self.objects_of(workspace_key) if obj.durability == "persistent"]
 
 
 class AlteringFileSession(FakeSandboxSession):

@@ -4,9 +4,10 @@ A create that fails or is refused leaves its key as it found it: a new key free,
 as it was, kept disks recorded, and no compute. Where the end of its compute fails too, the error
 raised carries both and the next recovery ends the compute. A creator that stops in the middle
 leaves its claim to lapse; the recovery then removes its row and the next create adopts the disks.
-A create whose claim another worker took ends what it made, and a compute an earlier creator left
-on the key, holding no durable disk, is removed; an end of it after that is reported as no act. A
-creator whose own claim lapsed removes nothing standing on its key.
+A create whose claim another worker took ends what it made. A create over a compute an earlier
+creator left on the key goes on: a leftover its compute's name conflicts with is removed, an end of
+it after that reported as no act, and one under another name is left to the recovery. A creator whose own claim
+lapsed removes nothing standing on its key.
 """
 
 from __future__ import annotations
@@ -268,23 +269,25 @@ async def check_a_create_taken_over(sandbox: ManagedSandbox, config: SandboxConf
     await expect_no_compute(sandbox, key, what)
 
 
-async def check_a_leftover_compute_is_removed(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A compute standing on the key with no row is removed by the create on it: the session's own alone stands.
+async def check_a_create_over_a_leftover_compute(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """A create over a compute left on the key with no row goes on, its row's one compute on the key serving.
 
-    Its end is then the act done, and the provider answers that the call did not make it.
+    A leftover its compute's name conflicts with is removed, its end then reported as no act; one
+    under another name stands beside the session, the recovery's to end.
     """
     key = "conf-leftover"
     spec = conformance_spec(config, workspace_key=key)
     resolved = resolve_spec(spec, permissive_policy())
-    leftover = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, (), no_claim_to_lose)
+    leftover_row = creating_row(sandbox, resolved)
+    leftover = await sandbox._create_compute(leftover_row, resolved, (), no_claim_to_lose)
     try:
         session = await sandbox.create_session(spec)
         try:
             standing = [listed.row_id for listed in await computes_on(sandbox, key)]
-            if standing != [session.id]:
+            if [row_id for row_id in standing if row_id != leftover_row.id] != [session.id]:
                 raise AssertionError(f"a create over a leftover compute left other computes on its key: {standing}")
             await expect_exec_works(session, "an exec after a create over a leftover compute")
-            if await sandbox._destroy_compute(leftover):
+            if leftover_row.id not in standing and await sandbox._destroy_compute(leftover):
                 raise AssertionError("the end of a compute that no longer stood was answered as made by the call")
         finally:
             await session.destroy()

@@ -4,9 +4,10 @@ against a provider that breaks exactly the property it certifies.
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_create` against deliberately
 non-conformant fakes: one that leaves or drops a failed create's row, drops the failure of its end,
 recovers nothing, runs a session with no prepared environment in place of the one it lacks,
-leaves standing the compute of a create taken over or the one it found on its key, removes what
-stands on its key without renewing its claim, goes on past a renewal that raised, raises an error of
-its own in place of its renewal's, or answers every end of a compute as made.
+leaves standing the compute of a create taken over, brings up a second compute of a row over a
+leftover, removes what stands on its key without renewing its claim, goes on past a renewal that
+raised, raises an error of its own in place of its renewal's, or answers every end of a compute as
+made.
 """
 
 from __future__ import annotations
@@ -29,11 +30,11 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_create import (
     check_a_create_on_an_environment_not_ready,
+    check_a_create_over_a_leftover_compute,
     check_a_create_taken_over,
     check_a_create_whose_end_fails_too,
     check_a_create_whose_primitive_raises,
     check_a_creator_whose_claim_lapsed_removes_nothing,
-    check_a_leftover_compute_is_removed,
     check_a_wake_on_an_environment_not_ready,
     check_a_wake_whose_creator_stops,
     check_a_wake_whose_end_fails_too,
@@ -44,7 +45,7 @@ from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.session_create import creating_row
 
 from .broken_fakes import IdleRecoverySandbox, RowDroppingSandbox
-from .fakes import FakeSandbox, fake_config
+from .fakes import EphemeralOwnNameSandbox, FakeSandbox, fake_config
 
 
 class _RowLeavingSandbox(FakeSandbox):
@@ -95,11 +96,14 @@ class _EveryEndClaimingSandbox(FakeSandbox):
         return True
 
 
-class _LeftoverKeepingSandbox(FakeSandbox):
-    """A provider whose create leaves what stands on its key beside the session's compute."""
+class _ComputeDoublingSandbox(EphemeralOwnNameSandbox):
+    """A provider whose create brings up a second compute of its row beside the one it returns."""
 
-    def objects_of(self, workspace_key: str) -> list[ListedCompute]:
-        return []
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+    ) -> ProviderRef:
+        await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
 class _RenewalSkippingSandbox(FakeSandbox):
@@ -118,13 +122,13 @@ class _LostClaimSwallowingSandbox(FakeSandbox):
         super().__init__()
         self._beside = False
 
-    def objects_of(self, workspace_key: str) -> list[ListedCompute]:
-        return [] if self._beside else super().objects_of(workspace_key)
+    def computes_under_the_name_of(self, workspace_key: str, durability: str) -> list[ListedCompute]:
+        return [] if self._beside else super().computes_under_the_name_of(workspace_key, durability)
 
     async def _create_compute(
         self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
-        if not self.objects_of(row.workspace_key):
+        if not self.computes_under_the_name_of(row.workspace_key, spec.durability):
             return await super()._create_compute(row, spec, way_host_addresses, renew)
         with contextlib.suppress(ClaimLostError):
             await renew()
@@ -209,14 +213,14 @@ async def test_a_create_taken_over_that_leaves_its_compute_is_caught() -> None:
         await _drive(check_a_create_taken_over, _NeverEndingSandbox())
 
 
-async def test_a_create_that_leaves_the_compute_it_found_on_its_key_is_caught() -> None:
+async def test_a_create_over_a_leftover_that_brings_up_a_second_compute_of_its_row_is_caught() -> None:
     with pytest.raises(AssertionError, match="a create over a leftover compute left other computes on its key"):
-        await _drive(check_a_leftover_compute_is_removed, _LeftoverKeepingSandbox())
+        await _drive(check_a_create_over_a_leftover_compute, _ComputeDoublingSandbox())
 
 
 async def test_an_end_of_a_compute_already_gone_answered_as_made_is_caught() -> None:
     with pytest.raises(AssertionError, match="the end of a compute that no longer stood was answered as made"):
-        await _drive(check_a_leftover_compute_is_removed, _EveryEndClaimingSandbox())
+        await _drive(check_a_create_over_a_leftover_compute, _EveryEndClaimingSandbox())
 
 
 async def test_a_lapsed_creator_that_removes_the_compute_standing_on_its_key_is_caught() -> None:

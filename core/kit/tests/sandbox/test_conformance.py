@@ -2,9 +2,9 @@
 
 A run that returns is the certification of every item it does not name left out: the shipped
 :class:`ManagedSandbox` base gives the fake, which writes only its primitives, the whole session
-lifecycle. The fake runs it offering every facet; taking no cap and preparing no environment; and
-keeping no persistent session, lacking the verbs a config may name refused and its home path
-unchecked. Each run names the items it left out.
+lifecycle. The fake runs it offering every facet, and again naming each ephemeral compute its own;
+taking no cap and preparing no environment; and keeping no persistent session, lacking the verbs a
+config may name refused and its home path unchecked. Each run names the items it left out.
 """
 
 from __future__ import annotations
@@ -20,7 +20,14 @@ from tai42_kit.sandbox import run_sandbox_conformance
 from tai42_kit.sandbox.conformance import _ITEMS
 from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS
 
-from .fakes import TIER_PROBE, FakeSandbox, VerbLackingSandbox, fake_config, session_spec
+from .fakes import (
+    TIER_PROBE,
+    EphemeralOwnNameSandbox,
+    FakeSandbox,
+    VerbLackingSandbox,
+    fake_config,
+    session_spec,
+)
 
 _TIERS_OFF = [
     "check_declared_tiers left out: the config turns the network tier checks off",
@@ -34,6 +41,14 @@ def _left_out(need: str, reason: str) -> list[str]:
 
 async def test_the_fake_offering_every_facet_is_certified_on_every_item() -> None:
     sandbox = FakeSandbox(reject_caps=False)
+    assert (
+        await run_sandbox_conformance(sandbox, fake_config(sandbox, check_network_tiers=True, tier_probe=TIER_PROBE))
+        == []
+    )
+
+
+async def test_a_provider_whose_ephemeral_create_meets_no_conflict_on_its_name_is_certified_on_every_item() -> None:
+    sandbox = EphemeralOwnNameSandbox(reject_caps=False)
     assert (
         await run_sandbox_conformance(sandbox, fake_config(sandbox, check_network_tiers=True, tier_probe=TIER_PROBE))
         == []
