@@ -1,9 +1,9 @@
-"""The conformance harness: a config refuses a refused verb the suite does not know, a session's
-runtime is its compute's on every worker, a peer keeps its ledger on the config's Redis, a refusal is
-asserted to be one, naming the provider or of its class and text, a failure to be the one made, a
-kept file is asserted to come back as it was put and an exec to exit 0, and the ledger is kept on a
-given client for a block and on the one before it after; a tar holds each entry as given and refuses
-a value its kind does not take."""
+"""The conformance harness: a config refuses a refused verb the suite does not know and a provider
+preparing environments with no template, a session's runtime is its compute's on every worker, a
+peer keeps its ledger on the config's Redis, a refusal is asserted to be one, naming the provider
+or of its class and text, a failure to be the one made, a kept file is asserted to come back as it
+was put and an exec to exit 0, and the ledger is kept on a given client for a block and on the one
+before it after; a tar holds each entry as given and refuses a value its kind does not take."""
 
 from __future__ import annotations
 
@@ -63,6 +63,15 @@ def test_a_config_naming_a_refused_verb_the_suite_does_not_know_is_refused() -> 
     sandbox = FakeSandbox()
     with pytest.raises(ValueError, match=r"refused_verbs names verbs the suite does not know: \['teleport'\]"):
         fake_config(sandbox, refused_verbs=frozenset({"list_dir", "teleport"}))
+
+
+def test_a_config_of_a_provider_preparing_environments_that_names_no_template_is_refused() -> None:
+    sandbox = FakeSandbox()
+    assert sandbox.facets.environment is not None
+    with pytest.raises(
+        ValueError, match=r"^the provider prepares environments and the config names no environment template$"
+    ):
+        fake_config(sandbox, environment_template=None)
 
 
 async def test_a_session_s_runtime_is_the_one_of_its_compute_on_every_worker() -> None:

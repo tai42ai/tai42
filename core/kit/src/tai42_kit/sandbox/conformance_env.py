@@ -227,9 +227,9 @@ async def check_the_environment_is_rebuilt_on_a_wake(sandbox: ManagedSandbox, co
 
 
 def _template(config: SandboxConformanceConfig) -> EnvironmentTemplate:
-    if config.environment_template is None:
-        raise AssertionError("the provider prepares environments and the config names no environment template")
-    return config.environment_template
+    template = config.environment_template
+    assert template is not None  # noqa: S101 (the config names a template wherever the provider prepares environments)
+    return template
 
 
 async def _expect_packages_found(session: SandboxSession, template: EnvironmentTemplate, what: str) -> None:

@@ -12,18 +12,15 @@ from __future__ import annotations
 import importlib
 import inspect
 import pkgutil
-from collections.abc import Awaitable, Callable
 
 import pytest
 from tai42_contract.sandbox import ProviderCapabilities
 
 import tai42_kit.sandbox
-from tai42_kit.sandbox import ManagedSandbox, run_sandbox_conformance
+from tai42_kit.sandbox import run_sandbox_conformance
 from tai42_kit.sandbox.conformance import _ITEMS
-from tai42_kit.sandbox.conformance_env import check_a_package_on_path, check_the_environment_is_rebuilt_on_a_wake
-from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS, SandboxConformanceConfig
+from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS
 
-from .fake_network import NETWORK_PROBE
 from .fakes import (
     EphemeralOwnNameSandbox,
     FakeSandbox,
@@ -92,18 +89,6 @@ async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_a
     home_path = ["check_the_home_is_at_the_spec_s_home_path left out: the config turns the home path check off"]
     left_out = await run_sandbox_conformance(sandbox, config)
     assert sorted(left_out) == sorted([*persistent, *environment, *home_path, *_NETWORK_OFF])
-
-
-@pytest.mark.parametrize("check", [check_a_package_on_path, check_the_environment_is_rebuilt_on_a_wake])
-async def test_a_provider_preparing_environments_whose_config_names_no_template_fails_the_items_that_find_its_packages(
-    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]],
-) -> None:
-    sandbox = on_the_private_network(NetworkSandbox, reject_caps=False)
-    config = fake_config(sandbox, network_probe=NETWORK_PROBE, environment_template=None)
-    assert [line for item in _ITEMS if (line := item.left_out(config)) is not None] == []
-    with pytest.raises(AssertionError) as failed:
-        await check(sandbox, config)
-    assert str(failed.value) == "the provider prepares environments and the config names no environment template"
 
 
 def test_every_check_the_suite_s_modules_define_is_one_of_its_items_once() -> None:

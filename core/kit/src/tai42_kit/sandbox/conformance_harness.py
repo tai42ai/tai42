@@ -130,10 +130,12 @@ class SandboxConformanceConfig:
     environment_template: EnvironmentTemplate | None = None
 
     def __post_init__(self) -> None:
-        """Refuse a refused verb the suite does not know."""
+        """Refuse a refused verb the suite does not know, and a provider preparing environments with no template."""
         unknown = sorted(self.refused_verbs - REFUSABLE_VERBS)
         if unknown:
             raise ValueError(f"refused_verbs names verbs the suite does not know: {unknown}")
+        if self.supports.environment is not None and self.environment_template is None:
+            raise ValueError("the provider prepares environments and the config names no environment template")
 
 
 @dataclass(frozen=True)
