@@ -134,6 +134,45 @@ def test_the_forms_of_a_value_are_itself_and_its_two_json_bodies() -> None:
     assert redaction_forms('é"\n') == {'é"\n', 'é\\"\\n', '\\u00e9\\"\\n'}
 
 
+KEY_LINES = ("MIIEvAbc+/0123456789", "Qk9EWQ9876543210abcd", "dGFpbA")
+PEM = "-----BEGIN PRIVATE KEY-----\n{}\n{}\n{}==\n-----END PRIVATE KEY-----\n".format(*KEY_LINES)
+KEY_DOCUMENT = json.dumps({"type": "service_account", "private_key": PEM, "client_email": "a@example.com"}, indent=2)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [PEM, PEM.replace("\n", "\r\n"), KEY_DOCUMENT, f"{KEY_DOCUMENT}\n", KEY_DOCUMENT.replace("=", "\\u003d")],
+)
+def test_the_forms_of_a_value_holding_a_private_key_have_each_line_of_it(value: str) -> None:
+    whole = {value, json.dumps(value)[1:-1]}
+    assert redaction_forms(value) == whole | set(KEY_LINES)
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "".join(f"{number}\t{line}\n" for number, line in enumerate(KEY_DOCUMENT.splitlines(), 1)),
+        KEY_DOCUMENT,
+        json.dumps(PEM),
+        PEM,
+        "\n".join(PEM.splitlines()[:3]),
+        json.dumps(KEY_DOCUMENT),
+    ],
+    ids=["numbered", "without its last line end", "the field", "the key", "its first lines", "quoted again"],
+)
+def test_a_private_key_is_redacted_however_its_file_was_shown(engine_home: Path, home: Path, shown: str) -> None:
+    path = stored(home, "projects/1.jsonl", f"{json.dumps({'content': shown})}\n")
+    record_placed_values(engine_home, {"A_KEY": f"{KEY_DOCUMENT}\n"})
+
+    redact_owed(engine_home, home)
+
+    expected = shown
+    for line in KEY_LINES:
+        expected = expected.replace(line, "[REDACTED]")
+    assert "[REDACTED]" in expected
+    assert json.loads(path.read_text()) == {"content": expected}
+
+
 @pytest.mark.parametrize("ensure_ascii", [False, True])
 def test_a_json_line_is_redacted_and_still_parses(tmp_path: Path, ensure_ascii: bool) -> None:
     path = tmp_path / "copy.jsonl"

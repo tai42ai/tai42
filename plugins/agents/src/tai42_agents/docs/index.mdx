@@ -340,7 +340,9 @@ door with no bound execution identity is refused loudly (fail-closed).
 the session env, so the session's own Bash can read it and it can reach the persisted
 transcript. The credential scrub removes credential FILES on a terminal exit; when the
 platform `sandbox_scrub_transcript` flag is on, injected credential VALUES are also redacted
-from the kept transcript.
+from the kept transcript. Of a service-account key, the private key is redacted, in whole or in
+part, line by line; the file's other fields, such as the project and the account's email, may
+stay.
 
 Async `ask` parks are supported on threaded (conversation) runs and use the same
 `[park]` extra + `TAI_AGENTS_REDIS_URL` as the other parking agents (see

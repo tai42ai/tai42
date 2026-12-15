@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
@@ -23,6 +24,10 @@ from .placed_values import PLACED_VALUES_FILE
 _MARKER: Final = "[REDACTED]"
 _REDACTING_SUFFIX: Final = ".redacting"
 _RECORD_SIBLING_SUFFIX: Final = ".new"
+
+_PRIVATE_KEY: Final = re.compile("-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVATE KEY-----", re.DOTALL)
+#: Up to its padding, which some JSON writers escape.
+_PRIVATE_KEY_LINE: Final = re.compile("^[A-Za-z0-9+/]+", re.MULTILINE)
 
 
 class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
@@ -130,8 +135,19 @@ def redact_file(path: Path, values: Collection[str]) -> None:
 
 
 def redaction_forms(value: str) -> frozenset[str]:
-    """The forms the value is found in: as it is, and as a JSON string's body with its non-ASCII raw or escaped."""
-    return frozenset({value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]})
+    """What is searched for a value: itself, its body as a JSON string, and each line of a private key it holds.
+
+    The body is the one with its non-ASCII raw and the one with it escaped. A key's line stands whole where a
+    tool shows the key's file in part, with its lines numbered, or quoted again.
+    """
+    bodies = {json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]}
+    return frozenset({value} | bodies | _private_key_lines(value))
+
+
+def _private_key_lines(value: str) -> set[str]:
+    # A key inside a JSON document has its line ends escaped.
+    keys = _PRIVATE_KEY.findall(value.replace("\\n", "\n"))
+    return {line for key in keys for line in _PRIVATE_KEY_LINE.findall(key)}
 
 
 def _read_value(line: str) -> str:
