@@ -20,11 +20,11 @@ from tai42_contract.agent_kinds import (
     Acknowledged,
     EngineState,
     FinalMessage,
-    MemoryLine,
     MessageFinalEvent,
     ResolvedInput,
     SessionRuntime,
     TurnUsage,
+    UnseenLine,
     UsageEvent,
 )
 from tai42_contract.sessions import SessionInput
@@ -56,14 +56,16 @@ _MESSAGE = "m-1"
 _REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE}
 
 _LINES = [
-    MemoryLine(record_id="m-0", role="user", text="earlier"),
-    MemoryLine(record_id="m-0", role="assistant", text="the operator's answer"),
+    UnseenLine(role="user", content="earlier"),
+    UnseenLine(role="assistant", content="the operator's answer"),
 ]
 
 
-async def _delivered(session_id: str, text: str) -> dict[str, Any]:
+async def _delivered(session_id: str, text: str, message_id: str = _MESSAGE) -> dict[str, Any]:
     with state_context(SESSIONS_DOOR):
-        return await deliver_input(session_id, SessionInput(text=text), reply_to=_REPLY_TO)
+        return await deliver_input(
+            session_id, SessionInput(text=text), reply_to={**_REPLY_TO, "message_id": message_id}
+        )
 
 
 async def _turn_ended(world: SessionWorld, session_id: str) -> None:
@@ -90,8 +92,13 @@ async def test_the_kind_runs_on_the_input_the_route_left_with_the_lines_it_was_h
     await _turn_ended(world, session_id)
 
     (opened,) = world.route_turns.opened
-    assert opened.opening == RouteTurnOpening(
-        session_id=session_id, route_name="line", message_id=_MESSAGE, body=SessionInput(text="hi")
+    opening = opened.opening
+    assert isinstance(opening, RouteTurnOpening)
+    assert (opening.session_id, opening.route_name, opening.message_id, opening.body) == (
+        session_id,
+        "line",
+        _MESSAGE,
+        SessionInput(text="hi"),
     )
     (handed,) = world.kind.inputs
     assert (handed.text, handed.unseen) == ("hi, with the status", _LINES)
@@ -117,6 +124,24 @@ async def test_a_turn_s_structured_answer_is_its_value(world: SessionWorld, repl
     assert opened.closed == [
         ({"status": "open"}, [f"session-{session_id}-{first.seq}", f"session-{session_id}-{second.seq}"])
     ]
+
+
+async def test_the_opening_reads_the_route_s_messages_whose_inputs_wait_untaken_on_the_queue(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    await _delivered(session_id, "first")
+    await world.until_event(session_id, "turn.started")
+    await _delivered(session_id, "second", "m-2")
+    await world.send(session_id, "from no route")
+
+    (opened,) = world.route_turns.opened
+    assert isinstance(opened.opening, RouteTurnOpening)
+    assert await opened.opening.read_queued() == frozenset({"m-2"})
+    world.kind.hold_turn.set()
+    await until_commands_done(world, session_id, "input", count=3)
 
 
 async def test_an_input_from_no_route_opens_no_route_turn(world: SessionWorld) -> None:
@@ -152,7 +177,7 @@ async def test_an_opening_that_fails_ends_the_turn_before_the_kind_runs(
     assert [reply.line for reply in replies.sent] == ["error"]
 
 
-async def test_a_handing_that_fails_ends_the_turn_before_the_kind_runs_and_closes_the_route_turn(
+async def test_a_handing_that_fails_is_taken_back_and_ends_the_turn_before_the_kind_runs(
     world: SessionWorld, replies: SentReplies
 ) -> None:
     world.route_turns.hand_raises = ConnectionError("the record is gone")
@@ -166,6 +191,7 @@ async def test_a_handing_that_fails_ends_the_turn_before_the_kind_runs_and_close
     assert error.data == {"code": "turn_failed", "message": "the record is gone"}
     (opened,) = world.route_turns.opened
     assert (opened.handed, opened.closed) == (False, [(None, [])])
+    assert world.route_turns.taken_back == [_MESSAGE]
 
 
 async def test_a_turn_that_fails_closes_its_route_turn_with_no_value(world: SessionWorld, replies: SentReplies) -> None:
@@ -233,6 +259,36 @@ async def test_a_turn_a_take_over_ends_worker_lost_has_its_handing_taken_back(
     await until_commands_done(world, session_id, "input")
 
     assert world.route_turns.taken_back == [_MESSAGE]
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert ended.data["cause"] == "worker lost"
+
+
+async def test_a_turn_a_take_over_ends_worker_lost_settles_what_it_held_on_its_replies_then_takes_back(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="the answer"))
+        await park_until(world.kind.hold_turn)
+
+    world.kind.turn = turn  # type: ignore[method-assign]
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    await _delivered(session_id, "hi")
+    (final,) = await world.until_event(session_id, "message.final")
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    world.kind.hold_turn.set()
+    await hold_ended(task)
+
+    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    await until_commands_done(world, session_id, "input")
+
+    assert world.route_turns.ends == [
+        ("settle", _MESSAGE, [f"session-{session_id}-{final.seq}"]),
+        ("take_back", _MESSAGE, []),
+    ]
     (ended,) = await world.events_named(session_id, "turn.ended")
     assert ended.data["cause"] == "worker lost"
 

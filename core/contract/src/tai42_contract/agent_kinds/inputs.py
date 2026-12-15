@@ -26,14 +26,13 @@ class ResolvedAttachment(BaseModel):
 MemoryRole = Literal["user", "assistant"]
 
 
-class MemoryLine(BaseModel):
-    """One line of the conversation thread a session neither wrote nor was handed: its record, its role, its text."""
+class UnseenLine(BaseModel):
+    """One line of the conversation thread a session neither wrote nor was handed: who said it and its text."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    record_id: str = Field(min_length=1)
     role: MemoryRole
-    text: str
+    content: str
 
 
 class ResolvedInput(BaseModel):
@@ -50,7 +49,7 @@ class ResolvedInput(BaseModel):
     turn: int = Field(ge=1)
     text: str | None = None
     attachments: list[ResolvedAttachment] = Field(default_factory=list[ResolvedAttachment])
-    unseen: list[MemoryLine] = Field(default_factory=list[MemoryLine])
+    unseen: list[UnseenLine] = Field(default_factory=list[UnseenLine])
 
 
-__all__ = ["MemoryLine", "MemoryRole", "ResolvedAttachment", "ResolvedInput"]
+__all__ = ["MemoryRole", "ResolvedAttachment", "ResolvedInput", "UnseenLine"]

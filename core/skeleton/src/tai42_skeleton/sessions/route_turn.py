@@ -9,12 +9,12 @@ built, so a route turn opened before it is set is an error.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from pydantic import JsonValue
-from tai42_contract.agent_kinds import MemoryLine
+from tai42_contract.agent_kinds import UnseenLine
 from tai42_contract.sessions import SessionInput
 
 
@@ -24,12 +24,17 @@ class RouteBindingError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class RouteTurnOpening:
-    """A route-delivered input's turn: its session, the route and its record of the message, the input as written."""
+    """A route-delivered input's turn: its session, the route and its record of the message, the input as written.
+
+    ``read_queued`` reads the ids of the route's records of the messages whose inputs wait untaken on the session's
+    queue.
+    """
 
     session_id: str
     route_name: str
     message_id: str
     body: SessionInput
+    read_queued: Callable[[], Awaitable[frozenset[str]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +66,7 @@ class OpenedRouteTurn(RouteTurn, Protocol):
         ...
 
     @property
-    def unseen(self) -> list[MemoryLine]:
+    def unseen(self) -> list[UnseenLine]:
         """The thread's lines the session has not seen, oldest first."""
         ...
 
@@ -79,6 +84,13 @@ class RouteTurnHooks(Protocol):
 
     async def resume(self, resuming: RouteTurnResuming) -> RouteTurn:
         """Open again the route's turn its handing recorded, for the turn's end; a message never handed raises."""
+        ...
+
+    async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
+        """Settle, on its ``reply_ids``, what the turn on ``message_id``'s message held for its reply's outcome.
+
+        The end of a turn whose route's turn no holder holds open: its holder was lost.
+        """
         ...
 
     async def take_back(self, message_id: str) -> None:

@@ -58,11 +58,11 @@ async def _web_route(
 ) -> tuple[str, str]:
     """Create a web conversation route on its own identity and runs_as key; returns
     ``(route name, our_identity)``. ``initial_mode`` names the route's default mode when the
-    leg wants one other than ``agent``."""
+    leg wants one other than ``agent``. The session's answer shows the thread's lines it was handed."""
     identity = uniq(f"{tag}-site").replace("_", "-")
     route_name = uniq(f"{tag}-route").replace("_", "-")
     runs_as = uniq(f"{tag}-exec")
-    agent = await bridge.session_target(runs_as)
+    agent = await bridge.session_target(runs_as, kind_settings={"show_unseen": True})
     await bridge.create_channel_route(
         route_name=route_name,
         agent=agent,
@@ -158,7 +158,7 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     assert operator_item["answer"] == operator_text
 
     # 4. Flip back to agent — the override now sources ``agent`` from the thread (not the
-    #    route), and a client message reaches the session again.
+    #    route), and a client message reaches the session again, handed the manual period's lines.
     restored = await bridge.api().put(
         f"/api/conversations/{route_name}/thread/mode", json={"thread_id": thread_id, "mode": "agent"}
     )
@@ -166,10 +166,12 @@ async def test_the_full_mode_loop_over_the_web_visitor_surface(
     read_agent = await bridge.api().get(f"/api/conversations/{route_name}/thread/mode?thread_id={thread_id}")
     assert read_agent == {"mode": "agent", "source": "thread"}
 
-    await _send_awaiting_out(web, resumed_text, resumed_text)
-    # The manual-period message was never answered back: the session never received it.
+    handed = f"{resumed_text} [user: {manual_text}] [assistant: {operator_text}]"
+    await _send_awaiting_out(web, resumed_text, handed)
+    # The manual-period message was never answered by its own turn: the session was handed it as a line of the
+    # thread at its next turn, with the operator's send, once.
     answered = [text for direction, text in await _replay_directions(web) if direction == "out"]
-    assert manual_text not in answered
+    assert answered == [f"echo: {baseline_text}", operator_text, f"echo: {handed}"]
 
 
 async def test_a_manual_from_the_start_route_is_silent_on_the_first_message(

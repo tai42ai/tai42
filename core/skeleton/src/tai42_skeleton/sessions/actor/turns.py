@@ -146,7 +146,7 @@ async def _opened_input(holder: Holder, turn: RunningTurn, row: InputRecord) -> 
         written = SessionInput(text=row.text, attachments=row.attachments)
         opened = await open_route_turn(held, turn, written)
         resolved = await resolve_attachments(held, turn.number, opened.input if opened is not None else written)
-        resolved = await hand_route_turn(opened, resolved)
+        resolved = await hand_route_turn(turn, opened, resolved)
     except Exception as exc:
         await _end_failed_before_kind(holder, turn, exc)
         return None

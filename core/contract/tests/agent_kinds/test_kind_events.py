@@ -21,6 +21,7 @@ from tai42_contract.agent_kinds import (
     ResolvedInput,
     ToolResultEvent,
     TurnUsage,
+    UnseenLine,
     UsageEvent,
     kind_event_refusal,
 )
@@ -160,6 +161,22 @@ def test_a_resolved_input_carries_the_number_of_the_turn_its_input_started() -> 
         ResolvedInput(turn=0, text="hi")
     with pytest.raises(ValidationError):
         ResolvedInput.model_validate({"text": "hi"})
+
+
+def test_a_resolved_input_s_unseen_is_the_thread_s_lines_as_role_and_content() -> None:
+    resolved = ResolvedInput.model_validate(
+        {
+            "turn": 1,
+            "text": "hi",
+            "unseen": [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "ok"}],
+        }
+    )
+    assert resolved.unseen == [UnseenLine(role="user", content="earlier"), UnseenLine(role="assistant", content="ok")]
+    assert ResolvedInput(turn=1).unseen == []
+    with pytest.raises(ValidationError):
+        ResolvedInput.model_validate({"turn": 1, "unseen": [{"record_id": "m-1", "role": "user", "content": "hi"}]})
+    with pytest.raises(ValidationError):
+        ResolvedInput.model_validate({"turn": 1, "unseen": [{"role": "user", "text": "hi"}]})
 
 
 def test_a_resolved_attachment_carries_the_platform_s_media_kind() -> None:

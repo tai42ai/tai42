@@ -4,7 +4,8 @@ A session's turn on a route's message runs in the session's holder, after the ro
 that took the message. Around it the route owes the session what it owes a tool target's turn, under the route's
 conversation state context: its state binding — injections into the input before the turn, the input they leave
 still a session's input, updates over the turn's value after a clean end — and the thread's lines the session has
-not seen since its last turn there, read as a tool's ``turn.unseen`` is and handed once. The handing is the route
+not seen since its last turn there, read as a tool's ``turn.unseen`` is, less what still waits on the session's
+queue, and handed once. The handing is the route
 record's: from it the record reads ``target_action`` ``"started"``, so the session's next turn stops there.
 
 A session's turn may end under another holder than the one that started it, so the binding's updates are deferred
@@ -20,7 +21,7 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 from pydantic import JsonValue, ValidationError
-from tai42_contract.agent_kinds import MemoryLine, MemoryRole
+from tai42_contract.agent_kinds import MemoryRole, UnseenLine
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
@@ -32,7 +33,7 @@ from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
 from tai42_skeleton.conversations.turn.routing import _multichannel_context
 from tai42_skeleton.conversations.turn.target import _resolve_existing_person
-from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_unseen
+from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_session_unseen
 from tai42_skeleton.conversations.turn_handing import HandedBinding, TurnHanding
 from tai42_skeleton.sessions.route_turn import (
     OpenedRouteTurn,
@@ -75,7 +76,7 @@ class _RouteTurnSpan:
                 await self._scope.aclose()
         finally:
             if binding is not None:
-                await settle_replied_turn_writes(self._message_id, lambda: _loaded_replies(reply_ids))
+                await _settle_held(self._message_id, binding, reply_ids)
 
 
 class _OpenedRouteTurn(_RouteTurnSpan):
@@ -94,22 +95,23 @@ class _OpenedRouteTurn(_RouteTurnSpan):
         super().__init__(scope=scope, message_id=message_id, binding=binding)
         self._session_id = session_id
         self._input = body
-        self._pending = unseen.pending_ids
-        self._lines = unseen.memory_lines()
+        self._pending = list(unseen.waiting)
+        self._unseen = [UnseenLine(role=line.role, content=line.content) for line in unseen.memory_lines()]
+        self._stamped = unseen.read_lines()
 
     @property
     def input(self) -> SessionInput:
         return self._input
 
     @property
-    def unseen(self) -> list[MemoryLine]:
-        return self._lines
+    def unseen(self) -> list[UnseenLine]:
+        return self._unseen
 
     async def hand(self) -> None:
-        handed: dict[str, list[MemoryRole]] = {}
-        for line in self._lines:
-            handed.setdefault(line.record_id, []).append(line.role)
-        stamp = MemoryAppended(target_kind="session", target_name=self._session_id, lines=handed) if handed else None
+        lines: dict[str, list[MemoryRole]] = {}
+        for line in self._stamped:
+            lines.setdefault(line.record_id, []).append(line.role)
+        stamp = MemoryAppended(target_kind="session", target_name=self._session_id, lines=lines) if lines else None
         await cache.get_conversations_manager().records.mark_turn_handed(
             self._message_id,
             TurnHanding(
@@ -123,6 +125,13 @@ class _OpenedRouteTurn(_RouteTurnSpan):
 
 async def _loaded_replies(reply_ids: Sequence[str]) -> list[ConversationRecord]:
     return await cache.get_conversations_manager().records.load_records(list(reply_ids))
+
+
+async def _settle_held(message_id: str, binding: HandedBinding, reply_ids: Sequence[str]) -> None:
+    """Settle, on its replies, what the turn on ``message_id``'s message held: only an update ``on: outcome`` holds."""
+    held = any(update.on == "outcome" for attach in binding.binding.states for update in attach.updates)
+    if held:
+        await settle_replied_turn_writes(message_id, lambda: _loaded_replies(reply_ids))
 
 
 async def _route_and_record(
@@ -175,12 +184,12 @@ class RouteTurns:
                 if binding is None
                 else HandedBinding(binding=binding, run_input=run_input, door_id=route.target_name)
             )
-            unseen = await read_unseen(
+            unseen = await read_session_unseen(
                 route.route_name,
                 record.thread_id,
-                target=("session", opening.session_id),
-                skip=frozenset({record.message_id}),
-                after=(record.created_at, record.message_id),
+                session_id=opening.session_id,
+                own=record,
+                read_queued=opening.read_queued,
             )
         except BaseException:
             await scope.aclose()
@@ -213,6 +222,12 @@ class RouteTurns:
             await scope.aclose()
             raise
         return _RouteTurnSpan(scope=scope, message_id=record.message_id, binding=handing.binding)
+
+    async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
+        """Settle what the turn its handing recorded held, on its replies; a message never handed held nothing."""
+        handing = await cache.get_conversations_manager().records.turn_handing(message_id)
+        if handing is not None and handing.binding is not None:
+            await _settle_held(message_id, handing.binding, reply_ids)
 
     async def take_back(self, message_id: str) -> None:
         """Take back the handing of ``message_id``'s message; a record that is gone hands nothing again."""

@@ -25,7 +25,7 @@ import psycopg
 import pytest
 from psycopg import sql
 from pydantic import JsonValue
-from tai42_contract.agent_kinds import EngineOrigin, MemoryLine, SessionRuntime, TurnRuntime
+from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime, UnseenLine
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.sandbox import (
@@ -188,7 +188,7 @@ class RecordedRouteTurn:
     opening: RouteTurnOpening | RouteTurnResuming
     turns: RecordedRouteTurns
     input: SessionInput
-    unseen: list[MemoryLine]
+    unseen: list[UnseenLine]
     handed: bool = False
     closed: list[tuple[JsonValue | None, list[str]]] = field(default_factory=list[tuple[JsonValue | None, list[str]]])
 
@@ -210,14 +210,15 @@ class RecordedRouteTurns:
     Each opened turn gives ``injected`` (else the input as written) and ``lines``; ``open_raises``, ``hand_raises``,
     ``resume_raises`` and ``close_raises`` have the step raise. An opening sets ``opening_reached``, then waits for
     ``hold_open``; a resume sets ``resuming_reached``, then waits for ``hold_resume``. A resumed turn gives the input
-    as written and no line.
+    as written and no line. ``ends`` holds each settle and take-back of a turn no route's turn is open on, in order.
     """
 
     opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
     resumed: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
     taken_back: list[str] = field(default_factory=list[str])
+    ends: list[tuple[str, str, list[str]]] = field(default_factory=list[tuple[str, str, list[str]]])
     injected: SessionInput | None = None
-    lines: list[MemoryLine] = field(default_factory=list[MemoryLine])
+    lines: list[UnseenLine] = field(default_factory=list[UnseenLine])
     open_raises: BaseException | None = None
     hand_raises: BaseException | None = None
     resume_raises: BaseException | None = None
@@ -247,8 +248,12 @@ class RecordedRouteTurns:
         self.resumed.append(resumed)
         return resumed
 
+    async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
+        self.ends.append(("settle", message_id, list(reply_ids)))
+
     async def take_back(self, message_id: str) -> None:
         self.taken_back.append(message_id)
+        self.ends.append(("take_back", message_id, []))
 
 
 @dataclass

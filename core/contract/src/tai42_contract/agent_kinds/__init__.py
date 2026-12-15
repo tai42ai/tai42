@@ -26,7 +26,7 @@ from tai42_contract.agent_kinds.events import (
     WorkStarted,
     kind_event_refusal,
 )
-from tai42_contract.agent_kinds.inputs import MemoryLine, MemoryRole, ResolvedAttachment, ResolvedInput
+from tai42_contract.agent_kinds.inputs import MemoryRole, ResolvedAttachment, ResolvedInput, UnseenLine
 from tai42_contract.agent_kinds.kind import AgentKind, EngineState, KindCapabilities
 from tai42_contract.agent_kinds.outcomes import (
     AskAnswered,
@@ -81,7 +81,6 @@ __all__ = [
     "HoldEnded",
     "KindCapabilities",
     "KindEvent",
-    "MemoryLine",
     "MemoryRole",
     "MessageDeltaEvent",
     "MessageFinalEvent",
@@ -97,6 +96,7 @@ __all__ = [
     "ToolResultEvent",
     "TurnRuntime",
     "TurnUsage",
+    "UnseenLine",
     "UsageEvent",
     "WithdrawCause",
     "WorkFinished",
