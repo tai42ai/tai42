@@ -362,7 +362,8 @@ default, or Claude Code's own.
 A template's `max_turns` and `max_budget_usd` are read against the deployment's bounds as they stand
 at each engine start and each turn, not only at the save. Where a bound is lowered under a saved
 template's value, that template's sessions fail at their next engine start or turn, a rewind, a fork
-or an open among them, with `start_failed` or `placement_failed` and a text naming the bound.
+or an open among them, or at a refresh of their credentials between turns, with `start_failed` or
+`placement_failed` and a text naming the bound.
 
 The deployment's `TAI_AGENTS_CLAUDE_SETTINGS` is joined over a template's `settings` key by key, and
 its keys win. Claude Code also loads its own settings files, the home's and the project's, as on a
@@ -372,7 +373,8 @@ machine.
 
 Claude Code loads the MCP servers of the template's `mcp_servers`, the platform's own server,
 `tai42`, and the ones its own configuration names, as on a machine: the workspace's `.mcp.json`, the
-home's `.claude.json` and the plugins it loads. The `tai42` server lists the platform's tools the session
+home's `.claude.json`, the plugins it loads and, under the Claude sign-in, the connectors of the
+signed-in claude.ai account. The `tai42` server lists the platform's tools the session
 reaches, by the template's `tools`, each with its full description and argument schema. A call of
 one runs on the platform as the act of the turn, or of the background work whose agent made it, and
 the platform's own checks decide whether it may run: Claude Code never asks a person about one,
@@ -588,8 +590,10 @@ read them, and they can reach the kept transcript. The engine removes the creden
 home each time it shuts down.
 
 When the platform `sandbox_scrub_transcript` flag is on, the secret values the engine was given
-(the sign-in's secret fields and every shared connection's value) are replaced with `[REDACTED]` in
-the files Claude Code keeps under the home, whenever the engine shuts down: after a turn, once no
+(the sign-in's secret fields and every shared connection's value) are replaced with `[REDACTED]`
+wherever one stands whole, and of a service-account key's file its private key whole and line by
+line, its other fields, such as the project and the account's email, staying where the file was not
+shown whole, in the files Claude Code keeps under the home, whenever the engine shuts down: after a turn, once no
 background work is open and the session does not keep running between turns, and when the session
 sleeps, moves to a new version, expires or is closed. An engine that ended without its shutdown
 leaves the redaction owed, and the next start or shutdown makes it; no engine starts until it is
@@ -655,7 +659,7 @@ release, `0.2.187`. The engine refuses an image whose SDK is another release: th
 `engine_version_mismatch`, saying to install the pin in the image. A template's own image must
 carry:
 
-- `python3` on `PATH`, with the Claude Agent SDK at the pin;
+- `python3` on `PATH`, with the Claude Agent SDK at the pin and the `mcp` package beside it;
 - the image user's home at `/home/sandbox`, writable by that user, where the session's home disk
   mounts;
 - `/workspace`;
