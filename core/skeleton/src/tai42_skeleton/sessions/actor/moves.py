@@ -13,7 +13,15 @@ from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, running_handle, sleep_compute, wake_compute
 from tai42_skeleton.sessions.actor.endings import shutdown_engine_between_turns
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
-from tai42_skeleton.sessions.actor.failure import command_done, fail_session, kind_call, leave_unapplied, refuses_as
+from tai42_skeleton.sessions.actor.engine_step import needing_engine
+from tai42_skeleton.sessions.actor.failure import (
+    command_done,
+    command_unapplied,
+    fail_session,
+    kind_call,
+    leave_unapplied,
+    refuses_as,
+)
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import ended_detail, has_ended, state_read
 from tai42_skeleton.sessions.open_work import open_work_refusal
@@ -109,22 +117,28 @@ async def _rewind_refusal(holder: Holder, turn: int) -> str | None:
 async def execute_rewind(holder: Holder, command: Command) -> None:
     """Resume the session from before the turn the command names, the engine up for the kind's rewind.
 
-    The kind's refusal is the command's ``error``; the kind's ``fail`` is the session's failure, the command done.
+    The whole execution up to the kind's ``rewind`` is the step needing the engine: the kind's report of its engine's
+    end anywhere in it leaves the rewind unapplied, the command done. The kind's refusal is the command's ``error``; the
+    kind's ``fail`` is the session's failure, the command done.
     """
     held = holder.held
     turn = int(command.payload["turn"])
-    refusal = await _rewind_refusal(holder, turn)
-    if refusal is not None:
-        await leave_unapplied(held, command, "rewind_refused", refusal)
-        return
     done = command_done(command, held.token)
-    try:
-        await wake_compute(held, failure_code="wake_failed")
-    except StepFailedError as failure:
-        await fail_session(held, failure.code, failure.message, done)
-        return
-    if not await start_engine(held, holder.runtime, done):
-        return
+    async with needing_engine(held, done) as step:
+        refusal = await _rewind_refusal(holder, turn)
+        if step.taken:
+            return
+        if refusal is not None:
+            async with held.fenced() as write:
+                await step.ending(command_unapplied(command, held.token, "rewind_refused", refusal))(write)
+            return
+        try:
+            await wake_compute(held, failure_code="wake_failed")
+        except StepFailedError as failure:
+            await fail_session(held, failure.code, failure.message, step.ending(done))
+            return
+        if not await start_engine(held, holder.runtime, step.ending(done)):
+            return
     async with kind_call(held, done, refuses_as(held, command, "rewind_refused")) as call:
         result = await held.kind.rewind(holder.runtime, turn)
     if call.ended:

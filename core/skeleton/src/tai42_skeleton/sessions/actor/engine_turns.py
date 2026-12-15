@@ -29,6 +29,7 @@ from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHold
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
+from tai42_skeleton.sessions.actor.engine_step import EngineStep, needing_engine
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     command_done,
@@ -40,7 +41,6 @@ from tai42_skeleton.sessions.actor.failure import (
 )
 from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, session_identity
-from tai42_skeleton.sessions.actor.turn_step import TurnStep, serving_turn
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
     end_turn,
@@ -149,7 +149,7 @@ def _refused(holder: Holder, command: Command, message: str) -> Ending:
     return command_unapplied(command, holder.held.token, "engine_turn_refused", message)
 
 
-async def _not_applied(holder: Holder, step: TurnStep, command: Command, message: str) -> None:
+async def _not_applied(holder: Holder, step: EngineStep, command: Command, message: str) -> None:
     """End ``step`` leaving the command unapplied with ``message``; nothing where its command was taken already."""
     async with holder.held.fenced() as write:
         await step.ending(_refused(holder, command, message))(write)
@@ -186,13 +186,13 @@ async def execute_engine_turn(holder: Holder, command: Command) -> None:
     anywhere in it leaves the command unapplied, ``engine ended before the turn opened``.
     """
     call = holder.engine_turn_calls.get(command.id)
-    async with serving_turn(holder.held, _refused(holder, command, ENGINE_ENDED_BEFORE_TURN)) as step:
+    async with needing_engine(holder.held, _refused(holder, command, ENGINE_ENDED_BEFORE_TURN)) as step:
         number, refusal = await _step_to_engine_turn(holder, command, call, step)
     _answer(call, number, ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else refusal)
 
 
 async def _step_to_engine_turn(
-    holder: Holder, command: Command, call: EngineTurnCall | None, step: TurnStep
+    holder: Holder, command: Command, call: EngineTurnCall | None, step: EngineStep
 ) -> tuple[int | None, str | None]:
     """The engine turn's step: its turn's number, or the refusal it ended on."""
     held = holder.held
@@ -230,7 +230,7 @@ class _NotStartedError(Exception):
         self.message = message
 
 
-async def _start_engine_turn(holder: Holder, command: Command, identity: object, step: TurnStep) -> int:
+async def _start_engine_turn(holder: Holder, command: Command, identity: object, step: EngineStep) -> int:
     """Take the command in the write of its ``turn.started``; ended or failed by then, leave it unapplied.
 
     A step the kind's report of its engine's end ended has left it unapplied already.

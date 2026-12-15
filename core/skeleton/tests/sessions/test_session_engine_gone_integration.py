@@ -17,8 +17,17 @@ from tai42_skeleton.operations.sessions import rewind_session
 from tai42_skeleton.sessions.actor.held import HoldEndedError
 from tai42_skeleton.sessions.actor.running_holders import held_here
 from tai42_skeleton.sessions.log import LoggedEvent
+from tai42_skeleton.sessions.store import read_record
 
-from .conftest import SessionWorld, before_the_release, commands_taken_and_done, listener_fails
+from .conftest import (
+    SessionWorld,
+    before_the_release,
+    commands_taken_and_done,
+    holder_lost,
+    listener_fails,
+    taken_by_the_next_holder,
+    until_commands_done,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -83,9 +92,9 @@ async def test_a_report_during_start_is_refused_with_the_start_s_text_and_writes
     assert await world.state(session_id) == "idle"
 
 
-async def test_a_report_once_start_returned_is_the_engine_s_end_and_the_engine_is_started_again(
-    world: SessionWorld,
-) -> None:
+def _reporting_once_the_first_start_returned(world: SessionWorld) -> tuple[list[asyncio.Task[None]], list[str]]:
+    """Have a task of the kind's report its engine's end once its next ``start`` returned: the report's task and the
+    refusals of it."""
     refused: list[str] = []
     reports: list[asyncio.Task[None]] = []
     start = world.kind.start
@@ -102,6 +111,13 @@ async def test_a_report_once_start_returned_is_the_engine_s_end_and_the_engine_i
             reports.append(asyncio.create_task(report(rt)))
 
     world.kind.start = start_then_report  # type: ignore[method-assign]
+    return reports, refused
+
+
+async def test_a_report_once_start_returned_is_the_engine_s_end_and_the_engine_is_started_again(
+    world: SessionWorld,
+) -> None:
+    reports, refused = _reporting_once_the_first_start_returned(world)
     session_id = await world.opened(keep_running=True)
     await asyncio.gather(*reports)
     await _starts(world, 2)
@@ -287,4 +303,53 @@ async def test_a_rewind_whose_engine_ends_inside_it_is_refused_and_the_engine_sh
     calls = world.kind.calls
     assert calls.count("shutdown") == shutdowns + 1
     assert calls.index("rewind 1") < _last(calls, "shutdown")
+    assert await world.state(session_id) == "idle"
+
+
+async def _rewound_with_a_report_as_its_start_returned(world: SessionWorld, session_id: str) -> None:
+    reports, refused = _reporting_once_the_first_start_returned(world)
+    await rewind_session(session_id, turn=1)
+    await world.until_event(session_id, "error")
+    await asyncio.gather(*reports)
+    assert refused == []
+    await until_commands_done(world, session_id, "rewind")
+    assert "rewind 1" not in world.kind.calls
+    assert [event.data for event in await _errors(world, session_id)] == [
+        {"code": "engine_gone", "message": "process exited"}
+    ]
+    assert "session.rewound" not in await world.event_names(session_id)
+    assert await commands_taken_and_done(session_id, "rewind") == [(True, True)]
+
+
+async def test_a_rewind_whose_engine_ends_as_its_start_returns_is_not_applied_and_the_engine_shut_down(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened_with_a_turn()
+    await world.released(session_id)
+    shutdowns = world.kind.calls.count("shutdown")
+    await _rewound_with_a_report_as_its_start_returned(world, session_id)
+    await world.released(session_id)
+    assert world.kind.calls.count("shutdown") == shutdowns + 1
+    assert "rewind 1" not in world.kind.calls
+    assert await world.state(session_id) == "idle"
+
+
+async def test_a_rewind_whose_engine_ends_as_its_start_returns_is_not_applied_and_the_engine_started_again(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+    await world.idle(session_id)
+    await holder_lost(session_id)
+    record = await read_record(session_id)
+    assert record is not None
+    assert record.sandbox_session_id is not None
+    await world.sandbox.sleep_session(record.sandbox_session_id)
+    await taken_by_the_next_holder(session_id)
+    await world.released(session_id)
+    starts = world.kind.calls.count("start")
+    await _rewound_with_a_report_as_its_start_returned(world, session_id)
+    await _starts(world, starts + 2)
+    assert "rewind 1" not in world.kind.calls
     assert await world.state(session_id) == "idle"

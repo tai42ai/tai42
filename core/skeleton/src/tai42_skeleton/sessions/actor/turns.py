@@ -47,6 +47,7 @@ from tai42_skeleton.sessions.actor.compute import StepFailedError, wake_compute
 from tai42_skeleton.sessions.actor.engine import place_credentials, resolve_credentials
 from tai42_skeleton.sessions.actor.engine import start_engine as start_engine_rule
 from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
+from tai42_skeleton.sessions.actor.engine_step import EngineStep, needing_engine
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     command_done,
@@ -63,7 +64,6 @@ from tai42_skeleton.sessions.actor.inbox import resolve_attachments
 from tai42_skeleton.sessions.actor.started_turns import answer_started
 from tai42_skeleton.sessions.actor.turn_binds import turn_bind
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, reported_usage, write_turn_end
-from tai42_skeleton.sessions.actor.turn_step import TurnStep, serving_turn
 from tai42_skeleton.sessions.actor.turn_stop import (
     ENGINE_GONE_CAUSE,
     stop_due_at_engine_end,
@@ -107,7 +107,7 @@ def dropping(holder: Holder, command: Command, cause: str) -> Ending:
     return ending
 
 
-async def _end_step(holder: Holder, step: TurnStep, ending: Ending) -> None:
+async def _end_step(holder: Holder, step: EngineStep, ending: Ending) -> None:
     """End ``step`` with ``ending`` in one fenced write; nothing where its command was taken already."""
     async with holder.held.fenced() as write:
         await step.ending(ending)(write)
@@ -119,7 +119,7 @@ async def execute_input(holder: Holder, command: Command) -> None:
     The whole execution up to the turn's start is the step serving the turn.
     """
     held = holder.held
-    async with serving_turn(held, dropping(holder, command, ENGINE_GONE_CAUSE)) as step:
+    async with needing_engine(held, dropping(holder, command, ENGINE_GONE_CAUSE)) as step:
         row = await read_input(command.payload["input_id"])
         turn = await _step_to_turn(holder, command, row, step)
     if turn is None:
@@ -137,7 +137,7 @@ async def execute_input(holder: Holder, command: Command) -> None:
     await launch_turn(holder, turn, resolved)
 
 
-async def _step_to_turn(holder: Holder, command: Command, row: InputRecord, step: TurnStep) -> RunningTurn | None:
+async def _step_to_turn(holder: Holder, command: Command, row: InputRecord, step: EngineStep) -> RunningTurn | None:
     """The input's step: its identity, the wake, the build, the engine and the credentials; its turn, or ``None``."""
     identity = await _input_identity(holder, command, row, step)
     if identity is None:
@@ -150,7 +150,7 @@ async def _step_to_turn(holder: Holder, command: Command, row: InputRecord, step
     return await _start_turn(holder, command, row, identity, step)
 
 
-async def _input_identity(holder: Holder, command: Command, row: InputRecord, step: TurnStep) -> Any | None:
+async def _input_identity(holder: Holder, command: Command, row: InputRecord, step: EngineStep) -> Any | None:
     """The identity the input's turn runs under; ``None`` where the step ended at its reads.
 
     It ends dropping the input where the session ended or the input's key is revoked; where the owner cannot be bound,
@@ -188,7 +188,7 @@ async def _input_identity(holder: Holder, command: Command, row: InputRecord, st
 
 
 async def credentials_for_turn(
-    holder: Holder, command: Command, identity: Any, step: TurnStep, ending: Ending, *, done: bool = True
+    holder: Holder, command: Command, identity: Any, step: EngineStep, ending: Ending, *, done: bool = True
 ) -> str | None:
     """Resolve the kind's credentials fresh and have the kind place them; the refusal's text, or ``None``.
 
@@ -225,7 +225,7 @@ async def ready_for_turn(holder: Holder, ending: Ending) -> bool:
 
 
 async def _start_turn(
-    holder: Holder, command: Command, row: InputRecord, identity: Any, step: TurnStep
+    holder: Holder, command: Command, row: InputRecord, identity: Any, step: EngineStep
 ) -> RunningTurn | None:
     """Take the input in the write of its ``turn.started``; ``None`` where the step ended before it."""
     held = holder.held

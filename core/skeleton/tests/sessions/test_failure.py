@@ -21,6 +21,7 @@ from tai42_skeleton.sessions.actor import compute
 from tai42_skeleton.sessions.actor import failure as failure_module
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.engine import start_engine
+from tai42_skeleton.sessions.actor.engine_step import needing_engine
 from tai42_skeleton.sessions.actor.failure import (
     command_done,
     execute_fail,
@@ -603,6 +604,53 @@ async def test_an_engine_that_ends_once_the_kind_s_start_returned_is_its_end_bet
     assert session.acts == [
         "write opened",
         "append error {'code': 'engine_gone', 'message': 'the engine ended'}",
+        "write committed",
+    ]
+
+
+async def test_a_report_once_start_returned_inside_a_step_ends_the_step_in_its_write_and_the_start_answers_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session(monkeypatch)
+    opened = held_module.fenced_write
+
+    @asynccontextmanager
+    async def round_trip_write(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[Any]:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        async with opened(token, fence_ids) as write:
+            yield write
+
+    monkeypatch.setattr(held_module, "fenced_write", round_trip_write)
+    refused: list[str] = []
+    reports: list[asyncio.Task[None]] = []
+
+    async def report(rt: SessionRuntime) -> None:
+        try:
+            await rt.engine_gone("the engine ended")
+        except (HoldEnded, RuntimeRefused) as exc:
+            refused.append(str(exc))
+
+    async def start(rt: SessionRuntime) -> None:
+        reports.append(asyncio.create_task(report(rt)))
+
+    async def ending(write: Any) -> None:
+        session.acts.append("step ended")
+
+    held = held_session(Hold("t-1"), kind=SimpleNamespace(start=start))
+    holder = Holder(held)
+    async with needing_engine(held, ending) as step:
+        assert await start_engine(held, cast(Any, holder.runtime), step.ending(ending)) is False
+    await asyncio.gather(*reports)
+    assert refused == []
+    assert held.engine_up is False
+    assert step.taken_at_engine_end is True
+    assert session.acts == [
+        "write opened",
+        "append error {'code': 'engine_gone', 'message': 'the engine ended'}",
+        "step ended",
+        "write committed",
+        "write opened",
         "write committed",
     ]
 

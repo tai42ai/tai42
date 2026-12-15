@@ -2,7 +2,7 @@
 
 The report makes the holder's fact that the engine is up false. Inside a turn it is kept on the turn, nothing written at
 the call; between turns the loss and the session's one ``error`` are written at the report, in one fenced write, which
-ends the step serving a turn before its ``turn.started`` where one runs. During ``attach`` the report is kept for the
+ends the step needing the engine where one runs. During ``attach`` the report is kept for the
 take-over, which reads it as ``attach``'s answer ``gone``. A report during the kind's ``start`` is refused; one during
 or after the holder's ``shutdown``, a second report of one end and one on a session that failed change nothing. Once
 no turn runs after the report, or after a take-over wrote a ``worker lost`` end or an engine's loss, the engine is
@@ -52,8 +52,8 @@ async def report_engine_gone(held: HeldSession, message: str) -> None:
 
     Refused, raising and writing nothing, once the hold has ended, and while the kind's ``start`` runs. During
     ``attach`` the first report's ``message`` is kept, nothing written. A report of an engine the holder does not hold
-    up, or made during its ``shutdown``, changes nothing. Between turns the report's write ends the step serving a
-    turn, where one runs.
+    up, or made during its ``shutdown``, changes nothing. Between turns the report's write ends the step needing the
+    engine, where one runs.
     """
     held.require_hold()
     if held.engine_call == "start":
@@ -74,18 +74,18 @@ async def report_engine_gone(held: HeldSession, message: str) -> None:
         record = await held.reread(write)
         if record.state != "failed":
             await write_engine_loss(held, write, message)
-            if held.turn_step is not None:
-                await held.turn_step.end_at_engine_end(write)
+            if held.engine_step is not None:
+                await held.engine_step.end_at_engine_end(write)
 
 
 def _kept_on_the_turn(held: HeldSession, message: str) -> bool:
-    """Keep ``message`` on the turn that runs, or that the serving step's ``turn.started`` opened, before its end write.
+    """Keep ``message`` on the turn that runs, or that the engine step's ``turn.started`` opened, before its end write.
 
     Read again in the report's write: a ``turn.started`` committed while the report waited on it makes it the turn's.
     """
     turn = held.turn
-    if turn is None and held.turn_step is not None:
-        turn = held.turn_step.turn
+    if turn is None and held.engine_step is not None:
+        turn = held.engine_step.turn
     if turn is None or turn.end_writing:
         return False
     turn.engine_gone_message = message

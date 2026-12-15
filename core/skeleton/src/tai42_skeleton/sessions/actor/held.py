@@ -26,7 +26,7 @@ from tai42_skeleton.sessions.writes import SessionWrite, fenced_write
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.bridge import InFlightCall
-    from tai42_skeleton.sessions.actor.turn_step import TurnStep
+    from tai42_skeleton.sessions.actor.engine_step import EngineStep
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +202,8 @@ class HeldSession:
     cleared once the one rule decided the engine after it; any start or end of the engine clears it.
     ``engine_gone_at_attach`` is the message of the kind's first report of its engine's end during ``attach``, read by
     the take-over at the member's return.
-    ``turn_step`` is the step serving a turn, from its command's execution to its ``turn.started``, while it runs.
+    ``engine_step`` is the step whose next kind call needs the engine up, from its command's execution to that call,
+    while it runs.
     """
 
     session_id: str
@@ -227,7 +228,7 @@ class HeldSession:
     engine_call: EngineCall | None = None
     engine_found_gone: bool = False
     engine_gone_at_attach: str | None = None
-    turn_step: TurnStep | None = None
+    engine_step: EngineStep | None = None
     _hold_moved: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False, compare=False)
 
     @property

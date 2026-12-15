@@ -65,7 +65,7 @@ def engine_down_between_turns(held: HeldSession) -> bool:
 async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Ending) -> bool:
     """Bring the engine up where it is down.
 
-    ``False`` where the step ended at the start's exit: its failure, or the step serving a turn taken at the kind's
+    ``False`` where the step ended at the start's exit: its failure, or the step needing the engine taken at the kind's
     report.
     """
     if held.engine_up:
