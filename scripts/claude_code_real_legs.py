@@ -38,10 +38,11 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 @dataclass(frozen=True)
 class Seam:
-    """One ``TAI_E2E_REAL`` seam of the legs, and the warning where its credential alone is absent."""
+    """One ``TAI_E2E_REAL`` seam of the legs: the legs it turns on and the CI secret its credential is held in."""
 
     name: str
-    absent_warning: str
+    legs: str
+    held_in: str
 
     @property
     def key_variable(self) -> str:
@@ -52,25 +53,18 @@ class Seam:
 
 ANTHROPIC = Seam(
     name="claude_agent",
-    absent_warning=(
-        "the Claude Code real legs on the Anthropic key did not run: this run sees no "
-        "TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)"
-    ),
+    legs="the Claude Code real legs on the Anthropic key",
+    held_in="TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)",
 )
 GATEWAY = Seam(
     name="claude_gateway",
-    absent_warning=(
-        "the Claude Code gateway leg did not run: this run sees no TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret "
-        "(the platform's OpenRouter key)"
-    ),
+    legs="the Claude Code gateway leg",
+    held_in="TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret (the platform's OpenRouter key)",
 )
 SEAMS = (ANTHROPIC, GATEWAY)
 
-#: The warning, beside the gateway's, of a run that holds neither credential and so runs no leg.
-NO_LEG_RAN = (
-    "the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret "
-    "(the platform's Anthropic API key)"
-)
+#: The legs the Anthropic credential's warning names where neither credential is present: then no leg runs.
+EVERY_LEG = "the Claude Code real legs"
 
 # No ``-x``: one leg's failure leaves the others to run. The files are named because
 # collecting the whole suite imports sets that need their own setup.
@@ -134,9 +128,13 @@ def legs_environment(environ: Mapping[str, str], seams: list[Seam]) -> dict[str,
 
 def absent_warnings(present: list[Seam]) -> list[str]:
     """The warnings of a run that holds the credentials of ``present``: one per absent credential."""
-    if not present:
-        return [NO_LEG_RAN, GATEWAY.absent_warning]
-    return [seam.absent_warning for seam in SEAMS if seam not in present]
+    warnings = []
+    for seam in SEAMS:
+        if seam in present:
+            continue
+        legs = EVERY_LEG if not present and seam is ANTHROPIC else seam.legs
+        warnings.append(f"{legs} did not run: this run sees no {seam.held_in}")
+    return warnings
 
 
 def main() -> int:
