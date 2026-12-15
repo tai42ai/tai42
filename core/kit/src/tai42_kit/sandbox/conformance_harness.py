@@ -35,6 +35,7 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import ledger
 from tai42_kit.sandbox.kit_session import KitSandboxSession
+from tai42_kit.time_testing import park_until
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
@@ -303,6 +304,39 @@ def delayed(seconds: float) -> Callable[[Callable[..., Awaitable[Any]]], Callabl
         return _late
 
     return _wrap
+
+
+def held(
+    reached: asyncio.Event, released: asyncio.Event, *, done: bool = False
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap whose primitive sets ``reached`` and waits for ``released``.
+
+    It waits before its act, or with ``done`` after it.
+    """
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _hold() -> None:
+            reached.set()
+            await park_until(released)
+
+        async def _held(*args: Any, **kwargs: Any) -> Any:
+            if not done:
+                await _hold()
+            answer = await original(*args, **kwargs)
+            if done:
+                await _hold()
+            return answer
+
+        return _held
+
+    return _wrap
+
+
+def unanswered(
+    reached: asyncio.Event, *, done: bool = False
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap whose primitive sets ``reached`` and never answers; ``done``: once it acted."""
+    return held(reached, asyncio.Event(), done=done)
 
 
 def followed_by(

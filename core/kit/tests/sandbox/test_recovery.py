@@ -21,9 +21,9 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import ListedCompute, ListedEnvironment, ProviderObject, ProviderRef
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
-from tai42_kit.sandbox.conformance_harness import raising, with_permissive_policy, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import held, raising, unanswered, with_permissive_policy, wrapped_primitive
 from tai42_kit.sandbox.ledger import LapsedTakeOutcome, SessionRow
-from tai42_kit.time_testing import park_until, wait_reached
+from tai42_kit.time_testing import wait_reached
 
 from .fakes import FakeSandbox, session_spec
 from .ledger_cases import a_creating_row, stored_entries
@@ -120,15 +120,7 @@ async def _create_in_flight(sandbox: FakeSandbox, spec: SandboxSessionSpec) -> A
     creator = with_permissive_policy(sandbox.peer())
     made, may_finish = asyncio.Event(), asyncio.Event()
 
-    def held(original: _Primitive) -> _Primitive:
-        async def _materialise(*args: Any) -> None:
-            made.set()
-            await park_until(may_finish)
-            await original(*args)
-
-        return _materialise
-
-    with wrapped_primitive(creator, "_materialise_environment", held):
+    with wrapped_primitive(creator, "_materialise_environment", held(made, may_finish)):
         creating = asyncio.create_task(creator.create_session(spec))
         await wait_reached(made, "the create's compute")
         yield may_finish
@@ -340,15 +332,7 @@ async def test_a_recovery_cancelled_while_it_ends_a_lapsed_create_s_compute_remo
     sandbox.orphans.append(_compute("slow", "lapsed", row.id))
     ending = asyncio.Event()
 
-    def parked(_original: _Primitive) -> _Primitive:
-        async def _destroy(_provider_ref: ProviderRef) -> bool:
-            ending.set()
-            await park_until(asyncio.Event())
-            return True
-
-        return _destroy
-
-    with wrapped_primitive(sandbox, "_destroy_compute", parked):
+    with wrapped_primitive(sandbox, "_destroy_compute", unanswered(ending)):
         recovery = asyncio.create_task(sandbox.recover_orphans())
         await wait_reached(ending, "the end of the compute")
         recovery.cancel()

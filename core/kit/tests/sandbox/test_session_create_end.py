@@ -17,10 +17,12 @@ from tai42_contract.sandbox import SandboxCreateTakenOverError, SandboxError, Sa
 from tai42_kit.sandbox.claims import ClaimExitUnansweredError, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
+    held,
     overridden_settings,
     raising,
     raising_once_done,
     recovered_beside,
+    unanswered,
     with_permissive_policy,
     wrapped_primitive,
 )
@@ -43,21 +45,6 @@ _STEPS: dict[str, tuple[Callable[[FakeSandbox], object], bool]] = {
     "_materialise_environment": (lambda sandbox: sandbox, True),
     "write_running": (lambda sandbox: sandbox.session_ledger, True),
 }
-
-
-def _unanswered(reached: asyncio.Event, *, done: bool = False) -> Callable[[_Act], _Act]:
-    """An act that sets ``reached`` and never answers; with ``done`` it is made first."""
-
-    def _wrap(original: _Act) -> _Act:
-        async def _act(*args: object, **kwargs: object) -> None:
-            if done:
-                await original(*args, **kwargs)
-            reached.set()
-            await asyncio.Event().wait()
-
-        return _act
-
-    return _wrap
 
 
 async def _assert_left_as_found(sandbox: FakeSandbox, way: CreateOutcome, found: SessionRow | None) -> None:
@@ -106,7 +93,7 @@ async def test_a_create_cancelled_at_a_step_ends_its_compute_and_leaves_the_key_
     owner, computed = _STEPS[step]
     reached = asyncio.Event()
     with monkeypatch.context() as patch, overridden_settings(sandbox, create_timeout_seconds=0.2):
-        replace_method(patch, owner(sandbox), step, _unanswered(reached))
+        replace_method(patch, owner(sandbox), step, unanswered(reached))
         create = asyncio.create_task(sandbox.create_session(persistent_spec()))
         await wait_reached(reached, step)
         create.cancel()
@@ -192,7 +179,7 @@ async def test_an_end_that_never_answers_is_cut_at_the_create_timeout_and_noted(
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     replace_method(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
-    replace_method(monkeypatch, sandbox, "_destroy_compute", _unanswered(asyncio.Event()))
+    replace_method(monkeypatch, sandbox, "_destroy_compute", unanswered(asyncio.Event()))
     loop = asyncio.get_running_loop()
     started = loop.time()
     with (
@@ -211,16 +198,8 @@ async def test_a_cancellation_during_the_end_lets_it_finish_and_is_raised_naming
     sandbox = with_permissive_policy(FakeSandbox())
     ending, go_on = asyncio.Event(), asyncio.Event()
 
-    def _held(original: _Act) -> _Act:
-        async def _destroy(*args: object) -> object:
-            ending.set()
-            await go_on.wait()
-            return await original(*args)
-
-        return _destroy
-
     replace_method(monkeypatch, sandbox, "_materialise_environment", raising(SandboxError("the step failed")))
-    replace_method(monkeypatch, sandbox, "_destroy_compute", _held)
+    replace_method(monkeypatch, sandbox, "_destroy_compute", held(ending, go_on))
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(ending, "the create's end")
     for _ in range(2):
@@ -238,21 +217,6 @@ async def test_a_cancellation_during_the_end_lets_it_finish_and_is_raised_naming
 # -- the take -----------------------------------------------------------------------------------
 
 
-def _held_after(reached: asyncio.Event, go_on: asyncio.Event) -> Callable[[_Act], _Act]:
-    """An act made, then answered only once ``go_on`` is set."""
-
-    def _wrap(original: _Act) -> _Act:
-        async def _act(*args: object, **kwargs: object) -> object:
-            result = await original(*args, **kwargs)
-            reached.set()
-            await go_on.wait()
-            return result
-
-        return _act
-
-    return _wrap
-
-
 @pytest.mark.parametrize("way", _EVERY_WAY)
 async def test_a_create_cancelled_while_its_take_lands_gives_the_key_back_and_makes_nothing(
     way: CreateOutcome, monkeypatch: pytest.MonkeyPatch
@@ -260,7 +224,7 @@ async def test_a_create_cancelled_while_its_take_lands_gives_the_key_back_and_ma
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way)
     reached, go_on = asyncio.Event(), asyncio.Event()
-    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", _held_after(reached, go_on))
+    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", held(reached, go_on, done=True))
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(reached, "the take")
     create.cancel()
@@ -279,7 +243,7 @@ async def test_a_create_cancelled_while_its_take_is_refused_raises_the_cancellat
     await sandbox.create_session(persistent_spec())
     holder = await row_of(sandbox)
     reached, go_on = asyncio.Event(), asyncio.Event()
-    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", _held_after(reached, go_on))
+    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", held(reached, go_on, done=True))
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(reached, "the take")
     create.cancel()
@@ -320,7 +284,7 @@ async def test_a_take_that_never_answers_ends_at_the_create_timeout(
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     reached = asyncio.Event()
-    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", _unanswered(reached))
+    replace_method(monkeypatch, sandbox.session_ledger, "take_for_create", unanswered(reached))
     loop = asyncio.get_running_loop()
     started = loop.time()
     with overridden_settings(sandbox, create_timeout_seconds=0.2):
@@ -394,7 +358,7 @@ async def test_a_create_whose_claim_is_lost_while_it_works_stops_ends_its_comput
 ) -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     reached = asyncio.Event()
-    replace_method(monkeypatch, sandbox, "_materialise_environment", _unanswered(reached))
+    replace_method(monkeypatch, sandbox, "_materialise_environment", unanswered(reached))
     with overridden_settings(sandbox, create_timeout_seconds=0.3):
         create = asyncio.create_task(sandbox.create_session(persistent_spec()))
         await reached.wait()
@@ -418,7 +382,7 @@ async def test_a_create_whose_landed_running_write_gives_no_answer_takes_the_ses
     sandbox = with_permissive_policy(FakeSandbox())
     found = await arrange(sandbox, way)
     reached = asyncio.Event()
-    wrap = raising_once_done(SandboxError("no reply")) if ending == "raises" else _unanswered(reached, done=True)
+    wrap = raising_once_done(SandboxError("no reply")) if ending == "raises" else unanswered(reached, done=True)
     raised = {
         "raises": SandboxError,
         "never-answers": ClaimExitUnansweredError,
@@ -738,7 +702,7 @@ async def test_a_create_met_by_another_s_bring_up_is_refused_and_leaves_it_alone
     sandbox = with_permissive_policy(FakeSandbox())
     peer = with_permissive_policy(sandbox.peer())
     reached, go_on = asyncio.Event(), asyncio.Event()
-    replace_method(monkeypatch, sandbox, "_materialise_environment", _held_after(reached, go_on))
+    replace_method(monkeypatch, sandbox, "_materialise_environment", held(reached, go_on, done=True))
     create = asyncio.create_task(sandbox.create_session(persistent_spec()))
     await wait_reached(reached, "the bring-up")
     before = await row_of(sandbox)

@@ -31,10 +31,12 @@ from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
     followed_by,
+    held,
     overridden_settings,
     raising,
     raising_once_done,
     recovered_beside,
+    unanswered,
     with_permissive_policy,
     wrapped_primitive,
 )
@@ -470,20 +472,12 @@ async def test_a_destroy_whose_disks_went_under_a_wake_fails_and_can_be_run_agai
     taken, go_on = asyncio.Event(), asyncio.Event()
     waking: list[asyncio.Task[KitSandboxSession]] = []
 
-    def _held(original: _Primitive) -> _Primitive:
-        async def _create(*args: Any) -> Any:
-            taken.set()
-            await go_on.wait()
-            return await original(*args)
-
-        return _create
-
     async def _wake() -> None:
         waking.append(asyncio.create_task(peer.create_session(persistent_spec())))
         await taken.wait()
 
     with (
-        wrapped_primitive(peer, "_create_compute", _held),
+        wrapped_primitive(peer, "_create_compute", held(taken, go_on)),
         wrapped_primitive(sandbox, "_remove_disks", _once_before(_wake)),
     ):
         with pytest.raises(SandboxError) as failed:
@@ -640,15 +634,7 @@ async def test_an_end_cancelled_once_its_compute_ended_leaves_the_session_to_a_r
     sandbox, session = await _up()
     ended = asyncio.Event()
 
-    def _ended_then_held(original: _Primitive) -> _Primitive:
-        async def _run(*args: Any, **kwargs: Any) -> Any:
-            await original(*args, **kwargs)
-            ended.set()
-            await asyncio.Event().wait()
-
-        return _run
-
-    with wrapped_primitive(sandbox, "_destroy_compute", _ended_then_held):
+    with wrapped_primitive(sandbox, "_destroy_compute", unanswered(ended, done=True)):
         end = asyncio.create_task(
             sandbox.sleep_session(session.id) if verb == "sleep" else sandbox.destroy_session(session.id)
         )
@@ -730,15 +716,6 @@ async def test_a_later_end_that_fails_leaves_an_earlier_end_in_flight_to_finish_
     later, peer = _peer(sandbox), _peer(sandbox)
     first_ended, release, later_in = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-    def _held_once_ended(original: _Primitive) -> _Primitive:
-        async def _run(*args: Any, **kwargs: Any) -> Any:
-            answer = await original(*args, **kwargs)
-            first_ended.set()
-            await release.wait()
-            return answer
-
-        return _run
-
     def _refused_or_held(_original: _Primitive) -> _Primitive:
         async def _run(*_args: Any, **_kwargs: Any) -> Any:
             if later_end == "raises":
@@ -756,7 +733,7 @@ async def test_a_later_end_that_fails_leaves_an_earlier_end_in_flight_to_finish_
         return await sandbox.reap()
 
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", _held_once_ended),
+        wrapped_primitive(sandbox, "_destroy_compute", held(first_ended, release, done=True)),
         wrapped_primitive(later, "_destroy_compute", _refused_or_held),
     ):
         first = asyncio.create_task(_first_end())
@@ -993,19 +970,12 @@ async def test_a_destroy_of_a_lapsed_create_slower_than_its_claim_keeps_it() -> 
     assert await row_of(sandbox) is None
 
 
-@pytest.mark.parametrize("unanswered", ["_list_objects", "_remove_disks"])
-async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_row(unanswered: str) -> None:
+@pytest.mark.parametrize("primitive", ["_list_objects", "_remove_disks"])
+async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_row(primitive: str) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     reached = asyncio.Event()
 
-    def _unanswered(_original: _Primitive) -> _Primitive:
-        async def _wait(*_args: Any) -> None:
-            reached.set()
-            await asyncio.Event().wait()
-
-        return _wait
-
-    with wrapped_primitive(sandbox, unanswered, _unanswered):
+    with wrapped_primitive(sandbox, primitive, unanswered(reached)):
         destroy = asyncio.create_task(sandbox.destroy_session(row.id))
         await reached.wait()
         destroy.cancel()

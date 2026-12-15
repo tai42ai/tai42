@@ -21,11 +21,12 @@ from tai42_kit.sandbox.conformance_harness import (
     delayed,
     overridden_settings,
     raising,
+    unanswered,
     with_permissive_policy,
     wrapped_primitive,
 )
 from tai42_kit.sandbox.environment_ledger import EnvironmentRow
-from tai42_kit.time_testing import park_until, wait_reached
+from tai42_kit.time_testing import wait_reached
 
 from .fakes import FakeSandbox, session_spec
 from .slowed_call import slowed_call
@@ -106,14 +107,7 @@ async def test_a_prepare_cancelled_while_it_builds_removes_its_row() -> None:
     sandbox = _sandbox()
     building = asyncio.Event()
 
-    def parked(_original: _Primitive) -> _Primitive:
-        async def _prepare(*_args: object) -> None:
-            building.set()
-            await park_until(asyncio.Event())
-
-        return _prepare
-
-    with wrapped_primitive(sandbox, "_prepare_environment", parked):
+    with wrapped_primitive(sandbox, "_prepare_environment", unanswered(building)):
         preparing = asyncio.create_task(sandbox.prepare_environment(_env("cut")))
         await wait_reached(building, "the build")
         preparing.cancel()
@@ -283,14 +277,7 @@ async def test_a_removal_cancelled_while_it_runs_removes_the_row() -> None:
     _past_the_retention(sandbox)
     removing = asyncio.Event()
 
-    def parked(_original: _Primitive) -> _Primitive:
-        async def _remove(_cache_key: str) -> None:
-            removing.set()
-            await park_until(asyncio.Event())
-
-        return _remove
-
-    with wrapped_primitive(sandbox, "_remove_environment", parked):
+    with wrapped_primitive(sandbox, "_remove_environment", unanswered(removing)):
         retention = asyncio.create_task(sandbox.remove_expired_prepared_environments())
         await wait_reached(removing, "the removal")
         retention.cancel()
