@@ -32,6 +32,7 @@ from tai42_agents.claude_code.kind.life import NOTHING_ACKNOWLEDGED
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
 from ._engine_home import ENGINE_ID, SDK_VERSION, EngineHome
+from ._engine_life import until
 from ._kind_engine import Hold
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
 from ._waits import DEADLINE_SECONDS
@@ -120,11 +121,6 @@ async def _copy_down(handle: FakeExecHandle, stdin: asyncio.StreamWriter, lag_se
             await stdin.drain()
 
 
-async def _until(condition: Callable[[], bool]) -> None:
-    while not condition():
-        await asyncio.sleep(0.01)
-
-
 def _run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -163,17 +159,17 @@ def test_calls_nobody_answers_are_handed_over_once_and_the_last_relay_stays(
             for _ in range(7)
         ]
         await hold.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS)
-        await _until(lambda: len(hold.acted) >= len(calls))
+        await until(lambda: len(hold.acted) >= len(calls))
         assert hold.acted == calls
         assert relays.started == 3
 
         event = engine.delivery.send(
             lambda seq: EventFrame(seq=seq, turn=1, event=EngineEvent(name="message", data={"text": "new"}))
         )
-        await _until(lambda: len(engine.answered) == 1)
+        await until(lambda: len(engine.answered) == 1)
         result = CallResultFrame(call_id=calls[0].call_id, ok=True, result=1)
         await hold.delivery.answer(frame_id(ENGINE_ID, calls[0].seq), result)
-        await _until(lambda: len(engine.answered) == 2)
+        await until(lambda: len(engine.answered) == 2)
 
         assert [answered.frame for answered in engine.answered] == [event, calls[0]]
         assert hold.acted == [*calls, event]
@@ -231,11 +227,11 @@ def test_frames_that_fill_many_relays_are_each_acted_on_once_and_answered_whatev
         await hold.delivery.open(NOTHING_ACKNOWLEDGED, SETTINGS)
         async with asyncio.TaskGroup() as answering:
             for place, frame in enumerate(frames):
-                await _until(lambda place=place: len(hold.acted) > place)
+                await until(lambda place=place: len(hold.acted) > place)
                 answer = _answer(frame)
                 if answer is not None:
                     answering.create_task(_answer_later(hold, frame.seq, answer, answered_after_seconds))
-        await _until(lambda: len(engine.answered) == len(frames))
+        await until(lambda: len(engine.answered) == len(frames))
 
         assert hold.acted == frames
         assert sorted(done.frame.seq for done in engine.answered) == [frame.seq for frame in frames]
