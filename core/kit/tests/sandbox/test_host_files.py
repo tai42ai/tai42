@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from tai42_contract.sandbox import (
     SandboxIsADirectoryError,
 )
 
+from tai42_kit.sandbox import host_files
 from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
@@ -88,6 +91,65 @@ async def test_a_write_at_a_directory_is_the_base_error(root: str) -> None:
     with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{os.path.join(root, 'adir')}': ") as failed:
         await write_host_file(os.path.join(root, "adir"), b"x")
     assert type(failed.value) is SandboxError
+
+
+def _content_of(path: str) -> bytes | None:
+    return Path(path).read_bytes() if os.path.exists(path) else None
+
+
+# How long the write body of a cancelled write is held past its caller's timeout.
+_SLOW_WRITE_SECONDS = 0.3
+
+
+@pytest.mark.parametrize("before", [b"before", None], ids=["over-a-file", "where-nothing-was"])
+async def test_a_write_whose_caller_timed_out_leaves_its_file_as_it_was_then_and_later(
+    root: str, monkeypatch: pytest.MonkeyPatch, before: bytes | None
+) -> None:
+    path = os.path.join(root, "note.txt")
+    if before is not None:
+        Path(path).write_bytes(before)
+    body = host_files._write_regular_file
+    ended = threading.Event()
+
+    def _slow_body(*args: object) -> None:
+        time.sleep(_SLOW_WRITE_SECONDS)
+        try:
+            body(*args)  # type: ignore[arg-type]
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(host_files, "_write_regular_file", _slow_body)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(_SLOW_WRITE_SECONDS / 6):
+            await write_host_file(path, b"late")
+    assert _content_of(path) == before
+    assert await asyncio.to_thread(ended.wait, WAIT_TIMEOUT_S)
+    assert _content_of(path) == before
+    assert os.listdir(root) == ([] if before is None else ["note.txt"])
+
+
+async def test_a_write_over_a_file_keeps_its_permission_bits(root: str) -> None:
+    path = os.path.join(root, "run.sh")
+    Path(path).write_bytes(b"old")
+    os.chmod(path, 0o700)
+    await write_host_file(path, b"new")
+    assert (Path(path).read_bytes(), os.stat(path).st_mode & 0o7777) == (b"new", 0o700)
+
+
+async def test_a_write_whose_landing_fails_leaves_the_file_and_nothing_beside_it(
+    root: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = os.path.join(root, "note.txt")
+    Path(path).write_bytes(b"before")
+
+    def _refused(_source: str, _target: str) -> None:
+        raise PermissionError(errno.EACCES, "refused")
+
+    monkeypatch.setattr(host_files.os, "replace", _refused)
+    with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{path}': ") as failed:
+        await write_host_file(path, b"new")
+    assert isinstance(failed.value.__cause__, PermissionError)
+    assert (os.listdir(root), Path(path).read_bytes()) == (["note.txt"], b"before")
 
 
 async def test_a_write_through_a_link_to_a_file_writes_its_target(root: str) -> None:
