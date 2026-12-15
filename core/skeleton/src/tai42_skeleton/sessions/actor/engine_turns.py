@@ -149,12 +149,6 @@ def _refused(holder: Holder, command: Command, message: str) -> Ending:
     return command_unapplied(command, holder.held.token, "engine_turn_refused", message)
 
 
-async def _not_applied(holder: Holder, step: EngineStep, command: Command, message: str) -> None:
-    """End ``step`` leaving the command unapplied with ``message``; nothing where its command was taken already."""
-    async with holder.held.fenced() as write:
-        await step.ending(_refused(holder, command, message))(write)
-
-
 def _session_failed(write: SessionWrite) -> str:
     """The refusal of an engine turn whose session ``write`` failed."""
     failed = next(event for event in reversed(write.logged) if event.event == "session.failed")
@@ -182,7 +176,7 @@ def _answer(call: EngineTurnCall | None, number: int | None, refusal: str | None
 async def execute_engine_turn(holder: Holder, command: Command) -> None:
     """Open the engine's turn under the engine it came from, or leave the command unapplied with its refusal.
 
-    The whole execution up to the turn's start is the step serving the turn: the kind's report of its engine's end
+    The whole execution up to the turn's start is the step needing the engine: the kind's report of its engine's end
     anywhere in it leaves the command unapplied, ``engine ended before the turn opened``.
     """
     call = holder.engine_turn_calls.get(command.id)
@@ -198,8 +192,7 @@ async def _step_to_engine_turn(
     held = holder.held
     logged = await _logged_turn(holder, str(command.payload["frame_id"]))
     if logged is not None:
-        async with held.fenced() as write:
-            await step.ending(command_done(command, held.token))(write)
+        await step.end(held, command_done(command, held.token))
         return None, f"turn {logged[0]} ended"
     refusal = await _refusal(holder, command, call)
     identity = None
@@ -209,7 +202,7 @@ async def _step_to_engine_turn(
         except IdentityBindError as unbound:
             refusal = str(unbound)
     if refusal is not None:
-        await _not_applied(holder, step, command, refusal)
+        await step.end(held, _refused(holder, command, refusal))
         return None, refusal
     refusal = await credentials_for_turn(
         holder, command, identity, step, step.ending(_refused_by_failure(holder, command))

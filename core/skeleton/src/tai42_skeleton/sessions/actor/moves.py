@@ -129,8 +129,7 @@ async def execute_rewind(holder: Holder, command: Command) -> None:
         if step.taken:
             return
         if refusal is not None:
-            async with held.fenced() as write:
-                await step.ending(command_unapplied(command, held.token, "rewind_refused", refusal))(write)
+            await step.end(held, command_unapplied(command, held.token, "rewind_refused", refusal))
             return
         try:
             await wake_compute(held, failure_code="wake_failed")

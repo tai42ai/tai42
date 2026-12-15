@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
-from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError
+from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.log import newest_event
 from tai42_skeleton.sessions.queue import Command, pending_fail
@@ -258,17 +258,15 @@ async def kind_step(
 
     Refused, the member closed unrun, once the hold has ended; the member closed unrun, the step ended, once the step
     needing the engine has ended or the kind reported its engine's end before it in the step: the step then ended in a
-    fenced write behind the report's own.
+    fenced write behind the report's own. Every exit closes the member where it did not run.
     """
-    if await _end_step_at_engine_end(held):
-        member.close()
-        return False
     try:
+        if await _end_step_at_engine_end(held):
+            return False
         async with kind_call(held, ending, on_raise) as call:
             await member
-    except HoldEndedError:
+    finally:
         member.close()
-        raise
     return not call.ended
 
 

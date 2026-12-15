@@ -44,6 +44,11 @@ class EngineStep:
 
         return once
 
+    async def end(self, held: HeldSession, ending: Ending) -> None:
+        """End the step with ``ending`` in one fenced write of ``held``; nothing where its command was taken already."""
+        async with held.fenced() as write:
+            await self.ending(ending)(write)
+
     async def end_at_engine_end(self, write: SessionWrite) -> None:
         """End the step in the report's ``write`` of its engine's end, unless its command was taken already."""
         if self.taken:

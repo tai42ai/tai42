@@ -107,16 +107,10 @@ def dropping(holder: Holder, command: Command, cause: str) -> Ending:
     return ending
 
 
-async def _end_step(holder: Holder, step: EngineStep, ending: Ending) -> None:
-    """End ``step`` with ``ending`` in one fenced write; nothing where its command was taken already."""
-    async with holder.held.fenced() as write:
-        await step.ending(ending)(write)
-
-
 async def execute_input(holder: Holder, command: Command) -> None:
     """Run the input's turn, or drop it where the session ended or a step before its turn fails.
 
-    The whole execution up to the turn's start is the step serving the turn.
+    The whole execution up to the turn's start is the step needing the engine.
     """
     held = holder.held
     async with needing_engine(held, dropping(holder, command, ENGINE_GONE_CAUSE)) as step:
@@ -160,13 +154,13 @@ async def _input_identity(holder: Holder, command: Command, row: InputRecord, st
     record = await held.reread()
     if has_ended(record, _now()):
         cause = "expired" if state_read(record, _now()) == "expired" else "closed"
-        await _end_step(holder, step, dropping(holder, command, cause))
+        await step.end(held, dropping(holder, command, cause))
         return None
     key_identity = None
     if row.key is not None:
         key_identity = await rebuild_execution_identity(row.key)
         if key_identity is None:
-            await _end_step(holder, step, dropping(holder, command, "key revoked"))
+            await step.end(held, dropping(holder, command, "key revoked"))
             return None
     identity = key_identity
     if identity is None:
@@ -176,9 +170,7 @@ async def _input_identity(holder: Holder, command: Command, row: InputRecord, st
             message = str(unbound)
             answers = row.reply_to is not None
             finished_elsewhere = step.taken or answers
-            await _end_step(
-                holder, step, command_unapplied(command, held.token, "owner_unbound", message, done=not answers)
-            )
+            await step.end(held, command_unapplied(command, held.token, "owner_unbound", message, done=not answers))
             ending = nothing_more if finished_elsewhere else command_done(command, held.token)
             await fail_session(held, "input_failed", message, ending)
             return None
@@ -201,8 +193,7 @@ async def credentials_for_turn(
     try:
         await resolve_credentials(held, identity)
     except CredentialUnresolvedError as exc:
-        async with held.fenced() as write:
-            await step.ending(command_unapplied(command, held.token, CREDENTIAL_UNRESOLVED, str(exc), done=done))(write)
+        await step.end(held, command_unapplied(command, held.token, CREDENTIAL_UNRESOLVED, str(exc), done=done))
         return ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else str(exc)
     if not await place_credentials(held, holder.runtime, ending):
         return ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else failed_refusal(await failed_code(held))

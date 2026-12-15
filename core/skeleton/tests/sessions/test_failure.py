@@ -673,6 +673,37 @@ async def test_a_kind_call_on_a_hold_that_ended_is_refused_before_the_call_runs(
     assert session.acts == []
 
 
+@pytest.mark.parametrize(
+    ("hold_ended", "entry_write", "raised"),
+    [
+        (True, None, HoldEndedError),
+        (False, asyncio.CancelledError(), asyncio.CancelledError),
+        (False, OSError(), OSError),
+    ],
+)
+async def test_a_kind_step_whose_entry_write_at_a_reported_engine_end_does_not_return_closes_the_member_unrun(
+    monkeypatch: pytest.MonkeyPatch, hold_ended: bool, entry_write: BaseException | None, raised: type[BaseException]
+) -> None:
+    session = _Session(monkeypatch)
+    if entry_write is not None:
+        fenced_writes_fail(monkeypatch, entry_write)
+    held = held_session(Hold("t-1", ended=hold_ended))
+    ran: list[str] = []
+
+    async def start() -> None:
+        ran.append("start")
+
+    member = start()
+    async with needing_engine(held, nothing_more) as step:
+        held.engine_found_gone = True
+        with pytest.raises(raised):
+            await kind_step(held, nothing_more, member, fails_under(held, "start_failed", nothing_more))
+    assert inspect.getcoroutinestate(member) == inspect.CORO_CLOSED
+    assert step.taken is False
+    assert ran == []
+    assert session.acts == []
+
+
 @pytest.mark.parametrize("raises", [False, True])
 async def test_a_kind_call_whose_worker_stops_during_it_ends_the_hold_at_its_exit_and_leaves_its_fail_pending(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raises: bool
