@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
@@ -45,9 +46,10 @@ def _short_left_process(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_END_SECONDS", 0.2)
 
 
-# How long after its exec starts a slow host starts a group-stop case's left process: past the
-# first deadline by more than the margin, within the third run's deadline.
-_LATE_START_SECONDS = 0.3
+# How long after its exec starts a slow host starts a group-stop case's left process: within the
+# fourth run's deadline, past the third's by more than the margin, so a look past a run's deadline
+# judges the third run before its left process leaves its late marker.
+_LATE_START_SECONDS = 0.65
 
 
 def _late_marker(session: FakeSandboxSession, case: str) -> str:
@@ -153,17 +155,29 @@ class _KillEndsWithoutExitHandle(FakeExecHandle):
 
 
 class _StartsLeftProcessLateSession(FakeSandboxSession):
-    """A host that starts a group-stop case's left process :data:`_LATE_START_SECONDS` late; every stop spares it."""
+    """A host that starts a group-stop case's left process :data:`_LATE_START_SECONDS` late; every stop spares it.
+
+    A case's exec ends the markers still to come of the process its earlier exec left, so each run
+    of the case finds only its own exec's markers.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._markers_to_come: dict[str, tuple[asyncio.TimerHandle, ...]] = {}
 
     def _start_left_process_late(self, argv: Sequence[str]) -> bool:
         """Start ``argv``'s left process late, where ``argv`` is a group-stop case's exec; whether it is."""
         if (group_stop_case := group_stop_case_of(argv)) is None:
             return False
         case, sleep_seconds = group_stop_case
+        for marker_to_come in self._markers_to_come.get(case, ()):
+            marker_to_come.cancel()
         started, late = (self._resolve(marker) for marker in conformance_group_stop._markers(case))
         loop = asyncio.get_running_loop()
-        loop.call_later(_LATE_START_SECONDS, self._files.__setitem__, started, b"")
-        loop.call_later(_LATE_START_SECONDS + sleep_seconds, self._files.__setitem__, late, b"")
+        self._markers_to_come[case] = (
+            loop.call_later(_LATE_START_SECONDS, self._files.__setitem__, started, b""),
+            loop.call_later(_LATE_START_SECONDS + sleep_seconds, self._files.__setitem__, late, b""),
+        )
         return True
 
     async def exec(
