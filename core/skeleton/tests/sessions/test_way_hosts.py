@@ -18,7 +18,7 @@ from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.store import LiveConnection
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
-from tai42_kit.sandbox import ProviderRef
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
 
@@ -236,10 +236,10 @@ class _RecordingSandbox(PreparingSandbox):
         self.specs: list[SandboxSessionSpec] = []
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         self.specs.append(spec)
-        return await super()._create_compute(row, spec, way_host_addresses)
+        return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
 def _held(monkeypatch: pytest.MonkeyPatch, kind: ScriptedKind) -> tuple[HeldSession, _RecordingSandbox]:

@@ -13,7 +13,7 @@ import pytest
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_kit.sandbox import ProviderRef
 from tai42_kit.sandbox.claims import Claim
-from tai42_kit.sandbox.conformance_harness import moved_clock, overridden_settings, wrapped_primitive
+from tai42_kit.sandbox.conformance_harness import moved_clock, no_claim_to_lose, overridden_settings, wrapped_primitive
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._process_app import bind_app_with_empty_manifest
@@ -160,7 +160,7 @@ async def _a_lapsed_create(sandbox: InMemorySandbox) -> str:
         labels={},
     )
     await sandbox.session_ledger.take_for_create(row, Claim.new(0.02))
-    await sandbox._create_compute(row, _spec(row.workspace_key), ())
+    await sandbox._create_compute(row, _spec(row.workspace_key), (), no_claim_to_lose)
     await asyncio.sleep(0.1)
     return row.id
 

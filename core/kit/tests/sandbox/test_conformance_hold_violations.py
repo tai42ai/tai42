@@ -23,7 +23,14 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldError,
 )
 
-from tai42_kit.sandbox import KitSandboxSession, ListedCompute, ManagedSandbox, ProviderRef, SandboxConformanceConfig
+from tai42_kit.sandbox import (
+    ClaimRenewal,
+    KitSandboxSession,
+    ListedCompute,
+    ManagedSandbox,
+    ProviderRef,
+    SandboxConformanceConfig,
+)
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_holds import (
     check_a_destroy_overtaken_by_one_that_keeps_the_disks,
@@ -73,9 +80,9 @@ class _DoubleComputeSandbox(FakeSandbox):
     """A provider whose create leaves a second compute of the session standing."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
-        ref = await super()._create_compute(row, spec, way_host_addresses)
+        ref = await super()._create_compute(row, spec, way_host_addresses, renew)
         self.orphans.append(
             ListedCompute(
                 workspace_key=row.workspace_key,

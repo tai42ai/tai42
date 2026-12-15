@@ -15,7 +15,7 @@ from typing import ClassVar
 import pytest
 from tai42_contract.sandbox import SESSION_MARKER_NAME, ExecResult, SandboxDiskLostError, SandboxSessionSpec
 
-from tai42_kit.sandbox import KitSandboxSession, ManagedSandbox, ProviderRef, SandboxConformanceConfig
+from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ManagedSandbox, ProviderRef, SandboxConformanceConfig
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_markers import (
     check_a_first_create_stopped_before_its_markers,
@@ -73,11 +73,11 @@ class _DiskMakingSandbox(FakeSandbox):
     """A provider whose compute makes a disk that does not stand."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         if spec.durability == "persistent":
             await self._ensure_disks(row.workspace_key, spec)
-        return await super()._create_compute(row, spec, way_host_addresses)
+        return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
 class _EarlyMarkingSandbox(FakeSandbox):

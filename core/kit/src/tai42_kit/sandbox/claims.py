@@ -81,6 +81,19 @@ class ClaimExitUnansweredError(SandboxError):
     """A claim's exit did not end within the claim's timeout; what it wrote is not known."""
 
 
+type ClaimRenewal = Callable[[], Awaitable[None]]
+
+
+def raising_renewal(renew: Callable[[], Awaitable[bool]], *, what: str) -> ClaimRenewal:
+    """``renew`` as a provider calls it: a claim no longer its holder's raises :class:`ClaimLostError`."""
+
+    async def _renew() -> None:
+        if not await renew():
+            raise ClaimLostError(f"the claim of {what} was lost at its renewal")
+
+    return _renew
+
+
 async def run_under_claim[T](
     work: Callable[[], Awaitable[T]],
     *,

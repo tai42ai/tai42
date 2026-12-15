@@ -29,7 +29,7 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldError,
 )
 
-from tai42_kit.sandbox.claims import Claim, run_under_claim
+from tai42_kit.sandbox.claims import Claim, raising_renewal, run_under_claim
 from tai42_kit.sandbox.disk_marker import (
     check_markers_read,
     check_markers_written,
@@ -111,17 +111,21 @@ class _Create:
         # The token of this create's entry on its landed row, made before the entry's write.
         self._entry_token: str | None = None
         self._what = f"the create of {self._row.id}"
+        self._provider_renewal = raising_renewal(self._renew, what=self._what)
 
     async def run(self) -> SessionRow:
         """Bring the compute up under the claim and write the ``running`` row."""
         return await run_under_claim(
             self._bring_up,
             claim=self._claim,
-            renew=lambda: self._ledger.renew(self._row.id, self._claim),
+            renew=self._renew,
             release=self._write_running,
             abort=_leave_to_the_end,
             what=self._what,
         )
+
+    async def _renew(self) -> bool:
+        return await self._ledger.renew(self._row.id, self._claim)
 
     async def _bring_up(self) -> SessionRow:
         """Make what the session needs up to its serving compute; return the ``running`` row to write."""
@@ -140,7 +144,7 @@ class _Create:
         runtime = await sandbox._session(self._provider_ref, self._row)
         if persistent:
             await self._settle_disk_markers(runtime)
-        await sandbox._materialise_environment(self._provider_ref, spec)
+        await sandbox._materialise_environment(self._provider_ref, spec, self._provider_renewal)
         ttl_seconds = spec.ttl_seconds
         return replace(
             self._row,
@@ -152,7 +156,7 @@ class _Create:
 
     async def _create_compute(self) -> ProviderRef:
         try:
-            return await self._sandbox._create_compute(self._row, self._spec, ())
+            return await self._sandbox._create_compute(self._row, self._spec, (), self._provider_renewal)
         except SandboxDiskGoneError as gone:
             if self._outcome is CreateOutcome.FIRST:
                 raise

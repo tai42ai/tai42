@@ -15,7 +15,7 @@ from tai42_contract.sandbox import (
     SandboxError,
 )
 
-from tai42_kit.sandbox import ManagedSandbox
+from tai42_kit.sandbox import ClaimRenewal, ManagedSandbox
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
@@ -154,11 +154,72 @@ async def test_a_prepare_whose_claim_another_took_raises_and_leaves_the_key_to_i
     assert cache_key in sandbox.prepared
 
 
+def _renewed_after(act: Callable[[], Awaitable[None]]) -> Callable[[_Primitive], _Primitive]:
+    """A wrap whose primitive runs ``act``, then calls the renewal it was handed, then prepares."""
+
+    def _wrap(original: _Primitive) -> _Primitive:
+        async def _renewing(*args: object) -> object:
+            await act()
+            renew = cast("ClaimRenewal", args[-1])
+            await renew()
+            return await original(*args)
+
+        return _renewing
+
+    return _wrap
+
+
+async def test_the_renewal_a_prepare_hands_its_primitive_renews_the_prepare_s_claim() -> None:
+    sandbox = _sandbox()
+    row_key = sandbox._store.key("env", _env("renewed").cache_key)
+
+    async def _lapse_the_claim() -> None:
+        async with sandbox._store.client() as redis:
+            await cast("Awaitable[int]", redis.hset(row_key, "claim_until", "0"))
+
+    async def _claim_until() -> None:
+        async with sandbox._store.client() as redis:
+            claim_untils.append(await cast("Awaitable[str | None]", redis.hget(row_key, "claim_until")))
+
+    claim_untils: list[str | None] = []
+    with wrapped_primitive(
+        sandbox,
+        "_prepare_environment",
+        lambda original: followed_by(_claim_until)(_renewed_after(_lapse_the_claim)(original)),
+    ):
+        await sandbox.prepare_environment(_env("renewed"))
+
+    [claim_until] = claim_untils
+    assert claim_until is not None
+    assert int(claim_until) > 0
+
+
+async def test_a_prepare_whose_claim_another_took_stops_at_its_primitive_s_renewal() -> None:
+    sandbox = _sandbox()
+    cache_key = _env("taken").cache_key
+    takers: list[Claim] = []
+
+    async def _taken_by_another() -> None:
+        takers.append(await _take_over(sandbox, cache_key))
+
+    with (
+        wrapped_primitive(sandbox, "_prepare_environment", _renewed_after(_taken_by_another)),
+        pytest.raises(ClaimLostError, match=r"^the claim of the prepare of .* was lost at its renewal$"),
+    ):
+        await sandbox.prepare_environment(_env("taken"))
+
+    [row] = await _rows(sandbox)
+    assert (row.state, row.claim) == ("preparing", takers[0].token)
+    assert sandbox.prepared == {}
+
+
 class _MiskeyingSandbox(FakeSandbox):
     """A provider that answers a prepare with another definition's key."""
 
-    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
-        made = await super()._prepare_environment(definition, cache_key)
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> PreparedEnvironmentRef:
+        made = await super()._prepare_environment(definition, cache_key, renew)
         return made.model_copy(update={"cache_key": _env("other").cache_key})
 
 

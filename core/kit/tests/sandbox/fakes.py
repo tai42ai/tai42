@@ -42,6 +42,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import (
+    ClaimRenewal,
     ListedCompute,
     ListedEnvironment,
     ManagedSandbox,
@@ -668,7 +669,7 @@ class FakeSandbox(ManagedSandbox):
         self.homes.setdefault(workspace_key, {})
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         key = row.workspace_key
         self.created_specs.append(spec)
@@ -708,7 +709,9 @@ class FakeSandbox(ManagedSandbox):
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         return self.sessions[str(provider_ref["id"])]
 
-    async def _materialise_environment(self, provider_ref: ProviderRef, spec: SandboxSessionSpec) -> None:
+    async def _materialise_environment(
+        self, provider_ref: ProviderRef, spec: SandboxSessionSpec, renew: ClaimRenewal
+    ) -> None:
         self.acts.append(("materialise", provider_ref["id"]))
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
@@ -735,7 +738,9 @@ class FakeSandbox(ManagedSandbox):
         self._persistent.pop(workspace_key, None)
         self.homes.pop(workspace_key, None)
 
-    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> PreparedEnvironmentRef:
         self.prepare_calls += 1
         ref = f"fake-env-{len(self.prepared)}"
         self.prepared[cache_key] = ref

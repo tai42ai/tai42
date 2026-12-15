@@ -24,6 +24,8 @@ from tai42_contract.sandbox import (
     SandboxVerbNotSupportedError,
 )
 
+from tai42_kit.sandbox.claims import ClaimRenewal
+
 if TYPE_CHECKING:
     from tai42_kit.sandbox.ledger import SessionRow
     from tai42_kit.sandbox.session import ManagedSandboxSession
@@ -86,7 +88,7 @@ class ProviderPrimitives(ABC):
 
     @abstractmethod
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         """Bring up the compute of ``row``'s session from ``spec``, with nothing run in it, and return its ref.
 
@@ -94,11 +96,22 @@ class ProviderPrimitives(ABC):
         ``way_host_addresses`` among them. It makes no durable disk: a persistent ``spec`` comes up
         over the key's disks, and one that does not stand raises :class:`SandboxDiskGoneError`
         before anything is made. A facet it cannot honour raises ``SandboxSpecRejectedError``, never
-        a silent downgrade. A compute standing on the key is a leftover it removes, never adopts.
+        a silent downgrade.
+
+        ``renew`` renews the caller's claim and raises once the claim is no longer the caller's; it
+        is called as the primitive waits, and first where a compute stands under the key's name,
+        before that compute is removed or taken over. Such a compute is removed where it holds no
+        durable disk, and taken over where it is the holder of the key's disks.
         """
 
-    async def _materialise_environment(self, provider_ref: ProviderRef, spec: SandboxSessionSpec) -> None:
-        """Do the provider's own work in the compute before it serves the session; none unless it has some."""
+    async def _materialise_environment(
+        self, provider_ref: ProviderRef, spec: SandboxSessionSpec, renew: ClaimRenewal
+    ) -> None:
+        """Do the provider's own work in the compute before it serves the session; none unless it has some.
+
+        ``renew`` renews the caller's claim and raises once the claim is no longer the caller's; it is
+        called as the work waits.
+        """
         return
 
     async def _describe_compute(
@@ -131,8 +144,14 @@ class ProviderPrimitives(ABC):
         as the listing reads it, logged at warning where this call removed it, and not listed.
         """
 
-    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
-        """Prepare ``definition`` under the name of ``cache_key`` and return its ref."""
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> PreparedEnvironmentRef:
+        """Prepare ``definition`` under the name of ``cache_key`` and return its ref.
+
+        ``renew`` renews the caller's claim on the key and raises once the claim is no longer the
+        caller's; it is called as the preparation waits.
+        """
         raise SandboxVerbNotSupportedError("prepare_environment", type(self).__name__)
 
     async def _remove_environment(self, cache_key: str) -> None:

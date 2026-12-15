@@ -34,6 +34,7 @@ from tai42_kit.sandbox import (
     MARKER_ROW,
     MARKER_SANDBOX,
     MARKER_WORKSPACE,
+    ClaimRenewal,
     ComputeMarkers,
     ListedCompute,
     ManagedSandbox,
@@ -164,7 +165,7 @@ class DockerSandbox(ManagedSandbox):
             )
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         config = await self._ready_engine_for(spec)
         markers = ComputeMarkers.of_session(

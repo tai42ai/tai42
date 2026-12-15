@@ -33,6 +33,7 @@ from tai42_kit.sandbox.conformance_harness import (
     expect_file_as_put,
     expect_refusal,
     followed_by,
+    no_claim_to_lose,
     overridden_settings,
     peer_of,
     permissive_policy,
@@ -273,7 +274,7 @@ async def check_a_leftover_compute_is_removed(sandbox: ManagedSandbox, config: S
     key = "conf-leftover"
     spec = conformance_spec(config, workspace_key=key)
     resolved = resolve_spec(spec, permissive_policy())
-    leftover = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, ())
+    leftover = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, (), no_claim_to_lose)
     try:
         session = await sandbox.create_session(spec)
         try:

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from tai42_contract.sandbox import PreparedEnvironmentRef, ProviderCapabilities, SandboxSessionSpec
 
 from tai42_kit.sandbox import (
+    ClaimRenewal,
     ListedCompute,
     ManagedSandbox,
     ManagedSandboxSession,
@@ -29,7 +30,7 @@ class BareSandbox(ManagedSandbox):
         return SandboxDispatchSettings()
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         raise NotImplementedError
 

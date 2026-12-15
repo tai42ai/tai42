@@ -23,6 +23,7 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 from tai42_kit.sandbox import (
+    ClaimRenewal,
     ListedCompute,
     ManagedSandbox,
     ManagedSandboxSession,
@@ -179,7 +180,7 @@ class InMemorySandbox(ManagedSandbox):
         self.homes.setdefault(workspace_key, {})
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         key = row.workspace_key
         files: dict[str, bytes] = {}

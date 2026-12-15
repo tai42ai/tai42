@@ -248,6 +248,10 @@ def output_bound_out_of_reach(sandbox: ManagedSandbox) -> contextlib.AbstractCon
     return overridden_settings(sandbox, exec_output_max_bytes=_BEYOND_ANY_OUTPUT)
 
 
+async def no_claim_to_lose() -> None:
+    """The renewal a primitive is handed where it is called outside any claim: there is no claim to lose."""
+
+
 @contextlib.contextmanager
 def wrapped_primitive(
     sandbox: ManagedSandbox, name: str, wrap: Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]

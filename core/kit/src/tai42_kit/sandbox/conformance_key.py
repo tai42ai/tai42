@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from tai42_contract.sandbox import ExecResult, SandboxSessionSpec
 
-from tai42_kit.sandbox.conformance_harness import permissive_policy
+from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, permissive_policy
 from tai42_kit.sandbox.create_checks import resolve_spec
 from tai42_kit.sandbox.disk_marker import disk_marker_paths
 from tai42_kit.sandbox.ledger import SessionRow
@@ -111,7 +111,7 @@ async def compute_of_the_suite(
     """
     resolved = resolve_spec(spec, permissive_policy())
     row = creating_row(sandbox, resolved)
-    provider_ref = await sandbox._create_compute(row, resolved, ())
+    provider_ref = await sandbox._create_compute(row, resolved, (), no_claim_to_lose)
     try:
         yield await sandbox._session(provider_ref, row)
     finally:

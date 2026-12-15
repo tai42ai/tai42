@@ -20,12 +20,14 @@ from tai42_contract.sandbox import (
     SandboxStreamExit,
 )
 from tai42_kit.sandbox import (
+    ClaimRenewal,
     HostExecHandle,
     ListedCompute,
     ProviderRef,
     SandboxDiskGoneError,
     compute_directory_of,
 )
+from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.ledger import SessionRow
 
 import tai42_sandbox_local
@@ -63,11 +65,14 @@ def _row(key: str = "ws", *, durability: str = "ephemeral") -> SessionRow:
 
 
 async def _compute(
-    sandbox: LocalSandbox, row: SessionRow | None = None, env: dict[str, SecretStr] | None = None
+    sandbox: LocalSandbox,
+    row: SessionRow | None = None,
+    env: dict[str, SecretStr] | None = None,
+    renew: ClaimRenewal = no_claim_to_lose,
 ) -> ProviderRef:
     row = row or _row()
     spec = session_spec(workspace_key=row.workspace_key, durability=row.durability, env=env or {})
-    return await sandbox._make_compute(row, spec, ("192.0.2.7",))
+    return await sandbox._make_compute(row, spec, ("192.0.2.7",), renew)
 
 
 async def _runtime(sandbox: LocalSandbox, ref: ProviderRef) -> LocalSandboxSession:
@@ -105,7 +110,7 @@ async def test_both_creating_primitives_refuse_a_home_before_anything_is_made(
     with pytest.raises(SandboxSpecRejectedError, match="home_path"):
         await sandbox._ensure_disks("ws", spec)
     with pytest.raises(SandboxSpecRejectedError, match="home_path"):
-        await sandbox._create_compute(_row(), spec, ())
+        await sandbox._create_compute(_row(), spec, (), no_claim_to_lose)
     assert list(local_root.iterdir()) == []
 
 

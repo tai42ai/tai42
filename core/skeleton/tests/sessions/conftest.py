@@ -38,7 +38,7 @@ from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.sandbox import ProviderRef
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tests._process_app import bind_app_with_empty_manifest
@@ -136,7 +136,9 @@ class PreparingSandbox(InMemorySandbox):
         environment = SandboxEnvironmentCapability(form="directory")
         return (await super().capabilities()).model_copy(update={"environment": environment})
 
-    async def _prepare_environment(self, definition: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> PreparedEnvironmentRef:
         self.prepared.append(cache_key)
         return PreparedEnvironmentRef(cache_key=cache_key, ref=f"prepared-{cache_key}")
 

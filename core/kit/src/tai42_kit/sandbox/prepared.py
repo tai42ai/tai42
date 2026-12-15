@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError
 
-from tai42_kit.sandbox.claims import Claim, run_under_claim
+from tai42_kit.sandbox.claims import Claim, raising_renewal, run_under_claim
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentRow
 from tai42_kit.sandbox.interval_acts import act_on_each
 from tai42_kit.sandbox.ledger import SessionLedger
@@ -60,9 +60,13 @@ class PreparedEnvironments:
         self, sandbox: ManagedSandbox, environment: PreparedEnvironment, claim: Claim
     ) -> PreparedEnvironmentRef:
         cache_key = environment.cache_key
+        what = f"the prepare of {cache_key}"
+
+        async def _renew() -> bool:
+            return await self._ledger.renew(cache_key, claim)
 
         async def _prepare() -> PreparedEnvironmentRef:
-            made = await sandbox._prepare_environment(environment, cache_key)
+            made = await sandbox._prepare_environment(environment, cache_key, raising_renewal(_renew, what=what))
             if made.cache_key != cache_key:
                 await sandbox._remove_environment(cache_key)
                 raise SandboxError(f"the provider prepared {made.cache_key} for the definition {cache_key}")
@@ -71,10 +75,10 @@ class PreparedEnvironments:
         made = await run_under_claim(
             _prepare,
             claim=claim,
-            renew=lambda: self._ledger.renew(cache_key, claim),
+            renew=_renew,
             release=lambda prepared: self._ledger.write_ready(cache_key, claim, ref=prepared.ref),
             abort=lambda: self._ledger.remove_claimed(cache_key, claim),
-            what=f"the prepare of {cache_key}",
+            what=what,
         )
         logger.info("sandbox prepared environment %s ready as %s", cache_key, made.ref)
         return made

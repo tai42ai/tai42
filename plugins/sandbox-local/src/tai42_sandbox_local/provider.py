@@ -54,6 +54,7 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
+    ClaimRenewal,
     ComputeMarkers,
     ListedCompute,
     ManagedSandbox,
@@ -226,13 +227,13 @@ class LocalSandbox(ManagedSandbox):
     # -- the compute --------------------------------------------------------------
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         self._refuse_home(spec)
-        return await self._make_compute(row, spec, way_host_addresses)
+        return await self._make_compute(row, spec, way_host_addresses, renew)
 
     async def _make_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         """Make the compute directory of ``row``'s session, held by this process, with the session's facts in it."""
         settings = self._settings()

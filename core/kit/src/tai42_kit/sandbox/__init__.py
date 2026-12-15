@@ -52,6 +52,7 @@ kit imports and CONSUMES them at the chokepoint.
 """
 
 from tai42_kit.sandbox.base import ManagedSandbox, image_of, workspace_key_of
+from tai42_kit.sandbox.claims import ClaimLostError, ClaimRenewal
 from tai42_kit.sandbox.conformance import run_sandbox_conformance
 from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, TierProbe, permissive_policy
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
@@ -106,6 +107,8 @@ __all__ = [
     "MARKER_SANDBOX",
     "MARKER_WAY_HOSTS",
     "MARKER_WORKSPACE",
+    "ClaimLostError",
+    "ClaimRenewal",
     "ComputeHolder",
     "ComputeMarkers",
     "ComputeRecord",

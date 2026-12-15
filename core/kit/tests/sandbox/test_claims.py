@@ -11,7 +11,13 @@ from datetime import UTC, datetime
 import pytest
 from tai42_contract.sandbox import SandboxError
 
-from tai42_kit.sandbox.claims import Claim, ClaimExitUnansweredError, ClaimLostError, run_under_claim
+from tai42_kit.sandbox.claims import (
+    Claim,
+    ClaimExitUnansweredError,
+    ClaimLostError,
+    raising_renewal,
+    run_under_claim,
+)
 from tai42_kit.sandbox.ledger import CreateOutcome, CreateTake, LapsedTakeOutcome, LedgerStore, SessionLedger
 from tai42_kit.sandbox.settings import sandbox_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
@@ -25,6 +31,38 @@ def test_a_claim_s_timeout_in_milliseconds_is_at_least_one() -> None:
 
 def test_each_new_claim_has_a_token_of_its_own() -> None:
     assert Claim.new(1).token != Claim.new(1).token
+
+
+# -- the renewal a provider calls -----------------------------------------------------------------
+
+
+async def test_a_provider_s_renewal_of_a_claim_still_held_renews_it_and_returns() -> None:
+    renewals: list[str] = []
+
+    async def renew() -> bool:
+        renewals.append("renewed")
+        return True
+
+    assert await raising_renewal(renew, what="the act")() is None
+    assert renewals == ["renewed"]
+
+
+async def test_a_provider_s_renewal_of_a_claim_no_longer_held_raises_the_lost_claim() -> None:
+    async def lost() -> bool:
+        return False
+
+    with pytest.raises(ClaimLostError, match=r"^the claim of the act was lost at its renewal$"):
+        await raising_renewal(lost, what="the act")()
+
+
+@pytest.mark.parametrize("failure", [ConnectionError("redis gone"), asyncio.CancelledError()])
+async def test_a_provider_s_renewal_raises_what_the_renewal_itself_raised(failure: BaseException) -> None:
+    async def fails() -> bool:
+        raise failure
+
+    with pytest.raises(type(failure)) as raised:
+        await raising_renewal(fails, what="the act")()
+    assert raised.value is failure
 
 
 class _Frame:

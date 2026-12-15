@@ -20,6 +20,7 @@ from tai42_contract.sandbox import (
     SandboxUnavailableError,
 )
 from tai42_kit.sandbox import (
+    ClaimRenewal,
     ManagedSandbox,
     ManagedSandboxSession,
     ProviderObject,
@@ -40,7 +41,7 @@ class _FakeSandbox(ManagedSandbox):
     in-process Redis drives ``list_sessions`` / ``reap``)."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         raise NotImplementedError
 

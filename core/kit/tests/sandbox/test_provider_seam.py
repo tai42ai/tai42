@@ -16,7 +16,7 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import ManagedSandbox, SandboxDiskGoneError, SandboxSettings, permissive_policy
-from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.create_checks import check_offered, resolve_spec
 
 from .seam_provider import BareSandbox, DeclaringSandbox, prepared_spec, seam_spec
@@ -41,7 +41,10 @@ def test_a_provider_without_an_act_every_provider_has_cannot_be_built(act: str) 
     [
         ("the disks of a persistent session", lambda sandbox: sandbox._ensure_disks("ws-1", seam_spec())),
         ("remove_workspace", lambda sandbox: sandbox._remove_disks("ws-1")),
-        ("prepare_environment", lambda sandbox: sandbox._prepare_environment(_DEFINITION, _DEFINITION.cache_key)),
+        (
+            "prepare_environment",
+            lambda sandbox: sandbox._prepare_environment(_DEFINITION, _DEFINITION.cache_key, no_claim_to_lose),
+        ),
         ("the removal of a prepared environment", lambda sandbox: sandbox._remove_environment("sha256:abc")),
     ],
     ids=["ensure-disks", "remove-disks", "prepare-environment", "remove-environment"],
@@ -58,7 +61,7 @@ async def test_an_act_a_provider_does_not_implement_is_refused_naming_it(
 async def test_a_provider_with_no_work_of_its_own_in_the_compute_materialises_nothing() -> None:
     sandbox = BareSandbox()
 
-    await sandbox._materialise_environment({"id": "c-1"}, seam_spec())
+    await sandbox._materialise_environment({"id": "c-1"}, seam_spec(), no_claim_to_lose)
 
     assert sandbox.acts == []
 

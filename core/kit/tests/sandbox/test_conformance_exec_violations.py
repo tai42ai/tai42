@@ -26,7 +26,7 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import ProviderRef, conformance_exec
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef, conformance_exec
 from tai42_kit.sandbox.conformance_exec import (
     check_credential_channels_are_invisible,
     check_exec_and_env,
@@ -278,10 +278,10 @@ class _EnvEmptyingSandbox(FakeSandbox):
     """A provider that sets each name of the spec's env with an empty value."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
         emptied = {name: SecretStr("") for name in spec.env}
-        return await super()._create_compute(row, spec.model_copy(update={"env": emptied}), way_host_addresses)
+        return await super()._create_compute(row, spec.model_copy(update={"env": emptied}), way_host_addresses, renew)
 
 
 async def test_an_exec_whose_command_fails_is_caught() -> None:
