@@ -1,7 +1,8 @@
 """The engine's calls of the platform's tools in a ``claude_code`` turn, on the holder's side: each call run under the
-frame's ``call_id`` and its end handed back, a tool outside the reach refused with the platform's text, a definition
-asked for, the reach the ``turn`` frame carries and its change, a call the stop ends, a call presented again after a
-take-over answered from the log, and the platform's own ``ask`` tool."""
+frame's ``call_id`` and its end handed back, a tool outside the reach refused with the platform's text, a call naming
+a turn that ended and no work refused, a definition asked for, the reach the ``turn`` frame carries and its change, a
+call the stop ends, a call presented again after a take-over answered from the log, and the platform's own ``ask``
+tool."""
 
 from __future__ import annotations
 
@@ -99,6 +100,19 @@ async def test_a_call_and_a_definition_of_a_tool_outside_the_reach_are_answered_
     (result,) = await events_named(api, session_id, "bridge.result")
     assert (result["data"]["call_id"], result["data"]["error"]) == (called["call"]["call_id"], refusal)
     assert (await kind_events(api, session_id, number))[0] == ("error", {"code": "describe_failed", "message": refusal})
+    await close(api, session_id)
+
+
+async def test_a_call_naming_a_turn_that_ended_and_no_work_is_refused_and_never_runs(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api, session_id = await playing(claude_agent_stack, uniq, keep_running=True, tools=[_ECHO])
+    number = await played(api, session_id, after=[{"call": _ECHO, "arguments": {"payload": "late"}}])
+
+    (ended,) = await written_down(engine_home(claude_agent_stack, session_id), "requests", 1)
+    assert (ended["call"]["ok"], ended["call"]["error"]) == (False, f"turn {number} ended")
+    assert "bridge.call" not in await event_names(api, session_id)
+    await state(api, session_id, "idle")
     await close(api, session_id)
 
 

@@ -1,6 +1,7 @@
 """A stop of a ``claude_code`` turn on the holder's side: the stop's ``interrupt`` reaching the engine and the turn
-ended stopped at the engine's ``turn_done``, a prompt queued behind it running as the next turn, a question the turn
-asked withdrawn, and a turn of the engine's own stopped as a platform turn is."""
+ended stopped at the engine's ``turn_done``, with the result read under it or with none, a prompt queued behind it
+running as the next turn, a question the turn asked withdrawn, and a turn of the engine's own stopped as a platform
+turn is."""
 
 from __future__ import annotations
 
@@ -32,6 +33,20 @@ async def test_a_stopped_turn_reaches_the_engine_and_ends_stopped_at_its_turn_do
     assert ended["data"]["stopped"] is True
     assert "cause" not in ended["data"]
     assert await kind_events(api, session_id, number) == [("message.final", _STOPPED), ("usage", _NO_FIGURES)]
+    await state(api, session_id, "idle")
+    await close(api, session_id)
+
+
+async def test_a_stopped_turn_the_engine_ends_with_no_result_ends_with_its_figures_unknown_and_no_final(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api, session_id = await playing(claude_agent_stack, uniq)
+    number = await sent_turn(api, session_id, steps([{"interrupted": True}]))
+    await event(api, session_id, "turn.started")
+    assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": number}
+
+    assert (await turn_ended(api, session_id, number))["data"]["stopped"] is True
+    assert await kind_events(api, session_id, number) == [("usage", _NO_FIGURES)]
     await state(api, session_id, "idle")
     await close(api, session_id)
 
