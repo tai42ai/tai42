@@ -1,4 +1,4 @@
-"""A hold's turns on the holder's side: the input's turn, each frame of the engine handed on, the turn's ends.
+"""A hold on the holder's side: its relays, the input's turn, each frame of the engine handed on, the turns' ends.
 
 The frames are handed on in the order read. An ``event`` of the input's turn is acknowledged once the platform asked
 the turn's iterator for the next event, so the log holds every event acknowledged; one of the engine's own turn once
@@ -143,8 +143,8 @@ class _InputTurn:
             self._handed.get_nowait().taken.set_result(None)
 
 
-class HoldTurns:
-    """The turns of one hold, its delivery, and what it binds for them while its relays last."""
+class Hold:
+    """One hold of the kind: its delivery, its turns, and what it binds for them while its relays last."""
 
     def __init__(self, delivery: Delivery) -> None:
         """Hold no turn and bind nothing."""
@@ -380,4 +380,4 @@ def _error(code: str, message: str) -> ErrorEvent:
     return ErrorEvent(data=FailureText(code=code, message=message))
 
 
-__all__ = ["HoldTurns", "TurnFrameOfHold"]
+__all__ = ["Hold", "TurnFrameOfHold"]

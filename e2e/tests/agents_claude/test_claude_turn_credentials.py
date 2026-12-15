@@ -13,10 +13,12 @@ from tai42_e2e.connections import start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import close, event, event_names, opened, person, state, template
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.scripted_engine.wire import credentials
 
 from ._claude_support import (
     CLAUDE_CODE,
     PLAYS_EACH_INPUT,
+    SANDBOX_HOME,
     WAY_FIELDS,
     engine_home,
     play,
@@ -26,7 +28,9 @@ from ._claude_support import (
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
-_KEY_FILE = "/home/sandbox/.tai42/creds/key-files/GOOGLE_APPLICATION_CREDENTIALS"
+#: The service account's key file, by its path in the engine's credentials folder and as the engine reads it.
+_KEY_FILE = f"{credentials.KEY_FILES_FOLDER}/GOOGLE_APPLICATION_CREDENTIALS"
+_KEY_FILE_PATH = f"{SANDBOX_HOME}/.tai42/{credentials.CREDENTIALS_DIRECTORY}/{_KEY_FILE}"
 
 #: The files each way places, by their path in the engine's credentials folder.
 _WAY_FILES = {
@@ -38,8 +42,8 @@ _WAY_FILES = {
         "CLAUDE_CODE_USE_BEDROCK": "1",
     },
     "vertex_service_account": {
-        "GOOGLE_APPLICATION_CREDENTIALS": _KEY_FILE,
-        "key-files/GOOGLE_APPLICATION_CREDENTIALS": '{"type": "service_account"}',
+        "GOOGLE_APPLICATION_CREDENTIALS": _KEY_FILE_PATH,
+        _KEY_FILE: '{"type": "service_account"}',
         "ANTHROPIC_VERTEX_PROJECT_ID": "acme-project",
         "CLOUD_ML_REGION": "global",
         "CLAUDE_CODE_USE_VERTEX": "1",

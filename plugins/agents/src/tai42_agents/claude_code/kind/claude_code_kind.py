@@ -32,10 +32,10 @@ from tai42_agents.claude_code.kind.delivery import (
     HoldDroppedError,
     LoggedFrame,
 )
+from tai42_agents.claude_code.kind.hold import Hold
 from tai42_agents.claude_code.kind.home import SessionCommandError
 from tai42_agents.claude_code.kind.life import attach_engine, start_engine
 from tai42_agents.claude_code.kind.shutdown import shut_down_engine
-from tai42_agents.claude_code.kind.turn import HoldTurns
 
 logger = logging.getLogger(__name__)
 
@@ -53,14 +53,14 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
             relay_killed=self._relay_killed,
             act_failed=self._act_failed,
         )
-        self._holds: weakref.WeakKeyDictionary[SessionRuntime, HoldTurns] = weakref.WeakKeyDictionary()
+        self._holds: weakref.WeakKeyDictionary[SessionRuntime, Hold] = weakref.WeakKeyDictionary()
 
-    def _hold_of(self, rt: SessionRuntime) -> HoldTurns:
-        """The turns of the hold ``rt`` serves, and its delivery: kept as long as the platform keeps ``rt``."""
-        turns = self._holds.get(rt)
-        if turns is None:
-            turns = self._holds[rt] = HoldTurns(Delivery(rt, self._acts))
-        return turns
+    def _hold_of(self, rt: SessionRuntime) -> Hold:
+        """The hold ``rt`` serves: kept as long as the platform keeps ``rt``."""
+        hold = self._holds.get(rt)
+        if hold is None:
+            hold = self._holds[rt] = Hold(Delivery(rt, self._acts))
+        return hold
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         """Write ``template``'s files into the session."""
