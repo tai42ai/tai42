@@ -15,19 +15,15 @@ from collections.abc import Awaitable, Callable
 
 from tai42_contract.sandbox import SandboxSession
 
+from tai42_kit.sandbox.conformance_harness import has_file, remove_files
+
 logger = logging.getLogger(__name__)
 
 # How many times an unjudged case runs again, each time at twice its deadline before.
 _DEADLINE_DOUBLINGS = 4
 
-# How often a case looks for a file its exec leaves, and the ``timeout_seconds`` of each look.
+# How often a case looks for a file its exec leaves.
 _FILE_LOOK_INTERVAL_SECONDS = 0.05
-_FILE_LOOK_TIMEOUT_SECONDS = 30.0
-
-# The shell scripts of a look for the file named by their first argument, and of a read of it:
-# the shell's own ``test``, never one a ``PATH`` may put first; a read of a file not there exits 3.
-_FILE_LOOK_SCRIPT = 'test -e "$1"'
-_FILE_READ_SCRIPT = 'test -e "$1" || exit 3; cat "$1"'
 
 
 class DeadlineCaseUnjudgedError(Exception):
@@ -58,24 +54,6 @@ async def judge_at_growing_deadlines(
             return
 
 
-async def has_file(session: SandboxSession, name: str) -> bool:
-    """Whether the file ``name``, in the session's working directory, is there, as a one-shot exec finds it."""
-    result = await session.exec(["sh", "-c", _FILE_LOOK_SCRIPT, "sh", name], timeout_seconds=_FILE_LOOK_TIMEOUT_SECONDS)
-    if result.exit_code not in (0, 1):
-        raise AssertionError(f"the look for {name} exited {result.exit_code}: {result.stderr.strip()}")
-    return result.exit_code == 0
-
-
-async def read_file(session: SandboxSession, name: str) -> str | None:
-    """The text of the file ``name`` in the session's working directory, read by a one-shot exec; ``None`` if absent."""
-    result = await session.exec(["sh", "-c", _FILE_READ_SCRIPT, "sh", name], timeout_seconds=_FILE_LOOK_TIMEOUT_SECONDS)
-    if result.exit_code == 3:
-        return None
-    if result.exit_code != 0:
-        raise AssertionError(f"the read of {name} exited {result.exit_code}: {result.stderr.strip()}")
-    return result.stdout
-
-
 async def has_file_by(session: SandboxSession, name: str, at: float) -> bool:
     """Whether the file ``name`` is found there by ``at``, a time of the running loop's clock, looking until then."""
     loop = asyncio.get_running_loop()
@@ -88,14 +66,7 @@ async def has_file_by(session: SandboxSession, name: str, at: float) -> bool:
         await asyncio.sleep(_FILE_LOOK_INTERVAL_SECONDS)
 
 
-async def remove_files(session: SandboxSession, *names: str) -> None:
-    """Remove the files ``names`` from the session's working directory, those not there included."""
-    result = await session.exec(["rm", "-f", *names], timeout_seconds=_FILE_LOOK_TIMEOUT_SECONDS)
-    if result.exit_code != 0:
-        raise AssertionError(f"the files {names} could not be removed (exit {result.exit_code}): {result.stderr}")
-
-
-async def start_case(session: SandboxSession, *leftovers: str) -> float:
+async def remove_leftovers_and_read_clock(session: SandboxSession, *leftovers: str) -> float:
     """Remove the files ``leftovers`` an earlier run of a case's exec left; the running loop's time once they are gone.
 
     The case starts its exec after that time: the exec's deadline falls no earlier than that

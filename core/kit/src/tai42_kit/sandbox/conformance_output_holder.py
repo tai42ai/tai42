@@ -22,13 +22,13 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_growing_deadline import (
     DeadlineCaseUnjudgedError,
-    has_file,
     judge_at_growing_deadlines,
-    start_case,
+    remove_leftovers_and_read_clock,
 )
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
+    has_file,
     output_bound_out_of_reach,
     stop_descendant,
 )
@@ -200,7 +200,7 @@ async def _run_held_output(
     failure: str,
 ) -> None:
     """One run of the output-holder exec ``argv`` at ``deadline_seconds``, read as the other arguments say."""
-    started = await start_case(session, _OUTPUT_WRITER_PIDFILE)
+    started = await remove_leftovers_and_read_clock(session, _OUTPUT_WRITER_PIDFILE)
     handle = await session.exec_start(list(argv), timeout_seconds=deadline_seconds)
     judged = False
     try:

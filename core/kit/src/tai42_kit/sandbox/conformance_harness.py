@@ -1,4 +1,4 @@
-"""The conformance harness: what a provider tells the suite, the policy it binds, the specs, stops and tars it drives.
+"""The conformance harness: what a provider tells the suite, the policy it binds, the specs, stops, file looks and tars.
 
 Two harness rules: every spec pins ``network="egress"`` explicitly, the one tier a direct-host
 provider accepts, and the suite binds a permissive :class:`SandboxPolicy` before driving
@@ -55,6 +55,14 @@ _BEYOND_ANY_OUTPUT = 1 << 62
 
 # The bound of the one-shot exec that stops a descendant a case started.
 _DESCENDANT_STOP_TIMEOUT_SECONDS = 10.0
+
+# The ``timeout_seconds`` of each one-shot exec that looks for, reads or removes a case's files.
+_FILE_LOOK_TIMEOUT_SECONDS = 30.0
+
+# The shell scripts of a look for the file named by their first argument, and of a read of it:
+# the shell's own ``test``, never one a ``PATH`` may put first; a read of a file not there exits 3.
+_FILE_LOOK_SCRIPT = 'test -e "$1"'
+_FILE_READ_SCRIPT = 'test -e "$1" || exit 3; cat "$1"'
 
 
 # A tar of no entry: its two end-of-archive blocks.
@@ -190,6 +198,31 @@ async def make_symbolic_link(session: SandboxSession, target: str, link: str) ->
     result = await session.exec(["ln", "-s", target, link], timeout_seconds=30)
     if result.exit_code != 0:
         raise AssertionError(f"the symbolic link {link!r} could not be made (exit {result.exit_code}): {result.stderr}")
+
+
+async def has_file(session: SandboxSession, name: str) -> bool:
+    """Whether the file ``name``, in the session's working directory, is there, as a one-shot exec finds it."""
+    result = await session.exec(["sh", "-c", _FILE_LOOK_SCRIPT, "sh", name], timeout_seconds=_FILE_LOOK_TIMEOUT_SECONDS)
+    if result.exit_code not in (0, 1):
+        raise AssertionError(f"the look for {name} exited {result.exit_code}: {result.stderr.strip()}")
+    return result.exit_code == 0
+
+
+async def read_file(session: SandboxSession, name: str) -> str | None:
+    """The text of the file ``name`` in the session's working directory, read by a one-shot exec; ``None`` if absent."""
+    result = await session.exec(["sh", "-c", _FILE_READ_SCRIPT, "sh", name], timeout_seconds=_FILE_LOOK_TIMEOUT_SECONDS)
+    if result.exit_code == 3:
+        return None
+    if result.exit_code != 0:
+        raise AssertionError(f"the read of {name} exited {result.exit_code}: {result.stderr.strip()}")
+    return result.stdout
+
+
+async def remove_files(session: SandboxSession, *names: str) -> None:
+    """Remove the files ``names`` from the session's working directory, those not there included."""
+    result = await session.exec(["rm", "-f", *names], timeout_seconds=_FILE_LOOK_TIMEOUT_SECONDS)
+    if result.exit_code != 0:
+        raise AssertionError(f"the files {names} could not be removed (exit {result.exit_code}): {result.stderr}")
 
 
 async def runtime_of(session: SandboxSession) -> ManagedSandboxSession:

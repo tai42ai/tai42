@@ -26,18 +26,18 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_growing_deadline import (
     DeadlineCaseUnjudgedError,
-    has_file,
     has_file_by,
     judge_at_growing_deadlines,
-    read_file,
-    remove_files,
+    remove_leftovers_and_read_clock,
     sleep_until,
-    start_case,
 )
 from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
+    has_file,
     output_bound_out_of_reach,
+    read_file,
+    remove_files,
     stop_descendant,
 )
 
@@ -170,7 +170,7 @@ async def check_late_read_after_exit(sandbox: ManagedSandbox, config: SandboxCon
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, _GIVEN_MARKER)
+            started = await remove_leftovers_and_read_clock(session, _GIVEN_MARKER)
             handle = await session.exec_start(list(_LATE_READ_ARGV), timeout_seconds=deadline_seconds)
             await handle.write_stdin(b"conf-late\n")
             await handle.close_stdin()
@@ -246,7 +246,7 @@ async def _assert_large_output_read_late(
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, _GIVEN_MARKER)
+            started = await remove_leftovers_and_read_clock(session, _GIVEN_MARKER)
             handle = await session.exec_start(list(_LARGE_OUTPUT_ARGV), timeout_seconds=deadline_seconds)
             await _given_by_half_deadline(session, handle, started, deadline_seconds)
             await sleep_until(started + deadline_seconds * 1.5)
@@ -303,7 +303,7 @@ async def check_kill_after_deadline(sandbox: ManagedSandbox, config: SandboxConf
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, _PIPE_HOLDER_PIDFILE)
+            started = await remove_leftovers_and_read_clock(session, _PIPE_HOLDER_PIDFILE)
             handle = await session.exec_start(list(_PIPE_HOLDER_ARGV), timeout_seconds=deadline_seconds)
             output = handle.output
             first: SandboxStreamChunk | SandboxStreamExit | None = None
@@ -440,7 +440,7 @@ async def check_interactive_timeout_counts_output(sandbox: ManagedSandbox, confi
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, _GIVEN_MARKER)
+            started = await remove_leftovers_and_read_clock(session, _GIVEN_MARKER)
             handle = await session.exec_start(list(_COUNTED_ARGV), timeout_seconds=deadline_seconds)
             await handle.write_stdin(_COUNTED_OUTPUT)
             await sleep_until(started + deadline_seconds * 1.5)
@@ -475,7 +475,7 @@ async def check_interactive_timeout_counts_large_output(
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, _WRITTEN_RECORD)
+            started = await remove_leftovers_and_read_clock(session, _WRITTEN_RECORD)
             handle = await session.exec_start(list(_LARGE_RECORDED_WRITER_ARGV), timeout_seconds=deadline_seconds)
             await sleep_until(started + deadline_seconds * 1.5)
             timeout = await _timeout_of(handle)
@@ -570,7 +570,7 @@ async def _assert_unread_exec_killed_at_deadline(
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, _UNREAD_STARTED_MARKER)
+            started = await remove_leftovers_and_read_clock(session, _UNREAD_STARTED_MARKER)
             handle = await session.exec_start(argv, timeout_seconds=deadline_seconds)
             try:
                 await sleep_until(started + deadline_seconds + _UNREAD_EXEC_MARGIN_SECONDS)

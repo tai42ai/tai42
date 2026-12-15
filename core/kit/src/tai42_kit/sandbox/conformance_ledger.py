@@ -18,7 +18,6 @@ from typing import Any, cast
 from tai42_contract.sandbox import (
     ExecResult,
     PreparedEnvironmentRef,
-    SandboxFileNotFoundError,
     SandboxSession,
     SandboxSessionNotFoundError,
 )
@@ -32,6 +31,7 @@ from tai42_kit.sandbox.conformance_harness import (
     delayed,
     expect_exec_works,
     expect_file_as_put,
+    has_file,
     moved_clock,
     overridden_settings,
     peer_of,
@@ -143,7 +143,7 @@ async def end_listed_objects(sandbox: ManagedSandbox, session_id: str) -> None:
 async def _wait_until_started(session: KitSandboxSession, in_flight: asyncio.Task[ExecResult]) -> None:
     """Return once the exec ``in_flight`` has written its start file; fail where it ends first or within 30 s."""
     deadline = asyncio.get_running_loop().time() + 30
-    while not await _has_file(session, _STARTED_FILE):
+    while not await has_file(session, _STARTED_FILE):
         if in_flight.done():
             raise AssertionError(
                 f"the exec meant to be in flight across the recovery ended first: {in_flight.result()}"
@@ -151,14 +151,6 @@ async def _wait_until_started(session: KitSandboxSession, in_flight: asyncio.Tas
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError("the exec meant to be in flight across the recovery did not start within 30 s")
         await asyncio.sleep(0.05)
-
-
-async def _has_file(session: KitSandboxSession, path: str) -> bool:
-    try:
-        await session.get_file(path)
-    except SandboxFileNotFoundError:
-        return False
-    return True
 
 
 async def check_recovery_leaves_a_live_compute_alone(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:

@@ -7,13 +7,15 @@ has outlived every bound the check sets, and then exits at once; it then stops t
 that exit, by its deadline, a one-shot's or an interactive exec's, or by ``kill()``, and asserts
 the stop killed that process: the exec stops as its stop says, never noting a holder of its
 output, and once the process's time has passed, a one-shot exec finds its start marker and not
-its late one. A case whose exec did not get that process started, or the kill case's line
-written, by its deadline is unjudged and runs again at twice its deadline.
+its late one. A deadline case judges only once its start marker was found by its deadline, and
+the kill case only once its line was read by its deadline; a case whose exec had not got there
+is unjudged and runs again at twice its deadline.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 
 from tai42_contract.sandbox import SandboxExecTimeoutError, SandboxSession, SandboxStreamChunk, SandboxStreamExit
@@ -21,9 +23,10 @@ from tai42_contract.sandbox import SandboxExecTimeoutError, SandboxSession, Sand
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_growing_deadline import (
     DeadlineCaseUnjudgedError,
+    has_file_by,
     judge_at_growing_deadlines,
+    remove_leftovers_and_read_clock,
     sleep_until,
-    start_case,
 )
 from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, conformance_spec
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
@@ -100,25 +103,27 @@ async def check_one_shot_deadline_kills_what_the_command_left_in_its_group(
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, *_markers("one-shot"))
+            started = await remove_leftovers_and_read_clock(session, *_markers("one-shot"))
             sleep_seconds = _deadline_case_sleep_seconds(deadline_seconds)
-            try:
-                async with asyncio.timeout(deadline_seconds + _LEFT_IN_GROUP_END_SECONDS):
-                    result = await session.exec(
-                        _left_in_group_argv("one-shot", sleep_seconds), timeout_seconds=deadline_seconds
+            async with _start_marker_look(session, "one-shot", started + deadline_seconds) as start_look:
+                try:
+                    async with asyncio.timeout(deadline_seconds + _LEFT_IN_GROUP_END_SECONDS):
+                        result = await session.exec(
+                            _left_in_group_argv("one-shot", sleep_seconds), timeout_seconds=deadline_seconds
+                        )
+                except SandboxExecTimeoutError as exc:
+                    _assert_no_holder_noted(exc, "a one-shot exec")
+                except TimeoutError as exc:
+                    raise AssertionError(
+                        "a one-shot exec whose command left a process in its group did not raise its timeout"
+                        f" within {_LEFT_IN_GROUP_END_SECONDS}s of its deadline"
+                    ) from exc
+                else:
+                    raise AssertionError(
+                        "a one-shot exec whose command left a process in its group holding its output returned"
+                        f" exit {result.exit_code} instead of raising its timeout"
                     )
-            except SandboxExecTimeoutError as exc:
-                _assert_no_holder_noted(exc, "a one-shot exec")
-            except TimeoutError as exc:
-                raise AssertionError(
-                    "a one-shot exec whose command left a process in its group did not raise its timeout"
-                    f" within {_LEFT_IN_GROUP_END_SECONDS}s of its deadline"
-                ) from exc
-            else:
-                raise AssertionError(
-                    "a one-shot exec whose command left a process in its group holding its output returned"
-                    f" exit {result.exit_code} instead of raising its timeout"
-                )
+                await _expect_started_by_deadline(start_look)
             await _assert_left_process_killed(
                 session, "one-shot", started + deadline_seconds + sleep_seconds, "by a one-shot exec's deadline"
             )
@@ -141,29 +146,31 @@ async def check_interactive_deadline_kills_what_the_command_left_in_its_group(
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            started = await start_case(session, *_markers("interactive"))
+            started = await remove_leftovers_and_read_clock(session, *_markers("interactive"))
             sleep_seconds = _deadline_case_sleep_seconds(deadline_seconds)
-            handle = await session.exec_start(
-                _left_in_group_argv("interactive", sleep_seconds), timeout_seconds=deadline_seconds
-            )
-            try:
+            async with _start_marker_look(session, "interactive", started + deadline_seconds) as start_look:
+                handle = await session.exec_start(
+                    _left_in_group_argv("interactive", sleep_seconds), timeout_seconds=deadline_seconds
+                )
                 try:
-                    async with asyncio.timeout(deadline_seconds + _LEFT_IN_GROUP_END_SECONDS):
-                        items = [item async for item in handle.output]
-                except SandboxExecTimeoutError as exc:
-                    _assert_no_holder_noted(exc, "an interactive exec")
-                except TimeoutError as exc:
-                    raise AssertionError(
-                        "an interactive exec whose command left a process in its group did not raise its"
-                        f" timeout within {_LEFT_IN_GROUP_END_SECONDS}s of its deadline"
-                    ) from exc
-                else:
-                    raise AssertionError(
-                        "an interactive exec whose command left a process in its group holding its output"
-                        f" ended with {items[-1:]!r} instead of raising its timeout"
-                    )
-            finally:
-                await handle.kill()
+                    try:
+                        async with asyncio.timeout(deadline_seconds + _LEFT_IN_GROUP_END_SECONDS):
+                            items = [item async for item in handle.output]
+                    except SandboxExecTimeoutError as exc:
+                        _assert_no_holder_noted(exc, "an interactive exec")
+                    except TimeoutError as exc:
+                        raise AssertionError(
+                            "an interactive exec whose command left a process in its group did not raise its"
+                            f" timeout within {_LEFT_IN_GROUP_END_SECONDS}s of its deadline"
+                        ) from exc
+                    else:
+                        raise AssertionError(
+                            "an interactive exec whose command left a process in its group holding its output"
+                            f" ended with {items[-1:]!r} instead of raising its timeout"
+                        )
+                finally:
+                    await handle.kill()
+                await _expect_started_by_deadline(start_look)
             await _assert_left_process_killed(
                 session,
                 "interactive",
@@ -191,7 +198,7 @@ async def check_kill_kills_what_the_command_left_in_its_group(
     try:
 
         async def _case(deadline_seconds: float) -> None:
-            await start_case(session, *_markers("kill"))
+            await remove_leftovers_and_read_clock(session, *_markers("kill"))
             sleep_seconds = _kill_case_sleep_seconds()
             handle = await session.exec_start(
                 _left_in_group_argv("kill", sleep_seconds), timeout_seconds=deadline_seconds
@@ -245,6 +252,26 @@ async def _read_ready_line(
                 )
     except (TimeoutError, SandboxExecTimeoutError) as exc:
         raise DeadlineCaseUnjudgedError("its exec had not written its line by its deadline") from exc
+
+
+@contextlib.asynccontextmanager
+async def _start_marker_look(session: SandboxSession, case: str, by: float) -> AsyncIterator[asyncio.Task[bool]]:
+    """A look, running beside the block, for the ``case`` case's start marker by ``by``, a time of the loop's clock.
+
+    The look is ended where the block leaves it unawaited.
+    """
+    look = asyncio.create_task(has_file_by(session, _markers(case)[0], by))
+    try:
+        yield look
+    finally:
+        look.cancel()
+        await asyncio.gather(look, return_exceptions=True)
+
+
+async def _expect_started_by_deadline(start_look: asyncio.Task[bool]) -> None:
+    """Leave the case unjudged where ``start_look`` did not find its start marker by the exec's deadline."""
+    if not await start_look:
+        raise DeadlineCaseUnjudgedError("its exec had not got its left process started by its deadline")
 
 
 def _assert_no_holder_noted(timeout: SandboxExecTimeoutError, what: str) -> None:

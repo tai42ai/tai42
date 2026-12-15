@@ -58,7 +58,7 @@ from tai42_kit.sandbox import (
     conformance_deadline,
     conformance_exec,
     conformance_group_stop,
-    conformance_growing_deadline,
+    conformance_harness,
     conformance_ledger,
     conformance_output_holder,
 )
@@ -398,9 +398,9 @@ class FakeSandboxSession(ManagedSandboxSession):
             return ExecResult(exit_code=0, stdout="", stderr="")
         if cmd[:2] == ["head", "-c"]:
             return ExecResult(exit_code=0, stdout=(stdin or b"")[: int(cmd[2])].decode(), stderr="")
-        if cmd[:3] == ["sh", "-c", conformance_growing_deadline._FILE_LOOK_SCRIPT]:
+        if cmd[:3] == ["sh", "-c", conformance_harness._FILE_LOOK_SCRIPT]:
             return ExecResult(exit_code=0 if self._resolve(cmd[4]) in self._files else 1, stdout="", stderr="")
-        if cmd[:3] == ["sh", "-c", conformance_growing_deadline._FILE_READ_SCRIPT]:
+        if cmd[:3] == ["sh", "-c", conformance_harness._FILE_READ_SCRIPT]:
             if self._resolve(cmd[4]) not in self._files:
                 return ExecResult(exit_code=3, stdout="", stderr="")
             return ExecResult(exit_code=0, stdout=self._files[self._resolve(cmd[4])].decode(), stderr="")
