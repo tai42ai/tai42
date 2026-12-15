@@ -34,7 +34,7 @@ from ._engine_home import ENGINE_ID, SDK_VERSION, start_frame
 from ._waits import DEADLINE_SECONDS, until
 
 ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
-HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
+HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle", unanswered=[])
 
 
 class Engine:
@@ -133,7 +133,21 @@ def test_hello_names_the_turn_that_is_open() -> None:
         engine.turn = 4
         relay = await Relay.join(ATTACH)
 
-        assert await relay.read() == HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=4)
+        assert await relay.read() == HelloFrame(
+            engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=4, unanswered=[]
+        )
+
+    run(scenario)
+
+
+def test_hello_names_the_held_frame_whose_answer_was_not_read() -> None:
+    async def scenario(engine: Engine) -> None:
+        engine.send()
+        relay = await Relay.join(AttachFrame(acknowledged=None, turn=None, asks=[], held=[f"{ENGINE_ID}/1"]))
+
+        hello = await relay.read()
+        assert isinstance(hello, HelloFrame)
+        assert hello.unanswered == [f"{ENGINE_ID}/1"]
 
     run(scenario)
 

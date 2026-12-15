@@ -41,9 +41,9 @@ from tai42_e2e_fixtures.scripted_engine.received import ReceivedFrames
 class ScriptedEngine:
     """The engine's side of the protocol, one method per act.
 
-    A frame sent is kept and presented to every later relay until the holder answers it, whatever the
-    script does meanwhile. A ``turn``, a ``credentials``, an ``interrupt`` and an ``answer`` are replied to
-    with ``taken`` as they arrive. A shutdown cancels the script and ends the open
+    A frame sent is kept until the holder answers it, and presented to each later relay whose holder does not
+    have it, whatever the script does meanwhile. A ``turn``, a ``credentials``, an ``interrupt`` and an
+    ``answer`` are replied to with ``taken`` as they arrive. A shutdown cancels the script and ends the open
     turn; a script that outlives its cancel keeps the daemon up.
     """
 

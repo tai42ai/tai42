@@ -287,7 +287,7 @@ def test_an_engine_of_another_sdk_is_refused_and_left(was_up: bool) -> None:
         starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
         if not was_up:
             await hold.refuse()
-        relay = await hold.relay(HelloFrame(engine_id="life", sdk_version="0.1.0", state="idle"))
+        relay = await hold.relay(HelloFrame(engine_id="life", sdk_version="0.1.0", state="idle", unanswered=[]))
         await starting
         assert hold.runtime.failures == [
             (
@@ -344,7 +344,7 @@ def test_a_hold_that_ended_is_raised_by_both() -> None:
 
 
 def mid_turn(turn: int) -> HelloFrame:
-    return HelloFrame(engine_id="life", sdk_version="0.1.0", state="mid_turn", turn=turn)
+    return HelloFrame(engine_id="life", sdk_version="0.1.0", state="mid_turn", turn=turn, unanswered=[])
 
 
 ON_TURN_4 = Acknowledged(

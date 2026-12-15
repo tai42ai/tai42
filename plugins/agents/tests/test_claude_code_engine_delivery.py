@@ -66,7 +66,7 @@ from ._waits import DEADLINE_SECONDS, let_run
 
 BOUND = 400
 LIFE = "life-1"
-HELLO = HelloFrame(engine_id=LIFE, sdk_version="0.2.187", state="idle")
+HELLO = HelloFrame(engine_id=LIFE, sdk_version="0.2.187", state="idle", unanswered=[])
 NOTHING_LOGGED = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
 
 
@@ -473,6 +473,19 @@ def test_attach_presents_a_frame_its_holder_does_not_have(delivery: Delivery, tm
     delivery.attach(replace(NOTHING_LOGGED, held=held))
 
     assert presented(delivery, tmp_path) == [sent]
+
+
+def test_the_held_frames_unanswered_are_those_still_kept_when_the_attach_was_read(delivery: Delivery) -> None:
+    for build in (call("c-1"), call("c-2"), ask, ask):
+        delivery.send(build)
+    delivery.acknowledge(CallResultFrame(call_id="c-1", ok=True, result=1))
+    held = [f"{LIFE}/1", f"{LIFE}/2", f"{LIFE}/3", "life-0/4"]
+
+    delivery.attach(replace(NOTHING_LOGGED, asks=[RaisedAsk(frame_id=f"{LIFE}/3", ask_id="a")], held=held))
+
+    assert delivery.unanswered() == [f"{LIFE}/2"]
+    delivery.attach(NOTHING_LOGGED)
+    assert delivery.unanswered() == []
 
 
 def test_attach_with_what_is_no_frame_id_is_a_fault(delivery: Delivery) -> None:

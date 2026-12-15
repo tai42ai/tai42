@@ -1,9 +1,9 @@
 """The holder's side of the delivery rule: over any number of relays, no frame is lost and none is acted on twice.
 
-A down frame with an ``id`` is kept until the engine's reply names it, and sent again on each new relay, after the
-answer that told the engine of the ask or the turn it names. An up frame is handed to the kind once: each new relay
-tells the engine which frames this side has, and an answer no relay took goes on the next. One the engine presents
-again, its answer lost with a relay, is answered again.
+Each new relay begins with both sides saying what they have. This side's ``attach`` names the engine's frames it was
+handed, which the engine presents no more; the engine's ``hello`` names those whose answer it has not read, which is
+sent again. A write that returned is no proof: a relay that ends loses what it did not carry. A down frame with an
+``id`` is kept until the engine's reply names it, and sent again on each new relay, after the answers.
 """
 
 from __future__ import annotations
@@ -153,10 +153,9 @@ class _Engine:
     engine_id: str
     #: The highest ``seq`` of the frames acknowledged by ``ack``, which arrive in ``seq`` order.
     acted_through: int = 0
-    #: The ``AskingFrame``s acted on, by their id: the answer, or ``None`` while there is none.
-    answers: dict[str, Answer | None] = field(default_factory=dict)
-    #: The bytes of the answers no relay took yet, by the id of the frame each answers.
-    unsent: dict[str, bytes] = field(default_factory=dict)
+    #: The answer's bytes, or ``None`` while there is none, by the id of each ``AskingFrame`` acted on whose answer no
+    #: ``hello`` has shown to be read.
+    answers: dict[str, bytes | None] = field(default_factory=dict)
 
 
 class Delivery:
@@ -298,18 +297,24 @@ class Delivery:
         return replace(
             attach,
             acknowledged=frame_id(engine.engine_id, acted_through) if acted_through else attach.acknowledged,
-            held=[asked for asked, answer in engine.answers.items() if answer is None or asked in engine.unsent],
+            held=list(engine.answers),
         )
 
     async def _resume(self, relay: Relay, hello: HelloFrame) -> None:
-        if self._engine is None or self._engine.engine_id != hello.engine_id:
+        engine = self._engine
+        if engine is None or engine.engine_id != hello.engine_id:
             self._forget_engine()
-            self._engine = _Engine(hello.engine_id)
+            engine = self._engine = _Engine(hello.engine_id)
+        else:
+            unanswered = set(hello.unanswered)
+            engine.answers = {asked: answer for asked, answer in engine.answers.items() if asked in unanswered}
         async with self._writing:
             self._relay = relay
-            await self._write_unsent()
+            # A kept frame may name what an answer gave the engine: an ask's id, or the number of a turn it began.
+            for answer in [answer for answer in engine.answers.values() if answer is not None]:
+                await self._write(answer)
             for kept in self._kept.values():
-                await self._write_kept(kept)
+                await self._write(kept.data)
                 kept.of_engine = True
 
     def _engine_gone(self) -> EngineGoneError:
@@ -335,8 +340,8 @@ class Delivery:
         async with self._writing:
             if isinstance(frame, CredentialsFrame):
                 self._drop_credentials()
-            kept = self._kept[frame.id] = _Kept(frame, data, of_engine=self.is_open)
-            await self._write_kept(kept)
+            self._kept[frame.id] = _Kept(frame, data, of_engine=self.is_open)
+            await self._write(data)
 
     def _drop_credentials(self) -> None:
         # The files an earlier frame tells of are written over: the engine would miss a secret it names.
@@ -366,50 +371,26 @@ class Delivery:
     async def answer(self, asked: str, answer: Answer) -> None:
         """Give the engine the answer to the frame of the id ``asked``, as ``act`` was given it.
 
-        An answer no relay takes now is kept for the next.
+        It is kept until the engine's ``hello`` on a later relay shows it read, and sent again where it was not.
 
         Raises ``UnsendableFrameError`` with the frame still unanswered: the caller answers with that failure.
         """
         data = _frame_data(answer)
         engine = self._engine
         if engine is None or asked not in engine.answers:
-            return  # The engine that asked has ended.
-        engine.answers[asked] = answer
-        engine.unsent[asked] = data
+            return  # The engine that asked has ended, or waits for this answer no more.
+        engine.answers[asked] = data
         async with self._writing:
-            await self._write_unsent()
+            if self._engine is engine:
+                await self._write(data)
 
-    async def _write_unsent(self) -> None:
-        engine = self._engine
-        if engine is None:
-            return
-        for asked, data in list(engine.unsent.items()):
-            if not await self._write(data):
-                return
-            del engine.unsent[asked]
-            if not isinstance(engine.answers[asked], AskRaisedFrame | TurnOpenedFrame):
-                # Its act runs again where it is presented again: the platform answers a ``call_id`` from its log.
-                del engine.answers[asked]
-
-    async def _write_kept(self, kept: _Kept) -> None:
-        # The answer that gave the engine the id or the number the frame names may be lost with an earlier relay, and
-        # the engine's own frame not presented again yet. One the engine did read changes nothing there. The answers
-        # are taken before the first write: an answer given or an ask acted on while it awaits changes them.
-        answers = self._engine.answers.values() if self._engine is not None else ()
-        for answer in [answer for answer in answers if answer is not None and _names(kept.frame, answer)]:
-            await self._write(write_down_frame(answer))
-        await self._write(kept.data)
-
-    async def _write(self, data: bytes) -> bool:
-        """Write to the relay; whether there is one that took it."""
+    async def _write(self, data: bytes) -> None:
         if self._relay is None:
-            return False
-        # A relay that takes no more has ended: the next carries what is kept, and the engine presents again an
-        # event whose ``ack`` it did not read.
+            return
+        # A relay that takes no more has ended: the next carries what is kept, and its ``attach`` acknowledges the
+        # events acted on.
         with contextlib.suppress(SandboxError):
             await self._relay.write(data)
-            return True
-        return False
 
     # --- Up frames --------------------------------------------------------------------------
 
@@ -512,28 +493,22 @@ class Delivery:
                 else:
                     await self._acts.act(self._held(), frame, frame_id(engine.engine_id, frame.seq))
                 engine.acted_through = frame.seq
-            await self._acknowledge(AckFrame(seq=frame.seq))
+            async with self._writing:
+                await self._write(write_down_frame(AckFrame(seq=frame.seq)))
         elif isinstance(frame, FiguresFrame):
             await self._acts.act(self._held(), frame, frame_id(engine.engine_id, frame.seq))
         elif isinstance(frame, AskingFrame):
             asked = frame_id(engine.engine_id, frame.seq)
-            if asked not in engine.answers:
-                engine.answers[asked] = None
-                try:
-                    await self._acts.act(self._held(), frame, asked)
-                except BaseException:
-                    # An answer given before the failure stands.
-                    if engine.answers.get(asked) is None:
-                        engine.answers.pop(asked, None)
-                    raise
-            elif (answer := engine.answers[asked]) is not None:
-                await self._acknowledge(answer)
+            engine.answers[asked] = None
+            try:
+                await self._acts.act(self._held(), frame, asked)
+            except BaseException:
+                # An answer given before the failure stands.
+                if engine.answers[asked] is None:
+                    del engine.answers[asked]
+                raise
         else:
             raise ProtocolFault("a frame out of its place", frame.type.encode())
-
-    async def _acknowledge(self, frame: AckFrame | Answer) -> None:
-        async with self._writing:
-            await self._write(write_down_frame(frame))
 
 
 class Deliveries:
@@ -557,15 +532,6 @@ def _frame_data(frame: DownFrame) -> bytes:
         return write_down_frame(frame)
     except (ValueError, TypeError, RecursionError) as error:
         raise UnsendableFrameError(str(error)) from error
-
-
-def _names(frame: KeptFrame, answer: Answer) -> bool:
-    """Whether ``frame`` names what ``answer`` gave the engine: an ask's id, or the number of a turn it began."""
-    if isinstance(frame, AnswerFrame):
-        return isinstance(answer, AskRaisedFrame) and answer.ask_id == frame.ask_id
-    if isinstance(frame, InterruptFrame):
-        return isinstance(answer, TurnOpenedFrame) and answer.turn == frame.turn
-    return False
 
 
 def _no_relay(cause: str) -> ProtocolFault:

@@ -57,7 +57,7 @@ from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS, let_run, until, wait_until
 
-IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
+IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle", unanswered=[])
 PEER = {"kind": "peer", "name": "main"}
 
 
@@ -135,7 +135,9 @@ async def test_a_turn_sent_again_on_another_relay_runs_once_and_hello_names_it()
         holder.close()
         again = await Holder.join(ATTACH, turn)
         await again.taken(turn.id)
-        assert again.read[0] == HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=1)
+        assert again.read[0] == HelloFrame(
+            engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=1, unanswered=[]
+        )
         life.claude.play(frames.result(uuid))
         await again.next(TurnDoneFrame)
         assert sum(isinstance(act, Queried) for act in life.claude.acts) == 1

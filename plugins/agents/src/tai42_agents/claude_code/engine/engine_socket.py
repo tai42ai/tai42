@@ -128,6 +128,7 @@ class EngineSocket:
             sdk_version=self._sdk_version,
             state="idle" if turn is None else "mid_turn",
             turn=ABSENT if turn is None else turn,
+            unanswered=self._delivery.unanswered(),
         )
         self._delivery.present(hello, writer.write)
 

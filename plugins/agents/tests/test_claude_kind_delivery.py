@@ -60,7 +60,7 @@ from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
 ATTACH = AttachFrame(acknowledged="life/3", turn=None, asks=[], held=[])
-HELLO = HelloFrame(engine_id="life", sdk_version="1", state="idle")
+HELLO = HelloFrame(engine_id="life", sdk_version="1", state="idle", unanswered=[])
 NO_FRAME_FITS = (
     "the relay ends before the engine's next frame; set TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES over "
     "TAI_AGENTS_CLAUDE_FRAME_MAX_BYTES: relay_end"
@@ -169,6 +169,11 @@ async def read(handle: FakeExecHandle) -> dict[str, Any]:
     return body
 
 
+def hello(*unanswered: str) -> HelloFrame:
+    """The ``hello`` of an engine that has not read the answers to these frames."""
+    return HelloFrame(engine_id="life", sdk_version="1", state="idle", unanswered=list(unanswered))
+
+
 def event(seq: int) -> EventFrame:
     return EventFrame(seq=seq, turn=1, event=EngineEvent(name="message.final", data={"text": str(seq)}))
 
@@ -237,44 +242,58 @@ def test_an_event_is_acknowledged_once_its_act_returned_and_before_the_next_is_r
     run(scenario)
 
 
-def test_a_frame_presented_again_is_answered_again_and_acted_on_once() -> None:
-    ask = AskFrame(seq=2, turn=1, question="Go on?", answer_format="text")
-    opens = EngineTurnFrame(seq=3, kind=None)
-    waiting = CallFrame(seq=4, turn=1, call_id="c", name="relay_send", arguments={})
-    fail = FailFrame(seq=5, code="resume_failed", message="no")
-    presented = [event(1), ask, opens, waiting, fail]
+def test_a_frame_presented_again_is_acknowledged_again_and_acted_on_once() -> None:
+    fail = FailFrame(seq=2, code="resume_failed", message="no")
 
     async def scenario(hold: Hold) -> None:
-        first = await hold.opened(*presented)
-        assert [await read(first), await read(first)] == [ack(1), ack(5)]
-        await hold.delivery.answer(asked(ask), AskRaisedFrame(seq=2, ask_id="a"))
-        await hold.delivery.answer(asked(opens), TurnOpenedFrame(seq=3, turn=7))
+        first = await hold.opened(event(1), fail)
+        assert [await read(first), await read(first)] == [ack(1), ack(2)]
         first.exit(0)
-        second = await hold.relay(HELLO, *presented)
-        raised, opened = {"type": "ask_raised", "seq": 2, "ask_id": "a"}, {"type": "turn_opened", "seq": 3, "turn": 7}
-        assert [await read(second) for _ in range(4)] == [ack(1), raised, opened, ack(5)]
-        assert hold.kind.acted == [event(1), ask, opens, waiting]
+        second = await hold.relay(HELLO, event(1), fail)
+        assert [await read(second), await read(second)] == [ack(1), ack(2)]
+        assert hold.kind.acted == [event(1)]
         assert hold.runtime.failures == [("resume_failed", "no")]
-        await hold.delivery.answer(asked(waiting), CallResultFrame(call_id="c", ok=True, result=1))
-        assert await read(second) == {"type": "call_result", "call_id": "c", "ok": True, "result": 1}
 
     run(scenario)
 
 
-def test_an_answered_call_or_describe_presented_again_is_acted_on_again() -> None:
-    call = CallFrame(seq=1, turn=1, call_id="c", name="relay_send", arguments={})
-    describe = DescribeFrame(seq=2, name="relay_send")
+def test_an_answer_the_engine_did_not_read_is_sent_again_until_it_did() -> None:
+    frames = [
+        AskFrame(seq=1, turn=1, question="Go on?", answer_format="text"),
+        EngineTurnFrame(seq=2, kind=None),
+        call(3),
+        DescribeFrame(seq=4, name="relay_send"),
+        call(5),
+    ]
+    answers = [
+        AskRaisedFrame(seq=1, ask_id="a"),
+        TurnOpenedFrame(seq=2, turn=7),
+        CallResultFrame(call_id="c3", ok=True, result=1),
+        DescribeResultFrame(name="relay_send", error="no"),
+    ]
+    lost = ["life/1", "life/2", "life/3", "life/4"]
 
     async def scenario(hold: Hold) -> None:
-        first = await hold.opened(call, describe, event(3))
-        assert await read(first) == ack(3)
-        # The relay takes both answers and ends before the engine reads them.
-        await hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=False, error="no"))
-        await hold.delivery.answer(asked(describe), DescribeResultFrame(name="relay_send", error="no"))
-        first.exit(0)
-        second = await hold.relay(HELLO, call, describe, event(4))
-        assert await read(second) == ack(4)
-        assert hold.kind.acted == [call, describe, event(3), call, describe, event(4)]
+        relay = await hold.opened(*frames)
+        while len(hold.kind.acted) < len(frames):
+            await asyncio.sleep(0)
+        for frame, answer in zip(frames, answers, strict=False):
+            await hold.delivery.answer(asked(frame), answer)
+        sent = [await read(relay) for _ in answers]
+        for _ in range(2):
+            relay.exit(0)
+            relay, attach = await joined(hold)
+            assert attach["held"] == [*lost, "life/5"]
+            send(relay, hello(*lost, "life/5"))
+            assert [await read(relay) for _ in answers] == sent
+        relay.exit(0)
+        relay, _ = await joined(hold)
+        send(relay, hello("life/4", "life/5"))
+        assert await read(relay) == sent[3]
+        relay.exit(0)
+        _, attach = await joined(hold)
+        assert attach["held"] == ["life/4", "life/5"]
+        assert hold.kind.acted == frames
 
     run(scenario)
 
@@ -326,7 +345,9 @@ def test_an_answer_to_an_engine_that_ended_goes_nowhere() -> None:
         await hold.wait_closed()
         await hold.delivery.answer(asked(old_call), CallResultFrame(call_id="old", ok=True, result=None))
         opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
-        second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle"), new_call, new_ask)
+        second = await hold.relay(
+            HelloFrame(engine_id="next", sdk_version="1", state="idle", unanswered=[]), new_call, new_ask
+        )
         await opening
         while len(hold.kind.acted) < 4:
             await asyncio.sleep(0)
@@ -396,7 +417,7 @@ def test_a_frame_sent_between_two_relays_goes_on_the_next() -> None:
     run(scenario)
 
 
-@pytest.mark.parametrize("sent", ["before the relay ends", "between two relays", "before the frame is read again"])
+@pytest.mark.parametrize("sent", ["before the relay ends", "between two relays", "on the next relay"])
 @pytest.mark.parametrize(
     ("asking", "told", "naming"),
     [
@@ -420,7 +441,7 @@ def test_the_engine_is_told_again_of_what_a_kept_frame_names_before_the_frame(
         first = await hold.opened(asking)
         while not hold.kind.acted:
             await asyncio.sleep(0)
-        # Lost with the first relay: the engine presents its frame again.
+        # Lost with the first relay.
         await hold.delivery.answer(asked(asking), told)
         if sent == "before the relay ends":
             await hold.delivery.post(naming)
@@ -428,49 +449,48 @@ def test_the_engine_is_told_again_of_what_a_kept_frame_names_before_the_frame(
         second = await hold.relay()
         if sent == "between two relays":
             await hold.delivery.post(naming)
-        send(second, HELLO)
-        if sent == "before the frame is read again":
-            while not hold.sandbox.started.empty() or hold.delivery._relay is None:
-                await asyncio.sleep(0)
+        send(second, hello("life/1"))
+        assert (await read(second))["type"] == telling
+        if sent == "on the next relay":
             await hold.delivery.post(naming)
-        send(second, asking)
-        assert [(await read(second))["type"] for _ in range(3)] == [telling, naming.type, telling]
+        assert (await read(second))["type"] == naming.type
         assert hold.kind.acted == [asking]
 
     run(scenario)
 
 
-def test_an_answer_given_while_a_kept_frame_is_written_loses_neither(monkeypatch: pytest.MonkeyPatch) -> None:
-    opens = EngineTurnFrame(seq=1, kind=None)
-    call = CallFrame(seq=2, turn=7, call_id="c", name="relay_send", arguments={})
-
+def test_an_answer_given_while_the_relay_is_joined_is_lost_neither_before_nor_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def scenario(hold: Hold) -> None:
-        handle = await hold.opened(opens, call)
+        first = await hold.opened(call(1), call(2))
         while len(hold.kind.acted) < 2:
             await asyncio.sleep(0)
-        await hold.delivery.answer(asked(opens), TurnOpenedFrame(seq=1, turn=7))
-        assert (await read(handle))["type"] == "turn_opened"
-        written, takes = handle.write_stdin, asyncio.Event()
+        await hold.delivery.answer("life/1", CallResultFrame(call_id="c1", ok=True, result=1))
+        first.exit(0)
+        second, _ = await joined(hold)
+        written, takes = second.write_stdin, asyncio.Event()
 
         async def write_slowly(data: bytes) -> None:
             await written(data)
             await takes.wait()
 
-        monkeypatch.setattr(handle, "write_stdin", write_slowly)
-        posting = asyncio.create_task(hold.delivery.post(InterruptFrame(id="1", turn=7)))
-        assert (await read(handle))["type"] == "turn_opened"
+        monkeypatch.setattr(second, "write_stdin", write_slowly)
+        send(second, hello("life/1", "life/2"))
+        assert (await read(second))["call_id"] == "c1"
         answering = asyncio.create_task(
-            hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=True, result=1))
+            hold.delivery.answer("life/2", CallResultFrame(call_id="c2", ok=True, result=2))
         )
         await asyncio.sleep(0)
         takes.set()
-        await asyncio.gather(posting, answering)
-        assert [(await read(handle))["type"] for _ in range(2)] == ["interrupt", "call_result"]
+        await answering
+        assert (await read(second))["call_id"] == "c2"
+        assert second.written.empty()
 
     run(scenario)
 
 
-def test_an_engine_is_told_again_of_nothing_a_frame_does_not_name_nor_of_what_another_asked() -> None:
+def test_an_engine_is_told_nothing_of_what_another_asked() -> None:
     ask = AskFrame(seq=1, turn=1, question="Go on?", answer_format="text")
 
     async def scenario(hold: Hold) -> None:
@@ -482,7 +502,7 @@ def test_an_engine_is_told_again_of_nothing_a_frame_does_not_name_nor_of_what_an
         await hold.delivery.post(ShutdownFrame(id="2"))
         assert [(await read(first))["type"] for _ in range(3)] == ["ask_raised", "answer", "shutdown"]
         first.exit(0)
-        second = await hold.relay(HelloFrame(engine_id="other", sdk_version="1", state="idle"), event(1))
+        second = await hold.relay(HelloFrame(engine_id="other", sdk_version="1", state="idle", unanswered=[]), event(1))
         assert await read(second) == ack(1)
 
     run(scenario)
@@ -593,7 +613,7 @@ def test_a_refused_join_inside_the_hold_is_the_engines_end(fatal: str | None) ->
         # What went to the engine that ended is sent to no other.
         assert await hold.delivery.request(InterruptFrame(id="2", turn=2)) is None
         opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
-        second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle"))
+        second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle", unanswered=[]))
         await opening
         assert (await read(second))["id"] == "2"
         assert second.written.empty()
@@ -1092,24 +1112,19 @@ def test_a_new_relay_tells_the_engine_what_the_holder_has_of_its_frames() -> Non
     run(scenario)
 
 
-def test_an_answer_no_relay_took_goes_first_on_the_next_and_its_frame_is_held_until_then() -> None:
+def test_an_answer_given_between_two_relays_goes_first_on_the_next() -> None:
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(call(5), RelayEndFrame())
         while not hold.kind.acted:
             await asyncio.sleep(0)
-        for _ in range(10):  # The relay's end is read, its exec has not exited.
-            await asyncio.sleep(0)
-        await hold.delivery.answer("life/5", CallResultFrame(call_id="c5", ok=True, result=1))
-        await hold.delivery.post(InterruptFrame(id="1", turn=1))
-        assert first.written.empty()
         first.exit(0)
         second, attach = await joined(hold)
         assert attach["held"] == ["life/5"]
-        send(second, HELLO)
+        await hold.delivery.answer("life/5", CallResultFrame(call_id="c5", ok=True, result=1))
+        await hold.delivery.post(InterruptFrame(id="1", turn=1))
+        assert second.written.empty()
+        send(second, hello("life/5"))
         assert [(await read(second))["type"] for _ in range(2)] == ["call_result", "interrupt"]
-        second.exit(0)
-        _, attach = await joined(hold)
-        assert attach["held"] == []
 
     run(scenario)
 
@@ -1126,7 +1141,9 @@ def test_an_answer_given_before_its_act_failed_goes_on_the_next_relay() -> None:
         hold.kind.hold.set()
         await hold.wait_closed()
         assert hold.kind.ends == [("act_failed", "the log refused it")]
-        second = await hold.opened()
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        second = await hold.relay(hello("life/5"))
+        await opening
         assert (await read(second))["type"] == "call_result"
 
     run(scenario)

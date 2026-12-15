@@ -30,7 +30,7 @@ from ._fetch_nothing import fetch_nothing
 from ._refused_removal import refuse_to_remove
 from ._waits import DEADLINE_SECONDS, let_run
 
-HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle")
+HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle", unanswered=[])
 NOT_REDACTED = FrameError(
     code="transcript_redaction_failed", message="PermissionError: refused at /home/.claude/projects/1.jsonl"
 )

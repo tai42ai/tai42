@@ -134,7 +134,10 @@ def test_an_attach_tells_the_engine_what_the_log_holds_and_gives_its_state() -> 
         acknowledged = Acknowledged(frame_id="life/9", turn=AcknowledgedTurn(turn=4, frame_id=None), asks=[])
         attaching = asyncio.create_task(kind.attach(rt, acknowledged))
         relay = await next_relay(rt)
-        send(relay, HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state="mid_turn", turn=4))
+        send(
+            relay,
+            HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state="mid_turn", turn=4, unanswered=[]),
+        )
         assert await attaching == "mid_turn"
         assert (await read(relay))["acknowledged"] == "life/9"
         await shut_down(kind, rt, relay)

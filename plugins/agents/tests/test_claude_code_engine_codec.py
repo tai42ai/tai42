@@ -215,12 +215,12 @@ FAILURE = {"code": "transcript_redaction_failed", "message": "no"}
 # Each up frame beside the members its JSON holds, ``v`` and ``type`` apart.
 UP: list[tuple[UpFrame, dict[str, Any]]] = [
     (
-        HelloFrame(engine_id="e", sdk_version="0.2.187", state="idle"),
-        {"engine_id": "e", "sdk_version": "0.2.187", "state": "idle"},
+        HelloFrame(engine_id="e", sdk_version="0.2.187", state="idle", unanswered=[]),
+        {"engine_id": "e", "sdk_version": "0.2.187", "state": "idle", "unanswered": []},
     ),
     (
-        HelloFrame(engine_id="e", sdk_version="0.2.187", state="mid_turn", turn=3),
-        {"engine_id": "e", "sdk_version": "0.2.187", "state": "mid_turn", "turn": 3},
+        HelloFrame(engine_id="e", sdk_version="0.2.187", state="mid_turn", turn=3, unanswered=["e/4"]),
+        {"engine_id": "e", "sdk_version": "0.2.187", "state": "mid_turn", "turn": 3, "unanswered": ["e/4"]},
     ),
     (
         EventFrame(seq=1, turn=3, event=EngineEvent(name="message.delta", data={"text": "a"})),
@@ -688,7 +688,7 @@ def test_a_down_frame_the_table_refuses_is_the_fault(members: dict[str, Any], fa
     ("members", "fault"),
     [
         (
-            {"type": "hello", "engine_id": "e", "sdk_version": "1", "state": "idle", "turn": 1},
+            {"type": "hello", "engine_id": "e", "sdk_version": "1", "state": "idle", "turn": 1, "unanswered": []},
             "a turn goes with the state mid_turn",
         ),
         ({"type": "fail", "seq": 1, "message": "no"}, "fail lacks code"),

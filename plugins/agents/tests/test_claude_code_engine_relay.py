@@ -28,7 +28,7 @@ from ._engine_home import ENGINE_ID, SDK_VERSION, EngineHome
 from ._waits import DEADLINE_SECONDS
 
 ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[], held=[]))
-HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
+HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle", unanswered=[])
 RELAY_END = frame_bytes(b'{"v":2,"type":"relay_end"}')
 
 

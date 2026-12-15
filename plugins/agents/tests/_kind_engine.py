@@ -15,7 +15,7 @@ from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
 
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
 
-HELLO = HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state="idle")
+HELLO = HelloFrame(engine_id="life", sdk_version=CLAUDE_AGENT_SDK_VERSION, state="idle", unanswered=[])
 #: The exec that looks for an engine's socket before the first relay to it.
 LOOK = ["sh", "-c", "test -S /home/sandbox/.tai42/engine.sock"]
 #: The exit of a relay whose join no engine accepts.

@@ -134,8 +134,6 @@ class Relay:
 
     async def write(self, data: bytes) -> None:
         """Write a frame's bytes; raises ``SandboxError`` where the relay takes no more."""
-        if self._bounded:
-            raise SandboxError("the relay ended at its output bound")
         await self._handle.write_stdin(data)
 
     async def close(self) -> None:

@@ -248,8 +248,8 @@ class Delivery:
         # Each kept frame's bytes, by its ``seq``: what could be written once needs no second encoding.
         self._bytes: dict[int, bytes] = {}
         self._none_kept = asyncio.Event()
-        # The ``seq``s of the kept frames the connection's holder has, which are not presented to it again.
-        self._held: set[int] = set()
+        # The ids, by ``seq``, of the kept frames the ``attach`` said its holder has, which are not presented to it.
+        self._held: dict[int, str] = {}
         # The workspace-relative paths of the payloads spilled for kept frames.
         self._spilled: set[str] = set()
         # Every down frame taken, by its id; ``None`` while its reply is not given.
@@ -279,9 +279,13 @@ class Delivery:
             seq = self._seq_of_this_life(ask.frame_id)
             if seq is not None:
                 answers.append(AskRaisedFrame(seq=seq, ask_id=ask.ask_id))
-        self._held = {seq for held in frame.held if (seq := self._seq_of_this_life(held)) is not None}
         ended = [self._end(answer, read=frame) for answer in answers]
+        self._held = {seq: held for held in frame.held if (seq := self._seq_of_this_life(held)) in self._kept}
         return [acknowledged for acknowledged in ended if acknowledged is not None]
+
+    def unanswered(self) -> list[str]:
+        """The ids of the frames the ``attach`` named as held that are still kept, for the ``hello`` after it."""
+        return list(self._held.values())
 
     def present(self, hello: HelloFrame, write: Callable[[bytes], None]) -> None:
         """Open the connection with ``hello`` and every kept frame its holder has not, and write to it from here on.

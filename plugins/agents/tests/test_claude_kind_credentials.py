@@ -253,7 +253,7 @@ class Hold:
         settings = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
         opening = asyncio.create_task(self.delivery.open(attach, settings))
         handle = await asyncio.wait_for(self.runtime.sandbox.started.get(), 5)
-        send(handle, HelloFrame(engine_id="life", sdk_version="1", state="idle"))
+        send(handle, HelloFrame(engine_id="life", sdk_version="1", state="idle", unanswered=[]))
         await opening
         assert (await read(handle))["type"] == "attach"
         return handle

@@ -330,13 +330,18 @@ class KeptUpFrame:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class HelloFrame:
-    """The daemon's first frame on a connection; ``turn`` is the platform's number of the turn it has open."""
+    """The daemon's first frame on a connection: the engine as it stands once it read the ``attach``.
+
+    ``turn`` is the platform's number of the turn it has open. ``unanswered`` is each id of the ``attach``'s
+    ``held`` whose answer the daemon has not read: one given on an earlier connection was lost with it.
+    """
 
     type: ClassVar[str] = "hello"
 
     engine_id: str
     sdk_version: str
     state: Literal["idle", "mid_turn"]
+    unanswered: list[str]
     turn: int | Absent = ABSENT
 
     def __post_init__(self) -> None:
