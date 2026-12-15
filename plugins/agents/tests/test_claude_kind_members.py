@@ -18,12 +18,13 @@ from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.protocol import (
     CLAUDE_AGENT_SDK_VERSION,
     FailFrame,
+    FatalFrame,
     HelloFrame,
     ShutdownResultFrame,
     TakenFrame,
 )
 from tai42_agents.claude_code.kind.credentials import CredentialPlacementError
-from tai42_agents.claude_code.kind.delivery import RELAY_KILLED, DeliveryEndedError
+from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED, DeliveryEndedError
 
 from ._kind_engine import HELLO, REFUSED, read, send
 from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, agent_template, exited
@@ -221,6 +222,23 @@ def test_what_is_no_frame_fails_the_session_once_whoever_waits() -> None:
         assert code == "engine_protocol"
         assert "no frame" in message
         assert relay.killed
+        assert rt.sandbox.started.empty()
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("fatal", [None, "ValueError: no"], ids=["silent", "fatal"])
+def test_an_engine_that_ends_under_the_hold_is_reported_gone_with_its_cause(fatal: str | None) -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt = session()
+        relay = await started(kind, rt)
+        if fatal is not None:
+            send(relay, FatalFrame(message=fatal))
+        relay.exit(1)
+        (await next_relay(rt)).exit(REFUSED)
+        await until(lambda: rt.gone)
+        assert rt.gone == [fatal or ENGINE_ENDED]
+        assert rt.failures == []
         assert rt.sandbox.started.empty()
 
     run(scenario)

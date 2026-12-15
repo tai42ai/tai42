@@ -8,7 +8,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_bytes, frame_id
@@ -843,7 +843,7 @@ async def _end_by_kill_whose_report_raises(hold: Hold, handle: FakeExecHandle) -
     handle.exit(137, output_truncated=True)
 
 
-@pytest.mark.parametrize(
+_REPORTED_ENDS = pytest.mark.parametrize(
     ("end", "report"),
     [
         (_end_by_refused_join, ("engine_gone", ENGINE_ENDED)),
@@ -853,13 +853,16 @@ async def _end_by_kill_whose_report_raises(hold: Hold, handle: FakeExecHandle) -
     ],
     ids=["engine_gone", "protocol_fault", "act_failed", "relay_killed"],
 )
+
+
+@_REPORTED_ENDS
 def test_a_report_the_platform_refuses_is_logged_and_the_waiting_member_released(
     caplog: pytest.LogCaptureFixture,
     end: Callable[[Hold, FakeExecHandle], Coroutine[Any, Any, None]],
     report: tuple[str, str],
 ) -> None:
     async def scenario(hold: Hold) -> None:
-        hold.kind.report_error = RuntimeError("the hold ended")
+        hold.kind.report_error = SessionRuntimeRefusedError("the hold ended")
         handle = await hold.opened()
         waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
         await read(handle)
@@ -874,6 +877,31 @@ def test_a_report_the_platform_refuses_is_logged_and_the_waiting_member_released
     assert record.getMessage() == "session session-1: the end of the engine's relay was not reported"
     assert record.exc_info is not None
     assert str(record.exc_info[1]) == "the hold ended"
+
+
+@_REPORTED_ENDS
+def test_a_report_that_fails_with_no_refusal_is_raised_and_the_waiting_member_released(
+    caplog: pytest.LogCaptureFixture,
+    end: Callable[[Hold, FakeExecHandle], Coroutine[Any, Any, None]],
+    report: tuple[str, str],
+) -> None:
+    raised: list[BaseException] = []
+
+    async def scenario(hold: Hold) -> None:
+        asyncio.get_running_loop().set_exception_handler(lambda _, context: raised.append(context["exception"]))
+        hold.kind.report_error = KeyError("the report broke")
+        handle = await hold.opened()
+        waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
+        await read(handle)
+        await end(hold, handle)
+        assert str(await cause_of(waiting)) == report[1]
+        await hold.wait_closed()
+        assert hold.kind.ends == [report]
+        gc.collect()
+        assert raised == [hold.kind.report_error]
+
+    run(scenario)
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
 
 
 def test_after_the_shutdowns_result_the_relays_end_with_the_engine_and_nothing_is_reported() -> None:

@@ -114,7 +114,7 @@ async def _fail(rt: SessionRuntime, frame: FailFrame) -> None:
 
 
 async def _engine_gone(rt: SessionRuntime, message: str) -> None:
-    raise NotImplementedError
+    await rt.engine_gone(message)
 
 
 async def _protocol_fault(rt: SessionRuntime, message: str) -> None:

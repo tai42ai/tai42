@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Final
 
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError
 from tai42_contract.sandbox import SandboxError, SessionSandbox
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_id, write_down_frame
@@ -126,7 +126,8 @@ class DeliveryActs:
     ``act`` is.
 
     ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``protocol_fault``, with what was
-    read, and ``act_failed`` are called once the relays ended and the waiting members are released. ``relay_killed``
+    read, and ``act_failed`` are called once the relays ended and the waiting members are released; the platform's
+    refusal of such a report is logged, and any other error it raises is raised from the relays' end. ``relay_killed``
     returns whether the next relay is started. None of these four is called inside ``Delivery.end_unreported``.
     """
 
@@ -442,7 +443,7 @@ class Delivery:
             elif error.code is ErrorCode.ENGINE_PROTOCOL:
                 await self._acts.protocol_fault(runtime, str(error))
             # The kind was told of a killed relay where it chose the end.
-        except Exception:
+        except SessionRuntimeRefusedError:
             # The platform refuses a report once the hold ended; the next holder finds the engine's state itself.
             logger.exception("session %s: the end of the engine's relay was not reported", runtime.session.id)
 
