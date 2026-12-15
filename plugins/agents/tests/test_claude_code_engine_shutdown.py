@@ -40,7 +40,7 @@ STEPS = ["end_acts", "disconnect", "end_turn", "redact_owed"]
 @pytest.fixture
 def engine_home(tmp_path: Path) -> Path:
     """A home whose life placed a variable and a key file."""
-    key_files = tmp_path / "creds" / "files"
+    key_files = tmp_path / "creds" / "key-files"
     key_files.mkdir(parents=True)
     (tmp_path / "creds" / "A_TOKEN").write_text("a-secret")
     (key_files / "A_KEY").write_text("a-key")

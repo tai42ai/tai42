@@ -93,7 +93,7 @@ def test_a_replaced_tree_is_unpacked_and_every_other_file_removed_in_one_exec(tm
         asyncio.run(replace_home_tree(sandbox, str(directory), tree, timeout_seconds=7))
         return {str(path.relative_to(directory)): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
 
-    tree = {"KEY": b"\x00one\n", "files/KEY": b"two", "deep/er/KEY": b"four", "a?c": b"", "ab\\c": b""}
+    tree = {"KEY": b"\x00one\n", "key-files/KEY": b"two", "deep/er/KEY": b"four", "a?c": b"", "ab\\c": b""}
     assert _replace(tree) == tree
     (directory / "abc").write_bytes(b"a pattern's match")
     (directory / ".hidden").write_bytes(b"")
@@ -111,7 +111,7 @@ def test_a_replaced_file_is_whole_at_its_path_for_a_reader_throughout(tmp_path: 
     sandbox.on_exec = _run_here
     directory = tmp_path / "creds"
     key = b"k" * 4096
-    tree = {"files/KEY": key, "VARIABLE": b"value"}
+    tree = {"key-files/KEY": key, "VARIABLE": b"value"}
     asyncio.run(replace_home_tree(sandbox, str(directory), tree, timeout_seconds=7))
     seen: list[bytes | None] = []
     replaced = threading.Event()
@@ -119,7 +119,7 @@ def test_a_replaced_file_is_whole_at_its_path_for_a_reader_throughout(tmp_path: 
     def _read_while_replaced() -> None:
         while not replaced.is_set():
             try:
-                seen.append((directory / "files" / "KEY").read_bytes())
+                seen.append((directory / "key-files" / "KEY").read_bytes())
             except FileNotFoundError:
                 seen.append(None)
 
@@ -134,7 +134,7 @@ def test_a_replaced_file_is_whole_at_its_path_for_a_reader_throughout(tmp_path: 
     assert seen
     assert {read for read in seen if read != key} == set()
     assert sorted(path.name for path in tmp_path.iterdir()) == ["creds"]
-    assert sorted(path.name for path in directory.iterdir()) == ["VARIABLE", "files"]
+    assert sorted(path.name for path in directory.iterdir()) == ["VARIABLE", "key-files"]
 
 
 def test_what_a_replace_cut_short_wrote_is_under_its_directory_until_the_next_removes_it(tmp_path: Path) -> None:

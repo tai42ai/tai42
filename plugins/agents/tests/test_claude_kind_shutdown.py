@@ -418,7 +418,7 @@ def home_reader(home: Path) -> Callable[[ExecCall], ExecResult]:
     [
         ([], ""),
         (["placed-values"], TRANSCRIPT),
-        (["creds/files/KEY"], VALUES),
+        (["creds/key-files/KEY"], VALUES),
         (["creds/KEY", "placed-values"], VALUES + TRANSCRIPT),
     ],
 )
@@ -445,7 +445,7 @@ def test_where_settle_names_no_step_the_home_is_read(
 
 
 def test_a_credentials_folder_with_no_file_holds_no_value(tmp_path: Path) -> None:
-    (tmp_path / ".tai42" / "creds" / "files").mkdir(parents=True)
+    (tmp_path / ".tai42" / "creds" / "key-files").mkdir(parents=True)
 
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = playing(SandboxError("gone"), owed=home_reader(tmp_path))

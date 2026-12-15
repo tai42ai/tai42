@@ -555,8 +555,8 @@ async def test_a_relay_that_does_not_attach_first_ends_the_engine(home: EngineHo
 
 
 async def test_a_shutdown_ends_the_open_turn_and_waits_for_every_answer(home: EngineHome) -> None:
-    (home.path / "creds" / "files").mkdir(parents=True)
-    (home.path / "creds" / "files" / "ACME_KEY").write_text("value")
+    (home.path / "creds" / "key-files").mkdir(parents=True)
+    (home.path / "creds" / "key-files" / "ACME_KEY").write_text("value")
     transcript = leave_owed_transcript(home.path)
     relay = await home.started("""
 async def play(engine):

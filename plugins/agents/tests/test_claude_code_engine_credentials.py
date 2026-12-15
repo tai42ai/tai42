@@ -25,8 +25,8 @@ def engine_home(tmp_path: Path) -> Path:
     home = tmp_path / ".tai42"
     _write(home, "CLAUDE_CODE_USE_VERTEX", "1")
     _write(home, "CLOUD_ML_REGION", "a-region")
-    _write(home, KEY_VARIABLE, str(home / "creds" / "files" / KEY_VARIABLE))
-    _write(home, f"files/{KEY_VARIABLE}", KEY)
+    _write(home, KEY_VARIABLE, str(home / "creds" / "key-files" / KEY_VARIABLE))
+    _write(home, f"key-files/{KEY_VARIABLE}", KEY)
     return home
 
 
@@ -49,7 +49,7 @@ def test_the_environment_is_every_variable_file_and_no_key_file(engine_home: Pat
     assert placement.environment == {
         "CLAUDE_CODE_USE_VERTEX": "1",
         "CLOUD_ML_REGION": "a-region",
-        KEY_VARIABLE: str(engine_home / "creds" / "files" / KEY_VARIABLE),
+        KEY_VARIABLE: str(engine_home / "creds" / "key-files" / KEY_VARIABLE),
     }
     assert placement.signin == SIGNIN
     assert placement.options == {"model": "a-model"}
@@ -59,6 +59,13 @@ def test_a_folder_beside_the_variables_is_none_of_them(engine_home: Path) -> Non
     expected = _read(engine_home).environment
     _write(engine_home, ".replacing.Ab12Cd/A_TOKEN", "half a value")
     assert _read(engine_home).environment == expected
+
+
+def test_a_variable_named_files_is_a_variable_beside_the_key_files(engine_home: Path) -> None:
+    _write(engine_home, "files", "a-value")
+    placement = _read(engine_home)
+    assert placement.environment["files"] == "a-value"
+    assert placement.keys == {KEY_VARIABLE: KEY}
 
 
 def test_a_value_keeps_its_line_ends(engine_home: Path) -> None:
@@ -124,7 +131,11 @@ def test_the_same_files_written_again_are_equal_whatever_the_secrets_named(engin
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("A_TOKEN", "added"), ("CLOUD_ML_REGION", "another"), (f"files/{KEY_VARIABLE}", "another key, the path the same")],
+    [
+        ("A_TOKEN", "added"),
+        ("CLOUD_ML_REGION", "another"),
+        (f"key-files/{KEY_VARIABLE}", "another key, the path the same"),
+    ],
 )
 def test_a_file_added_or_with_another_content_differs(engine_home: Path, name: str, value: str) -> None:
     first = _read(engine_home)

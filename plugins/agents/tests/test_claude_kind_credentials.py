@@ -36,7 +36,7 @@ from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime,
 from ._waits import DEADLINE_SECONDS
 
 DEPLOYMENT = "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL"
-KEY_PATH = "/home/sandbox/.tai42/creds/files/GOOGLE_APPLICATION_CREDENTIALS"
+KEY_PATH = "/home/sandbox/.tai42/creds/key-files/GOOGLE_APPLICATION_CREDENTIALS"
 #: Every way: the fields a credential of it holds, the files placed, and the secret ones' names.
 WAYS: dict[str, tuple[dict[str, str], dict[str, str], list[str]]] = {
     "api_key": ({"anthropic_api_key": "s"}, {"ANTHROPIC_API_KEY": "s"}, ["ANTHROPIC_API_KEY"]),
@@ -98,7 +98,7 @@ WAYS: dict[str, tuple[dict[str, str], dict[str, str], list[str]]] = {
             "vertex_region_claude_4_5_opus": "eu",
         },
         {
-            "files/GOOGLE_APPLICATION_CREDENTIALS": '{\n"k": 1}',
+            "key-files/GOOGLE_APPLICATION_CREDENTIALS": '{\n"k": 1}',
             "GOOGLE_APPLICATION_CREDENTIALS": KEY_PATH,
             "ANTHROPIC_VERTEX_PROJECT_ID": "p",
             "CLOUD_ML_REGION": "us",
@@ -114,7 +114,7 @@ WAYS: dict[str, tuple[dict[str, str], dict[str, str], list[str]]] = {
             "anthropic_google_cloud_workspace_id": "w",
         },
         {
-            "files/GOOGLE_APPLICATION_CREDENTIALS": "{}",
+            "key-files/GOOGLE_APPLICATION_CREDENTIALS": "{}",
             "GOOGLE_APPLICATION_CREDENTIALS": KEY_PATH,
             "ANTHROPIC_GOOGLE_CLOUD_PROJECT": "p",
             "ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID": "w",
@@ -375,6 +375,21 @@ def test_a_shared_connection_is_one_secret_file_of_its_variable() -> None:
         assert frame["secret"] == ["ACME_TOKEN", "RELAY_KEY"]
 
     run(credentials, scenario, shared(granted="ACME_TOKEN", typed="RELAY_KEY"))
+
+
+def test_a_shared_connection_whose_variable_is_files_stands_beside_a_ways_key_file() -> None:
+    fields, files, _ = WAYS["vertex_service_account"]
+    credentials = {
+        "claude_code": connection("vertex_service_account", fields),
+        "granted": connection(access_token="one"),
+    }
+
+    async def scenario(hold: Hold) -> None:
+        placed, frame = await hold.placed()
+        assert placed == {**files, "files": "one"}
+        assert sorted(frame["secret"]) == ["GOOGLE_APPLICATION_CREDENTIALS", "files"]
+
+    run(credentials, scenario, shared(granted="files"))
 
 
 def test_the_shared_connections_are_the_entries_handed_and_not_the_setting_as_it_now_reads(
