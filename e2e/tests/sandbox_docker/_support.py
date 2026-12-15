@@ -38,6 +38,7 @@ from tai42_contract.sandbox import (
     SandboxSession,
     SandboxSessionSpec,
 )
+from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import Endpoint, ManagedSandbox, NetworkProbe, permissive_policy
 from tai42_kit.sandbox.reach_in_force import apply_reach
 
@@ -77,7 +78,6 @@ from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402  (register
 from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
 from tai42_sandbox_docker.testing import (  # noqa: E402
     CONFORMANCE_ENVIRONMENT_TEMPLATE,
-    release_engine,
     session_objects_reader,
 )
 from tai42_sandbox_docker.tier_networks import TIER_NETWORKS  # noqa: E402
@@ -152,7 +152,7 @@ def build_sandbox() -> DockerSandbox:
 @contextlib.asynccontextmanager
 async def open_sandbox() -> AsyncIterator[DockerSandbox]:
     """Yield a policy-bound live ``DockerSandbox`` with its settings' reach in force and, on
-    exit, destroy every session still on its ledger and close the engine client.
+    exit, destroy every session still on its ledger and release the loop's kit resources, its engine client among them.
 
     The bound policy is the most permissive one (egress open, no isolation floor,
     persistent allowed) so only a PROVIDER limitation — never the policy chokepoint
@@ -168,7 +168,7 @@ async def open_sandbox() -> AsyncIterator[DockerSandbox]:
         for info in await sandbox.list_sessions():
             with contextlib.suppress(SandboxError):
                 await sandbox.destroy_session(info.id)
-        await release_engine(sandbox)
+        await release_loop_bound_resources()
 
 
 def session_spec(
@@ -384,7 +384,6 @@ __all__ = [
     "own_accepts",
     "own_accepts_removal_script",
     "reaches",
-    "release_engine",
     "restart_engine",
     "run_helper",
     "session_objects_reader",

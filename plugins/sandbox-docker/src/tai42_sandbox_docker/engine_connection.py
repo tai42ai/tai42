@@ -7,19 +7,17 @@ daemon gone is told to the listener the connection was made with.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import ssl
-import threading
-from asyncio import AbstractEventLoop
 from collections.abc import AsyncIterator, Callable
 from typing import Any
-from weakref import WeakKeyDictionary
 
 import aiohttp  # pyright: ignore[reportMissingImports]
 from aiodocker import Docker  # pyright: ignore[reportMissingImports]
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError
+from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
+from tai42_kit.loop_bound.registry import CleanupFn
 
 from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
 from tai42_sandbox_docker.engine_endpoint import EngineEndpoint, TcpEndpoint, resolve_engine_endpoint, rest_connector
@@ -28,6 +26,24 @@ from tai42_sandbox_docker.settings import DockerSandboxSettings
 # aiodocker re-types an aiohttp connection failure raised mid-request as a ``DockerError`` of this
 # status: the daemon went away.
 ENGINE_UNREACHABLE_STATUS = 900
+
+
+class EngineClients(ResourceRegistry):
+    """One event loop's REST client of one engine connection, closed with the loop's kit resources."""
+
+    async def client(self, create: Callable[[], Docker]) -> Docker:
+        """The loop's client, made by ``create`` on its first use."""
+
+        async def _make() -> tuple[Docker, CleanupFn]:
+            client = create()
+
+            async def _close() -> None:
+                await client.close()
+                await client.connector.close()
+
+            return client, _close
+
+        return await self._get_or_init_resource("client", _make)
 
 
 class EngineConnection:
@@ -49,32 +65,21 @@ class EngineConnection:
         self._injected_attach = attach
         self._injected_client = docker
         self._on_engine_gone = on_engine_gone
-        # A client is bound to the event loop it first ran on.
-        self._clients: WeakKeyDictionary[AbstractEventLoop, Docker] = WeakKeyDictionary()
-        self._clients_lock = threading.Lock()
+        # A client is bound to the event loop it first ran on; exec handles riding it outlive a retire.
+        self._clients = LoopRegistryMap(EngineClients, across_epochs=True)
         self._endpoint: tuple[EngineEndpoint, ssl.SSLContext | None] | None = None
 
     async def client(self) -> Any:
-        """The REST client of the engine for the running event loop, one per loop for the life of the connection."""
+        """The REST client of the engine for the running event loop, one per loop until the loop's release.
+
+        The release of the loop's kit resources closes it with the connector it dials through.
+        """
         if self._injected_client is not None:
             return self._injected_client
-        loop = asyncio.get_running_loop()
-        with self._clients_lock:
-            client = self._clients.get(loop)
-            if client is None:
-                try:
-                    client = self._clients[loop] = self._create_client()
-                except (OSError, aiohttp.ClientError, DockerError) as exc:
-                    raise self.connect_error(exc) from exc
-        return client
-
-    async def close_client(self) -> None:
-        """Close the running event loop's REST client and the connector it dials through, where one was made."""
-        with self._clients_lock:
-            client = self._clients.pop(asyncio.get_running_loop(), None)
-        if client is not None:
-            await client.close()
-            await client.connector.close()
+        try:
+            return await self._clients.current().client(self._create_client)
+        except (OSError, aiohttp.ClientError, DockerError) as exc:
+            raise self.connect_error(exc) from exc
 
     def _create_client(self) -> Docker:
         """The aiodocker client of the configured engine, its endpoint and TLS taken from the settings only.

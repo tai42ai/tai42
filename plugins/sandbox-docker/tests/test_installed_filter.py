@@ -10,7 +10,7 @@ import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.clients.base import advance_client_epoch
-from tai42_kit.loop_bound import close_retired_registries
+from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
 from tai42_kit.sandbox import MARKER_NETWORK, MARKER_ROW, MARKER_SANDBOX
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.settings import SandboxSettings
@@ -282,6 +282,15 @@ async def test_a_new_generation_starts_with_the_filter_not_installed_and_the_old
     assert not old.stream_open
     await _install(fake_docker, new, sandbox)
     assert new.installed
+
+
+async def test_the_loop_s_release_ends_the_filter_s_event_stream(fake_docker: FakeDocker) -> None:
+    sandbox = _provider(fake_docker)
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+    assert held.stream_open
+    await release_loop_bound_resources()
+    assert not held.stream_open
 
 
 async def test_each_event_loop_holds_a_filter_of_its_own(fake_docker: FakeDocker) -> None:

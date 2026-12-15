@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import ssl
+import weakref
 from datetime import timedelta
 from typing import Any
 
@@ -12,6 +14,9 @@ import aiohttp  # pyright: ignore[reportMissingImports]
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxNetwork
+from tai42_kit.backend import PrivateLoop
+from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
 from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_ROW, MARKER_SANDBOX, MARKER_WORKSPACE, ListedCompute
 from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
@@ -46,8 +51,7 @@ async def test_the_client_the_engine_builds_is_the_one_every_later_call_gets() -
     try:
         assert await sandbox._engine.client() is client
     finally:
-        await client.close()
-        await client.connector.close()
+        await release_loop_bound_resources()
 
 
 def test_each_event_loop_gets_an_engine_client_of_its_own() -> None:
@@ -57,19 +61,42 @@ def test_each_event_loop_gets_an_engine_client_of_its_own() -> None:
     async def take_client() -> object:
         client = await sandbox._engine.client()
         assert await sandbox._engine.client() is client
-        await sandbox._engine.close_client()
+        await release_loop_bound_resources()
         return client
 
     assert asyncio.run(take_client()) is not asyncio.run(take_client())
 
 
-async def test_closing_the_loop_s_client_closes_its_connector_and_the_next_call_builds_another() -> None:
+async def test_the_loop_s_release_closes_its_client_and_connector_and_the_next_call_builds_another() -> None:
     sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
     client = await sandbox._engine.client()
-    await sandbox._engine.close_client()
+    await release_loop_bound_resources()
+    assert client.session.closed
     assert client.connector.closed
     assert await sandbox._engine.client() is not client
-    await sandbox._engine.close_client()
+    await release_loop_bound_resources()
+
+
+def test_an_ended_job_loop_s_client_is_closed_and_the_loop_is_let_go() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    job_loop = PrivateLoop()
+    client = job_loop.run(sandbox._engine.client())
+    ended = weakref.ref(job_loop.loop)
+    job_loop.close()
+    assert client.session.closed
+    assert client.connector.closed
+    del job_loop, client
+    gc.collect()
+    assert ended() is None
+
+
+async def test_a_retire_leaves_the_loop_s_client_open() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    client = await sandbox._engine.client()
+    await close_retired_registries(advance_client_epoch())
+    assert not client.connector.closed
+    assert await sandbox._engine.client() is client
+    await release_loop_bound_resources()
 
 
 @pytest.mark.parametrize("host", ["unix:///var/run/docker.sock", "/var/run/docker.sock"])
