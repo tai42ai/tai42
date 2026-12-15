@@ -10,22 +10,22 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
 from pathlib import Path
 
-from pydantic import JsonValue, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, ValidationError
 from tai42_contract.sandbox import SandboxError
 
 FACTS_NAME = "session.json"
 
 
-@dataclass(frozen=True)
-class SessionFacts:
+class SessionFacts(BaseModel):
     """A compute's workspace root, resolved, the base env of every exec in it, and the provider's own fields."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     workspace_path: str
     env: dict[str, SecretStr]
-    fields: dict[str, JsonValue] = field(default_factory=dict)
+    fields: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 def write_session_facts(directory: Path, facts: SessionFacts) -> None:
@@ -44,16 +44,18 @@ def write_session_facts(directory: Path, facts: SessionFacts) -> None:
 
 
 def read_session_facts(directory: Path) -> SessionFacts:
-    """The facts of the compute ``directory``; raises :class:`SandboxError` where the compute is gone."""
+    """The facts of the compute ``directory``; raises :class:`SandboxError` where it is gone or they do not read."""
     path = directory / FACTS_NAME
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        data = path.read_bytes()
     except FileNotFoundError as exc:
         raise SandboxError(f"the compute {directory} is gone") from exc
     except OSError as exc:
         raise SandboxError(f"the session facts {path} cannot be read: {exc}") from exc
-    return SessionFacts(
-        workspace_path=payload["workspace_path"],
-        env={name: SecretStr(value) for name, value in payload["env"].items()},
-        fields=payload["fields"],
-    )
+    try:
+        return SessionFacts.model_validate_json(data)
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        named = "; ".join(f"{'.'.join(map(str, error['loc'])) or 'the file'}: {error['msg']}" for error in errors)
+        # The validation error carries the file's text, the env among it: it is not chained.
+        raise SandboxError(f"{path} holds no session facts: {named}") from None

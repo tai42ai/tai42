@@ -54,3 +54,26 @@ def test_facts_the_host_refuses_to_write_or_read_are_a_failure_naming_the_file_a
     for failure in (unwritten.value, unread.value):
         assert str(path) in str(failure)
         assert "top-secret" not in str(failure)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"workspace_path": "/ws", "env": {"CREDENTIAL": "top-sec',
+        '{"env": {"CREDENTIAL": "top-secret"}, "fields": {}}',
+        '{"workspace_path": 1, "env": {"CREDENTIAL": "top-secret", "N": 5}, "fields": 3}',
+        '{"workspace_path": "/ws", "env": {}, "fields": {}, "CREDENTIAL": "top-secret"}',
+        '["top-secret"]',
+    ],
+    ids=["cut", "a field missing", "fields of the wrong type", "an unknown field", "no object"],
+)
+def test_a_file_that_holds_no_session_facts_is_a_failure_naming_the_file_and_no_value(
+    tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / FACTS_NAME
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SandboxError, match="holds no session facts") as refused:
+        read_session_facts(tmp_path)
+    assert str(path) in str(refused.value)
+    assert refused.value.__cause__ is None
+    assert "top-sec" not in str(refused.value)
