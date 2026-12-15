@@ -27,7 +27,7 @@ from .protocol import FrameError, StartFrame
 from .redaction import RedactionFailed, redact_owed
 from .relay import relay
 from .rewind_state import rewind_state
-from .shutdown import settle
+from .shutdown import RedactOwed, settle
 
 #: The working directory of every command; relative, since the kernel bounds the length of a socket's path.
 _ENGINE_HOME: Final = Path()
@@ -52,23 +52,28 @@ def _redact_owed() -> FrameError | None:
     return None
 
 
-def _run_daemon(start_frame: StartFrame, listening: Callable[[], None]) -> None:
-    from .composition import run_engine
-
-    # What a life that ended without its shutdown owes, whatever this one is told: no Claude Code runs yet.
-    if (failure := _redact_owed()) is not None:
+def ready_home(redact_owed: RedactOwed, workspace: Path) -> None:
+    """The daemon's steps before its life, with no Claude Code running yet; a refusal raises ``StartRefused``."""
+    # What a life that ended without its shutdown owes, whatever this one is told.
+    if (failure := redact_owed()) is not None:
         raise StartRefused(
             f"the engine cannot start until the kept transcript is redacted: {failure.message}; "
             "closing the session removes its disks"
         )
     # Here alone: an engine that failed may leave a holder still reading its last frames.
     try:
-        remove_left_spills(_WORKSPACE)
+        remove_left_spills(workspace)
     except SpillRemovalError as failure:
         raise StartRefused(
             f"the engine cannot start until what an ended engine spilled is removed: {failure}; "
             "removing that path from the workspace lets it start"
         ) from failure
+
+
+def _run_daemon(start_frame: StartFrame, listening: Callable[[], None]) -> None:
+    from .composition import run_engine
+
+    ready_home(_redact_owed, _WORKSPACE)
     asyncio.run(
         run_engine(start_frame, listening, engine_home=_ENGINE_HOME, workspace=_WORKSPACE, redact_owed=_redact_owed)
     )
