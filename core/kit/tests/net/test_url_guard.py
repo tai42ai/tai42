@@ -50,13 +50,7 @@ async def test_resolve_and_validate_rejects_any_blocked_address_in_a_multi_addre
     the rebinding case where one answer is public and another is internal."""
     enable_url_guard(monkeypatch)
 
-    def fake_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        return [
-            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", 0)),
-            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 0)),
-        ]
-
-    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({"rebind.test": ["8.8.8.8", "127.0.0.1"]}))
     with pytest.raises(UrlGuardError, match="non-public address"):
         await url_guard.resolve_and_validate("rebind.test")
 
@@ -65,10 +59,7 @@ async def test_resolve_and_validate_raises_when_resolution_fails(monkeypatch: py
     """A DNS failure surfaces as a loud guard error, never a silent pass."""
     enable_url_guard(monkeypatch)
 
-    def failing_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        raise socket.gaierror("name or service not known")
-
-    monkeypatch.setattr(socket, "getaddrinfo", failing_getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({}))
     with pytest.raises(UrlGuardError, match="cannot resolve host"):
         await url_guard.resolve_and_validate("nope.invalid")
 
@@ -76,10 +67,7 @@ async def test_resolve_and_validate_raises_when_resolution_fails(monkeypatch: py
 async def test_resolve_and_validate_raises_when_no_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_url_guard(monkeypatch)
 
-    def empty_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        return []
-
-    monkeypatch.setattr(socket, "getaddrinfo", empty_getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({"empty.test": []}))
     with pytest.raises(UrlGuardError, match="resolved to no addresses"):
         await url_guard.resolve_and_validate("empty.test")
 
@@ -176,10 +164,7 @@ async def test_ipv4_mapped_ipv6_is_judged_on_its_ipv4_form(monkeypatch: pytest.M
     form, so a loopback address wearing an IPv6 mapping is still blocked."""
     enable_url_guard(monkeypatch)
 
-    def mapped_getaddrinfo(host: str, *args: Any, **kwargs: Any) -> list[Any]:
-        return [(socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("::ffff:127.0.0.1", 0, 0, 0))]
-
-    monkeypatch.setattr(socket, "getaddrinfo", mapped_getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({"mapped.test": ["::ffff:127.0.0.1"]}))
     with pytest.raises(UrlGuardError, match="non-public address"):
         await url_guard.resolve_and_validate("mapped.test")
 
