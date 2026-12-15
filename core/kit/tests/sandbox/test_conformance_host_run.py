@@ -139,12 +139,12 @@ class _SlowStartHostRunSession(_HostRunSession):
         return await super().exec_start(_started_late(argv), cwd=cwd, env=env, timeout_seconds=timeout_seconds)
 
 
-# The size of a pipe on a host whose user's pipes have passed its soft limit, at the least: one page.
+# The smallest pipe: one its owner shrinks to a page (past a user's soft limit a host still gives two).
 _LIMITED_PIPE_BYTES = 4096
 
 
 class _LimitedPipeHostRunSession(_HostRunSession):
-    """A host whose user's pipes have passed its soft limit: each interactive exec's stdout pipe holds one page.
+    """A host whose interactive execs' stdout pipes are the smallest: each one's owner shrinks it to one page.
 
     The command waits for a line on its stdin before it starts, so its pipe is sized before it writes.
     """
