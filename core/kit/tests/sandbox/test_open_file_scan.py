@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import os
 import shlex
-import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -150,8 +149,8 @@ def test_the_scan_visits_a_process_in_a_group_of_its_own_with_its_group_and_its_
         assert _report_holders(held, stat_start_time(pid)) == f"{pid} {pid} {sid} 0\n"
 
 
-# The shells an image's ``sh`` may be: the host's own, and bash where the host has it.
-_SHELLS = [shell for shell in ("sh", "bash") if shell == "sh" or shutil.which(shell)]
+# The shells an image's ``sh`` may be: the host's own, and bash.
+_SHELLS = ["sh", "bash"]
 
 
 @pytest.mark.parametrize("shell", _SHELLS)

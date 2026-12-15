@@ -33,13 +33,17 @@ hundreds of false positives. Always run it per package so that member's
 `[tool.pyright]` binds; `scripts/pyright-all.sh` sweeps every member the way CI
 does.
 
+The kit's sandbox tests run the exec wrapper and the directory listing under
+busybox as well as the host's own commands, so they need `busybox` on the host;
+without it those cases fail.
+
 The tests marked `process_namespace` (in `core/kit` and `plugins/sandbox-docker`)
 run the sandbox exec scripts under a real shell. The scripts' `/proc` scan must
 see only the test's own processes, so these tests skip on the host and run in a
 container of their own. The container needs `busybox` and `strace`, as in CI:
 the tests run every scan under busybox `ls` as well as coreutils `ls`, and
-hold the kill's opens with `strace`; without `busybox` its cases are not
-collected, and without `strace` those cases fail. After the
+hold the kill's opens with `strace`; without `busybox` or `strace` those cases
+fail. After the
 member's `uv sync`, this builds that image and runs the tests with the checkout
 and the uv-managed interpreter mounted read-only (for `plugins/sandbox-docker`,
 set `SANDBOX_DOCKER_PROCESS_NAMESPACE=1` and its directory instead):
