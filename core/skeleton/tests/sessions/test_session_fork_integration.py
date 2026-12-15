@@ -77,7 +77,7 @@ async def test_a_fork_opens_the_new_session_with_the_workspace_and_ends_in_one_w
     assert await world.state(forked) == "idle"
     assert world.sandbox.workspace_files(forked)["AGENTS.md"] == b"be brief"
     assert "fork None from egress" in world.kind.calls
-    assert "build 1 after 1" in world.kind.calls
+    assert "build 1 after [1]" in world.kind.calls
     assert await _commands_done(source)
     record = await read_record(forked)
     assert record is not None

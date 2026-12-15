@@ -82,7 +82,7 @@ async def test_an_open_creates_builds_and_opens_on_the_holder(world: SessionWorl
     session_id = await world.opened()
     assert await world.state(session_id) == "idle"
     assert world.sandbox.created_keys == [session_id]
-    assert world.kind.calls[0] == "build 1 after None"
+    assert world.kind.calls[0] == "build 1 after []"
     detail = await get_session(session_id)
     assert detail["compute"] == "running"
     assert detail["usage"] == {"turns": 0, "input_tokens": None, "output_tokens": None, "cost_usd": None}
@@ -809,7 +809,7 @@ async def test_a_version_move_rebuilds_on_the_new_version(world: SessionWorld) -
     await move_session_version(session_id)
     (moved,) = await world.until_event(session_id, "session.agent_version")
     assert moved.data == {"from": 1, "to": 2}
-    assert "build 2 after 1" in world.kind.calls
+    assert "build 2 after [1]" in world.kind.calls
 
 
 async def test_a_version_move_whose_holder_read_cannot_bind_the_session_s_identity_is_refused_unapplied(
@@ -860,7 +860,7 @@ async def test_a_wake_whose_due_build_cannot_bind_the_session_s_identity_fails_b
     assert refused.data == {"code": "build_refused", "message": OWN_KEY_UNBOUND}
     (dropped,) = await world.until_event(session_id, "input.dropped")
     assert dropped.data["cause"] == "failed"
-    assert [call for call in world.kind.calls if call.startswith("build")] == ["build 1 after None", "build 2 after 1"]
+    assert [call for call in world.kind.calls if call.startswith("build")] == ["build 1 after []", "build 2 after [1]"]
 
 
 async def test_a_failing_build_fails_the_open_under_its_code(world: SessionWorld) -> None:

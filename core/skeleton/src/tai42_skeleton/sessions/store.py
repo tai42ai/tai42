@@ -16,9 +16,9 @@ from tai42_skeleton.db.transactions import skeleton_transaction
 
 #: The record's columns, in the order :func:`record_of` reads them.
 RECORD_COLUMNS: Final = (
-    "id, owner, key, origin, forked_from, agent, agent_version, built_version, kind, state, keep_running, network, "
-    "sandbox_session_id, opened_at, last_turn_at, last_work_at, last_files_at, closed_at, expires_at, expiry_cause, "
-    "kind_state_until, removal_at, idle_shutdown_seconds, open_work, holder, lease_until"
+    "id, owner, key, origin, forked_from, agent, agent_version, built_version, started_builds, kind, state, "
+    "keep_running, network, sandbox_session_id, opened_at, last_turn_at, last_work_at, last_files_at, closed_at, "
+    "expires_at, expiry_cause, kind_state_until, removal_at, idle_shutdown_seconds, open_work, holder, lease_until"
 )
 
 _FIELDS: Final = tuple(name.strip() for name in RECORD_COLUMNS.split(","))

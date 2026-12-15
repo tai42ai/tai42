@@ -65,7 +65,7 @@ async def execute_open(holder: Holder, command: Command) -> None:
             async with held.fenced() as write:
                 await write.set(held.session_id, sandbox_session_id=sandbox_session_id)
             await held.reread()
-        await build_workspace(holder, failure_code="open_failed", previous_version=held.record.built_version)
+        await build_workspace(holder, failure_code="open_failed", built_from=held.record)
     except StepFailedError as failure:
         await fail_session(held, failure.code, failure.message, done)
         return

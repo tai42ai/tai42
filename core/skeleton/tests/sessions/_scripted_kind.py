@@ -127,8 +127,7 @@ class ScriptedKind:
         return PreparedEnvironment(image="scripted:1", home_path="/home/scripted")
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
-        versions = ",".join(str(document.version) for document in previous) or None
-        self.calls.append(f"build {template.version} after {versions}")
+        self.calls.append(f"build {template.version} after {[document.version for document in previous]}")
         if self.build_raises is not None:
             raise RuntimeError(self.build_raises)
         await rt.sandbox.put_file("AGENTS.md", template.instructions.encode())

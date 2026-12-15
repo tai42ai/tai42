@@ -214,7 +214,7 @@ async def ready_for_turn(holder: Holder, ending: Ending) -> bool:
     held = holder.held
     try:
         await wake_compute(held, failure_code="wake_failed")
-        await build_workspace(holder, failure_code="wake_failed", previous_version=held.record.built_version)
+        await build_workspace(holder, failure_code="wake_failed", built_from=held.record)
     except StepFailedError as failure:
         await fail_session(held, failure.code, failure.message, ending)
         return False

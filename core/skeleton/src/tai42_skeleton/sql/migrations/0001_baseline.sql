@@ -311,6 +311,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     agent                 TEXT         NOT NULL,
     agent_version         INTEGER      NOT NULL CHECK (agent_version > 0),
     built_version         INTEGER,
+    started_builds        INTEGER[]    NOT NULL DEFAULT '{}',
     kind                  TEXT         NOT NULL,
     state                 TEXT         NOT NULL,
     keep_running          BOOLEAN      NOT NULL,

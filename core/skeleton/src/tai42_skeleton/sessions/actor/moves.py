@@ -80,7 +80,7 @@ async def execute_agent_version(holder: Holder, command: Command) -> None:
     await held.reread()
     try:
         await wake_compute(held, failure_code="wake_failed")
-        await build_workspace(holder, failure_code="wake_failed", previous_version=held.record.built_version)
+        await build_workspace(holder, failure_code="wake_failed", built_from=held.record)
     except StepFailedError as failure:
         await fail_session(held, failure.code, failure.message, command_done(command, held.token))
         return

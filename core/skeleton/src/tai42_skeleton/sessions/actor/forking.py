@@ -133,7 +133,7 @@ async def _open_forked(source: Holder, forked: Holder, turn: int | None) -> None
         await held.reread()
     if held.record.built_version is None:
         await _copy_workspace(source.held, held)
-    await build_workspace(forked, failure_code="fork_failed", previous_version=source.held.record.built_version)
+    await build_workspace(forked, failure_code="fork_failed", built_from=source.held.record)
 
 
 async def execute_fork(source: Holder, command: Command) -> None:

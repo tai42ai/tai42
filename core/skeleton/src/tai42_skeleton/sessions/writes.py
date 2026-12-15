@@ -31,6 +31,7 @@ _RENEW_SQL: Final = "UPDATE sessions SET lease_until = now() + make_interval(sec
 _SETTABLE: Final[dict[str, LiteralString]] = {
     "state": "state",
     "built_version": "built_version",
+    "started_builds": "started_builds",
     "agent_version": "agent_version",
     "sandbox_session_id": "sandbox_session_id",
     "last_turn_at": "last_turn_at",
