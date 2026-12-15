@@ -47,8 +47,8 @@ def _short_left_process(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # How long after its exec starts a slow host starts a group-stop case's left process: within the
-# fourth run's deadline, past the third's by more than the margin, so a look past a run's deadline
-# judges the third run before its left process leaves its late marker.
+# fourth run's deadline, past the third's by more than the margin, so a look bounded at least that
+# far past a run's deadline judges the third run before its left process leaves its late marker.
 _LATE_START_SECONDS = 0.65
 
 
