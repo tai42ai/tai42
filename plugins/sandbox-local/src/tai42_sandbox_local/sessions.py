@@ -152,7 +152,7 @@ class LocalSandboxSession(ManagedSandboxSession):
 
     async def _put_directory(self, path: str, tar_stream: bytes) -> None:
         """Land every member of ``tar_stream`` under the directory ``path`` as it is."""
-        await unpack_into_host_directory(self._host_path(path), tar_stream)
+        await unpack_into_host_directory(path, tar_stream, root=WORKSPACE_MOUNT, host_path=self._host_path)
 
     async def _get_directory(self, path: str) -> bytes:
         """The directory ``path`` as a tar stream of every entry, its members ``.`` and ``./…``."""

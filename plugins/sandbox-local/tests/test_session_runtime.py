@@ -217,3 +217,18 @@ async def test_a_directory_is_got_as_dot_and_its_entries_and_put_back_as_it_was(
     assert stat.S_ISFIFO((copy / "pipe").lstat().st_mode)
     assert os.path.samefile(copy / "hard", copy / "sub" / "file")
     assert os.readlink(copy / "out") == "/etc/elsewhere"
+
+
+async def test_a_directory_put_lays_a_member_through_a_link_where_the_session_sees_it(
+    runtime: LocalSandboxSession, disk: Path
+) -> None:
+    (disk / "inner").mkdir()
+    (disk / "sub").symlink_to("/workspace/inner")
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        member = tarfile.TarInfo("./sub/file")
+        member.size = len(b"bytes")
+        archive.addfile(member, io.BytesIO(b"bytes"))
+    await runtime._put_directory("/workspace", buffer.getvalue())
+    assert (disk / "inner" / "file").read_bytes() == b"bytes"
+    assert os.readlink(disk / "sub") == "/workspace/inner"

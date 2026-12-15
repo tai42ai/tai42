@@ -5,25 +5,31 @@ files alone, at the path the kit resolved. A read opens the path without blockin
 descriptor, and a write reads its kind before writing, so a FIFO, a device or a socket is refused at once and no
 thread waits on it; the blocking part runs off the loop. A write lands whole by a new entry in the file's directory
 renamed over it, or not at all; a directory that takes no new entry refuses the write. A directory transfer is a tar
-stream of every entry as it is, its members named from inside the directory.
+stream of every entry as it is, its members named from inside the directory, each member of a put laid where the
+session sees its name.
 """
 
 from __future__ import annotations
 
 import asyncio
 import errno
+import functools
 import io
 import os
+import posixpath
 import secrets
 import stat
 import tarfile
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from tai42_contract.sandbox import SandboxDirEntry, SandboxError, SandboxFileNotFoundError, SandboxIsADirectoryError
 
 from tai42_kit.sandbox.dir_listing import dir_entry_kind
+from tai42_kit.sandbox.path_walk import WalkedPath, walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
 
@@ -201,37 +207,81 @@ def _pack(path: str) -> bytes:
     return buffer.getvalue()
 
 
-async def unpack_into_host_directory(path: str, tar_stream: bytes) -> None:
-    """Land every member of ``tar_stream`` under the host directory ``path``, made where missing, as it is.
+async def unpack_into_host_directory(
+    path: str, tar_stream: bytes, *, root: str, host_path: Callable[[str], str]
+) -> None:
+    """Land every member of ``tar_stream`` under the workspace directory ``path``, made where missing, as it is.
 
-    Each keeps its mode and its kind, a link its target as given: the kit judged every member's landing. A member
-    that is no directory takes the place of the file, link or fifo standing at its name; a directory there stays.
+    ``path`` and the workspace ``root`` are the session's paths, ``host_path`` the host path of one under ``root``.
+    Each member lands where the session sees its name: walked from ``path`` through what stands, each link followed by
+    its text as the session reads it, the last component of a member that is no directory not followed. Each keeps its
+    mode and its kind, a link its target as given: the kit judged every member's landing. A member that is no
+    directory takes the place of the file, link or fifo standing at its name; a directory there stays.
     """
-    await asyncio.to_thread(_unpack, path, tar_stream)
+    landings = _SessionLandings(path=path, root=root, host_path=host_path)
+    await asyncio.to_thread(_unpack, host_path(path), tar_stream, landings)
 
 
-def _unpack(path: str, tar_stream: bytes) -> None:
+def _unpack(path: str, tar_stream: bytes, landings: _SessionLandings) -> None:
     try:
-        with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
+        with asyncio.Runner() as walks, tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             os.makedirs(path, exist_ok=True)
-            archive.extractall(path, filter=_replacing_what_stands)  # noqa: S202 - every member's landing was judged
+            laid = functools.partial(landings.laid, walks)
+            archive.extractall(path, filter=laid)  # noqa: S202 - every member's landing was judged
     except (tarfile.TarError, OSError) as exc:
         raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
 
 
-def _replacing_what_stands(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo:
-    """``member`` as it is, the entry at its name under ``path`` removed first where both are no directory.
+@dataclass(frozen=True, slots=True)
+class _SessionLandings:
+    """Where a member of a tar unpacked in the session's directory ``path`` lands on the host."""
 
-    Extraction itself would open a standing fifo or write through a standing link for a file, and refuse a fifo over
-    anything that stands.
-    """
-    if member.isdir():
-        return member
-    target = os.path.join(path, member.name)
+    path: str
+    root: str
+    host_path: Callable[[str], str]
+
+    def laid(self, walks: asyncio.Runner, member: tarfile.TarInfo, _directory: str) -> tarfile.TarInfo:
+        """``member`` named by the host path of its landing, the entry there removed first where both are no directory.
+
+        A hard link's target is named so too. Extraction itself would open a standing fifo or write through a standing
+        link for a file, and refuse a fifo over anything that stands.
+        """
+        landing = walks.run(self._landing(member.name, follow_last=member.isdir()))
+        if member.islnk():
+            member = member.replace(linkname=walks.run(self._landing(member.linkname, follow_last=False)), deep=False)
+        if not member.isdir():
+            _remove_what_stands(landing)
+        return member.replace(name=landing, deep=False)
+
+    async def _landing(self, name: str, *, follow_last: bool) -> str:
+        own = _without_trailing_dots(name)
+        head, last = posixpath.split(own)
+        if follow_last or last in ("", ".."):
+            walked = await self._walk(own)
+            return self.host_path(walked.path)
+        walked = await self._walk(head)
+        return self.host_path(posixpath.join(walked.path, last))
+
+    async def _walk(self, name: str) -> WalkedPath:
+        return await walk_workspace_path(posixpath.join(self.path, name), root=self.root, stat=self._stat)
+
+    async def _stat(self, path: str) -> PathEntry | None:
+        return stat_host_path(self.host_path(path))
+
+
+def _without_trailing_dots(name: str) -> str:
+    """``name`` less the trailing separators and ``.`` components, which name the same entry."""
+    components = name.split("/")
+    while components and components[-1] in ("", "."):
+        components.pop()
+    return "/".join(components)
+
+
+def _remove_what_stands(landing: str) -> None:
+    """Remove the entry at the host path ``landing`` where it is no directory."""
     try:
-        standing = os.lstat(target).st_mode
+        standing = os.lstat(landing).st_mode
     except FileNotFoundError:
-        return member
+        return
     if not stat.S_ISDIR(standing):
-        os.unlink(target)
-    return member
+        os.unlink(landing)

@@ -266,6 +266,11 @@ async def test_a_fifo_with_a_peer_is_refused_on_either_verb_and_nothing_moves(ro
         os.close(peer)
 
 
+async def _unpack_where_the_host_is_the_session(root: Path, path: str, stream: bytes) -> None:
+    """Unpack ``stream`` in ``path`` for a session whose paths are the host's, its workspace ``root``."""
+    await unpack_into_host_directory(path, stream, root=str(root), host_path=lambda same: same)
+
+
 def _every_kind(directory: Path) -> None:
     """A directory with a file of mode 0640, a subdirectory, a fifo, a hard link and a link leaving it."""
     (directory / "sub").mkdir()
@@ -310,7 +315,7 @@ async def test_every_entry_a_packed_directory_held_lands_back_as_it_was(tmp_path
     source, landing = tmp_path / "source", tmp_path / "landing" / "made"
     source.mkdir()
     _every_kind(source)
-    await unpack_into_host_directory(str(landing), await pack_host_directory(str(source)))
+    await _unpack_where_the_host_is_the_session(tmp_path, str(landing), await pack_host_directory(str(source)))
     assert (landing / "sub" / "file").read_bytes() == b"bytes"
     assert stat.S_IMODE((landing / "sub" / "file").stat().st_mode) == 0o640
     assert stat.S_ISFIFO((landing / "pipe").lstat().st_mode)
@@ -320,7 +325,7 @@ async def test_every_entry_a_packed_directory_held_lands_back_as_it_was(tmp_path
 
 async def test_a_packed_directory_put_back_over_itself_stands_as_it_was(tmp_path: Path) -> None:
     _every_kind(tmp_path)
-    await unpack_into_host_directory(str(tmp_path), await pack_host_directory(str(tmp_path)))
+    await _unpack_where_the_host_is_the_session(tmp_path, str(tmp_path), await pack_host_directory(str(tmp_path)))
     assert (tmp_path / "sub" / "file").read_bytes() == b"bytes"
     assert stat.S_IMODE((tmp_path / "sub" / "file").stat().st_mode) == 0o640
     assert stat.S_ISFIFO((tmp_path / "pipe").lstat().st_mode)
@@ -357,7 +362,7 @@ async def test_a_member_that_is_no_directory_takes_the_place_of_what_stands_at_i
     _lay(standing, landing / "entry", str(outside))
     stream = await pack_host_directory(str(source))
     try:
-        await asyncio.wait_for(unpack_into_host_directory(str(landing), stream), WAIT_TIMEOUT_S)
+        await asyncio.wait_for(_unpack_where_the_host_is_the_session(tmp_path, str(landing), stream), WAIT_TIMEOUT_S)
     finally:
         _release_a_writer_blocked_on(landing / "entry")
     laid = (landing / "entry").lstat().st_mode
@@ -371,6 +376,36 @@ async def test_a_member_that_is_no_directory_takes_the_place_of_what_stands_at_i
     assert outside.read_bytes() == b"outside"
 
 
+async def test_a_member_through_a_link_lands_where_the_session_reads_the_link(tmp_path: Path) -> None:
+    session_root, disk = tmp_path / "session-root", tmp_path / "disk"
+    (session_root / "inner").mkdir(parents=True)
+    (session_root / "inner" / "file").write_bytes(b"host")
+    (disk / "inner").mkdir(parents=True)
+    (disk / "sub").symlink_to(session_root / "inner")
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        directory = tarfile.TarInfo("./sub/made")
+        directory.type, directory.mode = tarfile.DIRTYPE, 0o750
+        archive.addfile(directory)
+        member = tarfile.TarInfo("./sub/made/file")
+        member.size = len(b"bytes")
+        archive.addfile(member, io.BytesIO(b"bytes"))
+        member = tarfile.TarInfo("./sub/file")
+        member.size = len(b"bytes")
+        archive.addfile(member, io.BytesIO(b"bytes"))
+
+    def host_path(path: str) -> str:
+        return str(disk / os.path.relpath(path, session_root))
+
+    await unpack_into_host_directory(str(session_root), buffer.getvalue(), root=str(session_root), host_path=host_path)
+    assert (disk / "inner" / "file").read_bytes() == b"bytes"
+    assert (disk / "inner" / "made" / "file").read_bytes() == b"bytes"
+    assert stat.S_IMODE((disk / "inner" / "made").stat().st_mode) == 0o750
+    assert os.readlink(disk / "sub") == str(session_root / "inner")
+    assert (session_root / "inner" / "file").read_bytes() == b"host"
+    assert sorted(os.listdir(session_root / "inner")) == ["file"]
+
+
 async def test_a_directory_standing_at_a_file_member_s_name_stays_and_the_put_fails(tmp_path: Path) -> None:
     source, landing = tmp_path / "source", tmp_path / "landing"
     source.mkdir()
@@ -378,13 +413,13 @@ async def test_a_directory_standing_at_a_file_member_s_name_stays_and_the_put_fa
     (landing / "entry").mkdir(parents=True)
     (landing / "entry" / "kept").write_bytes(b"kept")
     with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for .*landing"):
-        await unpack_into_host_directory(str(landing), await pack_host_directory(str(source)))
+        await _unpack_where_the_host_is_the_session(tmp_path, str(landing), await pack_host_directory(str(source)))
     assert (landing / "entry" / "kept").read_bytes() == b"kept"
 
 
 async def test_a_stream_that_is_no_tar_is_the_base_error_naming_the_directory(tmp_path: Path) -> None:
     with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for .*landing"):
-        await unpack_into_host_directory(str(tmp_path / "landing"), b"no tar at all" * 100)
+        await _unpack_where_the_host_is_the_session(tmp_path, str(tmp_path / "landing"), b"no tar at all" * 100)
 
 
 async def test_a_directory_that_cannot_be_read_is_the_base_error_naming_it(tmp_path: Path) -> None:

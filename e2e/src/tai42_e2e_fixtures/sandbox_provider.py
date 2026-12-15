@@ -269,7 +269,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         return list_host_directory(path)
 
     async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
-        await unpack_into_host_directory(path, tar_stream)
+        await unpack_into_host_directory(path, tar_stream, root=self.workspace_path, host_path=lambda same: same)
 
     async def _get_directory(self, path: str) -> bytes:
         """The directory ``path`` as a tar stream of its members named from inside it, ``.`` and ``./…``."""
