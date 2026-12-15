@@ -221,7 +221,7 @@ async def test_a_member_after_a_link_named_by_its_parent_lands_nowhere(
         (tarfile.CONTTYPE, "of type b'7'"),
     ],
 )
-async def test_a_member_of_a_type_no_directory_transfer_carries_is_refused(
+async def test_a_member_of_a_type_a_directory_put_does_not_carry_is_refused(
     workspace: _Workspace, kind: bytes, named: str
 ) -> None:
     with pytest.raises(SandboxRefusedError) as refused:
