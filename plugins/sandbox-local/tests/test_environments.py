@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from ipaddress import ip_network
 from pathlib import Path
 
 import pytest
@@ -319,6 +320,23 @@ async def test_the_removal_of_a_tree_holding_a_directory_its_owner_cannot_write_
     await sandbox._remove_environment(K1)
 
     assert not _environment(local_root).exists()
+
+
+async def test_a_reload_writes_the_held_session_and_no_held_preparation(
+    sandbox: LocalSandbox, local_root: Path, written_rules: list[RuleLists]
+) -> None:
+    preparation = await _held_preparation(sandbox, local_root.resolve(), K1)
+    session = await create_compute(sandbox, session_row(network="none"))
+    written_rules.clear()
+    engine = ReachPolicy((), (ReachEntry("engine", (ip_network("10.1.2.3/32"),)),), ())
+
+    assert await sandbox._apply_reach_policy(engine) == []
+
+    assert written_rules == [rule_lists("none", way_hosts=("192.0.2.7",), internal_cidrs=(), reach=engine)]
+    preparation_rules = rule_lists("egress", way_hosts=(), internal_cidrs=(), reach=_NO_REACH)
+    assert (preparation / "rules.v4").read_text() == preparation_rules.v4
+    await sandbox._destroy_compute(session)
+    await sandbox._remove_environment(K1)
 
 
 async def test_the_listing_names_each_preparation_and_each_environment_beside_the_computes(

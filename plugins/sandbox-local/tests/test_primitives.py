@@ -4,6 +4,7 @@ session any worker builds of it, its end and the listing, on the stand-in tools 
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import logging
 import os
@@ -28,12 +29,13 @@ from tai42_kit.sandbox import (
     SandboxDiskGoneError,
     compute_directory_of,
     put_reach_in_force,
+    write_compute_record,
 )
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
-from tai42_kit.time_testing import poll_until, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from tai42_sandbox_local import holder_start
-from tai42_sandbox_local.computes import HostComputes
+from tai42_sandbox_local.computes import HostComputes, end_compute
 from tai42_sandbox_local.holder import HolderPlan
 from tai42_sandbox_local.network import RESOLVER, pasta_argv, rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
@@ -520,6 +522,38 @@ async def test_a_compute_that_does_not_take_the_reach_is_returned_by_its_row(
     assert sorted(await sandbox._apply_reach_policy(_NO_REACH)) == ["sbx-ws", "sbx-ws-2"]
     for ref in (first, second):
         await sandbox._destroy_compute(ref)
+
+
+@pytest.mark.parametrize("creator", ["recorded", "stopped"])
+async def test_a_reload_over_a_directory_whose_creator_holds_the_host_s_lock_waits_on_it_then_writes(
+    sandbox: LocalSandbox, local_root: Path, creator: str
+) -> None:
+    ref = await create_compute(sandbox, session_row(network="none"))
+    rules = compute_directory_of(ref) / "rules.v4"
+    written = rules.read_text()
+    control = local_root.resolve() / ".tai-sandbox"
+    engine = ReachPolicy((), (ReachEntry("engine", (ip_network("10.1.2.3/32"),)),), ())
+
+    with (control / "lock").open("w") as creators_lock:
+        fcntl.flock(creators_lock, fcntl.LOCK_EX)
+        unrecorded = control / "ws-2.0a1b2c3d"
+        unrecorded.mkdir()
+        reload = asyncio.create_task(sandbox._apply_reach_policy(engine))
+        await asyncio.sleep(0)
+        assert not reload.done()
+        assert rules.read_text() == written
+        if creator == "recorded":
+            markers = ComputeMarkers(workspace_key="ws-2", row_id="sbx-ws-2", durability="ephemeral", network="none")
+            await write_compute_record(unrecorded, markers=markers, holder=None)
+        fcntl.flock(creators_lock, fcntl.LOCK_UN)
+        assert await asyncio.wait_for(reload, WAIT_TIMEOUT_S) == []
+
+    expected = rule_lists("none", way_hosts=("192.0.2.7",), internal_cidrs=(), reach=engine)
+    assert rules.read_text() == expected.v4
+    assert unrecorded.is_dir() is (creator == "recorded")
+    assert not (unrecorded / "rules.v4").exists()
+    await sandbox._destroy_compute(ref)
+    await end_compute({"dir": str(unrecorded)})
 
 
 async def test_an_unreadable_record_fails_the_apply_before_any_write(sandbox: LocalSandbox, local_root: Path) -> None:
