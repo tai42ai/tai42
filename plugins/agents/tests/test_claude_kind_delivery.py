@@ -1317,25 +1317,92 @@ def test_an_open_that_is_cancelled_leaves_no_relay() -> None:
     run(scenario)
 
 
-def test_a_delivery_whose_runtime_the_platform_drops_ends_its_relays() -> None:
-    async def scenario() -> None:
-        runtime = FakeSessionRuntime()
-        delivery = Delivery(runtime, Kind().acts())
-        sandbox = runtime.sandbox
-        opening = asyncio.create_task(delivery.open(ATTACH, SETTINGS))
-        handle = await sandbox.started.get()
-        send(handle, HELLO, event(1))
-        await opening
-        assert (await read(handle))["type"] == "attach"
-        assert await read(handle) == ack(1)
-        del runtime
-        gc.collect()
-        assert str(await asyncio.wait_for(delivery.wait_end(), DEADLINE_SECONDS)) == "the engine's relay was closed"
+def test_a_hold_that_ends_ends_its_relays_unreported_and_releases_who_waits() -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
+        await read(handle)
+        hold.runtime.end_hold()
+        cause = await cause_of(waiting)
+        assert isinstance(cause, HoldDroppedError)
+        await hold.wait_closed()
         assert handle.killed
+        assert hold.kind.ends == []
+        assert hold.sandbox.started.empty()
         with pytest.raises(HoldDroppedError, match=r"^the session's hold ended$"):
-            await delivery.open(ATTACH, SETTINGS)
+            await hold.delivery.open(ATTACH, SETTINGS)
+        assert hold.sandbox.started.empty()
 
-    asyncio.run(scenario())
+    run(scenario)
+
+
+def test_a_relay_that_ends_once_the_hold_ended_is_not_started_again() -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        handle.exit(0)
+        hold.runtime.end_hold()
+        assert isinstance(await asyncio.wait_for(hold.delivery.wait_end(), DEADLINE_SECONDS), HoldDroppedError)
+        await let_run(10)
+        assert hold.sandbox.started.empty()
+        assert hold.kind.ends == []
+
+    run(scenario)
+
+
+def test_an_open_waiting_for_the_hello_ends_with_the_hold() -> None:
+    async def scenario(hold: Hold) -> None:
+        opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
+        handle = await asyncio.wait_for(hold.sandbox.started.get(), DEADLINE_SECONDS)
+        hold.runtime.end_hold()
+        with pytest.raises(HoldDroppedError, match=r"^the session's hold ended$"):
+            await asyncio.wait_for(opening, DEADLINE_SECONDS)
+        assert handle.killed
+        assert not hold.delivery.is_open
+
+    run(scenario)
+
+
+def test_an_event_whose_act_returns_after_the_hold_ended_is_not_acknowledged() -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        hold.kind.hold.clear()
+        send(handle, event(1))
+        await until(lambda: hold.kind.acted)
+        # The act returns before the reading is told of the hold's end.
+        hold.kind.hold.set()
+        hold.runtime.end_hold()
+        assert isinstance(await asyncio.wait_for(hold.delivery.wait_end(), DEADLINE_SECONDS), HoldDroppedError)
+        assert handle.written.empty()
+        assert hold.kind.ends == []
+
+    run(scenario)
+
+
+def test_a_frame_read_once_the_hold_ended_is_not_acted_on() -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened(event(1))
+        assert await read(handle) == ack(1)
+        send(handle, event(2), call(3))
+        hold.runtime.end_hold()
+        assert isinstance(await asyncio.wait_for(hold.delivery.wait_end(), DEADLINE_SECONDS), HoldDroppedError)
+        assert hold.kind.acted == [event(1)]
+        assert handle.written.empty()
+
+    run(scenario)
+
+
+def test_an_answer_given_once_the_hold_ended_is_not_written() -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        asking = call(1)
+        send(handle, asking)
+        await until(lambda: hold.kind.acted)
+        hold.runtime.end_hold()
+        await hold.delivery.answer(asked(asking), CallResultFrame(call_id="c1", ok=True, result="sent"))
+        await asyncio.wait_for(hold.delivery.wait_end(), DEADLINE_SECONDS)
+        assert handle.written.empty()
+
+    run(scenario)
 
 
 async def joined(hold: Hold) -> tuple[FakeExecHandle, dict[str, Any]]:

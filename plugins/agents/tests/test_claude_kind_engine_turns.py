@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import gc
-import weakref
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from typing import Any
@@ -193,16 +191,14 @@ class EndedHold(FakeSessionRuntime):
         raise SessionRuntimeRefusedError("the hold ended")
 
 
-def test_an_engine_turn_taken_up_for_an_attach_that_fails_is_let_go() -> None:
+def test_an_attach_that_fails_leaves_nothing_once_its_hold_ends() -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         rt.next_turn = 4
         rt.sandbox.start_error = SandboxError("the exec could not start")
         with pytest.raises(SessionRuntimeRefusedError, match=r"^the hold ended$"):
             await holder.attach(rt, ON_ENGINE_TURN_4)
-        held = weakref.ref(rt)
-        del rt
-        gc.collect()
-        assert held() is None
+        rt.end_hold()
+        await until(lambda: rt not in holder._holds)
 
     async def main() -> None:
         await scenario(ClaudeCodeKind(), EndedHold())

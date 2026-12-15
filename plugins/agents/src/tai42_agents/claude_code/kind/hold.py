@@ -2,8 +2,8 @@
 
 The frames are handed on in the order read. An ``event`` of the input's turn is acknowledged once the platform asked
 the turn's iterator for the next event, so the log holds every event acknowledged; one of the engine's own turn once
-that turn's runtime wrote it; one of a work once the work's runtime, bound at its first frame and kept while the
-relays last, wrote it. A turn's figures are held until its end. One turn is open at a time.
+that turn's runtime wrote it; one of a work once the work's runtime, bound at its first frame and kept for the hold's
+life, wrote it. A turn's figures are held until its end. One turn is open at a time.
 """
 
 from __future__ import annotations
@@ -144,7 +144,7 @@ class _InputTurn:
 
 
 class Hold:
-    """One hold of the kind: its delivery, its turns, and what it binds for them while its relays last."""
+    """One hold of the kind: its delivery, its turns, and what it binds for them for the hold's life."""
 
     def __init__(self, delivery: Delivery) -> None:
         """Hold no turn and bind nothing."""
@@ -158,7 +158,7 @@ class Hold:
         self._taken_up: int | None = None
         self._engine = EngineTurns(delivery)
         self._works: dict[str, WorkRuntime] = {}
-        self._unbinding: asyncio.Task[None] | None = None
+        self._forgetting: asyncio.Task[None] | None = None
 
     async def take_up(self, rt: SessionRuntime, turn: AcknowledgedTurn | None) -> None:
         """Before ``attach``'s join, take up the turn the log holds open, whose frames the join may read at once.
@@ -177,7 +177,7 @@ class Hold:
     def attached(self, state: EngineState, turn: AcknowledgedTurn | None) -> None:
         """After ``attach``'s join: a turn taken up that the engine does not run is let go."""
         if state == "mid_turn":
-            self._unbind_at_relays_end()
+            self._forget_engine_turns_at_relays_end()
         else:
             self.not_attached(turn)
 
@@ -251,7 +251,7 @@ class Hold:
             await self._turn_done(rt, frame, frame_id)
         elif isinstance(frame, EngineTurnFrame):
             self._engine.open(rt, frame, frame_id)
-            self._unbind_at_relays_end()
+            self._forget_engine_turns_at_relays_end()
         else:
             self._requests.start(rt, frame, frame_id)
 
@@ -307,19 +307,15 @@ class Hold:
         work = self._works.get(work_id)
         if work is None:
             work = self._works[work_id] = rt.work(work_id)
-            self._unbind_at_relays_end()
         return work
 
-    def _unbind_at_relays_end(self) -> None:
-        # A bound runtime holds the hold's runtime, which the relays must not outlive.
-        if self.delivery.is_open and (self._unbinding is None or self._unbinding.done()):
-            self._unbinding = asyncio.create_task(self._unbind())
+    def _forget_engine_turns_at_relays_end(self) -> None:
+        if self.delivery.is_open and (self._forgetting is None or self._forgetting.done()):
+            self._forgetting = asyncio.create_task(self._forget_engine_turns())
 
-    async def _unbind(self) -> None:
-        unreported = await self.delivery.wait_unreported_end()
-        self._works.clear()
+    async def _forget_engine_turns(self) -> None:
         # A reported end ends the open turn itself.
-        if unreported is not None:
+        if await self.delivery.wait_unreported_end() is not None:
             self._engine.forget()
 
     # --- The relays' end --------------------------------------------------------------------

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import gc
-import weakref
 from collections.abc import Callable, Coroutine
 from typing import Any
 
@@ -97,15 +95,13 @@ def test_one_sessions_shutdown_leaves_anothers_relay() -> None:
     run(scenario)
 
 
-def test_a_hold_the_platform_drops_is_not_kept() -> None:
+def test_a_hold_that_ends_ends_its_relay_and_is_not_kept() -> None:
     async def scenario(kind: ClaudeCodeKind) -> None:
         rt = session()
         relay = await started(kind, rt)
-        held = weakref.ref(rt)
-        del rt
-        gc.collect()
-        assert held() is None
-        await until(lambda: relay.killed)
+        rt.end_hold()
+        await until(lambda: relay.killed and rt not in kind._holds)
+        assert relay.written.empty()
 
     run(scenario)
 

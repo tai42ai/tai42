@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import weakref
 from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
@@ -59,6 +58,8 @@ logger = logging.getLogger(__name__)
 ENGINE_ENDED: Final = "the engine's process ended unexpectedly; the next turn starts it again"
 
 RELAY_CLOSED: Final = "the engine's relay was closed"
+
+HOLD_ENDED: Final = "the session's hold ended"
 
 RELAY_KILLED: Final = (
     f"the relay's output passed the sandbox exec bound; set {ENV_PREFIX}EXEC_OUTPUT_BYTES under "
@@ -167,7 +168,7 @@ class Delivery:
     def __init__(self, runtime: SessionRuntime, acts: DeliveryActs) -> None:
         """Start with no relay and nothing kept."""
         self._loop = asyncio.get_running_loop()
-        self._runtime = weakref.ref(runtime, self._release)
+        self._runtime = runtime
         self._acts = acts
         self._kept: dict[str, _Kept] = {}
         self._waiting: dict[str, asyncio.Future[Reply]] = {}
@@ -177,6 +178,8 @@ class Delivery:
         self._relay: Relay | None = None
         self._writing = asyncio.Lock()
         self._reading: asyncio.Task[None] | None = None
+        # Ends the reading at the hold's end.
+        self._watching: asyncio.Task[None] | None = None
         # The end, and whether it reached the acts.
         self._ended: asyncio.Future[tuple[BaseException, bool]] | None = None
         self._end_is_unreported = False
@@ -195,15 +198,36 @@ class Delivery:
     async def open(self, attach: AttachFrame, settings: RelaySettings) -> HelloFrame:
         """Join the engine and keep a relay to it until the relays end for good; the engine's ``hello``.
 
-        Raises ``EngineGoneError`` where no engine accepts the join and ``ProtocolFault`` where no ``hello`` can be
-        read, the relay's own failure among it; neither is reported through the acts.
+        Raises ``EngineGoneError`` where no engine accepts the join, ``ProtocolFault`` where no ``hello`` can be
+        read, the relay's own failure among it, and ``HoldDroppedError`` where the hold ends first; none is reported
+        through the acts.
         """
         if self.is_open:
             raise RuntimeError("the session's relay is open")
-        relay, hello = await self._join(attach, settings)
+        relay, hello = await self._join_within_hold(attach, settings)
         self._ended = self._loop.create_future()
-        self._reading = asyncio.create_task(self._keep_reading(relay, attach, settings))
+        reading = self._reading = asyncio.create_task(self._keep_reading(relay, attach, settings))
+        self._watching = asyncio.create_task(self._end_at_hold_end(reading))
         return hello
+
+    async def _join_within_hold(self, attach: AttachFrame, settings: RelaySettings) -> tuple[Relay, HelloFrame]:
+        joining = asyncio.ensure_future(self._join(attach, settings))
+        ending = asyncio.ensure_future(self._runtime.wait_hold_end())
+        try:
+            await asyncio.wait([joining, ending], return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ending.cancel()
+            if not joining.done():
+                # The join's own cancel closes the relay it started.
+                joining.cancel()
+                await asyncio.wait([joining])
+        if joining.cancelled():
+            raise HoldDroppedError(HOLD_ENDED)
+        return joining.result()
+
+    async def _end_at_hold_end(self, reading: asyncio.Task[None]) -> None:
+        await self._runtime.wait_hold_end()
+        reading.cancel()
 
     async def close(self) -> None:
         """End the relays, with nothing reported; every down frame not taken stays kept."""
@@ -275,21 +299,15 @@ class Delivery:
         self._failed_beside = error
         reading.cancel()
 
-    def _release(self, _: object) -> None:
-        # A runtime may be collected on any thread.
-        if self._reading is not None and not self._loop.is_closed():
-            self._loop.call_soon_threadsafe(self._reading.cancel)
-
-    def _held(self) -> SessionRuntime:
-        runtime = self._runtime()
-        if runtime is None:
-            raise HoldDroppedError("the session's hold ended")
-        return runtime
+    def _require_hold(self) -> None:
+        """Raise ``HoldDroppedError`` once the hold has ended: nothing is acted on, written or joined from then."""
+        if self._runtime.hold_ended:
+            raise HoldDroppedError(HOLD_ENDED)
 
     def _sandbox(self) -> SessionSandbox:
-        runtime = self._held()
+        self._require_hold()
         try:
-            return runtime.sandbox
+            return self._runtime.sandbox
         except Exception as error:
             raise HoldDroppedError(str(error)) from error
 
@@ -299,7 +317,7 @@ class Delivery:
     async def _join(self, attach: AttachFrame, settings: RelaySettings) -> tuple[Relay, HelloFrame]:
         """Start relays until one gives the engine's ``hello``, and send the kept frames on it."""
         while True:
-            sandbox, expires_at = self._sandbox(), self._held().session.expires_at
+            sandbox, expires_at = self._sandbox(), self._runtime.session.expires_at
             try:
                 relay = await Relay.start(sandbox, settings, expires_at=expires_at)
             except SandboxError as error:
@@ -436,7 +454,8 @@ class Delivery:
                 await self._write(data)
 
     async def _write(self, data: bytes) -> None:
-        if self._relay is None:
+        # Once the hold ended the frame is the next holder's.
+        if self._relay is None or self._runtime.hold_ended:
             return
         # A relay that takes no more has ended: the next carries what is kept, and its ``attach`` acknowledges the
         # events acted on.
@@ -459,11 +478,11 @@ class Delivery:
         except asyncio.CancelledError:
             failed, self._failed_beside = self._failed_beside, None
             task = asyncio.current_task()
-            # A cancel beside the act's failure (a close, the runtime's collection) is the hold's end.
+            # A cancel beside the act's failure (a close, the hold's end) is the hold's end.
             if failed is None or (task is not None and task.uncancel() > 0):
                 if failed is not None:
                     logger.exception("an act failed as the session's hold ended the engine's relays", exc_info=failed)
-                self._end(HoldDroppedError(RELAY_CLOSED))
+                self._end(HoldDroppedError(HOLD_ENDED if self._runtime.hold_ended else RELAY_CLOSED))
                 raise
             await self._end_and_report(_relays_end(failed))
         except (KeyboardInterrupt, SystemExit):
@@ -477,6 +496,9 @@ class Delivery:
 
     def _end(self, cause: BaseException, *, reported: bool = False) -> None:
         self._reading = None
+        if self._watching is not None:
+            self._watching.cancel()
+            self._watching = None
         assert self._ended is not None  # noqa: S101 - set at the open this end follows
         self._ended.set_result((cause, reported))
         for reply in self._waiting.values():
@@ -485,35 +507,34 @@ class Delivery:
 
     async def _end_and_report(self, error: BaseException) -> None:
         end = self._hold_end(error)
-        runtime = self._runtime()
         if self._end_is_unreported or (isinstance(error, EngineGoneError) and error.shut_down):
             self._end(end)
             return
-        if runtime is None or isinstance(end, HoldDroppedError):
+        if isinstance(end, HoldDroppedError):
             self._end(end)
             _log_hold_end(error)
             return
         self._end(end, reported=True)
         try:
             if isinstance(error, EngineGoneError):
-                await self._acts.engine_gone(runtime, str(error))
+                await self._acts.engine_gone(self._runtime, str(error))
             elif not isinstance(error, RelayFailedError):
-                await self._acts.act_failed(runtime, error)
+                await self._acts.act_failed(self._runtime, error)
             elif error.code is ErrorCode.ENGINE_PROTOCOL:
-                await self._acts.protocol_fault(runtime, str(error))
+                await self._acts.protocol_fault(self._runtime, str(error))
             # The kind was told of a killed relay where it chose the end.
         except HoldEnded as cut:
             # The next holder finds the engine's state itself.
             logger.info(
                 "session %s: the engine's relay ended (%s), and its report was cut by the hold's end: %s",
-                runtime.session.id,
+                self._runtime.session.id,
                 error,
                 cut,
             )
         except RuntimeRefused:
             # Refused during ``start``, where the contract takes no report of an engine's end, ``fail`` included: no
             # other report is left.
-            logger.exception("session %s: the end of the engine's relay was not reported", runtime.session.id)
+            logger.exception("session %s: the end of the engine's relay was not reported", self._runtime.session.id)
 
     def _hold_end(self, error: BaseException) -> BaseException:
         """The hold's end where the hold or its compute is gone or ``error`` is an act it cut; ``error`` otherwise."""
@@ -531,6 +552,7 @@ class Delivery:
         """Act on the relay's frames until it ends; ``False`` where the engine was shut down."""
         carried = shut_down = False
         while (frame := await relay.read(self._fetch)) is not None:
+            self._require_hold()
             # Figures are carried by every relay until their turn's end, and say nothing of the next frame's place.
             carried = carried or not isinstance(frame, FiguresFrame)
             if isinstance(frame, TakenFrame | RewindResultFrame | ShutdownResultFrame):
@@ -543,7 +565,7 @@ class Delivery:
         if shut_down:
             return False
         if relay.end is RelayEnd.KILLED and (
-            self._end_is_unreported or not await self._acts.relay_killed(self._held(), RELAY_KILLED)
+            self._end_is_unreported or not await self._acts.relay_killed(self._runtime, RELAY_KILLED)
         ):
             raise RelayFailedError(ErrorCode.RELAY_KILLED, RELAY_KILLED)
         if relay.end in (RelayEnd.KILLED, RelayEnd.OUTPUT_BOUND) and not carried:
@@ -562,19 +584,21 @@ class Delivery:
         if isinstance(frame, EventFrame | TurnDoneFrame | FailFrame):
             if frame.seq > engine.acted_through:
                 if isinstance(frame, FailFrame):
-                    await self._acts.fail(self._held(), frame)
+                    await self._acts.fail(self._runtime, frame)
                 else:
-                    await self._acts.act(self._held(), frame, frame_id(engine.engine_id, frame.seq))
+                    await self._acts.act(self._runtime, frame, frame_id(engine.engine_id, frame.seq))
                 engine.acted_through = frame.seq
+            # The act may return after the hold's end closed what it handed the frame to: the log may not hold it.
+            self._require_hold()
             async with self._writing:
                 await self._write(write_down_frame(AckFrame(seq=frame.seq)))
         elif isinstance(frame, FiguresFrame):
-            await self._acts.act(self._held(), frame, frame_id(engine.engine_id, frame.seq))
+            await self._acts.act(self._runtime, frame, frame_id(engine.engine_id, frame.seq))
         elif isinstance(frame, AskingFrame):
             asked = frame_id(engine.engine_id, frame.seq)
             engine.answers[asked] = None
             try:
-                await self._acts.act(self._held(), frame, asked)
+                await self._acts.act(self._runtime, frame, asked)
             except BaseException:
                 # An answer given before the failure stands.
                 if engine.answers[asked] is None:

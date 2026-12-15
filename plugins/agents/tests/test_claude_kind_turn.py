@@ -164,6 +164,28 @@ def test_a_turn_the_platform_closes_after_taking_an_event_lets_the_engine_be_rea
     run(scenario)
 
 
+def test_an_event_handed_when_the_hold_ends_is_not_acknowledged() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Go")))
+        first = asyncio.ensure_future(anext(events))
+        assert (await read(relay))["type"] == "turn"
+        send(relay, final(1, 3, "one"), final(2, 3, "two"))
+        assert await first == final_event("one", "life/1")
+        assert await anext(events) == final_event("two", "life/2")
+        assert await acks(relay, 1) == [1]
+        # The platform ends the hold, then cancels the turn's task, which closes its iterator.
+        rt.end_hold()
+        assert isinstance(events, AsyncGenerator)
+        await events.aclose()
+        await until(lambda: relay.killed)
+        await let_run(10)
+        assert relay.written.empty()
+        assert (rt.failures, rt.gone) == ([], [])
+
+    run(scenario)
+
+
 class ListingFails(FakeToolBridge):
     async def list(self) -> Sequence[BridgeTool]:
         raise RuntimeError("listing failed")

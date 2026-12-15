@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import weakref
 from collections.abc import AsyncIterator
 
 from tai42_contract.agent_kinds import (
@@ -41,7 +41,10 @@ logger = logging.getLogger(__name__)
 
 
 class ClaudeCodeKind(ClaudeCodeDeclaration):
-    """The one object that serves every session of the process; what it keeps of a hold is keyed by its runtime."""
+    """The one object that serves every session of the process.
+
+    What it keeps of a hold is keyed by its runtime and dropped at the hold's end.
+    """
 
     def __init__(self) -> None:
         """Start with no hold."""
@@ -53,14 +56,22 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
             relay_killed=self._relay_killed,
             act_failed=self._act_failed,
         )
-        self._holds: weakref.WeakKeyDictionary[SessionRuntime, Hold] = weakref.WeakKeyDictionary()
+        self._holds: dict[SessionRuntime, Hold] = {}
+        self._dropping: set[asyncio.Task[None]] = set()
 
     def _hold_of(self, rt: SessionRuntime) -> Hold:
-        """The hold ``rt`` serves: kept as long as the platform keeps ``rt``."""
+        """The hold ``rt`` serves, kept until the hold's end."""
         hold = self._holds.get(rt)
         if hold is None:
             hold = self._holds[rt] = Hold(Delivery(rt, self._acts))
+            dropping = asyncio.create_task(self._drop_at_hold_end(rt))
+            self._dropping.add(dropping)
+            dropping.add_done_callback(self._dropping.discard)
         return hold
+
+    async def _drop_at_hold_end(self, rt: SessionRuntime) -> None:
+        await rt.wait_hold_end()
+        del self._holds[rt]
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         """Write ``template``'s files into the session."""
@@ -88,11 +99,8 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         """Join the engine a lost holder left, and take up the turn the log holds open where the engine runs it."""
         hold = self._hold_of(rt)
         await hold.take_up(rt, acknowledged.turn)
-        try:
-            state = await attach_engine(rt, hold.delivery, acknowledged)
-        except BaseException:
-            hold.not_attached(acknowledged.turn)
-            raise
+        # A raise ends the hold, and what is kept of it goes with it.
+        state = await attach_engine(rt, hold.delivery, acknowledged)
         hold.attached(state, acknowledged.turn)
         return state
 
