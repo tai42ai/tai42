@@ -169,8 +169,8 @@ docker compose --profile agents-redis up -d
 - `src/tai42_e2e/` — the harness library (imported by tests, never by the SUT):
   boot engine (`stack.py`), process spawning (`procs.py`), Redis/PG/RabbitMQ admin
   (`redisx.py`, `pg.py`, `rabbitx.py`), the plugin-variant adapters (`variants/`),
-  manifest/env profile builders (`manifests/`), the scripted LLM stub
-  (`llmstub.py`), the severable TCP relay the outage specs inject with
+  manifest/env profile builders (`manifests/`), the scripted LLM stub on the
+  OpenAI and the Anthropic Messages wires (`llmstub.py`), the severable TCP relay the outage specs inject with
   (`tcprelay.py`), the single waiting primitive (`waiting.py`), failure diagnostics
   (`diagnostics.py`), the per-process resident memory of a stack's serve tree
   (`rss.py`), and the memory budget a serve is held to (`memory_budget.py`).

@@ -1,11 +1,12 @@
-"""A scripted, deterministic OpenAI-compatible chat-completions server.
+"""A scripted, deterministic model server, on the OpenAI chat-completions wire and the Anthropic Messages wire.
 
 Monkeypatching the LLM cannot cross a process boundary, so the seam moves to
 where production configures it: the SUT builds ``ChatOpenAI`` from
-``LLM_BASE_URL`` / ``LLM_API_KEY`` / ``LLM_MODEL``, which an agent stack points
-at this server. Turns are enqueued ahead of time via ``POST /_script``; an
-empty queue on arrival is a loud 500, never a silent default reply, so an
-unscripted call fails the test."""
+``LLM_BASE_URL`` / ``LLM_API_KEY`` / ``LLM_MODEL``, and Claude Code reads
+``ANTHROPIC_BASE_URL``, which a stack points at this server. Turns are enqueued
+ahead of time via ``POST /_script``, one queue for both wires; an empty queue
+on arrival is a loud 500, never a silent default reply, so an unscripted call
+fails the test."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import math
+import threading
 import time
 import uuid
 from collections import deque
@@ -31,6 +33,14 @@ class LlmStub:
     ``{"tool_call": {"name", "arguments"}}`` (a single tool call) or
     ``{"tool_calls": [{"name", "arguments"}, ...]}`` (several tool calls in one
     model step, run in parallel by the agent). Reset the queue between agent tests.
+
+    ``POST /v1/messages`` serves the same queue on the Anthropic Messages wire, streamed
+    as SSE (:attr:`root_url` is the ``ANTHROPIC_BASE_URL``); a call that asks for no
+    stream is refused with a 400. Claude Code's call that names a new session, which
+    runs beside the session's first turn, is answered with a fixed title and takes no
+    turn of the queue. There a turn may add ``"usage": {"input_tokens",
+    "output_tokens"}``, the figures its reply reports, each ``0`` where unset.
+    :meth:`hold` keeps each Messages reply unsent until :meth:`release`.
 
     It also serves ``/v1/embeddings`` with DETERMINISTIC vectors (a fixed-length
     hash of each input item), so the vector-store agents (retrieval) embed and
@@ -70,6 +80,11 @@ class LlmStub:
         # Vendor answers that replace the hashed answer of the named classification
         # question, until reset.
         self._classifier_overrides: dict[str, dict[str, Any]] = {}
+        # Set while no Messages reply is held; each waits for it on a thread of its own.
+        self._released = threading.Event()
+        self._released.set()
+        self._held_replies = 0
+        self._held_lock = threading.Lock()
         self._server = ThreadedServer(self._build_app(), host, self.port)
 
     @property
@@ -94,6 +109,7 @@ class LlmStub:
         self._queue = deque(turns)
 
     def reset(self) -> None:
+        self.release()
         self._queue.clear()
         self._requests.clear()
         self._response_delay_seconds = 0.0
@@ -101,6 +117,20 @@ class LlmStub:
         self._max_in_flight_completions = 0
         self._refuse_forced_tool_choice = False
         self._classifier_overrides.clear()
+
+    def hold(self) -> None:
+        """Keep every Messages reply unsent, its request recorded, until :meth:`release`."""
+        self._released.clear()
+
+    def release(self) -> None:
+        """Send every held Messages reply, and hold none from now on."""
+        self._released.set()
+
+    @property
+    def held_replies(self) -> int:
+        """How many Messages replies wait for :meth:`release` now."""
+        with self._held_lock:
+            return self._held_replies
 
     def override_classifier_answer(self, name: str, answer: dict[str, Any]) -> None:
         """Answer the classification question ``name`` with ``answer`` (a vendor answer
@@ -168,8 +198,42 @@ class LlmStub:
         finally:
             self._in_flight_completions -= 1
 
+    async def _serve_messages(self, body: dict[str, Any]) -> Any:
+        """Serve one scripted turn on the Messages wire, once a hold is released."""
+        self._requests.append(body)
+        if not body.get("stream"):
+            return JSONResponse(
+                status_code=400,
+                content=_messages_error("llmstub: /v1/messages serves streamed calls alone; this one asks for none"),
+            )
+        if _names_the_session(body):
+            # Claude Code's own call beside a conversation's first turn, in flight with it: no turn of the script.
+            return StreamingResponse(_message_events(_SESSION_TITLE, body), media_type="text/event-stream")
+        try:
+            turn = self._next_turn()
+        except _UnscriptedError:
+            return JSONResponse(status_code=500, content=_messages_error("llmstub: no scripted turn for this call"))
+        if not self._released.is_set():
+            with self._held_lock:
+                self._held_replies += 1
+            try:
+                await asyncio.to_thread(self._released.wait)
+            finally:
+                with self._held_lock:
+                    self._held_replies -= 1
+        return StreamingResponse(_message_events(turn, body), media_type="text/event-stream")
+
     def _build_app(self) -> FastAPI:
         app = FastAPI()
+
+        @app.head("/api/hello")
+        async def hello() -> Any:
+            """The reachability check Claude Code makes before its first call."""
+            return JSONResponse(content={})
+
+        @app.post("/v1/messages")
+        async def messages(request: Request) -> Any:
+            return await self._serve_messages(await request.json())
 
         @app.post("/v1/chat/completions")
         async def chat_completions(request: Request) -> Any:
@@ -456,3 +520,77 @@ def _stream(turn: dict[str, Any], body: dict[str, Any]):
         yield chunk({"content": message["content"]}, None)
     yield chunk({}, finish_reason)
     yield "data: [DONE]\n\n"
+
+
+#: The answer to Claude Code's call that names a session.
+_SESSION_TITLE: dict[str, Any] = {"content": json.dumps({"title": "Scripted session"})}
+
+
+def _names_the_session(body: dict[str, Any]) -> bool:
+    """Whether a Messages call is Claude Code's naming of a session: no tools, an object of a ``title`` alone asked."""
+    schema = body.get("output_config", {}).get("format", {}).get("schema", {})
+    return (
+        not body.get("tools")
+        and schema.get("required") == ["title"]
+        and list(schema.get("properties", {})) == ["title"]
+    )
+
+
+def _messages_error(message: str) -> dict[str, Any]:
+    """An error body as the Messages API writes one."""
+    return {"type": "error", "error": {"type": "api_error", "message": message}}
+
+
+def _content_blocks(turn: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    """The content blocks of a scripted turn on the Messages wire, and its ``stop_reason``."""
+    if "tool_call" in turn or "tool_calls" in turn:
+        calls = [turn["tool_call"]] if "tool_call" in turn else list(turn["tool_calls"])
+        blocks = [
+            {
+                "type": "tool_use",
+                "id": f"toolu_{uuid.uuid4().hex[:24]}",
+                "name": call["name"],
+                "input": call.get("arguments", {}),
+            }
+            for call in calls
+        ]
+        return blocks, "tool_use"
+    if "content" not in turn:
+        raise ValueError(f"llmstub turn has neither 'content' nor 'tool_call' nor 'tool_calls': {turn!r}")
+    return [{"type": "text", "text": turn["content"]}], "end_turn"
+
+
+def _message_events(turn: dict[str, Any], body: dict[str, Any]):
+    """Frame a scripted turn as the Messages API's stream of server-sent events."""
+    blocks, stop_reason = _content_blocks(turn)
+    usage = turn.get("usage", {})
+    input_tokens, output_tokens = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+
+    def event(name: str, data: dict[str, Any]) -> str:
+        return f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n"
+
+    message = {
+        "id": f"msg_{uuid.uuid4().hex[:24]}",
+        "type": "message",
+        "role": "assistant",
+        "model": body.get("model", "e2e-scripted"),
+        "content": [],
+        "stop_reason": None,
+        "stop_sequence": None,
+        "usage": {"input_tokens": input_tokens, "output_tokens": 0},
+    }
+    yield event("message_start", {"message": message})
+    for index, block in enumerate(blocks):
+        if block["type"] == "text":
+            yield event("content_block_start", {"index": index, "content_block": {"type": "text", "text": ""}})
+            delta = {"type": "text_delta", "text": block["text"]}
+        else:
+            yield event("content_block_start", {"index": index, "content_block": {**block, "input": {}}})
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+        yield event("content_block_delta", {"index": index, "delta": delta})
+        yield event("content_block_stop", {"index": index})
+    yield event(
+        "message_delta",
+        {"delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": {"output_tokens": output_tokens}},
+    )
+    yield event("message_stop", {})
