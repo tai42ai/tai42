@@ -43,9 +43,9 @@ class Connect(Protocol):
 class ClaudeCodeSubprocess:
     """The one Claude Code subprocess of an engine life: what it was started with, and when it is restarted.
 
-    Its calls wait for one another, so there is never a second subprocess beside it. A call that raises or is
-    cancelled leaves none connected, unless it was still waiting. One cancelled as its subprocess starts or ends
-    leaves it ending, and the next call waits for that end.
+    Its calls wait for one another, and each waits for an end under way before it goes on, so there is never a
+    second subprocess beside it. A start or an end that raises or is cancelled leaves none connected; one cancelled
+    as its subprocess starts or ends leaves it ending.
     """
 
     def __init__(
@@ -93,7 +93,7 @@ class ClaudeCodeSubprocess:
         Called at each fact that can make it so: a placement, the state ``idle``, a work's end, a turn's end.
         A restart ends the client's messages, so the task that reads them cannot be the one that calls.
         """
-        async with self._one_at_a_time:
+        async with self._alone():
             if self._started is None or self._read_activity().turn_open:
                 return
             if self._is_outdated(self._started) and self._is_quiet():
@@ -110,7 +110,7 @@ class ClaudeCodeSubprocess:
         Raises:
             RuntimeError: nothing was placed yet.
         """
-        async with self._one_at_a_time:
+        async with self._alone():
             started = self._started
             if started is not None:
                 is_due = self._is_outdated(started) or _names(started.reach) != _names(reach)
@@ -120,7 +120,7 @@ class ClaudeCodeSubprocess:
 
     async def disconnect(self) -> None:
         """End the subprocess, where there is one; the next turn connects another."""
-        async with self._one_at_a_time:
+        async with self._alone():
             await self._end()
 
     @asynccontextmanager
@@ -129,8 +129,17 @@ class ClaudeCodeSubprocess:
 
         Until the block calls that, the subprocess it began with is not disconnected.
         """
-        async with self._one_at_a_time:
+        async with self._alone():
             yield self._end
+
+    @asynccontextmanager
+    async def _alone(self) -> AsyncIterator[None]:
+        async with self._one_at_a_time:
+            if self._ending is not None:
+                # Two subprocesses would write one transcript.
+                await asyncio.shield(self._ending)
+                self._ending = None
+            yield
 
     def _is_outdated(self, started: SubprocessStart) -> bool:
         return started.placement != self._placement or (started.placement.runs_on_login and self._login_failed())
@@ -165,10 +174,8 @@ class ClaudeCodeSubprocess:
     async def _end(self) -> None:
         if self._started is not None:
             self._started = None
+            # A call cancelled here leaves the subprocess ending.
             self._ending = asyncio.ensure_future(self._disconnect())
-        if self._ending is not None:
-            # A turn stopped here leaves the subprocess ending, and the next call waits for that end: two
-            # subprocesses would write one transcript.
             await asyncio.shield(self._ending)
             self._ending = None
 

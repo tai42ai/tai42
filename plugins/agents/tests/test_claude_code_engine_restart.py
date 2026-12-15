@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -540,5 +540,37 @@ def test_a_connect_that_fails_as_it_is_stopped_is_the_next_callers_failure() -> 
         (await _stop_a_connecting_turn(daemon)).set()
         with pytest.raises(OSError, match=r"^it does not end$"):
             await daemon.subprocess.disconnect()
+
+    _run(body)
+
+
+async def _hold(daemon: _Daemon) -> None:
+    async with daemon.subprocess.held():
+        pass
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda daemon: daemon.subprocess.restart_between_turns(),
+        lambda daemon: daemon.subprocess.connect_for_turn([]),
+        lambda daemon: daemon.subprocess.disconnect(),
+        _hold,
+    ],
+    ids=["restart", "turn", "disconnect", "held"],
+)
+def test_every_call_waits_for_the_end_of_a_subprocess_a_stopped_turn_connected(
+    call: Callable[[_Daemon], Coroutine[Any, Any, Any]],
+) -> None:
+    async def body(daemon: _Daemon) -> None:
+        may_leave = await _stop_a_connecting_turn(daemon)
+        daemon.may_end = asyncio.Event()
+        may_leave.set()
+        following = asyncio.create_task(call(daemon))
+        assert await _is_waiting(following)
+        assert daemon.acts == STARTED
+        daemon.may_end.set()
+        await following
+        assert daemon.acts[:2] == ["Connected", "Disconnected"]
 
     _run(body)
