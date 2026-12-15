@@ -75,5 +75,6 @@ def _read_files(directory: Path) -> dict[str, str]:
     except FileNotFoundError:
         # The holder makes the directory with the first file it writes there.
         return {}
-    # Decoded from the bytes: a text read would change a value's line ends.
-    return {path.name: path.read_bytes().decode() for path in paths if path.name != KEY_FILES_FOLDER}
+    # Decoded from the bytes: a text read would change a value's line ends. A folder holds no variable: the key
+    # files' own, or the one a write of the holder's is unpacked in.
+    return {path.name: path.read_bytes().decode() for path in paths if path.is_file()}

@@ -55,6 +55,12 @@ def test_the_environment_is_every_variable_file_and_no_key_file(engine_home: Pat
     assert placement.options == {"model": "a-model"}
 
 
+def test_a_folder_beside_the_variables_is_none_of_them(engine_home: Path) -> None:
+    expected = _read(engine_home).environment
+    _write(engine_home, ".replacing.Ab12Cd/A_TOKEN", "half a value")
+    assert _read(engine_home).environment == expected
+
+
 def test_a_value_keeps_its_line_ends(engine_home: Path) -> None:
     _write(engine_home, "A_TOKEN", "one\r\ntwo\n")
     assert _read(engine_home).environment["A_TOKEN"] == "one\r\ntwo\n"
