@@ -401,6 +401,20 @@ def test_a_long_run_of_backslashes_is_searched_in_time_that_grows_with_its_lengt
     assert path.read_text() == content
 
 
+def test_a_long_line_that_does_not_read_as_json_is_searched_in_time_that_grows_with_its_length(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "copy.jsonl"
+    torn = json.dumps({"content": [f"{'x' * 2_500} {SECRET} " for _ in range(4_000)]})[:-3]
+    path.write_text(torn)
+    started = time.process_time()
+
+    redact_file(path, {SECRET})
+
+    assert time.process_time() - started < 2
+    assert path.read_text() == torn.replace(SECRET, "[REDACTED]")
+
+
 @pytest.mark.parametrize("ensure_ascii", [False, True])
 def test_a_json_line_is_redacted_and_still_parses(tmp_path: Path, ensure_ascii: bool) -> None:
     path = tmp_path / "copy.jsonl"

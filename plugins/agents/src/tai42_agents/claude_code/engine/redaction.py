@@ -20,7 +20,7 @@ from .conversation_files import CLAUDE_CODE_DIRECTORY
 from .error_codes import ErrorCode
 from .file_replacement import discard_sibling, replace_file, sibling_path
 from .placed_values import PLACED_VALUES_FILE
-from .value_search import ValueSearch, undo_json_escapes
+from .text_search import TextSearch, undo_json_escapes
 
 _MARKER: Final = b"[REDACTED]"
 _REDACTING_SUFFIX: Final = ".redacting"
@@ -98,7 +98,7 @@ def redact_store(home: Path, values: Collection[str]) -> None:
         RedactionFailed: a directory could not be listed, or a file not be redacted.
     """
     store = home / CLAUDE_CODE_DIRECTORY
-    search = _value_search(values)
+    search = _text_search(values)
 
     def fail(error: OSError) -> None:
         # No directory yet: Claude Code has kept nothing.
@@ -122,12 +122,12 @@ def redact_file(path: Path, values: Collection[str]) -> None:
     Raises:
         RedactionFailed: the file could not be read or replaced; it is whole, as it was or redacted.
     """
-    _redact_file_with(path, _value_search(values))
+    _redact_file_with(path, _text_search(values))
 
 
-def _value_search(values: Collection[str]) -> ValueSearch:
+def _text_search(values: Collection[str]) -> TextSearch:
     """One search, over a file's bytes, for each whole value and each line of a private key one holds."""
-    return ValueSearch({text for value in values if value for text in (value, *private_key_lines(value))})
+    return TextSearch({text for value in values if value for text in (value, *private_key_lines(value))})
 
 
 def private_key_lines(value: str) -> frozenset[str]:
@@ -139,7 +139,7 @@ def private_key_lines(value: str) -> frozenset[str]:
     return frozenset(line for key in _PRIVATE_KEY.findall(read) for line in _PRIVATE_KEY_LINE.findall(key))
 
 
-def _redact_file_with(path: Path, search: ValueSearch) -> None:
+def _redact_file_with(path: Path, search: TextSearch) -> None:
     with _failing_at(path):
         content = path.read_bytes()
         redacted = search.replace(content, _MARKER)

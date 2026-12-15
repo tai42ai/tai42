@@ -1,7 +1,8 @@
 """The search for known texts in a file's bytes: as written, or inside a JSON string at any depth of quoting.
 
 It owns the JSON escape alphabet. A line that reads as JSON is searched along its escapes, so a text is replaced in
-whole escapes and the line still reads; every other stretch of the file is searched as it is.
+whole escapes; every other stretch of the file is searched as it is. A text inside a JSON string leaves its line
+reading; one standing in the line's own structure, outside a string, is replaced bare and the line no longer reads.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ _ESCAPE_AT_ANY_DEPTH: Final = re.compile(
 _NOWHERE: Final = rb"(?!)"
 
 
-class ValueSearch:
+class TextSearch:
     """One search for each of the texts, the longest first, so a text that holds another is replaced whole."""
 
     def __init__(self, texts: Collection[str]) -> None:
@@ -44,15 +45,20 @@ class ValueSearch:
         along its escapes instead.
         """
         parts: list[bytes] = []
-        done = 0
+        done = line_start = line_end = 0
+        line_reads = False
         for found in self._as_is.finditer(content):
             if found.start() < done:
                 continue
-            start = content.rfind(b"\n", 0, found.start()) + 1
-            end = content.find(b"\n", found.end()) + 1 or len(content)
-            if start >= done and b"\n" not in found[0] and _reads_as_json(line := content[start:end]):
-                parts += (content[done:start], self._in_json.sub(lambda part: marker if part[1] else part[0], line))
-                done = end
+            # A line's bounds, and whether it reads as JSON, are decided at its first candidate.
+            if found.start() >= line_end:
+                line_start = content.rfind(b"\n", 0, found.start()) + 1
+                line_end = content.find(b"\n", found.start()) + 1 or len(content)
+                line_reads = line_start >= done and _reads_as_json(content[line_start:line_end])
+            if line_reads and b"\n" not in found[0]:
+                line = self._in_json.sub(lambda part: marker if part[1] else part[0], content[line_start:line_end])
+                parts += (content[done:line_start], line)
+                done = line_end
             else:
                 parts += (content[done : found.start()], marker)
                 done = found.end()
@@ -113,9 +119,9 @@ def _forms(character: str, *, in_json: bool, first: bool) -> list[bytes]:
     """The character raw, unless a JSON line holds it and a JSON string always escapes it, or under its escapes.
 
     Each quoting adds backslashes to an escape: a quote's run stays odd, a backslash's even. At a text's start the
-    run is entered at its first backslash alone and taken whole, so where the bytes allow two depths the deeper is
-    read, a backslash of the text before it going with it; entered at each, a long run takes time that grows with
-    its square.
+    run is entered at its first backslash alone and taken whole, so every backslash before the escape goes with the
+    text, those of the text before it too, whatever depth of quoting their count gives; entered at each, a long run
+    takes time that grows with its square.
     """
     run = rb"\\(?<!\\\\)" if first else rb"\\"
     units = character.encode("utf-16-be")
