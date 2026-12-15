@@ -177,6 +177,21 @@ async def test_an_engine_that_restarts_during_the_install_is_written_once_more_o
     assert held.installed
 
 
+async def test_the_event_stream_s_response_is_released_at_the_engine_s_end_and_at_the_filter_s_close(
+    fake_docker: FakeDocker,
+) -> None:
+    sandbox = _provider(fake_docker)
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+    fake_docker.end_event_streams()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not held.stream_open
+    await _install(fake_docker, held, sandbox)
+    await held.close()
+    assert [stream.released for stream in fake_docker.event_streams] == [True, True]
+
+
 async def test_an_engine_that_restarts_during_both_installs_fails_the_install(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
 

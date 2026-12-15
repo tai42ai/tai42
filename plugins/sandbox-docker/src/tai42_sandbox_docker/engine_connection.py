@@ -164,3 +164,13 @@ class EngineConnection:
             raise self.engine_error(exc) from exc
         except (OSError, aiohttp.ClientError) as exc:
             raise self.connect_error(exc) from exc
+
+
+@contextlib.asynccontextmanager
+async def engine_response(docker: Any, path: str, method: str = "GET", **request: Any) -> AsyncIterator[Any]:
+    """The engine's response to the request ``method`` ``path`` of the REST client ``docker``, released at the end.
+
+    The client's query leaves its response open; a release before the body's end closes the connection.
+    """
+    async with docker._query(path, method, **request) as response, response:
+        yield response

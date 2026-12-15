@@ -802,6 +802,13 @@ class FakeEventContent:
 class FakeEventResponse:
     def __init__(self) -> None:
         self.content = FakeEventContent()
+        self.released = False
+
+    async def __aenter__(self) -> FakeEventResponse:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.released = True
 
 
 class _Containers:
@@ -1006,8 +1013,13 @@ class FakeBuildResponse:
             )
         self._build.read = True
 
-    def close(self) -> None:
-        self._build.closed = True
+    async def __aenter__(self) -> FakeBuildResponse:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        # A release before the output's end closes the connection.
+        if not self._build.read:
+            self._build.closed = True
 
 
 class FakeDocker:

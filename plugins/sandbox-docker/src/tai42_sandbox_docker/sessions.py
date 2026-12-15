@@ -47,6 +47,7 @@ from tai42_kit.sandbox.session import PathEntry, PathEntryKind
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
 from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
+from tai42_sandbox_docker.engine_connection import engine_response
 from tai42_sandbox_docker.exec_control import PRIVATE_DIR_PATH, kill_exec_group, wrap_command
 from tai42_sandbox_docker.exec_status import EngineErrorMapper, read_exit_code
 
@@ -443,8 +444,10 @@ class DockerSandboxSession(ManagedSandboxSession):
         async with contextlib.AsyncExitStack() as stack:
             try:
                 response = await stack.enter_async_context(
-                    self._container.docker._query(
-                        f"containers/{self._container.id}/archive", method="GET", params={"path": target}
+                    engine_response(
+                        self._container.docker,
+                        f"containers/{self._container.id}/archive",
+                        params={"path": target},
                     )
                 )
             except DockerError as exc:
@@ -462,7 +465,6 @@ class DockerSandboxSession(ManagedSandboxSession):
                 else:
                     raise self._engine.engine_error(exc) from exc
                 return
-            await stack.enter_async_context(response)
             stat = json.loads(base64.b64decode(response.headers[PATH_STAT_HEADER]))
             yield int(stat["mode"]), response
 

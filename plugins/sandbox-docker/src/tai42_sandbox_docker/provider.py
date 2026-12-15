@@ -74,7 +74,7 @@ from tai42_sandbox_docker.container_config import (
     session_image,
     workspace_volume_name,
 )
-from tai42_sandbox_docker.engine_connection import EngineConnection
+from tai42_sandbox_docker.engine_connection import EngineConnection, engine_response
 from tai42_sandbox_docker.environment_image import (
     ENVIRONMENT_REPOSITORY,
     build_context,
@@ -466,7 +466,8 @@ class DockerSandbox(ManagedSandbox):
                 check_prepare_reach(definition, reach)
                 async with self._engine.typed_errors():
                     response = await build.enter_async_context(
-                        docker._query(
+                        engine_response(
+                            docker,
                             "build",
                             "POST",
                             params=build_params(cache_key, TIER_NETWORKS["egress"].name),
@@ -475,8 +476,6 @@ class DockerSandbox(ManagedSandbox):
                             timeout=aiohttp.ClientTimeout(total=None, sock_read=None),
                         )
                     )
-                    # The engine ends a build whose connection closes; aiodocker leaves the response open.
-                    build.callback(response.close)
             async with self._engine.typed_errors():
                 await read_build_output(response.content, cache_key, renew)
 

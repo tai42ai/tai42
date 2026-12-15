@@ -24,7 +24,7 @@ from tai42_kit.sandbox import MARKER_SANDBOX
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
-from tai42_sandbox_docker.engine_connection import EngineConnection
+from tai42_sandbox_docker.engine_connection import EngineConnection, engine_response
 from tai42_sandbox_docker.netfilter import JUMPS_SCRIPT, RESOLVERS_SCRIPT, install_script, jumps_stand, parse_resolvers
 
 logger = logging.getLogger(__name__)
@@ -171,9 +171,9 @@ class InstalledFilter:
     async def _read_stream(self, docker: Any, opened: asyncio.Future[None]) -> None:
         """Read the event stream to its end and clear :attr:`installed` there; ``opened`` takes its open's outcome."""
         try:
-            async with docker._query(
+            async with engine_response(
+                docker,
                 "events",
-                method="GET",
                 params={"filters": _EVENT_FILTERS},
                 timeout=aiohttp.ClientTimeout(total=None, sock_read=None),
             ) as response:
