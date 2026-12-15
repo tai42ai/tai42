@@ -107,6 +107,7 @@ class _Create:
         self._found = found
         self._provider_ref: ProviderRef | None = None
         self._running: SessionRow | None = None
+        self._mark: str | None = None
         self._what = f"the create of {self._row.id}"
 
     async def run(self) -> SessionRow:
@@ -186,13 +187,19 @@ class _Create:
     async def _end(self) -> None:
         """End the compute this create made, its disks kept, and leave the key as the take found it.
 
-        A ``running`` row this create wrote is first marked as ending, as a verb marks it. Each act
-        runs whatever the one before raised: an end of the compute that raises leaves it to the recovery.
+        A ``running`` row this create wrote is first marked as ending, as a verb marks it, and that
+        mark is ended where an act raised. Each act runs whatever the one before raised: an end of
+        the compute that raises leaves it to the recovery.
         """
         errors: list[Exception] = []
         for act in (self._mark_ending, self._end_compute, self._free_key):
             try:
                 await act()
+            except Exception as error:
+                errors.append(error)
+        if errors and self._mark is not None:
+            try:
+                await self._ledger.end_mark(self._row.id, self._mark)
             except Exception as error:
                 errors.append(error)
         if len(errors) == 1:
@@ -210,7 +217,8 @@ class _Create:
     async def _mark_ending(self) -> None:
         landed = await self._landed()
         if landed is not None:
-            await self._ledger.begin_end(landed, timeout_seconds=self._claim.timeout_seconds)
+            begun = await self._ledger.begin_end(landed, timeout_seconds=self._claim.timeout_seconds)
+            self._mark = begun.mark
 
     async def _end_compute(self) -> None:
         if self._provider_ref is not None:

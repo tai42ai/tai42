@@ -27,6 +27,7 @@ from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
 from tai42_kit.time_testing import in_virtual_time, wait_reached
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
+from .ledger_cases import stored_mark
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
 
 type _Act = Callable[..., Awaitable[Any]]
@@ -596,6 +597,31 @@ async def test_a_create_whose_mark_of_its_landed_row_fails_ends_its_compute_and_
     assert sandbox.objects_of(KEY) == []
     assert await row_of(sandbox) is None
     assert await kept_disks_recorded(sandbox)
+
+
+# The key's release, by the claim and, the claim gone with the landed write, by the row as read.
+@pytest.mark.parametrize("failing", ["remove_claimed", "remove_ended"])
+async def test_a_create_whose_release_of_its_landed_row_fails_leaves_no_mark_and_the_row_to_a_recovery(
+    failing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    _replace(monkeypatch, sandbox.session_ledger, "write_running", _raising_once_done(SandboxError("no reply")))
+    _replace(monkeypatch, sandbox.session_ledger, failing, raising(OSError("no answer")))
+
+    with pytest.raises(SandboxError):
+        await sandbox.create_session(persistent_spec())
+    monkeypatch.undo()
+
+    row = await row_of(sandbox)
+    assert row is not None
+    assert row.state == "running"
+    assert await stored_mark(sandbox._store, row.id) is None
+    assert sandbox.objects_of(KEY) == []
+    [act] = await with_permissive_policy(sandbox.peer()).recover_orphans()
+    assert act.startswith(f"the provider lists no compute for the running row {row.id} on workspace {KEY}")
+    recovered = await row_of(sandbox)
+    assert recovered is not None
+    assert (recovered.state, recovered.state_cause) == ("asleep", "recovered")
 
 
 @pytest.mark.parametrize("way", [CreateOutcome.FIRST, CreateOutcome.WAKE])
