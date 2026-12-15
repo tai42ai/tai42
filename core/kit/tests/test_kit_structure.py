@@ -6,7 +6,7 @@ import ast
 from pathlib import Path
 
 import tai42_kit
-from tai42_kit.time_testing import host_time_breaks
+from tai42_kit.host_time_check import host_time_breaks
 
 _SRC = Path(tai42_kit.__path__[0])
 
