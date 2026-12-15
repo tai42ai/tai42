@@ -160,7 +160,12 @@ class HoldTurns:
         """After ``attach``'s join: a turn taken up that the engine does not run is let go."""
         if state == "mid_turn":
             self._unbind_at_relays_end()
-        elif turn is not None:
+        else:
+            self.not_attached(turn)
+
+    def not_attached(self, turn: AcknowledgedTurn | None) -> None:
+        """Let go of the turn taken up for an ``attach`` that joined no engine running it."""
+        if turn is not None:
             self._taken_up = None
             self._engine.let_go(turn.turn)
 

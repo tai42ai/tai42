@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import weakref
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from typing import Any
@@ -21,6 +23,7 @@ from tai42_contract.agent_kinds import (
     TurnUsage,
     UsageEvent,
 )
+from tai42_contract.sandbox import SandboxError
 
 from tai42_agents.claude_code import ClaudeCodeKind
 from tai42_agents.claude_code.engine.protocol import (
@@ -182,6 +185,41 @@ def test_the_engine_turn_the_log_holds_open_is_taken_up_through_its_frames_open(
         assert turn.events == ([MessageFinalEvent(data=FinalMessage(text="Done"), frame_id="life/10")] if runs else [])
 
     run(scenario)
+
+
+class TurnOfTheHold(FakeTurnRuntime):
+    """A turn's runtime that reaches its hold's runtime, as the platform's does through its holder."""
+
+    def __init__(self, rt: FakeSessionRuntime, turn: FakeTurnRuntime) -> None:
+        super().__init__(turn.turn, turn.origin, turn.frame_id)
+        self.rt = rt
+
+
+class EndedHold(FakeSessionRuntime):
+    """A hold that ends during the attach: its ``fail`` is refused; its turns' runtimes reach it."""
+
+    async def open_turn(self, origin: EngineOrigin, frame_id: str) -> FakeTurnRuntime:
+        return TurnOfTheHold(self, await super().open_turn(origin, frame_id))
+
+    async def fail(self, code: str, message: str) -> None:
+        raise SessionRuntimeRefusedError("the hold ended")
+
+
+def test_an_engine_turn_taken_up_for_an_attach_that_fails_is_let_go() -> None:
+    async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        rt.next_turn = 4
+        rt.sandbox.start_error = SandboxError("the exec could not start")
+        with pytest.raises(SessionRuntimeRefusedError, match=r"^the hold ended$"):
+            await holder.attach(rt, ON_ENGINE_TURN_4)
+        held = weakref.ref(rt)
+        del rt
+        gc.collect()
+        assert held() is None
+
+    async def main() -> None:
+        await scenario(ClaudeCodeKind(), EndedHold())
+
+    asyncio.run(asyncio.wait_for(main(), DEADLINE_SECONDS))
 
 
 # --- The ends of the relays inside an engine turn -------------------------------------------

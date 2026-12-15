@@ -86,10 +86,14 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         """Join the engine a lost holder left, and take up the turn the log holds open where the engine runs it."""
-        turns = self._hold_of(rt)
-        await turns.take_up(rt, acknowledged.turn)
-        state = await attach_engine(rt, self._hold_of(rt).delivery, acknowledged)
-        turns.attached(state, acknowledged.turn)
+        hold = self._hold_of(rt)
+        await hold.take_up(rt, acknowledged.turn)
+        try:
+            state = await attach_engine(rt, hold.delivery, acknowledged)
+        except BaseException:
+            hold.not_attached(acknowledged.turn)
+            raise
+        hold.attached(state, acknowledged.turn)
         return state
 
     def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
