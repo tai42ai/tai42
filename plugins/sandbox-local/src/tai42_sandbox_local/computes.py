@@ -39,6 +39,7 @@ from tai42_kit.sandbox import (
     StandingCompute,
     destroy_recorded_compute,
     list_compute_directories,
+    list_compute_directories_of_key,
     read_standing_computes,
     write_compute_record,
 )
@@ -170,22 +171,18 @@ class HostComputes:
 
     def stand_on(self, markers: ComputeMarkers | EnvironmentMarkers) -> bool:
         """Whether any compute directory stands on the key of ``markers``."""
-        return bool(self._named(markers))
+        return bool(self._directories_on_key(markers))
 
     async def end_on(self, markers: ComputeMarkers | EnvironmentMarkers) -> list[Path]:
         """End every compute standing on the key of ``markers``; return the directories this call removed."""
         return [
             compute.directory
-            for compute in await self._read(self._named(markers))
+            for compute in await self._read(self._directories_on_key(markers))
             if await end_compute(compute.provider_ref)
         ]
 
-    def _named(self, markers: ComputeMarkers | EnvironmentMarkers) -> list[Path]:
-        return [
-            directory
-            for directory in list_compute_directories(self._parent_of(markers))
-            if _key_of(directory) == markers.key
-        ]
+    def _directories_on_key(self, markers: ComputeMarkers | EnvironmentMarkers) -> list[Path]:
+        return list_compute_directories_of_key(self._parent_of(markers), markers.key)
 
     def _parent_of(self, markers: ComputeMarkers | EnvironmentMarkers) -> Path:
         return self._preparations if isinstance(markers, EnvironmentMarkers) else self._sessions
