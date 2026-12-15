@@ -23,7 +23,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import ExecResult, SandboxDurability, SandboxNetwork, SandboxSession, SandboxSessionSpec
 from tai42_kit.sandbox import Endpoint, NetworkProbe
 from tai42_kit.sandbox.ledger import SessionRow
@@ -31,19 +30,9 @@ from tai42_sandbox_local.network import RESOLVER
 
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e_fixtures.platform_resolving import platform_resolving
+from tai42_e2e_fixtures.sandbox_registration import sandbox_registration_taken
 
-
-class _StubSandboxes:
-    def register_sandbox(self, cls: type) -> type:
-        return cls
-
-
-class _StubApp:
-    def __init__(self) -> None:
-        self.sandboxes = _StubSandboxes()
-
-
-with tai42_app.bound(_StubApp()):
+with sandbox_registration_taken():
     from tai42_sandbox_local.provider import LocalSandbox
 
 os.environ.setdefault("TAI_SANDBOX_REDIS_URL", HarnessSettings().redis_url)

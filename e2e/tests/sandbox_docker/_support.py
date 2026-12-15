@@ -6,10 +6,8 @@ the whole directory stays out of collection, so the real
 ``tai42_sandbox_docker`` provider is never imported when docker is absent — the
 suite cannot break a bare ``pytest`` run.
 
-The provider registers itself against ``tai42_app`` as an import side effect, so a
-recording stub app is bound HERE first, before the provider module loads. Nothing else in the
-pytest process touches ``tai42_app`` (the SUT app runs in the harness's spawned
-subprocesses, never in-process), so the stub bind is inert for every other suite.
+The provider registers itself on ``tai42_app`` as its package is imported, so a stub
+app is bound for that import alone.
 
 The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E2E_REDIS_URL``,
 the harness's own Redis) as a deployment configures it, through the ``TAI_SANDBOX_`` env.
@@ -41,49 +39,33 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import Endpoint, ManagedSandbox, NetworkProbe, permissive_policy
 from tai42_kit.sandbox.reach_in_force import apply_reach
 
+from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_fixtures.platform_resolving import platform_resolving
+from tai42_e2e_fixtures.sandbox_registration import sandbox_registration_taken
 
-class _StubSandboxes:
-    """Captures the provider's import-time ``register_sandbox`` so the real
-    registration lands somewhere inert instead of raising on an unbound app."""
-
-    def register_sandbox(self, cls: type) -> type:
-        return cls
-
-
-class _StubApp:
-    def __init__(self) -> None:
-        self.sandboxes = _StubSandboxes()
-
-
-from tai42_contract.app import tai42_app  # noqa: E402  (bind must precede the provider import)
-
-tai42_app.bind(_StubApp())
-
-from tai42_sandbox_docker.container_config import (  # noqa: E402
-    MARKER_MAC,
-    home_volume_name,
-    label_filter,
-    workspace_volume_name,
-)
-from tai42_sandbox_docker.environment_image import environment_tag  # noqa: E402
-from tai42_sandbox_docker.installed_filter import run_helper  # noqa: E402
-from tai42_sandbox_docker.netfilter import (  # noqa: E402
-    JUMPS_SCRIPT,
-    OWN_CHAIN,
-    jumps_stand,
-    own_accepts_removal_script,
-)
-from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402  (registers against the bound stub)
-from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
-from tai42_sandbox_docker.testing import (  # noqa: E402
-    CONFORMANCE_ENVIRONMENT_TEMPLATE,
-    session_objects_reader,
-)
-from tai42_sandbox_docker.tier_networks import TIER_NETWORKS  # noqa: E402
-
-from tai42_e2e.settings import HarnessSettings  # noqa: E402
-from tai42_e2e.waiting import wait_for_async  # noqa: E402
-from tai42_e2e_fixtures.platform_resolving import platform_resolving  # noqa: E402
+with sandbox_registration_taken():
+    from tai42_sandbox_docker.container_config import (
+        MARKER_MAC,
+        home_volume_name,
+        label_filter,
+        workspace_volume_name,
+    )
+    from tai42_sandbox_docker.environment_image import environment_tag
+    from tai42_sandbox_docker.installed_filter import run_helper
+    from tai42_sandbox_docker.netfilter import (
+        JUMPS_SCRIPT,
+        OWN_CHAIN,
+        jumps_stand,
+        own_accepts_removal_script,
+    )
+    from tai42_sandbox_docker.provider import DockerSandbox
+    from tai42_sandbox_docker.settings import DockerSandboxSettings
+    from tai42_sandbox_docker.testing import (
+        CONFORMANCE_ENVIRONMENT_TEMPLATE,
+        session_objects_reader,
+    )
+    from tai42_sandbox_docker.tier_networks import TIER_NETWORKS
 
 # The provider's ledger reads ``TAI_SANDBOX_REDIS_URL`` and ``TAI_SANDBOX_KEY_PREFIX``, exactly as
 # in a deployment: the job's Redis, under a key prefix this pytest process alone uses. Set before

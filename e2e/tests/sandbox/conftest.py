@@ -16,30 +16,20 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import PreparedEnvironmentRef, SandboxDurability, SandboxNetwork, SandboxSessionSpec
 from tai42_kit.sandbox import SandboxSettings, apply_reach, permissive_policy, put_reach_in_force
 
 from tai42_e2e.topology import Infra
+from tai42_e2e_fixtures.sandbox_registration import sandbox_registration_taken
 
 #: The image and the home the in-process cases' sessions name; a host process runs no image.
 FAKE_IMAGE = "host"
 FAKE_HOME = "/home/agent"
 
 
-class _StubSandboxes:
-    def register_sandbox(self, cls: type) -> type:
-        return cls
-
-
-class _StubApp:
-    def __init__(self) -> None:
-        self.sandboxes = _StubSandboxes()
-
-
 def fixture_module() -> ModuleType:
     """The fake provider's module, its import-time registration taken by a stub app."""
-    with tai42_app.bound(_StubApp()):
+    with sandbox_registration_taken():
         return importlib.import_module("tai42_e2e_fixtures.sandbox_provider")
 
 
