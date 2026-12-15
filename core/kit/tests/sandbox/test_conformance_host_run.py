@@ -26,6 +26,7 @@ from tai42_kit.sandbox import (
     ProviderRef,
     SandboxConformanceConfig,
     conformance_deadline,
+    conformance_group_stop,
     conformance_output_holder,
     run_host_process,
 )
@@ -43,6 +44,7 @@ from tai42_kit.sandbox.conformance_deadline import (
 from tai42_kit.sandbox.conformance_group_stop import (
     check_interactive_deadline_kills_what_the_command_left_in_its_group,
     check_kill_kills_what_the_command_left_in_its_group,
+    check_one_shot_deadline_kills_what_the_command_left_in_its_group,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_output_holder import (
@@ -280,6 +282,7 @@ async def test_a_host_exec_whose_output_a_process_holds_passes_the_output_holder
 @pytest.mark.parametrize(
     "check",
     [
+        check_one_shot_deadline_kills_what_the_command_left_in_its_group,
         check_interactive_deadline_kills_what_the_command_left_in_its_group,
         check_kill_kills_what_the_command_left_in_its_group,
     ],
@@ -307,6 +310,9 @@ _HOST_PACED_CHECKS = [
     check_output_held_after_exit_read_to_end,
     check_output_holder_at_deadline_times_out,
     check_signalled_exec_with_output_holder_times_out,
+    check_one_shot_deadline_kills_what_the_command_left_in_its_group,
+    check_interactive_deadline_kills_what_the_command_left_in_its_group,
+    check_kill_kills_what_the_command_left_in_its_group,
 ]
 
 
@@ -316,9 +322,10 @@ async def test_a_slow_host_passes_every_check_its_exec_must_reach_a_point_of_bef
     monkeypatch: pytest.MonkeyPatch,
     check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]],
 ) -> None:
-    # The late-read and read-to-end cases' first deadlines brought within the slow host's delay.
+    # The late-read, read-to-end and group-stop kill cases' first deadlines brought within the slow host's delay.
     monkeypatch.setattr(conformance_deadline, "_LATE_READ_TIMEOUT_SECONDS", 1.0)
     monkeypatch.setattr(conformance_output_holder, "_HELD_TO_END_TIMEOUT_SECONDS", 4.0)
+    monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_KILL_TIMEOUT_SECONDS", 1.0)
     await _passes_and_leaves_no_process(check, with_permissive_policy(_SlowStartHostRunSandbox()), workdir)
 
 

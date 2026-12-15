@@ -30,14 +30,14 @@ from .fakes import (
     FakeExecHandle,
     FakeSandbox,
     FakeSandboxSession,
+    group_stop_case_of,
     permissive_sandbox_of,
 )
 
 
 @pytest.fixture(autouse=True)
 def _short_left_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The process each case leaves in its group sleeps a fraction of a second, so the checks run fast."""
-    monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_SLEEP_SECONDS", 0.3)
+    """Every bound of a case, its left process's sleep among them, is a fraction of a second, so the checks run fast."""
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_MARGIN_SECONDS", 0.1)
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_EXITED_SECONDS", 0.0)
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_TIMEOUT_SECONDS", 0.1)
@@ -64,7 +64,7 @@ class _OneShotSession(FakeSandboxSession):
         timeout_seconds: float,
         output_max_bytes: int,
     ) -> ExecResult:
-        if list(argv) == conformance_group_stop._left_in_group_argv("one-shot"):
+        if (group_stop_case := group_stop_case_of(argv)) is not None and group_stop_case[0] == "one-shot":
             self._files[self._resolve(conformance_group_stop._markers("one-shot")[0])] = b""
             return await self.left_in_group(timeout_seconds)
         return await super().exec(

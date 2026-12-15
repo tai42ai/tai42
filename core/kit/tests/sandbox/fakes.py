@@ -100,6 +100,14 @@ HONOURED_REACH: Mapping[str, frozenset[str]] = {
 }
 
 
+def group_stop_case_of(argv: Sequence[str]) -> tuple[str, float] | None:
+    """The group-stop case whose exec ``argv`` is, and its left process's sleep; ``None`` for any other exec."""
+    for case in _GROUP_STOP_CASES:
+        if list(argv[:3]) == ["sh", "-c", conformance_group_stop._left_in_group_script(case)]:
+            return case, float(argv[4])
+    return None
+
+
 def _late_marker(door: str) -> str:
     return conformance_bounds._LATE_MARKERS[door]
 
@@ -405,7 +413,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         for case in _GROUP_STOP_CASES:
             if cmd == conformance_group_stop._left_in_group_probe_argv(case):
                 return self._marker_probe(*conformance_group_stop._markers(case))
-        if cmd == conformance_group_stop._left_in_group_argv("one-shot"):
+        if (group_stop_case := group_stop_case_of(cmd)) is not None and group_stop_case[0] == "one-shot":
             # The one-shot group-stop case's exec: its process left in its group holds its output
             # until the deadline's stop kills it, before its late marker.
             self._files[self._resolve(conformance_group_stop._markers("one-shot")[0])] = b""
@@ -499,21 +507,18 @@ class FakeSandboxSession(ManagedSandboxSession):
                 timeout_seconds=timeout_seconds,
                 late=(conformance_deadline._UNREAD_EXEC_SLEEP_SECONDS, lambda: None),
             )
-        for case in ("interactive", "kill"):
-            if list(argv) == conformance_group_stop._left_in_group_argv(case):
-                # An interactive group-stop case's exec: its start marker and line now, its late
-                # marker after its left process's sleep, which a stop cuts short.
-                started, late = (self._resolve(marker) for marker in conformance_group_stop._markers(case))
-                self._files[started] = b""
-                return self.handle_cls(
-                    argv,
-                    timeout_seconds=timeout_seconds,
-                    output=conformance_group_stop._LEFT_IN_GROUP_READY,
-                    late=(
-                        conformance_group_stop._LEFT_IN_GROUP_SLEEP_SECONDS,
-                        lambda late=late: self._files.__setitem__(late, b""),
-                    ),
-                )
+        if (group_stop_case := group_stop_case_of(argv)) is not None:
+            # An interactive group-stop case's exec: its start marker and line now, its late
+            # marker after its left process's sleep, which a stop cuts short.
+            case, sleep_seconds = group_stop_case
+            started, late = (self._resolve(marker) for marker in conformance_group_stop._markers(case))
+            self._files[started] = b""
+            return self.handle_cls(
+                argv,
+                timeout_seconds=timeout_seconds,
+                output=conformance_group_stop._LEFT_IN_GROUP_READY,
+                late=(sleep_seconds, lambda: self._files.__setitem__(late, b"")),
+            )
         if tuple(argv) in (conformance_exec._BEFORE_KILL_ARGV, conformance_exec._BEFORE_KILL_HELD_ARGV):
             # A kill-keeps-output case's exec: its output written, it runs on until its kill.
             return self.handle_cls(argv, timeout_seconds=timeout_seconds, output=conformance_exec._BEFORE_KILL_OUTPUT)
