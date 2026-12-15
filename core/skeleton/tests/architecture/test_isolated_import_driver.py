@@ -185,6 +185,43 @@ def test_a_dependency_that_catches_the_refused_import_is_not_warmed_and_its_impo
     }
 
 
+def test_a_module_a_dependency_makes_at_runtime_is_not_warmed_by_name(tmp_path: Path) -> None:
+    # Made from a string and put in sys.modules by its maker, so no finder finds it by its name.
+    (tmp_path / "isolation_rt_maker.py").write_text(
+        "import importlib.util\nimport sys\n\n\nclass _StringLoader:\n"
+        "    def create_module(self, spec):\n        return None\n\n"
+        "    def exec_module(self, module):\n        exec('VALUE = 1', module.__dict__)\n\n\n"
+        "spec = importlib.util.spec_from_loader('isolation_rt_made', _StringLoader())\n"
+        "made = importlib.util.module_from_spec(spec)\nsys.modules[spec.name] = made\n"
+        "spec.loader.exec_module(made)\n"
+    )
+    package = tmp_path / "isolation_rt_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("import isolation_rt_maker\n")
+
+    result = _run(tmp_path, "isolation_rt_pkg")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
+
+
+def test_a_dependency_whose_module_class_refuses_attribute_writes_is_warmed(tmp_path: Path) -> None:
+    (tmp_path / "isolation_guard_maker.py").write_text(
+        "import sys\nimport types\n\n\nclass _Guarded(types.ModuleType):\n"
+        "    def __setattr__(self, name, value):\n"
+        "        raise AttributeError(f'{self.__name__}.{name} does not exist')\n\n\n"
+        "sys.modules[__name__].__class__ = _Guarded\n"
+    )
+    package = tmp_path / "isolation_guard_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("import isolation_guard_maker\n")
+
+    result = _run(tmp_path, "isolation_guard_pkg")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
+
+
 def test_a_stand_in_binding_that_outlives_its_bound_fails_naming_the_binding(tmp_path: Path) -> None:
     package = tmp_path / "isolation_bind_bound_pkg"
     package.mkdir()

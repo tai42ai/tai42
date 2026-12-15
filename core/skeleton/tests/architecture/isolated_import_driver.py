@@ -27,7 +27,8 @@ the forking process first imports the third-party and other first-party modules
 the skeleton pulls in: an import cycle lives among the skeleton's own modules,
 so a dependency that is already loaded changes no skeleton import order. That
 dependency set is read from a throw-away child that imports every skeleton
-module; an error there is not judged, because every module is then imported and
+module, and holds only the modules an import finds by name, not one its maker
+built and put in ``sys.modules`` itself; an error there is not judged, because every module is then imported and
 judged on its own. The probe child announces each module body as it starts and
 ends, whatever package the module belongs to, and the parent kills the probe
 when no body finishes or starts within the bound; the innermost module still
@@ -202,6 +203,25 @@ def _in_package(name: str, package: str) -> bool:
     return name == package or name.startswith(package + ".")
 
 
+def _found_by_name(name: str, finders: Sequence[Any]) -> bool:
+    """Whether an import of ``name`` would find it: its parent's ``__path__``, then the first finder with a spec.
+
+    A module its maker built and put in ``sys.modules`` itself is not found so, and an import of it by
+    name in another process fails.
+    """
+    parent, _, _ = name.rpartition(".")
+    path = None
+    if parent:
+        path = getattr(sys.modules.get(parent), "__path__", None)
+        if path is None:
+            return False
+    for finder in finders:
+        find_spec = getattr(finder, "find_spec", None)
+        if find_spec is not None and find_spec(name, path) is not None:
+            return True
+    return False
+
+
 def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
@@ -273,12 +293,15 @@ class _AnnounceImports:
         return None
 
     def unwrap(self) -> None:
-        """Give every module this finder wrapped its own loader back, on its spec and as ``__loader__``."""
+        """Give every module this finder wrapped its own loader back, on its spec and as ``__loader__``.
+
+        ``__loader__`` is written into the module's namespace, since a module's class may refuse attribute writes.
+        """
         for name, spec, announcing in self._wrapped:
             spec.loader = announcing.wrapped
             module = sys.modules.get(name)
             if module is not None and getattr(module, "__loader__", None) is announcing:
-                module.__loader__ = announcing.wrapped
+                vars(module)["__loader__"] = announcing.wrapped
         self._wrapped.clear()
 
 
@@ -319,6 +342,7 @@ def _probe_once(
             except Exception:  # judged per module by the forked children, never here
                 continue
         tainted = record.closure()
+        finders = [finder for finder in sys.meta_path if not isinstance(finder, (_AnnounceImports, _RefuseModules))]
         loaded = sorted(
             key
             for key, module in list(sys.modules.items())
@@ -326,6 +350,7 @@ def _probe_once(
             and key not in tainted
             and (spec := getattr(module, "__spec__", None)) is not None
             and spec.name == key
+            and _found_by_name(key, finders)
         )
         _write_all(write_fd, f"D {json.dumps(loaded)}\n".encode())
         os._exit(0)
@@ -389,7 +414,7 @@ def _probe_once(
 def _dependency_modules(
     names: list[str], package: str, import_timeout: float, bind_timeout: float
 ) -> tuple[list[str], set[str]]:
-    """The modules outside ``package`` loaded once every module of it is imported, and the modules that hung there.
+    """The modules outside ``package`` an import finds by name once every module of it is loaded, and those that hung.
 
     Read in throw-away probe children. A module whose import outlives the bound is remembered and
     refused in every later probe child, so neither it nor any module importing it costs the probe
