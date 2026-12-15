@@ -375,18 +375,13 @@ class DockerSandbox(ManagedSandbox):
 
     async def _ensure_image(self, docker: Any, image: str, pull_policy: str) -> None:
         """Pull ``image`` where the engine lacks it; every engine failure raises as a :class:`SandboxError`."""
+        if await self._image_id(docker, image) is not None:
+            return
+        if pull_policy == "never":
+            raise SandboxError(
+                f"image {image!r} is absent on the engine and pull_policy is 'never' (airgapped): refusing to pull"
+            )
         async with self._engine.typed_errors():
-            try:
-                await docker.images.inspect(image)
-            except DockerError as exc:
-                if exc.status != 404:
-                    raise
-            else:
-                return
-            if pull_policy == "never":
-                raise SandboxError(
-                    f"image {image!r} is absent on the engine and pull_policy is 'never' (airgapped): refusing to pull"
-                )
             await docker.images.pull(from_image=image)
 
     async def _ensure_tier_network(self, docker: Any, tier: SandboxNetwork) -> None:
