@@ -461,7 +461,7 @@ services:
       - python
       - -c
       - |
-        import socket, subprocess, threading
+        import socket, subprocess, sys, threading
         ADDRESSES = ["192.0.2.9", "192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13"]
         for address in ADDRESSES[1:]:
             subprocess.run(["ip", "addr", "add", address + "/24", "dev", "eth0"], check=True)
@@ -480,8 +480,9 @@ services:
                         reply = answer(conn)
                         if reply:
                             conn.sendall(reply)
-                    except OSError:
-                        pass
+                    except OSError as exc:
+                        # A failed connection fails its own probe alone; the peer serves the next.
+                        print(f"{address}:{port}: a connection failed: {exc!r}", file=sys.stderr, flush=True)
         def http(conn):
             return b"HTTP/1.0 200 OK\r\n\r\nPUBLIC-PEER\n"
         def dns_tcp(conn):
