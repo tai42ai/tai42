@@ -57,6 +57,7 @@ from tai42_agents.claude_code.kind.delivery import (
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime
+from ._waits import let_run, until
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
 ATTACH = AttachFrame(acknowledged="life/3", turn=None, asks=[], held=[])
@@ -152,8 +153,7 @@ class Hold:
     async def wait_closed(self) -> None:
         """The relays ended for good and the end's report was made."""
         await asyncio.wait_for(self.delivery.wait_end(), 5)
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await let_run(10)
 
 
 def send(handle: FakeExecHandle, *frames: UpFrame) -> None:
@@ -231,8 +231,7 @@ def test_an_event_is_acknowledged_once_its_act_returned_and_before_the_next_is_r
     async def scenario(hold: Hold) -> None:
         hold.kind.hold.clear()
         handle = await hold.opened(event(1), TurnDoneFrame(seq=2, turn=1))
-        while not hold.kind.acted:
-            await asyncio.sleep(0)
+        await until(lambda: hold.kind.acted)
         assert hold.kind.acted == [event(1)]
         assert handle.written.empty()
         hold.kind.hold.set()
@@ -275,8 +274,7 @@ def test_an_answer_the_engine_did_not_read_is_sent_again_until_it_did() -> None:
 
     async def scenario(hold: Hold) -> None:
         relay = await hold.opened(*frames)
-        while len(hold.kind.acted) < len(frames):
-            await asyncio.sleep(0)
+        await until(lambda: len(hold.kind.acted) >= len(frames))
         for frame, answer in zip(frames, answers, strict=False):
             await hold.delivery.answer(asked(frame), answer)
         sent = [await read(relay) for _ in answers]
@@ -338,8 +336,7 @@ def test_an_answer_to_an_engine_that_ended_goes_nowhere() -> None:
 
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(old_call, old_ask)
-        while len(hold.kind.acted) < 2:
-            await asyncio.sleep(0)
+        await until(lambda: len(hold.kind.acted) >= 2)
         first.exit(0)
         await hold.refuse()
         await hold.wait_closed()
@@ -349,8 +346,7 @@ def test_an_answer_to_an_engine_that_ended_goes_nowhere() -> None:
             HelloFrame(engine_id="next", sdk_version="1", state="idle", unanswered=[]), new_call, new_ask
         )
         await opening
-        while len(hold.kind.acted) < 4:
-            await asyncio.sleep(0)
+        await until(lambda: len(hold.kind.acted) >= 4)
         assert hold.kind.ids == ["life/1", "life/2", "next/1", "next/2"]
         # The ended life's acts end after the next life asked under the same numbers.
         await hold.delivery.answer(asked(old_call), CallResultFrame(call_id="old", ok=True, result=None))
@@ -439,8 +435,7 @@ def test_the_engine_is_told_again_of_what_a_kept_frame_names_before_the_frame(
 
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(asking)
-        while not hold.kind.acted:
-            await asyncio.sleep(0)
+        await until(lambda: hold.kind.acted)
         # Lost with the first relay.
         await hold.delivery.answer(asked(asking), told)
         if sent == "before the relay ends":
@@ -464,8 +459,7 @@ def test_an_answer_given_while_the_relay_is_joined_is_lost_neither_before_nor_af
 ) -> None:
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(call(1), call(2))
-        while len(hold.kind.acted) < 2:
-            await asyncio.sleep(0)
+        await until(lambda: len(hold.kind.acted) >= 2)
         await hold.delivery.answer("life/1", CallResultFrame(call_id="c1", ok=True, result=1))
         first.exit(0)
         second, _ = await joined(hold)
@@ -495,8 +489,7 @@ def test_an_engine_is_told_nothing_of_what_another_asked() -> None:
 
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(ask)
-        while not hold.kind.acted:
-            await asyncio.sleep(0)
+        await until(lambda: hold.kind.acted)
         await hold.delivery.answer(asked(ask), AskRaisedFrame(seq=1, ask_id="a"))
         await hold.delivery.post(AnswerFrame(id="1", ask_id="b", outcome="expired"))
         await hold.delivery.post(ShutdownFrame(id="2"))
@@ -823,8 +816,7 @@ def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpF
         hold.kind.act_error = None
         second = await hold.opened(frame, event(2))
         await read(second)
-        while len(hold.kind.acted) < 3:
-            await asyncio.sleep(0)
+        await until(lambda: len(hold.kind.acted) >= 3)
         assert hold.kind.acted == [frame, frame, event(2)]
 
     run(scenario)
@@ -1115,8 +1107,7 @@ def test_a_new_relay_tells_the_engine_what_the_holder_has_of_its_frames() -> Non
 def test_an_answer_given_between_two_relays_goes_first_on_the_next() -> None:
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(call(5), RelayEndFrame())
-        while not hold.kind.acted:
-            await asyncio.sleep(0)
+        await until(lambda: hold.kind.acted)
         first.exit(0)
         second, attach = await joined(hold)
         assert attach["held"] == ["life/5"]
@@ -1134,8 +1125,7 @@ def test_an_answer_given_before_its_act_failed_goes_on_the_next_relay() -> None:
         hold.kind.hold.clear()
         hold.kind.act_error = RuntimeError("the log refused it")
         first = await hold.opened(call(5))
-        while not hold.kind.acted:
-            await asyncio.sleep(0)
+        await until(lambda: hold.kind.acted)
         first.exit(0)
         await hold.delivery.answer("life/5", CallResultFrame(call_id="c5", ok=True, result=1))
         hold.kind.hold.set()

@@ -26,6 +26,7 @@ from tai42_agents.claude_code.settings import claude_code_settings
 
 from ._kind_engine import HELLO, LOOK, REFUSED, Hold, read, run, send
 from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
+from ._waits import let_run
 
 REWRITE = FrameError(code="transcript_redaction_failed", message="OSError: full at /home/sandbox/.claude/a")
 REMOVAL = FrameError(code="credential_removal_failed", message="PermissionError: no at /home/sandbox/.tai42/creds/K")
@@ -104,8 +105,7 @@ def test_the_engine_ends_and_its_failures_are_the_result(errors: list[FrameError
         relay = await started(hold)
         ending = asyncio.create_task(failure_of(hold))
         send(relay, result(await asked(relay), *errors))
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await let_run(10)
         assert not ending.done()
         relay.exit(0)
         assert await ending == failure
@@ -277,8 +277,7 @@ def test_the_relays_end_is_reported_again_after_a_shutdown() -> None:
         (await started(hold)).exit(0)
         await hold.refuse()
         await asyncio.wait_for(hold.delivery.wait_end(), 5)
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await let_run(10)
         assert [name for name, _ in hold.reports] == ["engine_gone"]
 
     run(runtime(), scenario)

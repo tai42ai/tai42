@@ -32,10 +32,9 @@ from tai42_agents.claude_code.kind.life import NOTHING_ACKNOWLEDGED
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
 from ._engine_home import ENGINE_ID, SDK_VERSION, EngineHome
-from ._engine_life import until
 from ._kind_engine import Hold
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
-from ._waits import DEADLINE_SECONDS
+from ._waits import DEADLINE_SECONDS, until
 
 FRAME_MAX_BYTES = 20_000
 #: A relay has room for three calls of ``NEAR_BOUND`` beside its ``hello``.

@@ -27,6 +27,7 @@ from tai42_agents.claude_code.kind.delivery import RELAY_KILLED, DeliveryEndedEr
 
 from ._kind_engine import HELLO, REFUSED, read, send
 from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, agent_template
+from ._waits import until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
 
@@ -62,12 +63,6 @@ async def started(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> FakeExecHandl
     await starting
     assert (await read(relay))["type"] == "attach"
     return relay
-
-
-async def until(holds: Callable[[], object]) -> None:
-    async with asyncio.timeout(5):
-        while not holds():
-            await asyncio.sleep(0)
 
 
 async def shut_down(kind: ClaudeCodeKind, rt: FakeSessionRuntime, relay: FakeExecHandle) -> ShutdownResult:

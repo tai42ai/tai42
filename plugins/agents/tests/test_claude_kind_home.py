@@ -29,6 +29,7 @@ from tai42_agents.claude_code.kind.home import (
 )
 
 from ._session_runtime_fake import ExecCall, FakeSessionSandbox
+from ._waits import wait_until
 
 ENGINE_DIRECTORY = Path(home.__file__).parents[1] / "engine"
 
@@ -154,10 +155,7 @@ def test_what_a_replace_cut_short_wrote_is_under_its_directory_until_the_next_re
     def _holding_the_secret() -> list[Path]:
         return [path for path in tmp_path.rglob("*") if path.is_file() and path.read_bytes() == secret]
 
-    deadline = time.monotonic() + 20
-    while not _holding_the_secret():
-        assert time.monotonic() < deadline, "the unpack never wrote the secret"
-        time.sleep(0.01)
+    wait_until(_holding_the_secret)
     os.killpg(process.pid, signal.SIGKILL)
     process.wait()
     process.stdin.close()
