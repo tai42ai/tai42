@@ -34,8 +34,9 @@ hundreds of false positives. Always run it per package so that member's
 does.
 
 The kit's sandbox tests run the exec wrapper and the directory listing under
-busybox as well as the host's own commands, so they need `busybox` on the host;
-without it those cases fail.
+busybox as well as the host's own commands, and the exec wrapper under each
+`sh` an image may carry, so they need `busybox`, `dash` and `bash` on the host;
+without one of them its cases fail.
 
 The tests marked `process_namespace` (in `core/kit` and `plugins/sandbox-docker`)
 run the sandbox exec scripts under a real shell. The scripts' `/proc` scan must
