@@ -157,7 +157,7 @@ async def test_persistent_session_creates_its_own_container_and_its_key_s_two_ma
         assert volume.files == {SESSION_MARKER_NAME: "wsK"}
 
 
-async def test_the_container_carries_the_markers_of_its_session_beside_the_spec_s_labels(
+async def test_the_container_carries_the_markers_of_its_session_and_none_of_the_spec_s_labels(
     fake_docker: FakeDocker,
 ) -> None:
     fake_docker.seed_image("img:1")
@@ -167,7 +167,6 @@ async def test_the_container_carries_the_markers_of_its_session_beside_the_spec_
     container = await _container_of(fake_docker, session)
     [endpoint] = container.config["NetworkingConfig"]["EndpointsConfig"].values()
     assert container.config["Labels"] == {
-        "team": "relay",
         MARKER_SANDBOX: "1",
         MARKER_WORKSPACE: "wsM",
         MARKER_ROW: session.id,

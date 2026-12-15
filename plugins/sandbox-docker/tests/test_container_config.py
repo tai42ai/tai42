@@ -88,10 +88,9 @@ def test_a_container_joins_its_tiers_network_under_the_given_mac(tier: SandboxNe
     assert config["Labels"][MARKER_MAC] == _MAC
 
 
-def test_the_labels_are_the_specs_the_kits_markers_and_the_mac() -> None:
+def test_the_labels_are_the_kits_markers_and_the_mac_alone() -> None:
     config = _config(labels={"team": "conf"}, way_hosts=("192.0.2.1/32", "2001:db8::1/128"))
     assert config["Labels"] == {
-        "team": "conf",
         "tai42.sandbox": "1",
         "tai42.sandbox.workspace": "ws9",
         "tai42.sandbox.row": "row1",
@@ -100,11 +99,6 @@ def test_the_labels_are_the_specs_the_kits_markers_and_the_mac() -> None:
         "tai42.sandbox.way_hosts": "192.0.2.1/32,2001:db8::1/128",
         "tai42.sandbox.docker.mac": _MAC,
     }
-
-
-def test_a_spec_label_never_stands_in_for_a_marker() -> None:
-    labels = _config(labels={"tai42.sandbox.workspace": "other", MARKER_MAC: "other"})["Labels"]
-    assert (labels["tai42.sandbox.workspace"], labels[MARKER_MAC]) == ("ws9", _MAC)
 
 
 def test_the_specs_env_is_nowhere_in_the_payload() -> None:

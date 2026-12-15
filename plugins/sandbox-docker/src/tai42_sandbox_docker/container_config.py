@@ -84,7 +84,7 @@ def build_container_config(
         "Image": image,
         "Cmd": list(IDLE_COMMAND),
         "WorkingDir": WORKSPACE_PATH,
-        "Labels": {**spec.labels, **markers.as_text(), MARKER_MAC: mac_address},
+        "Labels": {**markers.as_text(), MARKER_MAC: mac_address},
         "HostConfig": _host_config(spec, markers.workspace_key, network, default_cpu, default_memory_mb),
         "NetworkingConfig": {"EndpointsConfig": {network: {"MacAddress": mac_address}}},
     }
