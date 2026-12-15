@@ -1,4 +1,4 @@
-"""The root of a session: the host's filesystem with the session's own disks and scratch over it.
+"""The root of a session: the host's filesystem with the session's own disks and /tmp over it.
 
 The holder builds it in its mount namespace, whose mounts the kernel lets it make, and nothing of it
 reaches the host's own tree. Every path of a :class:`RootPlan` is a path of the host. The session's
@@ -25,9 +25,9 @@ _MS_BIND = 4096
 _MS_REC = 16384
 _MNT_DETACH = 2
 
-# Where a session's processes find its workspace and its own scratch.
+# Where a session's processes find its workspace and its own /tmp tmpfs.
 WORKSPACE_MOUNT = "/workspace"
-SCRATCH_MOUNT = "/tmp"  # noqa: S108 - the mount point of the session's own scratch
+PRIVATE_TMP_MOUNT = "/tmp"  # noqa: S108 - the mount point of the session's own tmpfs
 _RESOLV_CONF = "/etc/resolv.conf"
 _PROC = "/proc"
 
@@ -239,7 +239,7 @@ def build_session_root(plan: RootPlan, mounts: Mounts, *, host: str = "/") -> No
 
     own = [
         _OwnMount(_PROC, mounts.proc),
-        _OwnMount(SCRATCH_MOUNT, lambda path: mounts.tmpfs(path, 0o1777)),
+        _OwnMount(PRIVATE_TMP_MOUNT, lambda path: mounts.tmpfs(path, 0o1777)),
         _OwnMount(plan.hidden, lambda path: mounts.tmpfs(path, 0o755)),
         *(_OwnMount(disk.target, bind_disk(disk)) for disk in plan.disks),
         _OwnMount(_RESOLV_CONF, bind_resolver, is_directory=False),
