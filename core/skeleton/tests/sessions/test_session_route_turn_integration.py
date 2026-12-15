@@ -43,6 +43,7 @@ from .conftest import (
     hold_ended,
     holder_lost,
     taken_by_the_next_holder,
+    turn_row,
     until_commands_done,
 )
 
@@ -267,6 +268,40 @@ async def test_a_turn_another_holder_takes_up_mid_turn_closes_its_resumed_route_
     (final,) = await world.events_named(session_id, "message.final")
     assert resumed.closed == [("the answer", [f"session-{session_id}-{final.seq}"])]
     assert world.route_turns.taken_back == []
+
+
+async def test_a_turn_taken_up_mid_turn_whose_route_turn_cannot_resume_reads_its_answer_and_ends_failed(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        world.kind.inputs.append(turn_input)
+        if len(world.kind.inputs) == 1:
+            await park_until(world.kind.hold_turn)
+        yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="the answer"))
+
+    world.kind.turn = turn  # type: ignore[method-assign]
+    world.route_turns.resume_raises = LookupError("route 'line' of the session's input no longer exists")
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    await _delivered(session_id, "hi")
+    await world.until_event(session_id, "turn.started")
+    await poll_until(lambda: len(world.kind.inputs) == 1)
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    await hold_ended(task)
+
+    world.kind.attach = _attached_mid_turn  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    await _turn_ended(world, session_id)
+
+    assert len(world.kind.inputs) == 2
+    (error,) = await world.events_named(session_id, "error")
+    assert error.data == {"code": "turn_failed", "message": "route 'line' of the session's input no longer exists"}
+    assert [final.data["text"] for final in await world.events_named(session_id, "message.final")] == ["the answer"]
+    assert [(reply.text, reply.line) for reply in replies.sent] == [("the answer", None)]
+    assert (await turn_row(session_id, 1)).outcome == "error"
+    assert (world.route_turns.resumed, world.route_turns.taken_back) == ([], [])
 
 
 async def test_a_turn_whose_hold_ends_mid_turn_closes_its_route_turn_with_no_value(

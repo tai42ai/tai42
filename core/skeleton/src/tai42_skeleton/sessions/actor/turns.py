@@ -157,10 +157,15 @@ async def _opened_input(holder: Holder, turn: RunningTurn, row: InputRecord) -> 
 
 
 async def _end_failed_before_kind(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
-    """Write the turn's ``error`` — ``state_binding_failed`` for the route's binding — and end it failed."""
+    """Write ``failure`` as the turn's ``error`` (:func:`_write_failure`) and end it failed."""
+    await _write_failure(holder, turn, failure)
+    await end_turn(holder, turn, usage=None, failed=True)
+
+
+async def _write_failure(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
+    """Write ``failure`` as the turn's ``error``, ``state_binding_failed`` for the route's binding."""
     code = "state_binding_failed" if isinstance(failure, RouteBindingError) else "turn_failed"
     await write_error(holder.held, turn.number, code, str(failure) or type(failure).__name__)
-    await end_turn(holder, turn, usage=None, failed=True)
 
 
 async def _end_stopped_before_kind(holder: Holder, turn: RunningTurn) -> None:
@@ -298,7 +303,8 @@ async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput
     """Go on with the input's turn another holder left open, on the kind in the turn's own task, on ``resolved``.
 
     The route's turn it answers to is resumed for its end. A turn the kind reported its engine's end during before its
-    launch ends as the stop ends it, and ``kind.turn`` is never called; a resume that fails ends it failed.
+    launch ends as the stop ends it, and ``kind.turn`` is never called. The kind already runs the input, so a resume
+    that fails writes its ``error`` and the turn goes on with no route's turn, its answer read, and ends failed.
     """
 
     async def resumed() -> ResolvedInput | None:
@@ -308,8 +314,8 @@ async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput
         try:
             await resume_route_turn(holder.held, turn)
         except Exception as exc:
-            await _end_failed_before_kind(holder, turn, exc)
-            return None
+            await _write_failure(holder, turn, exc)
+            turn.route_turn_failed = True
         return resolved
 
     await _launch(holder, turn, resumed)
@@ -457,12 +463,14 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
     """End the turn the holder runs (``write_turn_end``) and settle it, then wake the holder.
 
     From here the turn's events have ended: no stop step runs on it. Its route's turn is closed first, over its value
-    where it ended clean; a failed update writes its ``state_binding_failed`` error and the turn ends failed. A turn
-    that answers to an address has its command done once what it owes the address is sent (``finish_answered``). The
-    turn is settled whether its end succeeds or raises; what it raised fails the turn (``fail_turn``) and is raised.
+    where it ended clean; a failed update writes its ``state_binding_failed`` error and the turn ends failed, as does a
+    turn whose route's turn could not be resumed (``route_turn_failed``). A turn that answers to an address has its
+    command done once what it owes the address is sent (``finish_answered``). The turn is settled whether its end
+    succeeds or raises; what it raised fails the turn (``fail_turn``) and is raised.
     """
     held = holder.held
     turn.events_ended = True
+    failed = failed or turn.route_turn_failed
     duration_ms = int((_now() - turn.started_at).total_seconds() * 1000)
 
     def read_end() -> TurnEnd:

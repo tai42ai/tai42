@@ -90,7 +90,8 @@ class RunningTurn:
     the turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
     ``turn.started`` carries no origin kind, and ``ended_origin_kind`` the kind its end then names, written on its
     ``turn.ended``. ``route_turn`` is the route's turn opened or resumed around an input turn the route delivered,
-    until the turn's end closes it.
+    until the turn's end closes it; ``route_turn_failed`` is set where its resume failed, its error written: the turn
+    ends failed.
     """
 
     number: int
@@ -111,6 +112,7 @@ class RunningTurn:
     address: TurnAddress | None = None
     answered: bool = False
     route_turn: RouteTurn | None = None
+    route_turn_failed: bool = False
     engine_gone_message: str | None = None
     events_ended: bool = False
     end_writing: bool = False

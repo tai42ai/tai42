@@ -218,7 +218,7 @@ class RouteTurns:
         """Take back the handing of ``message_id``'s message; a record that is gone hands nothing again."""
         if not await cache.get_conversations_manager().records.take_back_turn_handed(message_id):
             logger.warning(
-                "conversations: record %s is gone, so the handing of its message to a lost turn is not taken back",
+                "conversations: record %s is gone, so the handing of its message is not taken back",
                 message_id,
             )
 

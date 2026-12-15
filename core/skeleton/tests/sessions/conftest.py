@@ -199,9 +199,9 @@ class RecordedRouteTurn:
 class RecordedRouteTurns:
     """The route's side of each route-delivered turn, recorded in place of the conversations bridge.
 
-    Each opened turn gives ``injected`` (else the input as written) and ``lines``; ``open_raises``, ``hand_raises`` and
-    ``close_raises`` have the step raise. An opening sets ``opening_reached``, then waits for ``hold_open``. A resumed
-    turn gives the input as written and no line.
+    Each opened turn gives ``injected`` (else the input as written) and ``lines``; ``open_raises``, ``hand_raises``,
+    ``resume_raises`` and ``close_raises`` have the step raise. An opening sets ``opening_reached``, then waits for
+    ``hold_open``. A resumed turn gives the input as written and no line.
     """
 
     opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
@@ -211,6 +211,7 @@ class RecordedRouteTurns:
     lines: list[MemoryLine] = field(default_factory=list[MemoryLine])
     open_raises: BaseException | None = None
     hand_raises: BaseException | None = None
+    resume_raises: BaseException | None = None
     close_raises: BaseException | None = None
     opening_reached: asyncio.Event = field(default_factory=asyncio.Event)
     hold_open: asyncio.Event = field(default_factory=_set_event)
@@ -227,6 +228,8 @@ class RecordedRouteTurns:
         return opened
 
     async def resume(self, resuming: RouteTurnResuming) -> RecordedRouteTurn:
+        if self.resume_raises is not None:
+            raise self.resume_raises
         resumed = RecordedRouteTurn(opening=resuming, turns=self, input=SessionInput(text=None), unseen=[])
         self.resumed.append(resumed)
         return resumed

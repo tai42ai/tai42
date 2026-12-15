@@ -4,9 +4,9 @@ An input turn that answers to a route's message opens the route's turn on its in
 the route's binding may write the input —, has the route hand it the message and the thread's unseen lines as the
 last act before the kind runs, and closes it at its end, over its value where it ended clean. A turn another holder
 takes up and goes on with resumes the route's turn from its handing, for its end. The route's turn lives in the
-turn's own task and is closed there on every path, the task's cancel included. A turn whose kind never ran on the
-input — a lost holder's turn ended ``worker lost``, or one stopped before its kind ran — has its handing taken back:
-the lines stay owed.
+turn's own task and is closed there on every path, the task's cancel included. A turn whose kind is not known to have
+run on the input — a lost holder's turn ended ``worker lost``, or one stopped before its kind ran — has its handing
+taken back: the lines stay owed.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ async def discard_route_turn(turn: RunningTurn) -> None:
 
 
 async def take_back_route_turn(turn: RunningTurn) -> None:
-    """Take back the route's handing of the message of an input turn whose kind never ran on it."""
+    """Take back the route's handing of the message of an input turn whose kind is not known to have run on it."""
     address = turn.address
     if address is not None and address.message_id is not None:
         await route_turn_hooks().take_back(address.message_id)

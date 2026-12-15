@@ -82,7 +82,7 @@ class RouteTurnHooks(Protocol):
         ...
 
     async def take_back(self, message_id: str) -> None:
-        """Take back the handing of the message whose turn a lost holder may never have run."""
+        """Take back the handing of the message whose turn's kind is not known to have run on it."""
         ...
 
 
