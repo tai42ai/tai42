@@ -288,6 +288,27 @@ async def test_a_provider_not_holding_the_list_is_caught() -> None:
         await check_egress_allow_list(sandbox, _config(sandbox))
 
 
+class _ListIgnoredAtCreateSandbox(NetworkSandbox):
+    """A provider whose create writes everything public whatever the list, while its apply writes the list."""
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+    ) -> ProviderRef:
+        ref = await super()._create_compute(row, spec, way_host_addresses, renew)
+        network = self.sessions[str(ref["id"])].network
+        network.rules = self._session_rules(
+            network.tier, network.way_host_addresses, replace(reach_in_force(), allow_list=())
+        )
+        return ref
+
+
+async def test_a_create_that_does_not_write_the_list_is_caught() -> None:
+    sandbox = _network(_ListIgnoredAtCreateSandbox)
+    caught = f"an egress session under the allow-list reached its deny_host target {_DENY_HOST}"
+    with pytest.raises(AssertionError, match=f"^{re.escape(caught)}$"):
+        await check_egress_allow_list(sandbox, _config(sandbox))
+
+
 async def test_an_apply_that_ends_a_session_is_caught() -> None:
     sandbox = _network(_UntakingSandbox)
     with pytest.raises(AssertionError, match=r"^the reach's apply ended sessions whose compute did not take it: "):
