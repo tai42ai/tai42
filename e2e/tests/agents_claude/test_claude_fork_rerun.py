@@ -8,24 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import TAKE_OVER_DEADLINE, close, event, event_names, lose_the_holder
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_conversation import conversation, conversing, copied, kept_conversation, said, transcripts
+from ._claude_conversation import SHORT_LEASES, conversation, conversing, copied, kept_conversation, said, transcripts
 from ._claude_support import engine_home
 
 pytestmark = pytest.mark.needs(
     "kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"
 )
-
-#: Holders whose leases lapse within seconds, taken over by the walk.
-_SHORT_LEASES = {
-    "TAI_SESSIONS_LEASE_SECONDS": str(SESSIONS_SHORT_LEASE_SECONDS),
-    "TAI_SESSIONS_REAP_INTERVAL_SECONDS": str(SESSIONS_FAST_WALK_SECONDS),
-}
 
 
 async def _carrying(home: Path) -> Path:
@@ -43,7 +36,7 @@ async def test_a_fork_run_again_after_its_holder_was_lost_leaves_one_conversatio
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack
-    with deployment_settings(stack, _SHORT_LEASES):
+    with deployment_settings(stack, SHORT_LEASES):
         api, source = await conversing(stack, uniq, "writes_a_long_reply.py")
         await said(api, source, "one")
         fork = str((await api.post(f"/api/sessions/{source}/fork", json={}))["id"])
