@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import shutil
 import signal
 from pathlib import Path
@@ -197,7 +196,9 @@ async def test_a_persistent_compute_comes_up_over_the_workspace_disk_or_not_at_a
 
     sandbox._make_workspace_disk("ws", session_spec(durability="persistent"))
     ref = await _compute(sandbox, row)
-    assert (await _runtime(sandbox, ref)).workspace_path == os.path.realpath(local_root / "ws")
+    runtime = await _runtime(sandbox, ref)
+    await runtime._put_file("/workspace/a.txt", b"a", existing_directory="/workspace")
+    assert (local_root / "ws" / "a.txt").read_bytes() == b"a"
     await sandbox._destroy_compute(ref)
     assert (local_root / "ws").is_dir()
 
@@ -301,11 +302,11 @@ async def test_another_worker_s_session_of_a_compute_has_its_workspace_home_and_
 ) -> None:
     ref = await _compute(sandbox)
     mine, theirs = await _runtime(sandbox, ref), await _runtime(local_sandbox(), ref)
-    await mine._put_file(f"{mine.workspace_path}/a.txt", b"a", existing_directory=mine.workspace_path)
-    assert await theirs._get_file(f"{theirs.workspace_path}/a.txt") == b"a"
-    assert theirs.home_path == "/home/user"
-    assert theirs.private_dir_path == mine.private_dir_path == str(compute_directory_of(ref))
-    assert Path(theirs.workspace_path).parent == compute_directory_of(ref)
+    await mine._put_file("/workspace/a.txt", b"a", existing_directory="/workspace")
+    assert await theirs._get_file("/workspace/a.txt") == b"a"
+    assert (theirs.workspace_path, theirs.home_path, theirs.private_dir_path) == ("/workspace", "/home/user", "/tmp")
+    [written] = compute_directory_of(ref).glob("*/a.txt")
+    assert written.read_bytes() == b"a"
     await sandbox._destroy_compute(ref)
 
 

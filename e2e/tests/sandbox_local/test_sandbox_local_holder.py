@@ -24,11 +24,15 @@ from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxNetwork
+from tai42_kit.sandbox import ComputeHolder
+from tai42_kit.sandbox.host_compute_record import current_boot_id
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_sandbox_local.computes import RecordedHolder
 from tai42_sandbox_local.holder import KEEP, READY, HolderPlan, RuleLists, holder_argv, holder_pid
 from tai42_sandbox_local.host_tools import HostTools, find_host_tools
+from tai42_sandbox_local.namespace_entry import NamespaceEntry
 from tai42_sandbox_local.network import RESOLVER, attach_pasta, make_rule_door, rule_lists, write_rule_lists
-from tai42_sandbox_local.session_root import DiskMount, RootPlan
+from tai42_sandbox_local.session_root import WORKSPACE_MOUNT, DiskMount, RootPlan
 
 from tai42_e2e.waiting import wait_for
 
@@ -61,7 +65,7 @@ class _Host:
                 mount_point=str(self.compute / "root"),
                 hidden=str(self.root),
                 disks=(
-                    DiskMount(str(self.root / "workspace"), "/workspace"),
+                    DiskMount(str(self.root / "workspace"), WORKSPACE_MOUNT),
                     DiskMount(str(self.root / "home"), self.home_path),
                     DiskMount(prepared, prepared, read_only=True),
                 ),
@@ -82,26 +86,27 @@ class _Held:
     started: asyncio.subprocess.Process
     pid: int
 
-    def command(self, *argv: str) -> list[str]:
-        """``argv`` as a session's command is entered into the namespaces."""
+    @property
+    def entry(self) -> NamespaceEntry:
+        """The way into the holder's namespaces a session's command takes."""
+        holder = RecordedHolder(process=ComputeHolder.of_process(self.pid), boot_id=current_boot_id())
         tools = self.host.tools
-        names = {"user": "user", "net": "net", "mount": "mnt", "pid": "pid"}
-        return [
-            tools.nsenter,
-            "--preserve-credentials",
-            *(f"--{option}=/proc/{self.pid}/ns/{name}" for option, name in names.items()),
-            "--wdns=/workspace",
-            "--",
-            tools.setpriv,
-            "--inh-caps=-all",
-            "--ambient-caps=-all",
-            "--no-new-privs",
-            "--",
-            *argv,
-        ]
+        return NamespaceEntry(
+            session=str(self.host.compute), holder=holder, nsenter=tools.nsenter, setpriv=tools.setpriv
+        )
+
+    @contextlib.contextmanager
+    def command(self, *argv: str) -> Iterator[tuple[list[str], tuple[int, ...]]]:
+        """``argv`` as a session's command enters the namespaces, and the descriptors it is started with."""
+        entry = self.entry
+        with entry.opened() as namespaces:
+            yield entry.command(namespaces, cwd=WORKSPACE_MOUNT, argv=argv), namespaces.descriptors
 
     def run(self, *argv: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(self.command(*argv), capture_output=True, text=True, timeout=30, check=False)
+        with self.command(*argv) as (command, descriptors):
+            return subprocess.run(
+                command, pass_fds=descriptors, capture_output=True, text=True, timeout=30, check=False
+            )
 
     def python(self, code: str) -> str:
         ended = self.run(sys.executable, "-c", code)
@@ -279,8 +284,12 @@ async def test_a_port_a_session_listens_on_is_its_own(host: _Host) -> None:
         "socket.create_connection(('127.0.0.1', p), 3); print(p, flush=True); input()"
     )
     async with _held(host) as held:
-        command = held.command(sys.executable, "-c", listen)
-        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as listening:
+        with (
+            held.command(sys.executable, "-c", listen) as (command, descriptors),
+            subprocess.Popen(
+                command, pass_fds=descriptors, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            ) as listening,
+        ):
             assert listening.stdout is not None
             port = int(listening.stdout.readline())
             with pytest.raises(ConnectionRefusedError):
@@ -307,7 +316,9 @@ async def test_the_holder_reaps_what_a_command_leaves_behind(host: _Host) -> Non
 
 async def test_the_holders_death_ends_every_process_of_the_session_and_pasta(host: _Host) -> None:
     async with _held(host) as held:
-        with subprocess.Popen(held.command("sleep", "300")) as running:
+        with held.command("sleep", "300") as (command, descriptors):
+            sleeping = subprocess.Popen(command, pass_fds=descriptors)
+        with sleeping as running:
             pasta = [
                 int(path.parent.name)
                 for path in Path("/proc").glob("[0-9]*/cmdline")

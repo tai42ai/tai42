@@ -75,7 +75,10 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 
+from tai42_sandbox_local.computes import RecordedHolder
 from tai42_sandbox_local.execs import ComputeExecs
+from tai42_sandbox_local.host_tools import find_entry_tools
+from tai42_sandbox_local.namespace_entry import NamespaceEntry
 from tai42_sandbox_local.sessions import LocalSandboxSession
 from tai42_sandbox_local.settings import SandboxLocalSettings, sandbox_local_settings
 
@@ -261,11 +264,16 @@ class LocalSandbox(ManagedSandbox):
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         directory = compute_directory_of(provider_ref)
+        holder = RecordedHolder.of_ref(provider_ref)
+        if holder is None:
+            raise SandboxError(f"the compute {directory} has no namespace holder")
         facts = read_session_facts(directory)
+        nsenter, setpriv = find_entry_tools()
         return LocalSandboxSession(
             sandbox=self,
             session_id=str(directory),
-            workspace_path=facts.workspace_path,
+            entry=NamespaceEntry(session=str(directory), holder=holder, nsenter=nsenter, setpriv=setpriv),
+            workspace_disk=facts.workspace_path,
             home_path=row.home_path,
             base_path=self._settings().base_path,
             execs=self._execs.setdefault(directory, ComputeExecs(str(directory))),

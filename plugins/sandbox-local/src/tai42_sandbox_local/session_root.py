@@ -25,7 +25,9 @@ _MS_BIND = 4096
 _MS_REC = 16384
 _MNT_DETACH = 2
 
-_TMP = "/tmp"  # noqa: S108 - the mount point of the session's own scratch
+# Where a session's processes find its workspace and its own scratch.
+WORKSPACE_MOUNT = "/workspace"
+SCRATCH_MOUNT = "/tmp"  # noqa: S108 - the mount point of the session's own scratch
 _RESOLV_CONF = "/etc/resolv.conf"
 _PROC = "/proc"
 
@@ -238,7 +240,7 @@ def build_session_root(plan: RootPlan, mounts: Mounts, *, host: str = "/") -> No
 
     own = [
         _OwnMount(_PROC, mounts.proc),
-        _OwnMount(_TMP, lambda path: mounts.tmpfs(path, 0o1777)),
+        _OwnMount(SCRATCH_MOUNT, lambda path: mounts.tmpfs(path, 0o1777)),
         _OwnMount(plan.hidden, lambda path: mounts.tmpfs(path, 0o755)),
         *(_OwnMount(disk.target, bind_disk(disk)) for disk in plan.disks),
         _OwnMount(_RESOLV_CONF, bind_resolver, is_directory=False),

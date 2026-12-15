@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tai42_contract.sandbox import SandboxNetwork, SandboxRefusedError
+from tai42_contract.sandbox import SandboxError, SandboxNetwork, SandboxRefusedError
 
 from tai42_sandbox_local import host_tools
-from tai42_sandbox_local.host_tools import find_host_tools
+from tai42_sandbox_local.host_tools import find_entry_tools, find_host_tools
 
 _TOOLS = ("unshare", "nsenter", "setpriv", "pivot_root", "ip", "iptables-restore", "ip6tables-restore", "pasta")
 
@@ -60,3 +60,22 @@ def test_an_administration_tool_off_the_path_is_found(
     (bin_directory / "pivot_root").rename(system / "pivot_root")
     monkeypatch.setattr(host_tools, "_SYSTEM_DIRECTORIES", (str(system),))
     assert find_host_tools("none").pivot_root == str(system / "pivot_root")
+
+
+def test_the_tools_of_an_exec_are_found_where_the_create_finds_them(
+    bin_directory: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    system = tmp_path / "sbin"
+    system.mkdir()
+    (bin_directory / "setpriv").rename(system / "setpriv")
+    monkeypatch.setattr(host_tools, "_SYSTEM_DIRECTORIES", (str(system),))
+    assert find_entry_tools() == (str(bin_directory / "nsenter"), str(system / "setpriv"))
+
+
+def test_a_tool_of_an_exec_the_host_lost_is_an_error_naming_it(bin_directory: Path) -> None:
+    (bin_directory / "nsenter").unlink()
+    (bin_directory / "pasta").unlink()
+    with pytest.raises(SandboxError) as lost:
+        find_entry_tools()
+    assert not isinstance(lost.value, SandboxRefusedError)
+    assert str(lost.value) == "the host no longer has nsenter, which a session's exec runs"

@@ -20,24 +20,25 @@ from collections.abc import Mapping, Sequence
 from tai42_contract.sandbox import SandboxError
 
 # The bootstrap every exec starts under: ``python -I -S -c ANCHORED_EXEC <hold fd> <report fd>
-# <env fd> <argv...>``, run by the kit's own interpreter with an empty env. It first closes every fd
-# but the exec's three pipes and those three, so neither the anchor nor the command holds an fd the
-# event loop that spawned it left open in it: uvloop leaves a copy of each of the exec's pipes open
-# past the three, and an anchor holding the output pipes would keep the output from ending at the
-# command's exit. It closes only the fds ``/proc/self/fd`` lists, so the cost follows the fds open
-# and not the open-files limit, which may be high enough that closing every number below it takes
-# minutes. The listing holds an fd of its own while it reads the directory, the lowest free number
-# as every new fd takes, and it closes that fd before the list returns: the bootstrap learns the
-# number by opening and closing the same directory just before and keeps it out of the closing.
-# It then reads the command's env off the env fd to its end, failing when the pipe
-# closed before the env's own end (so an env cut short never starts the command), ignores every
-# catchable signal (an ignored signal stays ignored across fork and exec, so the anchor is immune
-# from its first instant), forks the group anchor through a middle process that exits at once (so
-# the anchor is no child of the command), waits until the anchor runs, then closes the hold, gives
-# the command the signal dispositions it started with and replaces itself with the command,
-# ``argv[0]`` looked up along the command's own ``PATH``. The anchor leaves the exec's cwd, swaps
-# the exec's pipes for the hold on its stdin and ``/dev/null``, and becomes an ``sh`` blocked
-# reading the hold until the kit lets go.
+# <env fd> <passed fds> <argv...>``, run by the kit's own interpreter with an empty env,
+# ``<passed fds>`` the comma-separated fds the command is started with beside its pipes. It first
+# closes every fd but the exec's three pipes, the passed fds and its own three, so neither the
+# anchor nor the command holds an fd the event loop that spawned it left open in it: uvloop leaves a
+# copy of each of the exec's pipes open past the three, and an anchor holding the output pipes would
+# keep the output from ending at the command's exit. It closes only the fds ``/proc/self/fd`` lists,
+# so the cost follows the fds open and not the open-files limit, which may be high enough that
+# closing every number below it takes minutes. The listing holds an fd of its own while it reads the
+# directory, the lowest free number as every new fd takes, and it closes that fd before the list
+# returns: the bootstrap learns the number by opening and closing the same directory just before and
+# keeps it out of the closing. It then reads the command's env off the env fd to its end, failing
+# when the pipe closed before the env's own end (so an env cut short never starts the command),
+# ignores every catchable signal (an ignored signal stays ignored across fork and exec, so the
+# anchor is immune from its first instant), forks the group anchor through a middle process that
+# exits at once (so the anchor is no child of the command), waits until the anchor runs, then closes
+# the hold, gives the command the signal dispositions it started with and replaces itself with the
+# command, ``argv[0]`` looked up along the command's own ``PATH``. The anchor leaves the exec's cwd,
+# closes the passed fds, swaps the exec's pipes for the hold on its stdin and ``/dev/null``, and
+# becomes an ``sh`` blocked reading the hold until the kit lets go.
 #
 # The dispositions given back are the ones an exec leaves: a signal ignored at the start stays
 # ignored and every other one is at its default, the interpreter's own ``SIGINT`` handler among
@@ -57,14 +58,15 @@ from tai42_contract.sandbox import SandboxError
 ANCHORED_EXEC = """\
 import os, signal, sys
 hold, report, env_fd = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-argv = sys.argv[4:]
+passed = {int(fd) for fd in sys.argv[4].split(",") if fd}
+argv = sys.argv[5:]
 def failed(stage, exc):
     return f"setup:{stage}:{type(exc).__name__}: {exc}".encode()
 stage = "preparing the bootstrap"
 try:
     listing = os.open("/proc/self/fd", os.O_RDONLY | os.O_DIRECTORY)
     os.close(listing)
-    kept = {0, 1, 2, hold, report, env_fd, listing}
+    kept = {0, 1, 2, hold, report, env_fd, listing, *passed}
     for fd in map(int, os.listdir("/proc/self/fd")):
         if fd not in kept:
             os.close(fd)
@@ -94,6 +96,8 @@ try:
             if os.fork() == 0:
                 stage = "starting the anchor"
                 os.chdir("/")
+                for fd in passed:
+                    os.close(fd)
                 os.dup2(hold, 0)
                 os.close(hold)
                 null = os.open(os.devnull, os.O_WRONLY)
@@ -132,9 +136,12 @@ except BaseException as exc:
 """
 
 
-def bootstrap_argv(argv: Sequence[str], *, hold_fd: int, report_fd: int, env_fd: int) -> list[str]:
-    """The argv that starts ``argv`` under the bootstrap, its three fds passed by number."""
-    return [sys.executable, "-I", "-S", "-c", ANCHORED_EXEC, str(hold_fd), str(report_fd), str(env_fd), *argv]
+def bootstrap_argv(
+    argv: Sequence[str], *, hold_fd: int, report_fd: int, env_fd: int, passed_fds: Sequence[int] = ()
+) -> list[str]:
+    """The argv that starts ``argv`` under the bootstrap, its three fds and the command's ``passed_fds`` by number."""
+    passed = ",".join(str(fd) for fd in passed_fds)
+    return [sys.executable, "-I", "-S", "-c", ANCHORED_EXEC, str(hold_fd), str(report_fd), str(env_fd), passed, *argv]
 
 
 def encode_env(env: Mapping[str, str]) -> bytes:

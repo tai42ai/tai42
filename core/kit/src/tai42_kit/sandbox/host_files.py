@@ -1,24 +1,29 @@
-"""How a host provider answers the kit about a workspace directory's entries and moves its regular files.
+"""How a host provider answers the kit about a workspace directory's entries and moves its files and directories.
 
-An entry's answer is the host's ``lstat`` of the path, a link's target its own text. A transfer moves regular files
-alone, at the path the kit resolved. A read opens the path without blocking and reads its kind on the open
+An entry's answer is the host's ``lstat`` of the path, a link's target its own text. A file transfer moves regular
+files alone, at the path the kit resolved. A read opens the path without blocking and reads its kind on the open
 descriptor, and a write reads its kind before writing, so a FIFO, a device or a socket is refused at once and no
 thread waits on it; the blocking part runs off the loop. A write lands whole by a new entry in the file's directory
-renamed over it, or not at all; a directory that takes no new entry refuses the write.
+renamed over it, or not at all; a directory that takes no new entry refuses the write. A directory transfer is a tar
+stream of every entry as it is, its members named from inside the directory.
 """
 
 from __future__ import annotations
 
 import asyncio
 import errno
+import io
 import os
 import secrets
 import stat
+import tarfile
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
-from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxIsADirectoryError
+from tai42_contract.sandbox import SandboxDirEntry, SandboxError, SandboxFileNotFoundError, SandboxIsADirectoryError
 
+from tai42_kit.sandbox.dir_listing import dir_entry_kind
 from tai42_kit.sandbox.session import PathEntry
 
 
@@ -154,3 +159,60 @@ def _open_beside(path: str) -> tuple[int, str]:
 
 def _not_a_regular_file(path: str) -> SandboxError:
     return SandboxError(f"sandbox path {path!r} is not a regular file")
+
+
+def list_host_directory(path: str) -> list[SandboxDirEntry]:
+    """Every entry of the host directory ``path``, by name, each read as it is and not followed.
+
+    A path that names nothing is :class:`SandboxFileNotFoundError`; any other failure the base :class:`SandboxError`.
+    """
+    try:
+        with os.scandir(path) as scan:
+            entries = sorted(scan, key=lambda entry: entry.name)
+            return [_listed(entry) for entry in entries]
+    except FileNotFoundError as exc:
+        raise SandboxFileNotFoundError(path) from exc
+    except OSError as exc:
+        raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
+
+
+def _listed(entry: os.DirEntry[str]) -> SandboxDirEntry:
+    found = entry.stat(follow_symlinks=False)
+    return SandboxDirEntry(
+        name=entry.name,
+        kind=dir_entry_kind(found.st_mode),
+        bytes=found.st_size if entry.is_file() else 0,
+        modified_at=datetime.fromtimestamp(found.st_mtime, tz=UTC),
+    )
+
+
+async def pack_host_directory(path: str) -> bytes:
+    """The host directory ``path`` as a tar stream of every entry, its members ``.`` and ``./…``."""
+    return await asyncio.to_thread(_pack, path)
+
+
+def _pack(path: str) -> bytes:
+    buffer = io.BytesIO()
+    try:
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            archive.add(path, arcname=".")
+    except OSError as exc:
+        raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
+    return buffer.getvalue()
+
+
+async def unpack_into_host_directory(path: str, tar_stream: bytes) -> None:
+    """Land every member of ``tar_stream`` under the host directory ``path``, made where missing, as it is.
+
+    Each keeps its mode and its kind, a link its target as given: the kit judged every member's landing.
+    """
+    await asyncio.to_thread(_unpack, path, tar_stream)
+
+
+def _unpack(path: str, tar_stream: bytes) -> None:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
+            os.makedirs(path, exist_ok=True)
+            archive.extractall(path, filter="fully_trusted")  # noqa: S202 - every member's landing was judged
+    except (tarfile.TarError, OSError) as exc:
+        raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc

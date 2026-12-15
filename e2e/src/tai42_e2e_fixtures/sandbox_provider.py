@@ -46,14 +46,9 @@ which signals a group only while its own anchor holds it.
 from __future__ import annotations
 
 import asyncio
-import io
 import os
-import stat
-import tarfile
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
@@ -64,7 +59,6 @@ from tai42_contract.sandbox import (
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxExecHandle,
-    SandboxFileNotFoundError,
     SandboxResourceReading,
     SandboxSessionSpec,
 )
@@ -101,10 +95,16 @@ from tai42_kit.sandbox import (
     write_compute_record,
     write_session_facts,
 )
-from tai42_kit.sandbox.dir_listing import dir_entry_kind
 from tai42_kit.sandbox.exec_channels import unwrap_exec, wrap_exec
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME
-from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
+from tai42_kit.sandbox.host_files import (
+    list_host_directory,
+    pack_host_directory,
+    read_host_file,
+    stat_host_path,
+    unpack_into_host_directory,
+    write_host_file,
+)
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.session import PathEntry
@@ -133,9 +133,6 @@ from tai42_e2e_fixtures.sandbox_switches import (
     read_hold,
 )
 
-if TYPE_CHECKING:
-    from _typeshed import StrOrBytesPath
-
 # The compute's own PATH, so a spawned subprocess never inherits the host environment.
 _BASE_PATH = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin")
 
@@ -163,51 +160,6 @@ def _root_from_env() -> str:
     if not root:
         raise SandboxError(f"{ROOT_SETTING} is unset: the fake sandbox provider has no directory for its disks")
     return root
-
-
-class _PlacingTarFile(tarfile.TarFile):
-    """A tar whose file or fifo member takes the place of the file, link or fifo standing at its name.
-
-    A symbolic-link member already does: the extraction removes what stands at its name first.
-    """
-
-    def makefile(self, tarinfo: tarfile.TarInfo, targetpath: StrOrBytesPath) -> None:
-        _remove_what_stands_at(targetpath)
-        super().makefile(tarinfo, targetpath)
-
-    def makefifo(self, tarinfo: tarfile.TarInfo, targetpath: StrOrBytesPath) -> None:
-        _remove_what_stands_at(targetpath)
-        super().makefifo(tarinfo, targetpath)
-
-
-def _remove_what_stands_at(path: StrOrBytesPath) -> None:
-    """Remove the file, link or fifo standing at ``path``, a link not followed; a directory there stays."""
-    try:
-        standing = os.lstat(path)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISDIR(standing.st_mode):
-        os.unlink(path)
-
-
-def _unpack_tar(tar_stream: bytes, path: str) -> None:
-    """Land every member of ``tar_stream`` in ``path`` as it is, its mode, its kind and its link's target kept."""
-    try:
-        with _PlacingTarFile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
-            make_dir(path)
-            archive.extractall(path, filter="fully_trusted")  # noqa: S202 — the kit judged every member's landing
-    except (tarfile.TarError, OSError) as exc:
-        raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
-
-
-def _pack_tar(path: str) -> bytes:
-    buffer = io.BytesIO()
-    try:
-        with tarfile.open(fileobj=buffer, mode="w") as archive:
-            archive.add(path, arcname=".")
-    except OSError as exc:
-        raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
-    return buffer.getvalue()
 
 
 class FakeSandboxSession(ManagedSandboxSession):
@@ -314,30 +266,14 @@ class FakeSandboxSession(ManagedSandboxSession):
         return await read_host_file(path)
 
     async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
-        try:
-            with os.scandir(path) as scan:
-                entries = sorted(scan, key=lambda entry: entry.name)
-                listed = [
-                    SandboxDirEntry(
-                        name=entry.name,
-                        kind=dir_entry_kind(entry.stat(follow_symlinks=False).st_mode),
-                        bytes=entry.stat(follow_symlinks=False).st_size if entry.is_file() else 0,
-                        modified_at=datetime.fromtimestamp(entry.stat(follow_symlinks=False).st_mtime, tz=UTC),
-                    )
-                    for entry in entries
-                ]
-        except FileNotFoundError as exc:
-            raise SandboxFileNotFoundError(path) from exc
-        except OSError as exc:
-            raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
-        return listed
+        return list_host_directory(path)
 
     async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
-        await asyncio.to_thread(_unpack_tar, tar_stream, path)
+        await unpack_into_host_directory(path, tar_stream)
 
     async def _get_directory(self, path: str) -> bytes:
         """The directory ``path`` as a tar stream of its members named from inside it, ``.`` and ``./…``."""
-        return await asyncio.to_thread(_pack_tar, path)
+        return await pack_host_directory(path)
 
 
 class FakeSandbox(ManagedSandbox):

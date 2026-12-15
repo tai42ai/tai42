@@ -1,10 +1,14 @@
-"""A host provider's answer of what is at a path, and its transfer of a regular file, anything else refused."""
+"""A host provider's answer of what is at a path, its transfer of a regular file, anything else refused, and of a
+directory, every entry as it is."""
 
 from __future__ import annotations
 
 import asyncio
 import errno
+import io
 import os
+import stat
+import tarfile
 import threading
 import time
 from pathlib import Path
@@ -17,7 +21,14 @@ from tai42_contract.sandbox import (
 )
 
 from tai42_kit.sandbox import host_files
-from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
+from tai42_kit.sandbox.host_files import (
+    list_host_directory,
+    pack_host_directory,
+    read_host_file,
+    stat_host_path,
+    unpack_into_host_directory,
+    write_host_file,
+)
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -253,3 +264,65 @@ async def test_a_fifo_with_a_peer_is_refused_on_either_verb_and_nothing_moves(ro
             os.read(peer, 1)
     finally:
         os.close(peer)
+
+
+def _every_kind(directory: Path) -> None:
+    """A directory with a file of mode 0640, a subdirectory, a fifo, a hard link and a link leaving it."""
+    (directory / "sub").mkdir()
+    (directory / "sub" / "file").write_bytes(b"bytes")
+    (directory / "sub" / "file").chmod(0o640)
+    os.mkfifo(directory / "pipe", 0o600)
+    os.link(directory / "sub" / "file", directory / "hard")
+    os.symlink("../elsewhere", directory / "out")
+
+
+def test_a_directory_is_listed_by_name_each_entry_as_it_is(tmp_path: Path) -> None:
+    _every_kind(tmp_path)
+    listed = {entry.name: (entry.kind, entry.bytes) for entry in list_host_directory(str(tmp_path))}
+    assert list(listed) == ["hard", "out", "pipe", "sub"]
+    assert listed == {"hard": ("file", 5), "out": ("file", 0), "pipe": ("file", 0), "sub": ("dir", 0)}
+
+
+def test_a_listing_of_a_path_that_names_nothing_is_a_miss_naming_it(tmp_path: Path) -> None:
+    with pytest.raises(SandboxFileNotFoundError) as missed:
+        list_host_directory(str(tmp_path / "gone"))
+    assert missed.value.path == str(tmp_path / "gone")
+
+
+def test_a_listing_of_a_file_is_the_base_error_naming_it(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("")
+    with pytest.raises(SandboxError, match=r"sandbox list_dir failed for .*file"):
+        list_host_directory(str(tmp_path / "file"))
+
+
+async def test_a_directory_packs_as_dot_and_its_entries_beneath_it(tmp_path: Path) -> None:
+    _every_kind(tmp_path)
+    with tarfile.open(fileobj=io.BytesIO(await pack_host_directory(str(tmp_path)))) as archive:
+        members = {member.name: member for member in archive.getmembers()}
+    assert sorted(members) == [".", "./hard", "./out", "./pipe", "./sub", "./sub/file"]
+    assert members["./out"].issym()
+    assert members["./out"].linkname == "../elsewhere"
+    assert members["./pipe"].isfifo()
+    assert {members["./hard"].islnk(), members["./sub/file"].islnk()} == {True, False}
+
+
+async def test_every_entry_a_packed_directory_held_lands_back_as_it_was(tmp_path: Path) -> None:
+    source, landing = tmp_path / "source", tmp_path / "landing" / "made"
+    source.mkdir()
+    _every_kind(source)
+    await unpack_into_host_directory(str(landing), await pack_host_directory(str(source)))
+    assert (landing / "sub" / "file").read_bytes() == b"bytes"
+    assert stat.S_IMODE((landing / "sub" / "file").stat().st_mode) == 0o640
+    assert stat.S_ISFIFO((landing / "pipe").lstat().st_mode)
+    assert os.path.samefile(landing / "hard", landing / "sub" / "file")
+    assert os.readlink(landing / "out") == "../elsewhere"
+
+
+async def test_a_stream_that_is_no_tar_is_the_base_error_naming_the_directory(tmp_path: Path) -> None:
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for .*landing"):
+        await unpack_into_host_directory(str(tmp_path / "landing"), b"no tar at all" * 100)
+
+
+async def test_a_directory_that_cannot_be_read_is_the_base_error_naming_it(tmp_path: Path) -> None:
+    with pytest.raises(SandboxError, match=r"sandbox get_file\(directory=True\) failed for .*gone"):
+        await pack_host_directory(str(tmp_path / "gone"))
