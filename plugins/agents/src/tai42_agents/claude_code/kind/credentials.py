@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, cast
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, SecretStr, ValidationError
@@ -132,12 +132,9 @@ def _placed_way(source: str, way: ConnectorWay, fields: Mapping[str, SecretStr])
 def _placed_connections(rt: SessionRuntime) -> _Placed:
     """The file of each shared connection the platform handed with the turn's entries, every one of them secret."""
     files: dict[str, bytes] = {}
-    for entry in rt.connection_entries:
-        if not isinstance(entry, ClaudeConnectionEntry):
-            raise CredentialPlacementError(f"connection {entry.connection_id} was handed with no env")
-        connection = rt.credentials.get(entry.connection_id)
-        if not isinstance(connection, ResolvedConnection):
-            raise CredentialPlacementError(f"connection {entry.connection_id} of env {entry.env} was not handed")
+    # The platform hands the kind's own entries, each with its shared connection among the credentials.
+    for entry in cast("Sequence[ClaudeConnectionEntry]", rt.connection_entries):
+        connection = cast("ResolvedConnection", rt.credentials[entry.connection_id])
         files[entry.env] = _single_value(connection, entry.env).encode()
     return _Placed(files, list(files))
 

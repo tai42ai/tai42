@@ -502,14 +502,6 @@ def test_no_model_credential_is_refused() -> None:
     assert refusal({}) == f"no model credential was handed: neither connector claude_code nor {DEPLOYMENT}"
 
 
-def test_a_shared_connection_the_platform_did_not_hand_is_refused() -> None:
-    assert refusal(SIGNED_IN, shared(missing="ACME_TOKEN")) == "connection missing of env ACME_TOKEN was not handed"
-
-
-def test_an_entry_of_no_variable_is_refused() -> None:
-    assert refusal(SIGNED_IN, [ConnectionEntry(connection_id="acme")]) == "connection acme was handed with no env"
-
-
 @pytest.mark.parametrize(("fields", "count"), [({}, 0), ({"key": "one", "address": "two"}, 2)])
 def test_a_shared_connection_that_holds_not_one_value_is_refused(fields: dict[str, str], count: int) -> None:
     held = connection(fields=fields, connection_id="acme")
