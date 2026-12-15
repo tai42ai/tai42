@@ -13,14 +13,13 @@ token, and only a lapsed claim is taken from it. A row with no claim is written 
 its state unwritten since, or its TTL for a touch.
 
 Each end in flight of a ``running`` row's compute, a verb's or the create's that wrote the row, holds
-its own entry on the row, ``ending:<token>``, until its instant of the Redis server's clock, and
-leaves none behind, whatever the way out: a write that takes the row out of ``running`` drops every
-entry, and an end that finishes without one ends its own. An entry a worker left as it died passes
-at its instant. The entries refuse no verb; a write asked to heed them leaves the row alone while
-any is live, which is at most the bound the end gave. A row and its index entry come and go in one
-script, and the kept-disks entry changes in the script that makes it true or false. The prepared
-environments' rows are :mod:`~tai42_kit.sandbox.environment_ledger`'s, over the same
-:class:`LedgerStore`.
+its own entry on the row, ``ending:<token>``, until its instant of the Redis server's clock: a write
+that takes the row out of ``running`` drops every entry, and an end that finishes without one ends
+its own. An entry its end could not end, or one a worker left as it died, passes at its instant. The
+entries refuse no verb; a write asked to heed them leaves the row alone while any is live, which is
+at most the bound the end gave. A row and its index entry come and go in one script, and the
+kept-disks entry changes in the script that makes it true or false. The prepared environments' rows
+are :mod:`~tai42_kit.sandbox.environment_ledger`'s, over the same :class:`LedgerStore`.
 
 The module imports no Redis client at import time: the client is reached lazily, so a consumer
 whose import graph excludes Redis may import it. Every Redis error propagates.
