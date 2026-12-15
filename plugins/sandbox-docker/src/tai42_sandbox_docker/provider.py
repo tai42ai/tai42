@@ -374,7 +374,11 @@ class DockerSandbox(ManagedSandbox):
             ) from exc
 
     async def _ensure_image(self, docker: Any, image: str, pull_policy: str) -> None:
-        """Pull ``image`` where the engine lacks it; every engine failure raises as a :class:`SandboxError`."""
+        """Pull ``image`` where the engine lacks it.
+
+        An engine error or a connection failure raises as a :class:`SandboxError`; any other exception
+        of the engine client raises as it is.
+        """
         if await self._image_id(docker, image) is not None:
             return
         if pull_policy == "never":

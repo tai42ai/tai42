@@ -96,9 +96,11 @@ class FilterWriter:
 class InstalledFilter:
     """One engine's filter as one event loop's generation holds it: its lock, its event stream, its reach.
 
-    ``installed_reach`` is the reach the filter stands with as an install of this holder wrote it or
-    found it, ``None`` where it is not known to stand; it is cleared by the stream's end, by a call
-    that finds the daemon gone and by an install's start, and set only by an install that holds.
+    ``installed_reach`` is the reach this holder takes the filter to stand with, ``None`` where it is
+    not known to stand. An install that holds sets it to the reach it wrote; a ``forked`` hold that
+    finds every tier's jump standing sets it to the reach asked, which the engine's filter may not
+    hold. It is cleared by the stream's end, by a call that finds the daemon gone and by an install's
+    start.
     """
 
     def __init__(self, engine_name: str) -> None:
