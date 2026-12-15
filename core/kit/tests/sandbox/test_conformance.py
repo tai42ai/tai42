@@ -5,7 +5,8 @@ A run that returns is the certification of every item it does not name left out:
 lifecycle. The fake runs it offering every facet, and again naming each ephemeral compute its own;
 taking no cap and preparing no environment; and keeping no persistent session, lacking the verbs a
 config may name refused and its home path unchecked. Each run names the items it left out. The
-environment items run too on a directory form that runs no custom image.
+prepared-environment item, the wake's facets item and the two recovery items on prepared environments
+run too on a directory form that runs no custom image.
 """
 
 from __future__ import annotations
@@ -101,7 +102,7 @@ class _DirectoryFormSandbox(FakeSandbox):
         check_recovery_removes_an_environment_no_prepare_holds,
     ],
 )
-async def test_the_environment_items_pass_on_a_provider_that_runs_no_custom_image(
+async def test_the_prepared_environment_wake_and_recovery_items_pass_on_a_provider_that_runs_no_custom_image(
     check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]],
 ) -> None:
     sandbox = _DirectoryFormSandbox()
