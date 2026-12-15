@@ -60,7 +60,8 @@ _DESCENDANT_STOP_TIMEOUT_SECONDS = 10.0
 _FILE_LOOK_TIMEOUT_SECONDS = 30.0
 
 # The shell scripts of a look for the file named by their first argument, and of a read of it:
-# the shell's own ``test``, never one a ``PATH`` may put first; a read of a file not there exits 3.
+# the shell's built-in ``test``, which ``PATH`` overrides only where it holds a folder with a
+# ``test`` before a ``%builtin`` entry (dash); a read of a file not there exits 3.
 _FILE_LOOK_SCRIPT = 'test -e "$1"'
 _FILE_READ_SCRIPT = 'test -e "$1" || exit 3; cat "$1"'
 

@@ -56,9 +56,9 @@ _LATE_READ_ARGV = ("sh", "-c", f"cat; touch {_GIVEN_MARKER}")
 
 # The stdout the large-output cases' execs write, never read before their deadline: past the
 # 128KiB a provider's transport commonly takes ahead of its reader, so the exec's end sits behind
-# output the provider has not taken yet, and within that and the one page a host gives a pipe at
-# the least (once a user's pipes pass the host's soft limit), so an exec that writes all of it
-# unread still ends.
+# output the provider has not taken yet, and within that plus one page, the smallest pipe (one its
+# owner shrinks to a page; past a user's soft limit a host still gives a new pipe two pages), so
+# an exec that writes all of it unread still ends.
 _LARGE_OUTPUT_LEN = 132 * 1024
 
 # The large-output late-read cases' exec, which writes the large output and ends.
