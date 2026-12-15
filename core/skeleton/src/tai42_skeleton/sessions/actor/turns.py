@@ -76,6 +76,7 @@ from tai42_skeleton.sessions.actor.turn_binds import turn_bind
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, reported_usage, write_turn_end
 from tai42_skeleton.sessions.actor.turn_stop import (
     ENGINE_GONE_CAUSE,
+    engine_end_reported,
     stop_turn,
     stopped_at_engine_end,
     stopped_or_due_at_engine_end,
@@ -303,8 +304,9 @@ async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput
     """Go on with the input's turn another holder left open, on the kind in the turn's own task, on ``resolved``.
 
     The route's turn it answers to is resumed for its end. The kind already runs the input, so a resume that fails
-    writes its ``error`` and the turn goes on with no route's turn, its answer read, and ends failed. A turn stopped,
-    or the kind reported its engine's end during, by then ends as the stop ends it, and ``kind.turn`` is never called.
+    writes its ``error`` and the turn goes on with no route's turn, its answer read, and ends failed. A turn the kind
+    reported its engine's end during by then ends as the stop ends it, and ``kind.turn`` is never called; a turn a
+    door stopped by then has its events read on to their end, as every stopped turn's.
     """
 
     async def resumed() -> ResolvedInput | None:
@@ -313,7 +315,7 @@ async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput
         except Exception as exc:
             await _write_failure(holder, turn, exc)
             turn.route_turn_failed = True
-        if stopped_or_due_at_engine_end(turn):
+        if engine_end_reported(turn):
             await _end_stopped_before_kind(holder, turn)
             return None
         return resolved

@@ -41,9 +41,14 @@ def stopped_at_engine_end(turn: RunningTurn) -> bool:
     return True
 
 
+def engine_end_reported(turn: RunningTurn) -> bool:
+    """Whether the kind reported its engine's end during ``turn``, its events still running."""
+    return turn.engine_gone_message is not None and not turn.events_ended
+
+
 def stop_due_at_engine_end(turn: RunningTurn) -> bool:
     """Whether ``turn`` is to be stopped for the engine's end the kind reported: no door stopped it, its events run."""
-    return turn.engine_gone_message is not None and not turn.stopped and not turn.events_ended
+    return engine_end_reported(turn) and not turn.stopped
 
 
 def stopped_or_due_at_engine_end(turn: RunningTurn) -> bool:
@@ -74,6 +79,7 @@ async def _end_calls_and_interrupt(holder: Holder, turn: RunningTurn) -> None:
 
 __all__ = [
     "ENGINE_GONE_CAUSE",
+    "engine_end_reported",
     "stop_due_at_engine_end",
     "stop_turn",
     "stop_turn_at_engine_end",

@@ -24,6 +24,8 @@ from tai42_contract.agent_kinds import (
     MessageFinalEvent,
     ResolvedInput,
     SessionRuntime,
+    TurnUsage,
+    UsageEvent,
 )
 from tai42_contract.sessions import SessionInput
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
@@ -304,29 +306,19 @@ async def test_a_turn_taken_up_mid_turn_whose_route_turn_cannot_resume_reads_its
     assert (world.route_turns.resumed, world.route_turns.taken_back) == ([], [])
 
 
-async def _engine_ended(runtime: SessionRuntime, session_id: str) -> None:
-    await runtime.engine_gone("process exited")
-
-
-async def _stopped(runtime: SessionRuntime, session_id: str) -> None:
-    await stop_session(session_id)
-
-
-@pytest.mark.parametrize("resume_fails", [False, True], ids=["resumed", "resume-failed"])
-@pytest.mark.parametrize(
-    ("end", "cause"), [(_engine_ended, "engine gone"), (_stopped, None)], ids=["engine-end", "stop"]
-)
-async def test_a_turn_taken_up_mid_turn_stopped_while_its_route_turn_resumes_never_reopens_the_kind_s_turn(
+async def _taken_up_and_ended_while_its_route_turn_resumes(
     world: SessionWorld,
     replies: SentReplies,
     end: Callable[[SessionRuntime, str], Awaitable[None]],
-    cause: str | None,
     resume_fails: bool,
-) -> None:
+) -> str:
+    """A turn taken up ``mid_turn`` that ``end`` reaches while its route's turn resumes; the session's id."""
+
     async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
         world.kind.inputs.append(turn_input)
         await park_until(world.kind.hold_turn)
         yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="the answer"))
+        yield UsageEvent(frame_id="f2", data=TurnUsage(input_tokens=3, output_tokens=5, cost_usd=0.25))
 
     runtimes: list[SessionRuntime] = []
 
@@ -356,19 +348,61 @@ async def test_a_turn_taken_up_mid_turn_stopped_while_its_route_turn_resumes_nev
     await poll_until(lambda: world.kind.calls.count("interrupt") > interrupts)
     world.route_turns.hold_resume.set()
     await _turn_ended(world, session_id)
+    return session_id
+
+
+async def _turn_failed_errors(world: SessionWorld, session_id: str) -> int:
+    return [error.data["code"] for error in await world.events_named(session_id, "error")].count("turn_failed")
+
+
+async def _engine_ended(runtime: SessionRuntime, session_id: str) -> None:
+    await runtime.engine_gone("process exited")
+
+
+async def _stopped(runtime: SessionRuntime, session_id: str) -> None:
+    await stop_session(session_id)
+
+
+@pytest.mark.parametrize("resume_fails", [False, True], ids=["resumed", "resume-failed"])
+async def test_a_turn_taken_up_mid_turn_whose_engine_ends_while_its_route_turn_resumes_never_reopens_the_kind_s_turn(
+    world: SessionWorld, replies: SentReplies, resume_fails: bool
+) -> None:
+    session_id = await _taken_up_and_ended_while_its_route_turn_resumes(world, replies, _engine_ended, resume_fails)
 
     assert len(world.kind.inputs) == 1
     (ended,) = await world.events_named(session_id, "turn.ended")
-    assert (ended.data["stopped"], ended.data.get("cause")) == (True, cause)
+    assert (ended.data["stopped"], ended.data.get("cause")) == (True, "engine gone")
     assert await world.events_named(session_id, "message.final") == []
     assert world.route_turns.taken_back == []
-    codes = [error.data["code"] for error in await world.events_named(session_id, "error")]
-    assert codes.count("turn_failed") == (1 if resume_fails else 0)
+    assert await _turn_failed_errors(world, session_id) == (1 if resume_fails else 0)
     if resume_fails:
         assert world.route_turns.resumed == []
     else:
         (resumed,) = world.route_turns.resumed
         assert resumed.closed == [(None, [])]
+
+
+@pytest.mark.parametrize("resume_fails", [False, True], ids=["resumed", "resume-failed"])
+async def test_a_turn_taken_up_mid_turn_stopped_while_its_route_turn_resumes_reads_its_events_on_to_their_end(
+    world: SessionWorld, replies: SentReplies, resume_fails: bool
+) -> None:
+    session_id = await _taken_up_and_ended_while_its_route_turn_resumes(world, replies, _stopped, resume_fails)
+
+    assert len(world.kind.inputs) == 2
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert (ended.data["stopped"], ended.data.get("cause")) == (True, None)
+    (final,) = await world.events_named(session_id, "message.final")
+    assert final.data["text"] == "the answer"
+    assert [reply.text for reply in replies.sent] == ["the answer"]
+    row = await turn_row(session_id, 1)
+    assert (row.input_tokens, row.output_tokens, row.cost_usd) == (3, 5, 0.25)
+    assert world.route_turns.taken_back == []
+    assert await _turn_failed_errors(world, session_id) == (1 if resume_fails else 0)
+    if resume_fails:
+        assert world.route_turns.resumed == []
+    else:
+        (resumed,) = world.route_turns.resumed
+        assert resumed.closed == [(None, [f"session-{session_id}-{final.seq}"])]
 
 
 async def test_a_turn_whose_hold_ends_mid_turn_closes_its_route_turn_with_no_value(
