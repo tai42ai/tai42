@@ -151,16 +151,18 @@ def build_sandbox() -> DockerSandbox:
 
 @contextlib.asynccontextmanager
 async def open_sandbox() -> AsyncIterator[DockerSandbox]:
-    """Yield a policy-bound live ``DockerSandbox`` and, on exit, destroy every
-    session still on its ledger and close the engine client.
+    """Yield a policy-bound live ``DockerSandbox`` with its settings' reach in force and, on
+    exit, destroy every session still on its ledger and close the engine client.
 
     The bound policy is the most permissive one (egress open, no isolation floor,
     persistent allowed) so only a PROVIDER limitation — never the policy chokepoint
     — shapes what a session gets; the negatives below prove the ENGINE topology, not
-    the operator policy."""
+    the operator policy. A create refuses while no reach is in force, so the reach is
+    applied as a serving deployment applies it, before any session."""
     sandbox = build_sandbox()
     sandbox.bind_policy(permissive_policy())
     try:
+        await apply_settings_reach(sandbox)
         yield sandbox
     finally:
         for info in await sandbox.list_sessions():

@@ -38,7 +38,7 @@ async def sandbox() -> AsyncIterator[DockerSandbox]:
 async def _volumes_of(docker: Any, key: str) -> dict[str, str]:
     """Each of the key's two volumes by name, with the moment the engine created it."""
     names = (workspace_volume_name(key), home_volume_name(key))
-    return {name: (await docker.volumes.get(name).show())["CreatedAt"] for name in names}
+    return {name: (await (await docker.volumes.get(name)).show())["CreatedAt"] for name in names}
 
 
 async def test_two_volumes_survive_a_sleep_and_a_wake_onto_another_tier(sandbox: DockerSandbox) -> None:
