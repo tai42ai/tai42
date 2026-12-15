@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 # The installed agent kinds' engine-hosts declarations, by the kind's name, as they are when it is called.
 type EngineHostsReader = Callable[[], Mapping[str, Callable[[], object]]]
 
-# The allow-list, the internal CIDRs and the kinds' engine hosts: every input an apply writes.
+# The allow-list, the internal CIDRs where the provider reads them and the kinds' engine hosts: an apply's inputs.
 type _Inputs = tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, KindHosts], ...]]
 
 
@@ -70,9 +70,10 @@ def put_reach_in_force(reach: ReachPolicy | None) -> None:
 async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, *, tick: bool) -> list[str]:
     """Build the reach from the allow-list and the kinds' engine hosts, hold it in force and apply it to ``sandbox``.
 
-    The apply writes the internal CIDRs beside the reach. Nothing is done where the last act
-    completed, its inputs (the allow-list, the internal CIDRs and the kinds' engine hosts) equal
-    these and every entry of the reach in force built, nor, on a ``tick``, where the last act
+    On a provider whose capabilities declare ``internal_cidrs`` the apply writes the internal CIDRs
+    beside the reach, and they are an input; on any other they are none. Nothing is done where the
+    last act completed, its inputs (the allow-list, those internal CIDRs and the kinds' engine hosts)
+    equal these and every entry of the reach in force built, nor, on a ``tick``, where the last act
     completed and every entry built; after a completed act a tick applies a build only where it
     changed an entry. Returns the text of each session ended because its compute did not take the
     reach, each logged; the errors of the ends that failed are raised together after the last. An
@@ -88,8 +89,9 @@ async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, 
             return []
         settings = sandbox.sandbox_settings()
         allow = tuple(settings.egress_allow)
+        cidrs = tuple(settings.internal_cidrs) if (await sandbox.capabilities()).internal_cidrs else ()
         kinds = read_engine_hosts(engine_hosts())
-        inputs: _Inputs = (allow, tuple(settings.internal_cidrs), tuple(kinds.items()))
+        inputs: _Inputs = (allow, cidrs, tuple(kinds.items()))
         if inputs == holder.applied and holder.reach is not None and not holder.reach.unbuilt:
             return []
         reach = await build_reach_policy(allow, kinds)

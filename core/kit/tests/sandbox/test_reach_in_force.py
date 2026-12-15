@@ -297,6 +297,20 @@ async def test_a_change_of_the_internal_cidrs_alone_rewrites_a_running_internal_
     assert "10.0.0.0/8" not in targets
 
 
+async def test_a_change_of_the_internal_cidrs_alone_applies_nothing_where_the_provider_does_not_read_them() -> None:
+    put_reach_in_force(None)
+    sandbox = _sandbox(FakeSandbox(settings=SandboxSettings(internal_cidrs=["10.0.0.0/8"])))
+    assert not (await sandbox.capabilities()).internal_cidrs
+    await apply_reach(sandbox, _NO_KINDS, tick=False)
+    reach = reach_in_force()
+    sandbox._sandbox_settings_override = SandboxSettings(internal_cidrs=["172.16.0.0/12"])
+
+    assert await apply_reach(sandbox, _NO_KINDS, tick=False) == []
+
+    assert sandbox.applied_reaches == [reach]
+    assert reach_in_force() is reach
+
+
 async def test_a_tick_does_nothing_while_every_entry_of_the_reach_built() -> None:
     put_reach_in_force(None)
     sandbox = _sandbox()
