@@ -361,8 +361,8 @@ default, or Claude Code's own.
 
 A template's `max_turns` and `max_budget_usd` are read against the deployment's bounds as they stand
 at each engine start and each turn, not only at the save. Where a bound is lowered under a saved
-template's value, that template's sessions fail at their next turn, with `start_failed` or
-`placement_failed` and a text naming the bound.
+template's value, that template's sessions fail at their next engine start or turn, a rewind, a fork
+or an open among them, with `start_failed` or `placement_failed` and a text naming the bound.
 
 The deployment's `TAI_AGENTS_CLAUDE_SETTINGS` is joined over a template's `settings` key by key, and
 its keys win. Claude Code also loads its own settings files, the home's and the project's, as on a
@@ -371,8 +371,8 @@ machine.
 ### MCP servers
 
 Claude Code loads the MCP servers of the template's `mcp_servers`, the platform's own server,
-`tai42`, and the ones its own configuration names, as on a machine: the workspace's `.mcp.json`, its
-settings files and the plugins it loads. The `tai42` server lists the platform's tools the session
+`tai42`, and the ones its own configuration names, as on a machine: the workspace's `.mcp.json`, the
+home's `.claude.json` and the plugins it loads. The `tai42` server lists the platform's tools the session
 reaches, by the template's `tools`, each with its full description and argument schema. A call of
 one runs on the platform as the act of the turn, or of the background work whose agent made it, and
 the platform's own checks decide whether it may run: Claude Code never asks a person about one,
@@ -416,8 +416,8 @@ reason and the blocked path where Claude Code gives them. A denial reads "the pe
 **Write confinement.** Claude Code's file tools write under `/workspace` and nowhere else, in every
 mode, unless the settings add folders: the platform sets
 `permissions.blockWritesOutsideWorkingDirectories`, which no setting lifts, and
-`permissions.additionalDirectories`, in a template's or the deployment's settings, adds writable
-folders. Claude Code's own files of the session under the home, such as its plan files and memory, stay
+`permissions.additionalDirectories`, in any settings Claude Code reads, the workspace's and the
+home's among them, adds writable folders. Claude Code's own files of the session under the home, such as its plan files and memory, stay
 writable. `Bash` is not confined: the sandbox is its boundary.
 
 ### Background work and the engine's own turns
