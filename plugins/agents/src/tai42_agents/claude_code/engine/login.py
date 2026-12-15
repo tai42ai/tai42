@@ -1,7 +1,7 @@
 """The Claude sign-in kept on the session's home: its state, the sign-in itself, and the record that it failed.
 
-The binary owns the stored login; what is known of it here is what ``claude auth`` prints. The address and
-the code of a sign-in are written to no file and no log.
+The binary owns the stored login; what is known of it here is what ``claude auth`` prints. The code of a
+sign-in goes to the process's stdin alone, and the address to the person's question alone: neither is logged.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Final, cast
 
+from .asks import QUESTION_EXPIRED
 from .protocol import AnswerFrame
 
 #: The file of the engine's directory that stands while the stored login is known to have failed.
@@ -33,7 +34,6 @@ NO_ADDRESS: Final = "the sign-in process printed no address within TAI_AGENTS_CL
 SIGNIN_ENDED: Final = "the sign-in process ended ({exit})"
 SIGNIN_DID_NOT_END: Final = "the sign-in process did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS ({timeout})"
 ENDED_BEFORE_CODE: Final = "the sign-in process ended before the code arrived ({exit})"
-QUESTION_EXPIRED: Final = "nobody answered before the question expired"
 SIGNIN_WITHDRAWN: Final = "the sign-in was withdrawn ({cause})"
 STATUS_DID_NOT_END: Final = (
     "the sign-in status read did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS ({timeout})"

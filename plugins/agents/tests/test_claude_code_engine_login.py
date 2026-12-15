@@ -27,6 +27,7 @@ from tai42_agents.claude_code.engine.login import (
 from tai42_agents.claude_code.engine.protocol import AnswerFrame
 
 from ._claude_login_process import ADDRESS, FOREVER, read_record, write_claude
+from ._engine_home import runs
 
 QUESTION = (
     "Sign in to Claude for this session. Open https://claude.ai/oauth/authorize?code=true&state=abc in your browser, "
@@ -90,15 +91,6 @@ def _sign_in(eng: Path, binary: str, person: _Person, timeout_seconds: float = A
     asyncio.run(sign_in(eng, binary, person, timeout_seconds, 2))
 
 
-def _runs(directory: Path) -> bool:
-    """Whether the process still runs, or ended and is not yet reaped."""
-    try:
-        os.kill(read_record(directory)["pid"], 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 # --- The state read -------------------------------------------------------------------------
 
 
@@ -140,7 +132,7 @@ def test_a_status_that_does_not_end_is_refused_and_ended(eng: Path, tmp_path: Pa
     assert str(raised.value) == (
         f"the sign-in status read did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (2){tail}"
     )
-    assert not _runs(tmp_path)
+    assert not runs(read_record(tmp_path)["pid"])
 
 
 @pytest.mark.parametrize(
@@ -246,7 +238,7 @@ def test_no_address_in_time_ends_the_process_and_asks_nothing(
         f"the sign-in process printed no address within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (2){tail}"
     )
     assert person.asked == []
-    assert not _runs(tmp_path)
+    assert not runs(read_record(tmp_path)["pid"])
 
 
 @pytest.mark.parametrize(("stderr", "tail"), TAILS)
@@ -283,7 +275,7 @@ def test_a_process_that_waits_on_after_the_code_is_ended(eng: Path, tmp_path: Pa
     assert str(raised.value) == (
         f"the sign-in process did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (2){tail}"
     )
-    assert not _runs(tmp_path)
+    assert not runs(read_record(tmp_path)["pid"])
 
 
 @pytest.mark.parametrize("outcome", [ANSWERED, EXPIRED, WITHDRAWN])
@@ -294,7 +286,7 @@ def test_a_process_that_ended_while_the_question_was_open_is_the_cause_at_every_
     binary = write_claude(tmp_path, PLAIN, ["err", stderr], ["exit", 5])
 
     with pytest.raises(SignInError) as raised:
-        _sign_in(eng, binary, _Person(outcome, until=lambda: not _runs(tmp_path)))
+        _sign_in(eng, binary, _Person(outcome, until=lambda: not runs(read_record(tmp_path)["pid"])))
 
     assert str(raised.value) == f"the sign-in process ended before the code arrived (5){tail}"
 
@@ -304,7 +296,7 @@ def test_an_exit_0_while_the_question_was_open_clears_the_failure(eng: Path, tmp
     mark_login_failed(eng)
 
     with pytest.raises(SignInError) as raised:
-        _sign_in(eng, binary, _Person(ANSWERED, until=lambda: not _runs(tmp_path)))
+        _sign_in(eng, binary, _Person(ANSWERED, until=lambda: not runs(read_record(tmp_path)["pid"])))
 
     assert str(raised.value) == "the sign-in process ended before the code arrived (0)"
     assert not login_failed_stands(eng)
@@ -343,7 +335,7 @@ def test_a_question_nobody_answered_ends_the_process_without_its_stderr(
         _sign_in(eng, binary, _Person(outcome))
 
     assert str(raised.value) == message
-    assert not _runs(tmp_path)
+    assert not runs(read_record(tmp_path)["pid"])
 
 
 def test_a_question_that_cannot_be_put_ends_the_process_and_raises_as_it_is(eng: Path, tmp_path: Path) -> None:
@@ -354,7 +346,7 @@ def test_a_question_that_cannot_be_put_ends_the_process_and_raises_as_it_is(eng:
         _sign_in(eng, binary, _Person(failure))
 
     assert raised.value is failure
-    assert not _runs(tmp_path)
+    assert not runs(read_record(tmp_path)["pid"])
 
 
 def test_a_cancelled_sign_in_ends_the_process(eng: Path, tmp_path: Path) -> None:
@@ -371,7 +363,7 @@ def test_a_cancelled_sign_in_ends_the_process(eng: Path, tmp_path: Path) -> None
 
     asyncio.run(cancel_once_asked())
 
-    assert not _runs(tmp_path)
+    assert not runs(read_record(tmp_path)["pid"])
 
 
 def test_a_child_that_keeps_the_pipes_open_holds_back_no_exit(eng: Path, tmp_path: Path) -> None:

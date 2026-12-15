@@ -14,6 +14,7 @@ from typing import Any, Final
 
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, ToolPermissionContext
 
+from .asks import QUESTION_EXPIRED
 from .background_work import Binding
 from .protocol import AnswerFrame, AskFrame, AskRaisedFrame
 
@@ -123,7 +124,7 @@ class PermissionCallback:
             case AnswerFrame(outcome="answered", answer=dict(answer)):
                 return answer
             case AnswerFrame(outcome="expired"):
-                return PermissionResultDeny(message="nobody answered before the question expired")
+                return PermissionResultDeny(message=QUESTION_EXPIRED)
             case AnswerFrame(outcome="withdrawn", cause=cause):
                 return PermissionResultDeny(message=f"the question was withdrawn ({cause})")
             case AskRaisedFrame(error=str(refusal)):

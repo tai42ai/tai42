@@ -377,7 +377,7 @@ class Engine:
         raise SignInError(end.error)
 
     def _note_login_failure(self, message: Message) -> None:
-        """Record that the login Claude Code runs on was refused: the next connect asks for another."""
+        """Record that the login Claude Code runs on was refused: the next turn's connect asks for another."""
         started = self._subprocess.started
         if (
             isinstance(message, AssistantMessage)

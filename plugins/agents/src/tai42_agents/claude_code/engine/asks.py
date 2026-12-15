@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import Final
 
 from .delivery import Delivery
 from .platform_waits import PlatformWaits
 from .protocol import ABSENT, AnswerFrame, AskFrame, AskRaisedFrame
+
+#: What an ask nobody answered before the platform's expiry ends with, whoever asked it.
+QUESTION_EXPIRED: Final = "nobody answered before the question expired"
 
 
 class Asks:
