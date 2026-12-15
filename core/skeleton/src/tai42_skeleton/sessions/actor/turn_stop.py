@@ -1,6 +1,7 @@
 """A turn's stop: its bridge calls in flight ended, then ``kind.interrupt``; its asks are withdrawn at its end.
 
-A turn's end has one door: the first stop names its causes, and a stop that finds the turn stopped changes none.
+The first stop names a turn's causes: ``stop_turn`` writes its cause whatever the turn reads, so each door stops a
+turn only where it finds it not stopped.
 """
 
 from __future__ import annotations
