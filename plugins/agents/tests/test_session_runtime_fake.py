@@ -139,8 +139,8 @@ def test_the_runtime_and_those_it_binds_are_the_contracts() -> None:
         runtime: SessionRuntime = fake
         turn: TurnRuntime = await runtime.open_turn(EngineOrigin(kind="timer"), "engine:1")
         assert (turn.turn, fake.turns[0].frame_id, fake.next_turn) == (1, "engine:1", 2)
-        await turn.end()
-        assert fake.turns[0].ended
+        await turn.end("peer")
+        assert fake.turns[0].ended == ["peer"]
         with pytest.raises(RuntimeRefused, match=r"^work w is not open$"):
             runtime.work("w")
         fake.works["w"] = FakeWorkRuntime("w")

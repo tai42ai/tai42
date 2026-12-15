@@ -20,9 +20,8 @@ from tai42_contract.sandbox import SandboxError, SessionSandbox
 from tai42_contract.sessions import AgentTemplate
 
 from tai42_agents.claude_code.declaration import ClaudeCodeDeclaration
-from tai42_agents.claude_code.engine.codec import ProtocolFault
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
-from tai42_agents.claude_code.engine.protocol import EngineTurnFrame, FailFrame, FiguresFrame
+from tai42_agents.claude_code.engine.protocol import FailFrame, FiguresFrame
 from tai42_agents.claude_code.kind.build import build_session
 from tai42_agents.claude_code.kind.credentials import place_credentials
 from tai42_agents.claude_code.kind.delivery import (
@@ -88,14 +87,11 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
                 raise
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
-        """Join the engine a lost holder left; an input's turn it runs is taken up by the next ``turn`` call."""
+        """Join the engine a lost holder left, and take up the turn the log holds open where the engine runs it."""
         turns = self._turns_of(rt)
-        open_turn = acknowledged.turn
-        # Its frames may be read before the join returns.
-        turns.take_up(open_turn.turn if open_turn is not None and open_turn.frame_id is None else None)
+        await turns.take_up(rt, acknowledged.turn)
         state = await attach_engine(rt, self._deliveries.of(rt), acknowledged)
-        if state != "mid_turn":
-            turns.take_up(None)
+        turns.attached(state, acknowledged.turn)
         return state
 
     def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
@@ -125,8 +121,6 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
     # --- What the engine sends, and the relays' end: inside a turn the turn's, outside one the session's ---
 
     async def _act(self, rt: SessionRuntime, frame: LoggedFrame | AskingFrame | FiguresFrame, frame_id: str) -> None:
-        if isinstance(frame, EngineTurnFrame):
-            raise ProtocolFault("an engine_turn, which this holder does not open", frame.type.encode())
         await self._turns_of(rt).act(rt, frame, frame_id)
 
     async def _engine_gone(self, rt: SessionRuntime, message: str) -> None:
@@ -134,15 +128,15 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
             await rt.engine_gone(message)
         finally:
             # The platform writes the end's error; the turn ends after the report, with its usage.
-            self._turns_of(rt).end_open_turn()
+            await self._turns_of(rt).end_open_turn()
 
     async def _protocol_fault(self, rt: SessionRuntime, message: str) -> None:
-        if not self._turns_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
+        if not await self._turns_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
             await rt.fail(ErrorCode.ENGINE_PROTOCOL, message)
 
     async def _relay_killed(self, rt: SessionRuntime, message: str) -> bool:
         # Inside a turn the next relay carries what this one lost.
-        if self._turns_of(rt).tell_open_turn(ErrorCode.RELAY_KILLED, message):
+        if await self._turns_of(rt).tell_open_turn(ErrorCode.RELAY_KILLED, message):
             return True
         await rt.fail(ErrorCode.RELAY_KILLED, message)
         return False
@@ -151,7 +145,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         # The engine may live, and nothing more of it is read.
         logger.error("session %s: an act on the engine's frames failed", rt.session.id, exc_info=error)
         message = f"the engine's frames are read no further: {str(error) or type(error).__name__}"
-        if not self._turns_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
+        if not await self._turns_of(rt).end_open_turn(ErrorCode.ENGINE_PROTOCOL, message):
             await rt.fail(ErrorCode.ENGINE_PROTOCOL, message)
 
 

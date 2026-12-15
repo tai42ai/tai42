@@ -354,7 +354,10 @@ class FakeWorkRuntime(_FakeAsker):
 
 
 class FakeTurnRuntime(_FakeAsker):
-    """The runtime bound to a turn the engine opened, its events kept in ``events``."""
+    """The runtime bound to a turn the engine opened, its events kept in ``events``.
+
+    ``ended`` is the origin kind its ``end`` was given, in a list: empty until it ended.
+    """
 
     def __init__(self, turn: int, origin: EngineOrigin, frame_id: str) -> None:
         super().__init__(f"turn-{turn}", FakeToolBridge())
@@ -362,7 +365,7 @@ class FakeTurnRuntime(_FakeAsker):
         self.origin = origin
         self.frame_id = frame_id
         self.events: list[KindEvent] = []
-        self.ended = False
+        self.ended: list[str | None] = []
 
     @property
     def turn(self) -> int:
@@ -372,7 +375,7 @@ class FakeTurnRuntime(_FakeAsker):
         self.events.append(event)
 
     async def end(self, origin_kind: str | None = None) -> None:
-        self.ended = True
+        self.ended.append(origin_kind)
 
 
 class FakeSessionRuntime(_FakeAsker):
