@@ -144,9 +144,9 @@ async def _end_compute_and_write(
 
     On a ``running`` row the end first writes its own entry (:meth:`SessionLedger.begin_end`);
     where the row is no longer the row as read nothing is ended, and what was found is returned,
-    else what ``write`` returns. The end ends its entry whatever its way out, the entry's own write
-    among it: on a raise or a cancellation before the failure is raised, a failure to end it noted
-    on it; on a return before it returns, a failure to end it raised.
+    else what ``write`` returns. Any answer ``write`` returns means a state write of the row has
+    removed the entry; on a raise or a cancellation, the entry's own write among it, the end ends
+    its entry before the failure is raised, a failure to end it noted on it.
     """
     ledger = sandbox.session_ledger
     if row.state != "running":
@@ -157,13 +157,11 @@ async def _end_compute_and_write(
         begun = await ledger.begin_end(row, token=token, timeout_seconds=timeout_seconds)
         if begun is not ActOutcome.WRITTEN:
             return begun
-        written = await _end_compute_then(sandbox, row, write)
+        return await _end_compute_then(sandbox, row, write)
     except (asyncio.CancelledError, Exception) as failed:
         await finish_after_failure(
             ledger.end_mark(row.id, token), failed, timeout_seconds=timeout_seconds, what=f"the end of {row.id}'s entry"
         )
-    await ledger.end_mark(row.id, token)
-    return written
 
 
 async def _end_compute_then(

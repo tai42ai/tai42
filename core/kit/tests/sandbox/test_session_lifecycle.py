@@ -744,20 +744,31 @@ async def test_a_later_end_that_fails_leaves_an_earlier_end_in_flight_to_finish_
     assert (info.state, info.state_cause, info.state_detail) == ("asleep", "sleep", None)
 
 
-async def test_an_end_that_wrote_whose_entry_cannot_be_ended_raises_that_failure(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("durability", "verb"),
+    [("persistent", "sleep"), ("persistent", "reap"), ("persistent", "destroy"), ("ephemeral", "reap")],
+)
+async def test_an_end_whose_write_lands_leaves_no_entry_and_ends_none_after_it(
+    durability: SandboxDurability, verb: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    sandbox, session = await _up()
+    sandbox, session = await _up(durability, ttl_seconds=10)
     ledger = sandbox.session_ledger
     replace_method(monkeypatch, ledger, "end_mark", raising(OSError("no redis")))
 
-    with pytest.raises(SandboxError, match=r"^no redis$") as raised:
+    if verb == "sleep":
         await sandbox.sleep_session(session.id)
+    elif verb == "destroy":
+        await sandbox.destroy_session(session.id)
+    else:
+        sandbox.clock += timedelta(seconds=10)
+        assert await sandbox.reap() == [session.id]
 
-    assert isinstance(raised.value.__cause__, OSError)
-    monkeypatch.undo()
-    info = await session.info()
-    assert (info.state, info.state_cause) == ("asleep", "sleep")
+    assert await stored_entries(sandbox._store, session.id) == {}
+    if verb == "destroy" or durability == "ephemeral":
+        assert await row_of(sandbox) is None
+    else:
+        info = await session.info()
+        assert (info.state, info.state_cause) == ("asleep", "sleep")
 
 
 async def test_an_end_whose_entry_lands_unanswered_ends_it_and_raises(monkeypatch: pytest.MonkeyPatch) -> None:
