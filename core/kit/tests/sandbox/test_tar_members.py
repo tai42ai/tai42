@@ -23,7 +23,7 @@ from tai42_kit.sandbox.host_files import stat_host_path
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.sandbox.tar_members import check_tar_members, filter_tar_members
 from tai42_kit.sandbox.tar_stream import tar_members
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 type _Entry = tuple[str, bytes, str]
 
@@ -503,7 +503,7 @@ async def test_a_member_s_data_passes_before_the_stream_has_given_the_whole_of_i
 
     async def slow() -> AsyncIterator[bytes]:
         yield stream[:1024]
-        await gate.wait()
+        await park_until(gate)
         yield stream[1024:]
 
     passed, _ = filter_tar_members(slow(), lambda member: False)
