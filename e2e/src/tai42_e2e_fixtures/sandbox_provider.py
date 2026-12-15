@@ -60,7 +60,6 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     ExecResult,
     PreparedEnvironment,
-    PreparedEnvironmentRef,
     ProviderCapabilities,
     SandboxDirEntry,
     SandboxEnvironmentCapability,
@@ -82,6 +81,7 @@ from tai42_kit.sandbox import (
     ManagedSandboxSession,
     ProviderObject,
     ProviderRef,
+    ReadyEnvironment,
     SandboxDiskGoneError,
     SandboxDispatchSettings,
     SandboxSettings,
@@ -440,7 +440,12 @@ class FakeSandbox(ManagedSandbox):
         return image
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         image = await self._meet_create_switch(spec)
         key = row.workspace_key
@@ -597,7 +602,7 @@ class FakeSandbox(ManagedSandbox):
 
     async def _prepare_environment(
         self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
-    ) -> PreparedEnvironmentRef:
+    ) -> ReadyEnvironment:
         check_prepare(definition.image)
         return make_prepared(self._root, definition, cache_key)
 

@@ -26,8 +26,8 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldError,
 )
 
-from tai42_kit.sandbox import SandboxDiskGoneError
-from tai42_kit.sandbox.claims import Claim, ClaimLostError
+from tai42_kit.sandbox import ClaimLostError, ReadyEnvironment, SandboxDiskGoneError
+from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
     followed_by,
     permissive_policy,
@@ -48,7 +48,7 @@ from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persiste
 _PATHS = disk_marker_paths(workspace_path=f"/ws/{KEY}", home_path="/home/user")
 _ENV_WRITE = ("exec", base_env_write_command("/private/tai-env"))
 _OVER_KEPT_DISKS = [CreateOutcome.ADOPTION, CreateOutcome.WAKE]
-_UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
+_UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc")
 _EVERY_FACET = ProviderCapabilities(
     tiers=frozenset({"none", "internal", "egress"}),
     isolation=frozenset({"none", "container", "vm"}),
@@ -410,17 +410,19 @@ async def test_a_create_that_stopped_before_its_disks_were_made_is_followed_by_a
 
 
 def _prepared_spec(cache_key: str) -> SandboxSessionSpec:
-    return persistent_spec(
-        image=None, prepared_environment=PreparedEnvironmentRef(cache_key=cache_key, ref="prepared:abc")
-    )
+    return persistent_spec(image=None, prepared_environment=PreparedEnvironmentRef(cache_key=cache_key))
 
 
-async def _ready_environment(sandbox: FakeSandbox) -> str:
-    """Write a ready environment's row; return its cache key."""
-    cache_key = PreparedEnvironment(image="img:1", home_path="/home/user").cache_key
+def _made(tag: str) -> ReadyEnvironment:
+    return ReadyEnvironment(mount=f"/opt/{tag}", provider_ref={"volume": tag})
+
+
+async def _ready_environment(sandbox: FakeSandbox, tag: str = "1") -> str:
+    """Write a ready environment's row, as the prepare of ``tag`` made it; return its cache key."""
+    cache_key = PreparedEnvironment(image=f"img:{tag}", home_path="/home/user").cache_key
     claim = Claim.new(60)
     assert await sandbox.environment_ledger.take_free(cache_key, claim)
-    assert await sandbox.environment_ledger.write_ready(cache_key, claim, ref="prepared:abc")
+    assert await sandbox.environment_ledger.write_ready(cache_key, claim, environment=_made(tag))
     return cache_key
 
 
@@ -507,6 +509,24 @@ async def test_a_create_whose_claim_another_took_stops_at_its_primitive_s_renewa
     assert row is not None
     assert (row.state, row.claim) == ("creating", "another-worker")
     assert sandbox.objects == {}
+
+
+async def test_a_create_hands_both_its_primitives_what_the_prepare_of_its_environment_made() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(_prepared_spec(await _ready_environment(sandbox)))
+    assert sandbox.created_environments == [_made("1")]
+    assert sandbox.materialised_environments == [_made("1")]
+
+
+async def test_a_wake_onto_another_environment_gets_that_one_and_a_wake_onto_an_image_none() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(_prepared_spec(await _ready_environment(sandbox, "1")))
+    await put_asleep(sandbox, session.id)
+    await sandbox.create_session(_prepared_spec(await _ready_environment(sandbox, "2")))
+    await put_asleep(sandbox, session.id)
+    await sandbox.create_session(persistent_spec())
+    assert sandbox.created_environments == [_made("1"), _made("2"), None]
+    assert sandbox.materialised_environments == [_made("1"), _made("2"), None]
 
 
 # -- the handle ---------------------------------------------------------------------------------

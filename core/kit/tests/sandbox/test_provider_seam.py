@@ -65,7 +65,7 @@ async def test_an_act_a_provider_does_not_implement_is_refused_naming_it(
 async def test_a_provider_with_no_work_of_its_own_in_the_compute_materialises_nothing() -> None:
     sandbox = BareSandbox()
 
-    await sandbox._materialise_environment({"id": "c-1"}, seam_spec(), no_claim_to_lose)
+    await sandbox._materialise_environment({"id": "c-1"}, seam_spec(), None, no_claim_to_lose)
 
     assert sandbox.acts == []
 

@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import JsonValue
 from tai42_contract.sandbox import (
     PreparedEnvironment,
-    PreparedEnvironmentRef,
     ProviderCapabilities,
     SandboxDurability,
     SandboxError,
@@ -57,6 +56,18 @@ class ListedEnvironment:
 type ProviderObject = ListedCompute | ListedEnvironment
 
 
+@dataclass(frozen=True)
+class ReadyEnvironment:
+    """What a provider's prepare made, as its environment's row keeps it for each create on it.
+
+    ``mount`` is the absolute path a session finds the environment at, ``None`` where nothing is mounted;
+    ``provider_ref`` is the provider's own JSON, read by that provider alone.
+    """
+
+    mount: str | None
+    provider_ref: ProviderRef
+
+
 class SandboxDiskGoneError(SandboxError):
     """A durable disk a compute was to come up over does not stand; nothing was made."""
 
@@ -89,9 +100,16 @@ class ProviderPrimitives(ABC):
 
     @abstractmethod
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         """Bring up the compute of ``row``'s session from ``spec``, with nothing run in it, and return its ref.
+
+        ``environment`` is the prepared environment ``spec`` names, as its prepare made it.
 
         The object carries the kit's markers (:class:`~tai42_kit.sandbox.markers.ComputeMarkers`),
         ``way_host_addresses`` among them. It makes no durable disk: a persistent ``spec`` comes up
@@ -106,9 +124,15 @@ class ProviderPrimitives(ABC):
         """
 
     async def _materialise_environment(
-        self, provider_ref: ProviderRef, spec: SandboxSessionSpec, renew: ClaimRenewal
+        self,
+        provider_ref: ProviderRef,
+        spec: SandboxSessionSpec,
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> None:
         """Do the provider's own work in the compute before it serves the session; none unless it has some.
+
+        ``environment`` is the prepared environment ``spec`` names, as its prepare made it.
 
         ``renew`` renews the caller's claim and raises once the claim is no longer the caller's; it is
         called as the work waits.
@@ -155,8 +179,8 @@ class ProviderPrimitives(ABC):
 
     async def _prepare_environment(
         self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
-    ) -> PreparedEnvironmentRef:
-        """Prepare ``definition`` under the name of ``cache_key`` and return its ref.
+    ) -> ReadyEnvironment:
+        """Prepare ``definition`` under the name of ``cache_key`` and return what a create on it needs.
 
         ``renew`` renews the caller's claim on the key and raises once the claim is no longer the
         caller's; it is called as the preparation waits.

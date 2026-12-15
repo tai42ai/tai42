@@ -15,7 +15,7 @@ from tai42_contract.sandbox import (
     SandboxError,
 )
 
-from tai42_kit.sandbox import ClaimRenewal, ManagedSandbox
+from tai42_kit.sandbox import ManagedSandbox, ReadyEnvironment
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     delayed,
@@ -71,6 +71,16 @@ async def test_a_second_prepare_of_one_definition_is_a_hit_with_no_work() -> Non
     assert await sandbox.prepare_environment(_env("a")) == first
     assert sandbox.prepare_calls == 1
     assert await sandbox.list_prepared_environments() == [first]
+
+
+async def test_the_row_of_a_prepared_environment_keeps_what_its_prepare_made() -> None:
+    sandbox = _sandbox()
+    assert await sandbox.prepare_environment(_env("a")) == PreparedEnvironmentRef(cache_key=_env("a").cache_key)
+    [row] = await _rows(sandbox)
+    assert (row.state, row.environment) == (
+        "ready",
+        ReadyEnvironment(mount="/opt/fake-env-0", provider_ref={"environment": "fake-env-0"}),
+    )
 
 
 async def test_a_prepare_that_meets_another_s_waits_and_returns_its_ref() -> None:
@@ -195,27 +205,6 @@ async def test_a_prepare_whose_claim_another_took_stops_at_its_primitive_s_renew
     [row] = await _rows(sandbox)
     assert (row.state, row.claim) == ("preparing", takers[0].token)
     assert sandbox.prepared == {}
-
-
-class _MiskeyingSandbox(FakeSandbox):
-    """A provider that answers a prepare with another definition's key."""
-
-    async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
-    ) -> PreparedEnvironmentRef:
-        made = await super()._prepare_environment(definition, cache_key, renew)
-        return made.model_copy(update={"cache_key": _env("other").cache_key})
-
-
-async def test_an_environment_answered_under_another_key_is_removed_and_the_prepare_raises() -> None:
-    sandbox = with_permissive_policy(_MiskeyingSandbox())
-
-    with pytest.raises(
-        SandboxError, match=f"the provider prepared {_env('other').cache_key} for the definition {_env('a').cache_key}"
-    ):
-        await sandbox.prepare_environment(_env("a"))
-    assert sandbox.prepared == {}
-    assert await _rows(sandbox) == []
 
 
 # -- the retention -----------------------------------------------------------

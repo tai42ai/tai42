@@ -29,6 +29,7 @@ from tai42_kit.sandbox import (
     ListedCompute,
     ManagedSandbox,
     ProviderRef,
+    ReadyEnvironment,
     SandboxConformanceConfig,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
@@ -80,9 +81,14 @@ class _DoubleComputeSandbox(FakeSandbox):
     """A provider whose create leaves a second compute of the session standing."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
-        ref = await super()._create_compute(row, spec, way_host_addresses, renew)
+        ref = await super()._create_compute(row, spec, way_host_addresses, environment, renew)
         self.orphans.append(
             ListedCompute(
                 workspace_key=row.workspace_key,

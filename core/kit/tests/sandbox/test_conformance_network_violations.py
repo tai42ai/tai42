@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 import pytest
 from tai42_contract.sandbox import ProviderCapabilities, SandboxNetwork, SandboxSessionSpec, SandboxSpecRejectedError
 
-from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, SandboxSettings
+from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, ReadyEnvironment, SandboxSettings
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_network import (
     check_a_kind_whose_engine_hosts_raise,
@@ -282,9 +282,14 @@ class _ListIgnoredAtCreateSandbox(NetworkSandbox):
     """A provider whose create writes everything public whatever the list, while its apply writes the list."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
-        ref = await super()._create_compute(row, spec, way_host_addresses, renew)
+        ref = await super()._create_compute(row, spec, way_host_addresses, environment, renew)
         network = self.sessions[str(ref["id"])].network
         network.rules = self._session_rules(
             network.tier, network.way_host_addresses, replace(reach_in_force(), allow_list=())
@@ -333,11 +338,16 @@ class _RefusingUnderAnUnbuiltEntrySandbox(NetworkSandbox):
     """A provider that refuses every create while an entry of the reach in force is unbuilt."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         if reach_in_force().unbuilt:
             raise SandboxSpecRejectedError("an entry of the list is unbuilt")
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 async def test_a_provider_refusing_a_none_create_under_an_unbuilt_entry_is_caught() -> None:
@@ -406,10 +416,15 @@ class _EveryWayHostSandbox(NetworkSandbox):
         self.every_way_host: list[str] = []
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         self.every_way_host += way_host_addresses
-        return await super()._create_compute(row, spec, self.every_way_host, renew)
+        return await super()._create_compute(row, spec, self.every_way_host, environment, renew)
 
 
 class _FirstWayHostsSandbox(NetworkSandbox):
@@ -420,10 +435,15 @@ class _FirstWayHostsSandbox(NetworkSandbox):
         self.first: dict[str, Sequence[str]] = {}
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         kept = self.first.setdefault(row.workspace_key, way_host_addresses)
-        return await super()._create_compute(row, spec, kept, renew)
+        return await super()._create_compute(row, spec, kept, environment, renew)
 
 
 class _WayHostsDroppedAtApplySandbox(NetworkSandbox):
@@ -501,11 +521,16 @@ class _SelfRefusingInternalSandbox(FakeSandbox):
     """A provider declaring its ``internal`` tier not the setting's, refusing it with no CIDRs all the same."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         if spec.network == "internal" and not self.sandbox_settings().internal_cidrs:
             raise SandboxSpecRejectedError("no private network")
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 async def test_a_provider_refusing_an_internal_create_its_capabilities_take_is_caught() -> None:

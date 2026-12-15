@@ -27,7 +27,7 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef
+from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_session import (
     check_capabilities,
@@ -267,13 +267,18 @@ class _FreshDiskSandbox(FakeSandbox):
         self._freshened = freshened
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         if spec.durability == "persistent":
             disk = self.disks_of(row.workspace_key)[self._freshened]
             for name in [name for name in disk if not name.endswith(SESSION_MARKER_NAME)]:
                 del disk[name]
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 class _SharedWorkspaceSession(FakeSandboxSession):
@@ -294,9 +299,14 @@ class _SharedWorkspaceSandbox(FakeSandbox):
         self._shared_files: dict[str, bytes] = {}
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
-        ref = await super()._create_compute(row, spec, way_host_addresses, renew)
+        ref = await super()._create_compute(row, spec, way_host_addresses, environment, renew)
         self.sessions[str(ref["id"])]._files = self._shared_files
         return ref
 

@@ -28,6 +28,7 @@ from tai42_kit.sandbox import (
     ListedCompute,
     ManagedSandbox,
     ProviderRef,
+    ReadyEnvironment,
     SandboxConformanceConfig,
 )
 from tai42_kit.sandbox.claims import Claim
@@ -104,19 +105,29 @@ class _ComputeDoublingSandbox(EphemeralOwnNameSandbox):
     """A provider whose create brings up a second compute of its row beside the one it returns."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
-        await super()._create_compute(row, spec, way_host_addresses, renew)
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        await super()._create_compute(row, spec, way_host_addresses, environment, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 class _RenewalSkippingSandbox(FakeSandbox):
     """A provider that removes what stands on its key without renewing its creator's claim."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
-        return await super()._create_compute(row, spec, way_host_addresses, no_claim_to_lose)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, no_claim_to_lose)
 
 
 class _OwnNameRenewalSkippingSandbox(_RenewalSkippingSandbox, EphemeralOwnNameSandbox):
@@ -127,11 +138,16 @@ class _ConflictFailingSandbox(EphemeralOwnNameSandbox):
     """A provider naming each ephemeral compute its own whose create fails on a compute standing under its name."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         if self.computes_under_the_name_of(row.workspace_key, spec.durability):
             raise SandboxError("conflict: the name is in use")
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 class _BesideComingSandbox(FakeSandbox):
@@ -145,11 +161,15 @@ class _BesideComingSandbox(FakeSandbox):
         return [] if self._beside else super().computes_under_the_name_of(workspace_key, durability)
 
     async def _create_beside(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
     ) -> ProviderRef:
         self._beside = True
         try:
-            return await super()._create_compute(row, spec, way_host_addresses, no_claim_to_lose)
+            return await super()._create_compute(row, spec, way_host_addresses, environment, no_claim_to_lose)
         finally:
             self._beside = False
 
@@ -158,24 +178,34 @@ class _LostClaimSwallowingSandbox(_BesideComingSandbox):
     """A provider that renews its claim at what stands on its key, swallows the lost claim and comes up beside it."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         if not self.computes_under_the_name_of(row.workspace_key, spec.durability):
-            return await super()._create_compute(row, spec, way_host_addresses, renew)
+            return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
         with contextlib.suppress(ClaimLostError):
             await renew()
-        return await self._create_beside(row, spec, way_host_addresses)
+        return await self._create_beside(row, spec, way_host_addresses, environment)
 
 
 class _LeftoverKeepingSandbox(_BesideComingSandbox):
     """A provider that renews its claim at a compute standing under its key's name, then comes up beside it."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         if self.computes_under_the_name_of(row.workspace_key, spec.durability):
             await renew()
-        return await self._create_beside(row, spec, way_host_addresses)
+        return await self._create_beside(row, spec, way_host_addresses, environment)
 
 
 class _LateTidyingSandbox(_BesideComingSandbox):
@@ -183,9 +213,14 @@ class _LateTidyingSandbox(_BesideComingSandbox):
     ends that compute only once its session is made."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
-        return await self._create_beside(row, spec, way_host_addresses)
+        return await self._create_beside(row, spec, way_host_addresses, environment)
 
     async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
         session = await super().create_session(spec)
@@ -199,10 +234,15 @@ class _RenewalErrorReplacingSandbox(FakeSandbox):
     """A provider that raises an error of its own in place of the one its renewal raised."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         try:
-            return await super()._create_compute(row, spec, way_host_addresses, renew)
+            return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
         except ClaimLostError as lost:
             raise SandboxError("the create could not go on") from lost
 

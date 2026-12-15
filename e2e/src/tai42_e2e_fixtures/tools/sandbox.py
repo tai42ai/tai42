@@ -52,7 +52,7 @@ async def e2e_sandbox_probe(
     Acquires the provider via ``tai42_app.sandboxes.require_sandbox()`` (so a provider-less
     stack surfaces the typed loud ``SandboxUnavailableError`` through this tool's OWN
     error path — never a 501 route) and performs ``op``: on the provider ``create`` (with
-    ``image`` or ``prepared_environment``, the ``{"cache_key", "ref"}`` a ``prepare`` returned) /
+    ``image`` or ``prepared_environment``, the ``{"cache_key"}`` a ``prepare`` returned) /
     ``prepare`` (an environment of ``image`` whose home is ``home_path``) / ``list`` / ``reap`` /
     ``recover`` / ``sleep`` / ``remove_workspace`` / ``end_compute`` (the compute of the session
     ``session_id`` ended behind the ledger's back, its row left ``running``, through the
@@ -78,7 +78,7 @@ async def e2e_sandbox_probe(
     elif op == "prepare":
         environment = PreparedEnvironment(image=image, home_path=home_path)
         ref = await sandbox.prepare_environment(environment)
-        outcome = {"cache_key": ref.cache_key, "ref": ref.ref}
+        outcome = {"cache_key": ref.cache_key}
     elif op == "list":
         infos = await sandbox.list_sessions()
         outcome = {"sessions": [info.id for info in infos]}

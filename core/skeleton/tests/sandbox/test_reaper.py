@@ -160,7 +160,7 @@ async def _a_lapsed_create(sandbox: InMemorySandbox) -> str:
         labels={},
     )
     await sandbox.session_ledger.take_for_create(row, Claim.new(0.02))
-    await sandbox._create_compute(row, _spec(row.workspace_key), (), no_claim_to_lose)
+    await sandbox._create_compute(row, _spec(row.workspace_key), (), None, no_claim_to_lose)
     await asyncio.sleep(0.1)
     return row.id
 

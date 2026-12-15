@@ -394,6 +394,19 @@ def delayed(seconds: float) -> Callable[[Primitive], Primitive]:
     return _wrap
 
 
+def recorded(calls: list[tuple[Any, ...]]) -> Callable[[Primitive], Primitive]:
+    """A :func:`wrapped_primitive` wrap that appends each call's arguments to ``calls``."""
+
+    def _wrap(original: Primitive) -> Primitive:
+        async def _record(*args: Any, **kwargs: Any) -> Any:
+            calls.append(args)
+            return await original(*args, **kwargs)
+
+        return _record
+
+    return _wrap
+
+
 def held(reached: asyncio.Event, released: asyncio.Event, *, done: bool = False) -> Callable[[Primitive], Primitive]:
     """A :func:`wrapped_primitive` wrap whose primitive sets ``reached`` and waits for ``released``.
 

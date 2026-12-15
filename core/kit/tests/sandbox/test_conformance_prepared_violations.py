@@ -9,7 +9,6 @@ retention, or reports a prepare whose primitive raised done or as another failur
 
 from __future__ import annotations
 
-import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
@@ -17,7 +16,7 @@ import pytest
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.conformance_prepared import check_prepared_environment
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentUse
 from tai42_kit.sandbox.prepared import PreparedEnvironments
@@ -76,11 +75,11 @@ async def test_a_create_that_does_not_move_the_last_used_at_of_its_environment_i
 
 
 class _AnewEnvironments(PreparedEnvironments):
-    """A store whose prepare answers each call with a ref of its own."""
+    """A store whose prepare runs the provider's prepare on each call."""
 
     async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        ref = await super().prepare(sandbox, environment)
-        return ref.model_copy(update={"ref": f"{ref.ref}-{uuid.uuid4().hex}"})
+        await sandbox._prepare_environment(environment, environment.cache_key, no_claim_to_lose)
+        return await super().prepare(sandbox, environment)
 
 
 class _UnlistingEnvironments(PreparedEnvironments):
@@ -104,7 +103,7 @@ class _FailureSwallowingEnvironments(PreparedEnvironments):
         try:
             return await super().prepare(sandbox, environment)
         except SandboxError:
-            return PreparedEnvironmentRef(cache_key=environment.cache_key, ref="unprepared")
+            return PreparedEnvironmentRef(cache_key=environment.cache_key)
 
 
 class _FailureReplacingEnvironments(PreparedEnvironments):
@@ -117,8 +116,8 @@ class _FailureReplacingEnvironments(PreparedEnvironments):
             raise SandboxError("the prepare failed") from failed
 
 
-async def test_a_second_prepare_of_one_definition_that_is_not_the_cached_ref_is_caught() -> None:
-    with pytest.raises(AssertionError, match="a second prepare of one definition did not return the cached ref"):
+async def test_a_second_prepare_of_one_definition_that_prepares_it_again_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a second prepare of one definition prepared it again"):
         await check_prepared_environment(_with_environments(_AnewEnvironments), FAKE_CONFORMANCE_CONFIG)
 
 

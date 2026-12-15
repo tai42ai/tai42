@@ -21,7 +21,7 @@ from tai42_contract.connectors.store import LiveConnection
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
 from tai42_kit.net.name_lookup_testing import lookup_answering
-from tai42_kit.sandbox import ClaimRenewal, ProviderRef
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
@@ -241,10 +241,15 @@ class _RecordingSandbox(PreparingSandbox):
         self.specs: list[SandboxSessionSpec] = []
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         self.specs.append(spec)
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 # The way hosts a held session's create resolves, each to one public address; no other name resolves.

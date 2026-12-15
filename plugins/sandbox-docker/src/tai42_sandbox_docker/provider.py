@@ -39,6 +39,7 @@ from tai42_kit.sandbox import (
     ManagedSandbox,
     ProviderObject,
     ProviderRef,
+    ReadyEnvironment,
     remove_fallen_compute,
 )
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
@@ -159,7 +160,12 @@ class DockerSandbox(ManagedSandbox):
             )
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         config = await self._ready_engine_for(spec)
         markers = ComputeMarkers.of_session(

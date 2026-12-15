@@ -30,6 +30,7 @@ from tai42_kit.sandbox import (
     ManagedSandboxSession,
     ProviderObject,
     ProviderRef,
+    ReadyEnvironment,
     SandboxDiskGoneError,
     SandboxDispatchSettings,
 )
@@ -192,7 +193,12 @@ class InMemorySandbox(ManagedSandbox):
         self.homes.setdefault(workspace_key, {})
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         key = row.workspace_key
         files: dict[str, bytes] = {}

@@ -173,7 +173,7 @@ async def check_a_wake_applies_each_facet_of_the_new_spec(
         )
         environment = conformance_environment(config, "wake")
         if supports.environment is None:
-            ref = {"cache_key": environment.cache_key, "ref": "conf-not-prepared"}
+            ref = {"cache_key": environment.cache_key}
             refused = "provider cannot honor prepared_environment: it prepares no environment"
         else:
             ref = (await sandbox.prepare_environment(environment)).model_dump()

@@ -39,10 +39,9 @@ from tai42_kit.sandbox.disk_marker import (
     marker_read_command,
     marker_write_command,
 )
-from tai42_kit.sandbox.environment_ledger import EnvironmentUseOutcome
 from tai42_kit.sandbox.exec_channels import base_env_file, base_env_path, base_env_write_command, check_spec_env
 from tai42_kit.sandbox.ledger import CreateOutcome, SessionRow
-from tai42_kit.sandbox.provider_seam import ProviderRef, SandboxDiskGoneError
+from tai42_kit.sandbox.provider_seam import ProviderRef, ReadyEnvironment, SandboxDiskGoneError
 from tai42_kit.utils.uncancellable_wait import finish_after_failure, wait_through_cancellation
 
 if TYPE_CHECKING:
@@ -143,22 +142,18 @@ class _Create:
     async def _bring_up(self) -> SessionRow:
         """Make what the session needs up to its serving compute; return the ``running`` row to write."""
         sandbox, spec = self._sandbox, self._spec
-        if spec.prepared_environment is not None:
-            cache_key = spec.prepared_environment.cache_key
-            used = await sandbox.environment_ledger.use(cache_key)
-            if used.outcome is not EnvironmentUseOutcome.READY:
-                raise SandboxEnvironmentNotReadyError(cache_key)
+        environment = await self._use_environment()
         persistent = spec.durability == "persistent"
         if persistent and self._outcome is CreateOutcome.FIRST:
             await sandbox._ensure_disks(self._row.workspace_key, spec)
             if not await self._ledger.record_kept_disks(self._row, self._claim):
                 raise SandboxCreateTakenOverError(self._row.workspace_key)
-        self._provider_ref = await self._create_compute()
+        self._provider_ref = await self._create_compute(environment)
         runtime = await sandbox._session(self._provider_ref, self._row)
         if persistent:
             await self._settle_disk_markers(runtime)
         await self._write_base_env(runtime)
-        await sandbox._materialise_environment(self._provider_ref, spec, self._provider_renewal)
+        await sandbox._materialise_environment(self._provider_ref, spec, environment, self._provider_renewal)
         ttl_seconds = spec.ttl_seconds
         return replace(
             self._row,
@@ -168,10 +163,20 @@ class _Create:
             expires_at=(None if ttl_seconds is None else (sandbox._now() + timedelta(seconds=ttl_seconds)).isoformat()),
         )
 
-    async def _create_compute(self) -> ProviderRef:
+    async def _use_environment(self) -> ReadyEnvironment | None:
+        """The ``ready`` environment the spec names, its last use moved; ``None`` where it names none."""
+        named = self._spec.prepared_environment
+        if named is None:
+            return None
+        used = await self._sandbox.environment_ledger.use(named.cache_key)
+        if used.environment is None:
+            raise SandboxEnvironmentNotReadyError(named.cache_key)
+        return used.environment
+
+    async def _create_compute(self, environment: ReadyEnvironment | None) -> ProviderRef:
         try:
             return await self._sandbox._create_compute(
-                self._row, self._spec, self._way_host_addresses, self._provider_renewal
+                self._row, self._spec, self._way_host_addresses, environment, self._provider_renewal
             )
         except SandboxDiskGoneError as gone:
             if self._outcome is CreateOutcome.FIRST:

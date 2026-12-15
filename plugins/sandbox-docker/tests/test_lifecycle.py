@@ -151,7 +151,7 @@ async def test_the_container_carries_the_way_host_addresses_it_was_given(fake_do
     session = await sandbox.create_session(session_spec())
     row = await sandbox.read_session(session.id)
 
-    ref = await sandbox._create_compute(row, session_spec(), ("192.0.2.1", "192.0.2.2"), no_claim_to_lose)
+    ref = await sandbox._create_compute(row, session_spec(), ("192.0.2.1", "192.0.2.2"), None, no_claim_to_lose)
 
     made = fake_docker.store_containers[-1]
     assert ref == {"container": made.id}

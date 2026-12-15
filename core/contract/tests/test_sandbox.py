@@ -95,12 +95,19 @@ def test_an_ephemeral_spec_with_no_workspace_key_is_admitted():
 def test_a_spec_names_its_image_or_its_prepared_environment_one_of_the_two():
     from tai42_contract.sandbox import PreparedEnvironmentRef
 
-    ref = PreparedEnvironmentRef(cache_key="sha256:ab", ref="built:1")
+    ref = PreparedEnvironmentRef(cache_key="sha256:ab")
     assert _spec(image=None, prepared_environment=ref).prepared_environment == ref
     with pytest.raises(ValidationError, match="one of the two"):
         _spec(prepared_environment=ref)
     with pytest.raises(ValidationError, match="one of the two"):
         _spec(image=None)
+
+
+def test_a_prepared_environment_ref_is_its_cache_key_alone():
+    from tai42_contract.sandbox import PreparedEnvironmentRef
+
+    with pytest.raises(ValidationError):
+        PreparedEnvironmentRef.model_validate({"cache_key": "sha256:ab", "ref": "built:1"})
 
 
 @pytest.mark.parametrize("path", ["/home/user", "/root"])

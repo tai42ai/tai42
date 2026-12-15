@@ -122,11 +122,11 @@ class PreparedEnvironment(BaseModel):
 
 
 class PreparedEnvironmentRef(BaseModel):
-    """The ref a provider returns for a prepared environment, which a session spec then names."""
+    """The name of a prepared environment, which a session spec carries."""
+
+    model_config = ConfigDict(extra="forbid")
 
     cache_key: str
-    # The provider's own reference to what it prepared (an image ref, a cached volume's name).
-    ref: str
 
 
 class SandboxSessionSpec(BaseModel):

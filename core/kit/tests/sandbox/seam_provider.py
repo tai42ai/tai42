@@ -13,6 +13,7 @@ from tai42_kit.sandbox import (
     ManagedSandboxSession,
     ProviderObject,
     ProviderRef,
+    ReadyEnvironment,
     SandboxDispatchSettings,
 )
 from tai42_kit.sandbox.ledger import SessionRow
@@ -31,7 +32,12 @@ class BareSandbox(ManagedSandbox):
         return SandboxDispatchSettings()
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         raise NotImplementedError
 
@@ -83,7 +89,7 @@ def seam_spec(**overrides: object) -> SandboxSessionSpec:
 
 def prepared_spec() -> SandboxSessionSpec:
     """A spec naming a prepared environment."""
-    ref = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
+    ref = PreparedEnvironmentRef(cache_key="sha256:abc")
     return seam_spec(image=None, prepared_environment=ref)
 
 

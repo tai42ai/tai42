@@ -149,7 +149,7 @@ async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
     async with sandbox_stack.mcp() as mcp:
         prepared = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
         again = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
-        assert (again["cache_key"], again["ref"]) == (prepared["cache_key"], prepared["ref"]), again
+        assert again == prepared, again
 
         created = await sandbox_probe_on(
             mcp,
@@ -157,7 +157,7 @@ async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
             workspace_key=uniq("home"),
             durability="persistent",
             home_path=_HOME,
-            prepared_environment={"cache_key": prepared["cache_key"], "ref": prepared["ref"]},
+            prepared_environment={"cache_key": prepared["cache_key"]},
         )
         session_id = created["session_id"]
         shown = await sandbox_probe_on(

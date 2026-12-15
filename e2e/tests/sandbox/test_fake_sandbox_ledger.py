@@ -143,7 +143,7 @@ async def test_a_create_over_kept_disks_adopts_them_under_a_new_row(fake_sandbox
 async def test_a_first_create_that_could_not_make_its_home_leaves_neither_disk(fake_sandbox: Any) -> None:
     key = "half-made"
     ref = await fake_sandbox.prepare_environment(PreparedEnvironment(image=FAKE_IMAGE, home_path=FAKE_HOME))
-    shutil.rmtree(Path(ref.ref, "home"))
+    shutil.rmtree(Path(fake_sandbox.prepared_dir(ref.cache_key), "home"))
     with pytest.raises(SandboxError, match="has no home at"):
         await fake_sandbox.create_session(fake_spec(key, "persistent", prepared=ref))
     assert [_disk(fake_sandbox, disk, key).exists() for disk in _DISKS] == [False, False]
@@ -330,7 +330,9 @@ async def test_a_prepare_replaces_what_stands_under_its_key(fake_sandbox: Any) -
     leftover.mkdir(parents=True)
     ref = await fake_sandbox.prepare_environment(environment)
     assert not leftover.exists()
-    assert Path(ref.ref, "home", ".prepared-environment").read_text() == environment.cache_key
+    assert Path(fake_sandbox.prepared_dir(ref.cache_key), "home", ".prepared-environment").read_text() == (
+        environment.cache_key
+    )
 
 
 # ---- where a session's env is never found -----------------------------------------

@@ -322,7 +322,7 @@ class Sandbox(ABC):
 
     @abstractmethod
     async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Prepare ``environment`` once and return its ref; a second call with its key returns the cached ref."""
+        """Prepare ``environment`` once and return its name; a second call with its key prepares nothing."""
 
     @abstractmethod
     async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:

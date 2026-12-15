@@ -104,6 +104,7 @@ from tai42_kit.sandbox.provider_seam import (
     ProviderObject,
     ProviderPrimitives,
     ProviderRef,
+    ReadyEnvironment,
     SandboxDiskGoneError,
 )
 from tai42_kit.sandbox.reach_in_force import (
@@ -152,6 +153,7 @@ __all__ = [
     "PublicReach",
     "ReachEntry",
     "ReachPolicy",
+    "ReadyEnvironment",
     "SandboxConformanceConfig",
     "SandboxDiskGoneError",
     "SandboxDispatchSettings",

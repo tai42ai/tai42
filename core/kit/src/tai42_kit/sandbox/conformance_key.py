@@ -111,7 +111,7 @@ async def compute_of_the_suite(
     """
     resolved = resolve_spec(spec, permissive_policy())
     row = creating_row(sandbox, resolved)
-    provider_ref = await sandbox._create_compute(row, resolved, (), no_claim_to_lose)
+    provider_ref = await sandbox._create_compute(row, resolved, (), None, no_claim_to_lose)
     try:
         yield await sandbox._session(provider_ref, row)
     finally:

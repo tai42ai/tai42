@@ -572,7 +572,7 @@ async def test_an_environment_prepared_after_the_rows_were_read_is_left_alone() 
         assert await sandbox.recover_orphans() == []
 
     [ref] = await sandbox.list_prepared_environments()
-    assert sandbox.prepared == {ref.cache_key: ref.ref}
+    assert list(sandbox.prepared) == [ref.cache_key]
 
 
 async def test_an_environment_whose_prepare_began_after_the_rows_were_read_is_left_alone() -> None:

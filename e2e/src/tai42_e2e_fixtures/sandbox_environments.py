@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError
+from tai42_kit.sandbox import ReadyEnvironment
 
 from tai42_e2e_fixtures.sandbox_disks import make_dir, remove_tree
 
@@ -37,7 +38,7 @@ def prepared_cache_keys(root: str) -> list[str]:
         raise SandboxError(f"the prepared environments in {parent!r} cannot be read: {exc}") from exc
 
 
-def make_prepared(root: str, environment: PreparedEnvironment, cache_key: str) -> PreparedEnvironmentRef:
+def make_prepared(root: str, environment: PreparedEnvironment, cache_key: str) -> ReadyEnvironment:
     """Materialise ``environment`` over whatever stands under ``cache_key``; one it half-made it removes."""
     target = prepared_dir(root, cache_key)
     home = os.path.join(target, _HOME)
@@ -55,7 +56,7 @@ def make_prepared(root: str, environment: PreparedEnvironment, cache_key: str) -
         except SandboxError as left:
             failed.add_note(str(left))
         raise failed from exc
-    return PreparedEnvironmentRef(cache_key=cache_key, ref=target)
+    return ReadyEnvironment(mount=None, provider_ref={"directory": target})
 
 
 def remove_prepared(root: str, cache_key: str) -> None:

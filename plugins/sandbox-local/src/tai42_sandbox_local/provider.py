@@ -59,6 +59,7 @@ from tai42_kit.sandbox import (
     ManagedSandboxSession,
     ProviderObject,
     ProviderRef,
+    ReadyEnvironment,
     SandboxDiskGoneError,
     SandboxSettings,
     SessionFacts,
@@ -223,7 +224,12 @@ class LocalSandbox(ManagedSandbox):
     # -- the compute --------------------------------------------------------------
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         self._refuse_home(spec)
         return await self._make_compute(row, spec, way_host_addresses, renew)

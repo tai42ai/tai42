@@ -1,7 +1,7 @@
 """The prepared environments: prepared once per ``cache_key``, cached, and kept while used.
 
 Their rows and the claim on a key are :mod:`~tai42_kit.sandbox.environment_ledger`'s. A prepare of a
-``ready`` key returns its ref without work and moves its last use; one that meets a live claim waits
+``ready`` key returns its name without work and moves its last use; one that meets a live claim waits
 and reads again; a key with no row, or whose claim lapsed, is prepared. A prepare that fails removes
 its row and raises.
 
@@ -19,7 +19,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError
+from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef
 
 from tai42_kit.sandbox.claims import Claim, raising_renewal, run_under_claim
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentRow
@@ -44,51 +44,42 @@ class PreparedEnvironments:
         self._now = now
 
     async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Return the ref of ``environment``, prepared once under its ``preparing`` claim."""
+        """Return the name of ``environment``, prepared once under its ``preparing`` claim."""
         cache_key = environment.cache_key
         settings = sandbox.sandbox_settings()
         while True:
             used = await self._ledger.use(cache_key)
-            if used.ref is not None:
-                return PreparedEnvironmentRef(cache_key=cache_key, ref=used.ref)
+            if used.environment is not None:
+                return PreparedEnvironmentRef(cache_key=cache_key)
             claim = Claim.new(settings.prepare_timeout_seconds)
             if await self._ledger.take_free(cache_key, claim):
-                return await self._build(sandbox, environment, claim)
+                await self._build(sandbox, environment, claim)
+                return PreparedEnvironmentRef(cache_key=cache_key)
             await asyncio.sleep(settings.prepare_poll_seconds)
 
-    async def _build(
-        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, claim: Claim
-    ) -> PreparedEnvironmentRef:
+    async def _build(self, sandbox: ManagedSandbox, environment: PreparedEnvironment, claim: Claim) -> None:
         cache_key = environment.cache_key
         what = f"the prepare of {cache_key}"
 
         async def _renew() -> bool:
             return await self._ledger.renew(cache_key, claim)
 
-        async def _prepare() -> PreparedEnvironmentRef:
-            made = await sandbox._prepare_environment(environment, cache_key, raising_renewal(_renew, what=what))
-            if made.cache_key != cache_key:
-                await sandbox._remove_environment(cache_key)
-                raise SandboxError(f"the provider prepared {made.cache_key} for the definition {cache_key}")
-            return made
-
         made = await run_under_claim(
-            _prepare,
+            lambda: sandbox._prepare_environment(environment, cache_key, raising_renewal(_renew, what=what)),
             claim=claim,
             renew=_renew,
-            release=lambda prepared: self._ledger.write_ready(cache_key, claim, ref=prepared.ref),
+            release=lambda ready: self._ledger.write_ready(cache_key, claim, environment=ready),
             abort=lambda: self._ledger.remove_claimed(cache_key, claim),
             what=what,
         )
-        logger.info("sandbox prepared environment %s ready as %s", cache_key, made.ref)
-        return made
+        logger.info("sandbox prepared environment %s ready at %s", cache_key, made.mount)
 
     async def list_ready(self) -> list[PreparedEnvironmentRef]:
         """The prepared environments that are ``ready``."""
         return [
-            PreparedEnvironmentRef(cache_key=row.cache_key, ref=row.ref)
+            PreparedEnvironmentRef(cache_key=row.cache_key)
             for row in await self._ledger.list_rows()
-            if row.ref is not None
+            if row.state == "ready"
         ]
 
     async def remove_expired(self, sandbox: ManagedSandbox) -> list[str]:

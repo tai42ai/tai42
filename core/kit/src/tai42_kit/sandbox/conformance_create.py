@@ -229,7 +229,7 @@ async def _expect_environment_refused(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig, spec: SandboxSessionSpec, create: str
 ) -> None:
     environment = conformance_environment(config, "never-prepared")
-    ref = PreparedEnvironmentRef(cache_key=environment.cache_key, ref="conf-never-prepared")
+    ref = PreparedEnvironmentRef(cache_key=environment.cache_key)
     refusal: type[SandboxRefusedError] = SandboxEnvironmentNotReadyError
     text = f"prepared environment {environment.cache_key} is not ready"
     if config.supports.environment is None:
@@ -283,7 +283,7 @@ async def check_a_create_over_a_leftover_compute(sandbox: ManagedSandbox, config
     spec = conformance_spec(config, workspace_key=key)
     resolved = resolve_spec(spec, permissive_policy())
     leftover_row = creating_row(sandbox, resolved)
-    leftover = await sandbox._create_compute(leftover_row, resolved, (), no_claim_to_lose)
+    leftover = await sandbox._create_compute(leftover_row, resolved, (), None, no_claim_to_lose)
     try:
         session = await sandbox.create_session(spec)
         try:
@@ -313,7 +313,7 @@ async def check_a_create_over_a_leftover_under_the_key_s_name(
     resolved = resolve_spec(spec, permissive_policy())
     await sandbox._ensure_disks(key, resolved)
     leftover_row = creating_row(sandbox, resolved)
-    leftover = await sandbox._create_compute(leftover_row, resolved, (), no_claim_to_lose)
+    leftover = await sandbox._create_compute(leftover_row, resolved, (), None, no_claim_to_lose)
     what = "a create over a leftover under the key's name"
     try:
         await _judge_a_lapsed_create_over(sandbox, resolved, leftover_row, meets_its_name=True)
@@ -334,7 +334,7 @@ async def check_a_creator_whose_claim_lapsed_removes_nothing(
     key = "conf-lapsed-creator"
     resolved = resolve_spec(conformance_spec(config, workspace_key=key), permissive_policy())
     holder = creating_row(sandbox, resolved)
-    standing = await sandbox._create_compute(holder, resolved, (), no_claim_to_lose)
+    standing = await sandbox._create_compute(holder, resolved, (), None, no_claim_to_lose)
     try:
         await _judge_a_lapsed_create_over(sandbox, resolved, holder, meets_its_name=False)
     finally:
@@ -361,7 +361,7 @@ async def _judge_a_lapsed_create_over(
     what = "a creator whose claim lapsed over a compute standing on its key"
     made: ProviderRef | None = None
     try:
-        made = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, (), _lapsed)
+        made = await sandbox._create_compute(creating_row(sandbox, resolved), resolved, (), None, _lapsed)
     except Exception as stopped:
         if stopped is not lost:
             raise AssertionError(f"{what} did not raise its renewal's error: {stopped!r}") from stopped

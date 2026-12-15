@@ -116,7 +116,7 @@ async def test_both_creating_primitives_refuse_a_home_before_anything_is_made(
     with pytest.raises(SandboxSpecRejectedError, match="home_path"):
         await sandbox._ensure_disks("ws", spec)
     with pytest.raises(SandboxSpecRejectedError, match="home_path"):
-        await sandbox._create_compute(_row(), spec, (), no_claim_to_lose)
+        await sandbox._create_compute(_row(), spec, (), None, no_claim_to_lose)
     assert list(local_root.iterdir()) == []
 
 

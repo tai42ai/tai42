@@ -25,7 +25,7 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldBySessionError,
 )
 
-from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef
+from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.conformance_disks import (
     check_a_wake_applies_each_facet_of_the_new_spec,
     check_remove_workspace,
@@ -140,11 +140,16 @@ class _FirstSpecComputeSandbox(FakeSandbox):
         self._first: dict[str, SandboxSessionSpec] = {}
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         first = self._first.setdefault(row.workspace_key, spec)
         spec = spec.model_copy(update={name: getattr(first, name) for name in self._kept})
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 class _OwnHomePathSandbox(FakeSandbox):
@@ -153,11 +158,16 @@ class _OwnHomePathSandbox(FakeSandbox):
     at_its_own: ClassVar[str] = "ephemeral"
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         if spec.durability == self.at_its_own:
             spec = spec.model_copy(update={"home_path": "/srv/elsewhere"})
-        return await super()._create_compute(row, spec, way_host_addresses, renew)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 class _OwnPersistentHomePathSandbox(_OwnHomePathSandbox):

@@ -28,6 +28,7 @@ from tai42_kit.sandbox import (
     ManagedSandboxSession,
     ProviderObject,
     ProviderRef,
+    ReadyEnvironment,
     SandboxDispatchSettings,
     apply_reach,
     reach_in_force,
@@ -48,7 +49,12 @@ class _FakeSandbox(ManagedSandbox):
     in-process Redis drives ``list_sessions`` / ``reap``)."""
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         raise NotImplementedError
 
@@ -220,8 +226,8 @@ class _Declaring(_FakeSandbox):
 
     async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:
         return [
-            PreparedEnvironmentRef(cache_key="sha256:ab", ref="built:1"),
-            PreparedEnvironmentRef(cache_key="sha256:cd", ref="built:2"),
+            PreparedEnvironmentRef(cache_key="sha256:ab"),
+            PreparedEnvironmentRef(cache_key="sha256:cd"),
         ]
 
 

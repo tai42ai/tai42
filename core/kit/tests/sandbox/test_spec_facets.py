@@ -21,7 +21,7 @@ from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from .fakes import VerbLackingSandbox, session_spec
 
 _HOME = "/home/user"
-_UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc", ref="prepared:abc")
+_UNPREPARED = PreparedEnvironmentRef(cache_key="sha256:abc")
 
 
 # -- the key and the image of a policy-resolved spec --------------------------------------------

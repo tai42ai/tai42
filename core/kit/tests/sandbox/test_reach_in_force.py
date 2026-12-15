@@ -149,9 +149,11 @@ async def test_the_way_hosts_addresses_reach_the_providers_write(names: dict[str
     seen: list[tuple[str, ...]] = []
     create_compute = sandbox._create_compute
 
-    async def _recording(row: SessionRow, spec: SandboxSessionSpec, addresses: Any, renew: ClaimRenewal) -> Any:
+    async def _recording(
+        row: SessionRow, spec: SandboxSessionSpec, addresses: Any, environment: Any, renew: ClaimRenewal
+    ) -> Any:
         seen.append(tuple(addresses))
-        return await create_compute(row, spec, addresses, renew)
+        return await create_compute(row, spec, addresses, environment, renew)
 
     sandbox._create_compute = _recording  # type: ignore[method-assign]
     await sandbox.create_session(session_spec(way_hosts=["way.example.com", "other.example.com"]))

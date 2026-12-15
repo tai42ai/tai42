@@ -34,6 +34,7 @@ from tai42_kit.sandbox import (
     ListedCompute,
     ListedEnvironment,
     NetworkProbe,
+    ReadyEnvironment,
     SandboxConformanceConfig,
     SessionFacts,
     apply_reach,
@@ -316,8 +317,10 @@ async def test_a_prepare_materialises_its_directory_seeds_the_home_and_the_reten
     environment = PreparedEnvironment(image=_IMAGE, home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)
     prepared = os.path.join(fake_sandbox.root, ".prepared", environment.cache_key.replace(":", "-"))
-    assert ref.ref == prepared
+    assert ref.cache_key == environment.cache_key
     assert os.path.isdir(prepared)
+    [row] = await fake_sandbox.environment_ledger.list_rows()
+    assert row.environment == ReadyEnvironment(mount=None, provider_ref={"directory": prepared})
     assert await fake_sandbox._list_objects() == [ListedEnvironment(cache_key=environment.cache_key)]
     spec = fake_spec("prepared-home", "persistent", prepared=ref)
     session = await fake_sandbox.create_session(spec)

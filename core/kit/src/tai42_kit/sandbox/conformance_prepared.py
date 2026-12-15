@@ -1,6 +1,6 @@
 """The prepared-environment checks of the sandbox conformance suite: the cache, its claim and its retention.
 
-A second prepare of one definition returns the cached ref; a prepare's hit and a create naming
+A second prepare of one definition returns its name with no work; a prepare's hit and a create naming
 the environment each move its ``last_used_at``, so the retention keeps it within a retention of
 that use; a slow prepare renews its ``preparing`` claim and a caller meanwhile waits for it; a
 claim whose preparer stopped lapses and the next caller prepares; a prepare refused or failed
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from typing import Any
 
 from tai42_contract.sandbox import (
     PreparedEnvironment,
@@ -34,6 +35,7 @@ from tai42_kit.sandbox.conformance_harness import (
     moved_clock,
     overridden_settings,
     raising,
+    recorded,
     wrapped_primitive,
 )
 
@@ -52,21 +54,25 @@ async def check_prepared_environment(sandbox: ManagedSandbox, config: SandboxCon
         return
     await _check_a_prepare_that_raises_after_its_claim(sandbox, config)
     cached = conformance_environment(config, "cached")
-    first = await sandbox.prepare_environment(cached)
-    if await sandbox.prepare_environment(cached) != first:
-        raise AssertionError("a second prepare of one definition did not return the cached ref")
+    prepares: list[tuple[Any, ...]] = []
+    with wrapped_primitive(sandbox, "_prepare_environment", recorded(prepares)):
+        first = await sandbox.prepare_environment(cached)
+        if await sandbox.prepare_environment(cached) != first or len(prepares) != 1:
+            raise AssertionError("a second prepare of one definition prepared it again")
     if first not in await sandbox.list_prepared_environments():
         raise AssertionError("a prepared environment was not listed")
     await _check_a_use_moves_last_used_at(sandbox, config, cached, first)
 
     slow = conformance_environment(config, "slow")
+    prepares.clear()
     with (
         overridden_settings(sandbox, prepare_timeout_seconds=_SHORT_TIMEOUT_SECONDS),
         wrapped_primitive(sandbox, "_prepare_environment", delayed(_SHORT_TIMEOUT_SECONDS * 2)),
+        wrapped_primitive(sandbox, "_prepare_environment", recorded(prepares)),
     ):
-        refs = await asyncio.gather(sandbox.prepare_environment(slow), sandbox.prepare_environment(slow))
-    if refs[0] != refs[1]:
-        raise AssertionError("two callers preparing one key at once did not share one ref")
+        await asyncio.gather(sandbox.prepare_environment(slow), sandbox.prepare_environment(slow))
+    if len(prepares) != 1:
+        raise AssertionError("two callers preparing one key at once did not share one prepare")
 
     lapsing = conformance_environment(config, "lapsing")
     if not await sandbox.environment_ledger.take_free(lapsing.cache_key, Claim.new(0.1)):

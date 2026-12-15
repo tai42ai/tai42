@@ -23,7 +23,6 @@ from typing import Any, ClassVar
 from tai42_contract.sandbox import (
     ExecResult,
     PreparedEnvironment,
-    PreparedEnvironmentRef,
     ProviderCapabilities,
     SandboxDirEntry,
     SandboxEnvironmentCapability,
@@ -49,6 +48,7 @@ from tai42_kit.sandbox import (
     ManagedSandboxSession,
     ProviderObject,
     ProviderRef,
+    ReadyEnvironment,
     SandboxConformanceConfig,
     SandboxDiskGoneError,
     SandboxDispatchSettings,
@@ -738,6 +738,9 @@ class FakeSandbox(ManagedSandbox):
         self.acts: list[tuple[str, object]] = []
         self.created_specs: list[SandboxSessionSpec] = []
         self.created_rows: list[SessionRow] = []
+        # The prepared environment each create, then each materialisation, was handed.
+        self.created_environments: list[ReadyEnvironment | None] = []
+        self.materialised_environments: list[ReadyEnvironment | None] = []
         self.prepare_calls = 0
         # Every reach applied, and the rows each apply answers did not take it.
         self.applied_reaches: list[ReachPolicy] = []
@@ -821,11 +824,17 @@ class FakeSandbox(ManagedSandbox):
         self.homes.setdefault(workspace_key, {})
 
     async def _create_compute(
-        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> ProviderRef:
         key = row.workspace_key
         self.created_specs.append(spec)
         self.created_rows.append(row)
+        self.created_environments.append(environment)
         home: dict[str, bytes] = {}
         if spec.durability == "persistent":
             if key not in self._persistent:
@@ -874,9 +883,14 @@ class FakeSandbox(ManagedSandbox):
         return self.sessions[str(provider_ref["id"])]
 
     async def _materialise_environment(
-        self, provider_ref: ProviderRef, spec: SandboxSessionSpec, renew: ClaimRenewal
+        self,
+        provider_ref: ProviderRef,
+        spec: SandboxSessionSpec,
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
     ) -> None:
         self.acts.append(("materialise", provider_ref["id"]))
+        self.materialised_environments.append(environment)
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         compute_id = str(provider_ref["id"])
@@ -904,11 +918,11 @@ class FakeSandbox(ManagedSandbox):
 
     async def _prepare_environment(
         self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
-    ) -> PreparedEnvironmentRef:
+    ) -> ReadyEnvironment:
         self.prepare_calls += 1
         ref = f"fake-env-{len(self.prepared)}"
         self.prepared[cache_key] = ref
-        return PreparedEnvironmentRef(cache_key=cache_key, ref=ref)
+        return ReadyEnvironment(mount=f"/opt/{ref}", provider_ref={"environment": ref})
 
     async def _remove_environment(self, cache_key: str) -> None:
         self.prepared.pop(cache_key, None)
