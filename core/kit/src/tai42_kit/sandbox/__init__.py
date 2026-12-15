@@ -40,7 +40,10 @@ holding a file from the shell functions of :mod:`~tai42_kit.sandbox.open_file_sc
 :class:`~tai42_kit.sandbox.sibling_kill_handle.SiblingKillExecHandle`; it imports them from
 those modules, which this package does not load, so a host-process provider never loads them.
 Every provider feeds a one-shot exec's stdin while it reads the exec's output, with
-:func:`~tai42_kit.sandbox.stdin_feed.read_while_feeding`. Cleanup that must finish though its
+:func:`~tai42_kit.sandbox.stdin_feed.read_while_feeding`. A provider that prepares environments installs a
+definition's packages under its mount with the commands of
+:func:`~tai42_kit.sandbox.environment.materialisation_commands`, whose commands' directories
+:func:`~tai42_kit.sandbox.environment.path_entries` names. Cleanup that must finish though its
 caller is cancelled (a cleanup kill, the teardown of a half-built session) is awaited through
 :func:`~tai42_kit.utils.uncancellable_wait.wait_through_cancellation`, or, once the caller
 failed or was cancelled, run within a bound with the failure raised after it through
