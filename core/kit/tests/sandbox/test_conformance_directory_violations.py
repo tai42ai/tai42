@@ -214,14 +214,14 @@ async def test_a_directory_that_does_not_move_as_it_was_is_caught(
 
 
 class _StandingFifoFailingSession(FakeSandboxSession):
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
                 landing = await self._landing(path, member.name)
                 if member.isfifo() and landing in self._members:
                     # A fifo member laid where a fifo stands, nothing removed first.
                     raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
-        await super()._put_directory(path, tar_stream)
+        await super()._put_directory(path, tar_stream, existing_directory=existing_directory)
 
 
 async def test_a_directory_put_over_itself_that_fails_at_a_standing_fifo_is_caught() -> None:

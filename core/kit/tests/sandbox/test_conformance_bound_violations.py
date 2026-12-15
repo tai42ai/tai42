@@ -235,8 +235,8 @@ async def test_a_tar_entry_at_the_marker_taken_or_written_is_caught(
 
 
 class _FileThroughTheTarSLinkSession(FakeSandboxSession):
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
-        await super()._put_directory(path, tar_stream)
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        await super()._put_directory(path, tar_stream, existing_directory=existing_directory)
         if any(member.isfile() and member.name == "m" for member in tar_members(tar_stream)):
             # A file entry written through the tar's link at its name, onto the marker, the link left standing.
             self._files.pop(f"{self.workspace_path}/m", None)

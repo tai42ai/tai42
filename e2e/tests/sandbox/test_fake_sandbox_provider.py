@@ -630,7 +630,7 @@ async def test_a_directory_put_lays_a_member_that_is_no_directory_in_place_of_th
         return stat_host_path(path)
 
     await check_tar_members(tar_members(stream), path=str(workspace), root=str(workspace), stat=_stat)
-    await runtime._put_directory(str(workspace), stream)
+    await runtime._put_directory(str(workspace), stream, existing_directory=str(workspace))
     landed = workspace / "out"
     assert not landed.is_symlink()
     if kind == "file":
