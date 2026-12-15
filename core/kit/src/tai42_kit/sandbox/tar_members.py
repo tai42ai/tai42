@@ -49,8 +49,8 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
     it points at, since what goes through it is judged; a hard link's target is judged as a landing is. A member
     outside, or named by an absolute path, raises :class:`SandboxTarMemberOutsideWorkspaceError`, one at the marker
     :class:`~tai42_contract.sandbox.SandboxPlatformPathError`, one that is no directory, regular file, link or fifo,
-    or a link whose name ends in ``.`` or ``..``, :class:`SandboxRefusedError`. The members are a whole tar's, so a
-    refusal comes before any is unpacked.
+    or a link inside ``root`` whose name ends in ``.`` or ``..``, :class:`SandboxRefusedError`. The members are a
+    whole tar's, so a refusal comes before any is unpacked.
     """
     landings = _Landings(path=path, root=root, stat=stat)
     for member in members:
@@ -59,15 +59,15 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
         if member.type not in _CARRIED_TYPES:
             kind = _DEVICE_NAMES.get(member.type, f"of type {member.type!r}")
             raise SandboxRefusedError(f"tar member {member.name} is {kind}, which a directory transfer does not carry")
+        try:
+            await landings.check(member)
+        except SandboxPathOutsideWorkspaceError as outside:
+            raise SandboxTarMemberOutsideWorkspaceError(member.name) from outside
         if (member.issym() or member.islnk()) and posixpath.basename(member.name.rstrip("/")) in ("", ".", ".."):
             # Such a name is a directory's own: an unpack lays no link there, or replaces the directory.
             raise SandboxRefusedError(
                 f"tar member {member.name} is a link with no name of its own, which no unpack lays"
             )
-        try:
-            await landings.check(member)
-        except SandboxPathOutsideWorkspaceError as outside:
-            raise SandboxTarMemberOutsideWorkspaceError(member.name) from outside
 
 
 class _Landings:
