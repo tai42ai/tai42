@@ -456,6 +456,18 @@ async def test_an_apply_whose_helper_image_cannot_be_had_returns_the_running_ses
     assert fake_docker.helpers == []
 
 
+async def test_an_apply_whose_helper_image_cannot_be_had_clears_the_flag_of_a_filter_installed_before(
+    fake_docker: FakeDocker,
+) -> None:
+    sandbox = docker_sandbox(fake_docker, pull_policy="never")
+    held = await installed_filter(_ENGINE)
+    await _install(fake_docker, held, sandbox)
+    fake_docker.store_images.pop(NETFILTER_IMAGE)
+    _running_session(fake_docker, "row-1")
+    assert await sandbox._apply_reach_policy(_LISTED_REACH) == ["row-1"]
+    assert not held.installed
+
+
 async def test_an_apply_waits_for_an_act_holding_the_lock(fake_docker: FakeDocker) -> None:
     sandbox = _provider(fake_docker)
     held = await installed_filter(_ENGINE)
