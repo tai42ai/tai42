@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from functools import partial
 
 from pydantic import ValidationError
 from tai42_contract.agent_kinds import ConnectionEntry, ConnectionsSetting
-from tai42_kit.settings import present_env_value
 
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.sessions.kind_registry import installed_kinds
+from tai42_skeleton.sessions.kind_setting_writes import CheckedSetting, refuse_kind_setting_writes
 
 
 def connection_entries_of(declaration: ConnectionsSetting, raw: str) -> Sequence[ConnectionEntry]:
@@ -24,25 +25,15 @@ def connection_entries_of(declaration: ConnectionsSetting, raw: str) -> Sequence
 
 
 def refuse_invalid_connection_entries(changes: Mapping[str, str], stored: Mapping[str, str]) -> None:
-    """Refuse a write setting an installed kind's connections setting to a value its entries' schema refuses.
+    """Refuse a write setting an installed kind's connections setting to a value its entries' schema refuses."""
+    refuse_kind_setting_writes(changes, stored, _connections_settings())
 
-    Change-aware: a value the write sets as the stored env holds it is not read again. Raises
-    ``ValueError`` naming every refused setting, one per line, before anything is written.
-    """
-    refusals: list[str] = []
+
+def _connections_settings() -> Iterator[CheckedSetting]:
     for installed in installed_kinds():
         declaration = installed.kind.connections_setting
-        if declaration is None:
-            continue
-        value = present_env_value(changes, declaration.name)
-        if value is None or value == present_env_value(stored, declaration.name):
-            continue
-        try:
-            connection_entries_of(declaration, value)
-        except ValueError as exc:
-            refusals.append(str(exc))
-    if refusals:
-        raise ValueError("\n".join(refusals))
+        if declaration is not None:
+            yield declaration.name, partial(connection_entries_of, declaration)
 
 
 __all__ = ["connection_entries_of", "refuse_invalid_connection_entries"]
