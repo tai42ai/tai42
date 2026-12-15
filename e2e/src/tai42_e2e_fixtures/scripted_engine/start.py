@@ -9,10 +9,11 @@ from functools import partial
 
 from engine.life import start
 from engine.protocol import StartFrame
+from engine.tai_engine import ready_home
 
 from tai42_e2e_fixtures.scripted_engine.case import EngineCase
 from tai42_e2e_fixtures.scripted_engine.daemon import CaseLife
-from tai42_e2e_fixtures.scripted_engine.owed_steps import redact_at_start, scripted_redaction
+from tai42_e2e_fixtures.scripted_engine.owed_steps import scripted_redaction
 from tai42_e2e_fixtures.scripted_engine.paths import ENGINE_HOME
 
 
@@ -23,7 +24,7 @@ def start_engine(case: EngineCase) -> int:
 
 def _run_daemon(case: EngineCase, start_frame: StartFrame, listening: Callable[[], None]) -> None:
     """The daemon's life: the steps before the listen, then the case played."""
-    redact_at_start(scripted_redaction(ENGINE_HOME, case.rewrite_transcript))
+    ready_home(scripted_redaction(ENGINE_HOME, case.rewrite_transcript), case.workspace)
     case.before_listen(ENGINE_HOME)
     asyncio.run(_live(case, start_frame, listening))
 

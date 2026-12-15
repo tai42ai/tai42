@@ -6,7 +6,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from engine.error_codes import ErrorCode
-from engine.life import StartRefused
 from engine.placed_values import PLACED_VALUES_FILE
 from engine.protocol import FrameError
 from engine.shutdown import RedactOwed
@@ -29,13 +28,3 @@ def scripted_redaction(home: Path, rewrite_transcript: Callable[[Path], str | No
         return None
 
     return redact_owed
-
-
-def redact_at_start(redact_owed: RedactOwed) -> None:
-    """Redact what a life that ended without its shutdown left, or refuse the start."""
-    failure = redact_owed()
-    if failure is not None:
-        raise StartRefused(
-            f"the engine cannot start until the kept transcript is redacted: {failure.message};"
-            " closing the session removes its disks"
-        )

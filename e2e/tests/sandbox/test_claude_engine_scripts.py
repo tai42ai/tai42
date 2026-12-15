@@ -50,7 +50,7 @@ async def test_the_engine_that_dies_fails_its_start_at_once(home: EngineHome) ->
     code, stderr = await home.start()
     assert code != 0
     assert stderr.strip() == "the engine's daemon ended before it listened"
-    assert home.is_free()
+    await home.wait_until_free()
 
 
 async def test_the_engine_that_never_listens_holds_its_start(home: EngineHome) -> None:
