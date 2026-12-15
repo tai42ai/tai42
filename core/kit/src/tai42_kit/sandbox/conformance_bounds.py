@@ -185,30 +185,22 @@ def _late_transfers(sandbox: ManagedSandbox, seconds: float) -> Iterator[None]:
 
     A runtime session built twice is made late once, and each is given back its own primitives.
     """
-    made_late: dict[int, tuple[ManagedSandboxSession, dict[str, Any]]] = {}
+    made_late: list[ManagedSandboxSession] = []
+    with contextlib.ExitStack() as given_back:
 
-    def _made_late(build: Primitive) -> Primitive:
-        async def _session(*args: Any, **kwargs: Any) -> ManagedSandboxSession:
-            runtime: ManagedSandboxSession = await build(*args, **kwargs)
-            if id(runtime) not in made_late:
-                own = {name: vars(runtime)[name] for name in _TRANSFER_PRIMITIVES if name in vars(runtime)}
-                made_late[id(runtime)] = (runtime, own)
-                for name in _TRANSFER_PRIMITIVES:
-                    setattr(runtime, name, delayed(seconds)(getattr(runtime, name)))
-            return runtime
+        def _made_late(build: Primitive) -> Primitive:
+            async def _session(*args: Any, **kwargs: Any) -> ManagedSandboxSession:
+                runtime: ManagedSandboxSession = await build(*args, **kwargs)
+                if not any(late is runtime for late in made_late):
+                    made_late.append(runtime)
+                    for name in _TRANSFER_PRIMITIVES:
+                        given_back.enter_context(wrapped_primitive(runtime, name, delayed(seconds)))
+                return runtime
 
-        return _session
+            return _session
 
-    try:
         with wrapped_primitive(sandbox, "_session", _made_late):
             yield
-    finally:
-        for runtime, own in made_late.values():
-            for name in _TRANSFER_PRIMITIVES:
-                if name in own:
-                    setattr(runtime, name, own[name])
-                else:
-                    delattr(runtime, name)
 
 
 async def _expect_timed_out(call: Awaitable[object], verb: str, text: str) -> None:

@@ -294,21 +294,21 @@ async def no_claim_to_lose() -> None:
 
 
 @contextlib.contextmanager
-def wrapped_primitive(sandbox: ManagedSandbox, name: str, wrap: Callable[[Primitive], Primitive]) -> Iterator[None]:
-    """Run the block with the provider primitive ``name`` of ``sandbox`` replaced by ``wrap`` of it.
+def wrapped_primitive(owner: object, name: str, wrap: Callable[[Primitive], Primitive]) -> Iterator[None]:
+    """Run the block with the primitive ``name`` of a sandbox or a runtime session ``owner`` replaced by ``wrap`` of it.
 
     A block inside another's wrap of the same primitive wraps that one, and gives it back.
     """
-    original = getattr(sandbox, name)
-    wrapped_already = name in vars(sandbox)
-    setattr(sandbox, name, wrap(original))
+    original = getattr(owner, name)
+    wrapped_already = name in vars(owner)
+    setattr(owner, name, wrap(original))
     try:
         yield
     finally:
         if wrapped_already:
-            setattr(sandbox, name, original)
+            setattr(owner, name, original)
         else:
-            delattr(sandbox, name)
+            delattr(owner, name)
 
 
 def raising(error: BaseException) -> Callable[[Primitive], Primitive]:
