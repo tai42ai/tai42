@@ -1,5 +1,6 @@
 """A running turn's end as its waiter reads it, a held session's write and act doors once its hold has ended, a
-fenced write that fails ending the hold on its failure, and a kind's call marked in flight for its block's span alone."""
+fenced write that fails ending the hold on its failure, and a kind's call marked in flight for its block's span
+alone."""
 
 from __future__ import annotations
 
@@ -240,6 +241,25 @@ async def test_a_fork_opened_view_s_write_waiting_across_the_fork_s_end_runs_und
     assert not source.hold._writes.locked()
 
 
+async def test_a_wait_behind_the_writes_in_flight_returns_after_the_write_begun_before_it_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order = _ordered_writes(monkeypatch)
+    held = held_session(Hold("t-1"))
+
+    async def write() -> None:
+        async with held.fenced():
+            await asyncio.sleep(0)
+
+    writing = asyncio.create_task(write())
+    await asyncio.sleep(0)
+    await held.after_writes_in_flight()
+    order.append("after the writes in flight")
+    await writing
+    assert order == ["enter ('s-1',)", "exit ('s-1',)", "after the writes in flight"]
+    assert not held.hold._writes.locked()
+
+
 async def test_an_act_an_ended_hold_refuses_is_never_in_flight_through_it() -> None:
     hold = ended_hold()
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
@@ -267,9 +287,16 @@ def test_a_fork_opened_session_s_view_refuses_an_act_once_its_source_s_hold_ende
 
 def test_an_engine_call_whose_block_raises_is_in_flight_no_more_once_the_raise_leaves_it() -> None:
     held = held_session(Hold("t-1"))
-    with pytest.raises(RuntimeError, match=r"^the start raised$"), held.engine_call_in_flight("start"):
-        assert held.engine_call == "start"
-        raise RuntimeError("the start raised")
+    marked: list[str | None] = []
+
+    def start() -> None:
+        with held.engine_call_in_flight("start"):
+            marked.append(held.engine_call)
+            raise RuntimeError("the start raised")
+
+    with pytest.raises(RuntimeError, match=r"^the start raised$"):
+        start()
+    assert marked == ["start"]
     assert held.engine_call is None
 
 

@@ -650,8 +650,6 @@ async def test_a_report_once_start_returned_inside_a_step_ends_the_step_in_its_w
         "append error {'code': 'engine_gone', 'message': 'the engine ended'}",
         "step ended",
         "write committed",
-        "write opened",
-        "write committed",
     ]
 
 
@@ -673,21 +671,11 @@ async def test_a_kind_call_on_a_hold_that_ended_is_refused_before_the_call_runs(
     assert session.acts == []
 
 
-@pytest.mark.parametrize(
-    ("hold_ended", "entry_write", "raised"),
-    [
-        (True, None, HoldEndedError),
-        (False, asyncio.CancelledError(), asyncio.CancelledError),
-        (False, OSError(), OSError),
-    ],
-)
-async def test_a_kind_step_whose_entry_write_at_a_reported_engine_end_does_not_return_closes_the_member_unrun(
-    monkeypatch: pytest.MonkeyPatch, hold_ended: bool, entry_write: BaseException | None, raised: type[BaseException]
+async def test_a_kind_step_at_a_reported_engine_end_on_a_hold_that_ended_is_refused_and_closes_the_member_unrun(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session(monkeypatch)
-    if entry_write is not None:
-        fenced_writes_fail(monkeypatch, entry_write)
-    held = held_session(Hold("t-1", ended=hold_ended))
+    held = held_session(ended_hold())
     ran: list[str] = []
 
     async def start() -> None:
@@ -696,8 +684,38 @@ async def test_a_kind_step_whose_entry_write_at_a_reported_engine_end_does_not_r
     member = start()
     async with needing_engine(held, nothing_more) as step:
         held.engine_found_gone = True
-        with pytest.raises(raised):
+        with pytest.raises(HoldEndedError):
             await kind_step(held, nothing_more, member, fails_under(held, "start_failed", nothing_more))
+    assert inspect.getcoroutinestate(member) == inspect.CORO_CLOSED
+    assert step.taken is False
+    assert ran == []
+    assert session.acts == []
+
+
+async def test_a_kind_step_cancelled_behind_a_write_in_flight_at_a_reported_engine_end_closes_the_member_unrun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session(monkeypatch)
+    held = held_session(Hold("t-1"))
+    ran: list[str] = []
+
+    async def start() -> None:
+        ran.append("start")
+
+    member = start()
+    async with needing_engine(held, nothing_more) as step:
+        held.engine_found_gone = True
+        await held.hold._writes.acquire()
+        stepping = asyncio.create_task(
+            kind_step(held, nothing_more, member, fails_under(held, "start_failed", nothing_more))
+        )
+        await asyncio.sleep(0)
+        assert not stepping.done()
+        stepping.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stepping
+        held.hold._writes.release()
+    assert not held.hold._writes.locked()
     assert inspect.getcoroutinestate(member) == inspect.CORO_CLOSED
     assert step.taken is False
     assert ran == []

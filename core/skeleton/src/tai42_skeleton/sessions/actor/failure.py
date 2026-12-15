@@ -205,8 +205,8 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
     that has ended the kind's failure is nothing (an ended session fails no more, wanting no engine and starting no
     turn), so the raise is logged here and the step goes on to meet the ended state at its next read, as it does after a
     ``fail`` executed there. A return with none pending goes on, unless the kind reported its engine's end during the
-    call or before it in the step: the step needing the engine ends there, as a pending ``fail`` executes there, in a
-    fenced write behind the report's own.
+    call or before it in the step: the step needing the engine ends there, as a pending ``fail`` executes there, read
+    behind the writes in flight.
     """
     held.require_hold()
     call = KindCall()
@@ -233,21 +233,20 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
             logger.warning(
                 "session %s: the kind raised on a session that has ended; nothing written: %r", held.session_id, raised
             )
-    if await _end_step_at_engine_end(held):
+    if await _step_ended_at_engine_end(held):
         call.ended = True
 
 
-async def _end_step_at_engine_end(held: HeldSession) -> bool:
-    """Whether the step needing the engine has ended, ending it where the kind reported its engine's end.
+async def _step_ended_at_engine_end(held: HeldSession) -> bool:
+    """Whether the step needing the engine ended at the kind's report of its engine's end.
 
-    The ending is a fenced write behind the report's own, which ended the step already, so nothing is written here.
+    Read behind the writes in flight, the report's own among them, which ended the step.
     """
     step = held.engine_step
     if step is None:
         return False
     if not step.taken and held.engine_found_gone:
-        async with held.fenced() as write:
-            await step.end_at_engine_end(write)
+        await held.after_writes_in_flight()
     return step.taken
 
 
@@ -257,11 +256,11 @@ async def kind_step(
     """Run the kind's ``member`` outside a turn through the kind-call door; ``False`` where the step ended there.
 
     Refused, the member closed unrun, once the hold has ended; the member closed unrun, the step ended, once the step
-    needing the engine has ended or the kind reported its engine's end before it in the step: the step then ended in a
-    fenced write behind the report's own. Every exit closes the member where it did not run.
+    needing the engine has ended or the kind reported its engine's end before it in the step, read behind the writes in
+    flight. Every exit closes the member where it did not run.
     """
     try:
-        if await _end_step_at_engine_end(held):
+        if await _step_ended_at_engine_end(held):
             return False
         async with kind_call(held, ending, on_raise) as call:
             await member

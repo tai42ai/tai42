@@ -2,7 +2,8 @@
 
 A turn's step runs to its ``turn.started`` write, a rewind's to its ``kind.rewind`` call. The step's command is taken by
 the first of: a turn's ``turn.started`` write, an ending of the step, or the kind's report of its engine's end, whose
-write ends the step with the step's ending at that end, read at every kind call of the step, its entry and its exit.
+write ends the step with the step's ending at that end, read behind the writes in flight at every kind call of the
+step, its entry and its exit.
 An ending of a step taken already writes nothing, and no kind call of the step runs after it.
 """
 

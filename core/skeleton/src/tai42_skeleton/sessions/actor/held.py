@@ -320,6 +320,11 @@ class HeldSession:
         async with self._locked_write() as locked:
             yield locked.write
 
+    async def after_writes_in_flight(self) -> None:
+        """Return once every write begun before this call has ended: the hold's writes lock taken and let go."""
+        hold = await self._writes_of_the_hold()
+        hold._writes.release()
+
     async def write_ending_the_lease(self, ends_lease: Callable[[SessionWrite], Awaitable[bool]]) -> bool:
         """Run ``ends_lease`` in one fenced write and end the hold where it answers that the lease ended; its answer."""
         async with self._locked_write() as locked:
