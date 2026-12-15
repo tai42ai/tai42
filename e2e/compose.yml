@@ -1,6 +1,7 @@
-# Local dev infrastructure ONLY. The harness never talks to Docker; it consumes
-# whatever Redis + Postgres these services (or the CI `services:` block) provide
-# and owns only logical isolation on top of them.
+# Local dev infrastructure ONLY. The harness consumes whatever Redis + Postgres
+# these services (or the CI `services:` block) provide and owns only logical
+# isolation on top of them; the docker sandbox leg alone drives a service here,
+# restarting the `sandbox` profile's engine.
 #
 # Profiles (opt in with `--profile <name>`, except the always-on core):
 #   core       — always needed: a plain module-free redis:7-alpine (access
