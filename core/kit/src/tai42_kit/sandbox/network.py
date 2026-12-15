@@ -142,7 +142,7 @@ def read_engine_hosts(declarations: Mapping[str, Callable[[], object]]) -> dict[
     A declaration that raises or answers anything but a list of strings is the kind's one entry,
     its error naming the value or the raise.
     """
-    return {kind: read_kind_engine_hosts(kind, declaration) for kind, declaration in declarations.items()}
+    return {kind: _read_kind_engine_hosts(kind, declaration) for kind, declaration in declarations.items()}
 
 
 async def build_reach_policy(allow: Sequence[str], engine_hosts: Mapping[str, KindHosts]) -> ReachPolicy:
@@ -169,16 +169,26 @@ async def resolve_way_hosts(hosts: Sequence[str]) -> tuple[ReachEntry, ...]:
     return await _host_entries(_WAY_HOSTS, hosts)
 
 
-def read_kind_engine_hosts(kind: str, declaration: Callable[[], object]) -> KindHosts:
-    """Call the engine-hosts ``declaration`` of the agent kind ``kind`` once; a bad answer is the kind's entry."""
-    name = f"agent kind {kind}"
+class EngineHostsDeclarationError(Exception):
+    """An agent kind's engine-hosts declaration that raised, its raise the cause, or answered no list of strings."""
+
+
+def declared_engine_hosts(kind: str, declaration: Callable[[], object]) -> tuple[str, ...]:
+    """Call the engine-hosts ``declaration`` of the agent kind ``kind`` once; a bad answer raises, naming the kind."""
     try:
         hosts: object = declaration()
     except Exception as exc:
-        return ReachEntry(name, error=f"{name} declares no valid engine hosts: {exc}")
+        raise EngineHostsDeclarationError(f"agent kind {kind} declares no valid engine hosts: {exc}") from exc
     if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
-        return ReachEntry(name, error=f"{name} declares no valid engine hosts: {hosts!r}")
+        raise EngineHostsDeclarationError(f"agent kind {kind} declares no valid engine hosts: {hosts!r}")
     return tuple(hosts)
+
+
+def _read_kind_engine_hosts(kind: str, declaration: Callable[[], object]) -> KindHosts:
+    try:
+        return declared_engine_hosts(kind, declaration)
+    except EngineHostsDeclarationError as exc:
+        return ReachEntry(f"agent kind {kind}", error=str(exc))
 
 
 async def _allow_entry(entry: str) -> ReachEntry:

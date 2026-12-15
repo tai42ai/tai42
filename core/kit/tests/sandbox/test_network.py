@@ -12,10 +12,12 @@ import pytest
 
 from tai42_kit.sandbox.network import (
     PRIVATE_RANGES,
+    EngineHostsDeclarationError,
     NetfilterRule,
     PublicReach,
     ReachPolicy,
     build_reach_policy,
+    declared_engine_hosts,
     read_engine_hosts,
     resolve_way_hosts,
     tier_rules,
@@ -320,6 +322,18 @@ async def test_a_kind_whose_declaration_raises_is_one_entry_with_the_raises_text
     assert [entry.error for entry in policy.unread_kinds] == [
         "agent kind broken declares no valid engine hosts: no region is set"
     ]
+
+
+def test_a_declaration_that_raises_is_refused_naming_the_kind_its_raise_the_cause() -> None:
+    raised_by_kind = RuntimeError("no region is set")
+
+    def declaration() -> list[str]:
+        raise raised_by_kind
+
+    with pytest.raises(EngineHostsDeclarationError) as raised:
+        declared_engine_hosts("broken", declaration)
+    assert str(raised.value) == "agent kind broken declares no valid engine hosts: no region is set"
+    assert raised.value.__cause__ is raised_by_kind
 
 
 def test_a_cancellation_out_of_a_declaration_ends_the_read() -> None:
