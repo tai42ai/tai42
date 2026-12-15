@@ -8,7 +8,9 @@ leaves standing the compute of a create taken over, brings up a second compute o
 leftover, removes what stands on its key without renewing its claim, goes on past a renewal that
 raised, raises an error of its own in place of its renewal's, answers every end of a compute as
 made, or, naming each ephemeral compute its own, fails on a persistent leftover under its key's
-name or removes it without renewing its claim.
+name or removes it without renewing its claim; or, over a persistent leftover under its key's
+name, comes up beside it after renewing its claim, or comes up beside it without renewing and
+ends it once its session is made.
 """
 
 from __future__ import annotations
@@ -132,8 +134,8 @@ class _ConflictFailingSandbox(EphemeralOwnNameSandbox):
         return await super()._create_compute(row, spec, way_host_addresses, renew)
 
 
-class _LostClaimSwallowingSandbox(FakeSandbox):
-    """A provider that renews its claim at what stands on its key, swallows the lost claim and comes up beside it."""
+class _BesideComingSandbox(FakeSandbox):
+    """A provider whose create can come up beside the computes standing under its key's name."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -142,6 +144,19 @@ class _LostClaimSwallowingSandbox(FakeSandbox):
     def computes_under_the_name_of(self, workspace_key: str, durability: str) -> list[ListedCompute]:
         return [] if self._beside else super().computes_under_the_name_of(workspace_key, durability)
 
+    async def _create_beside(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str]
+    ) -> ProviderRef:
+        self._beside = True
+        try:
+            return await super()._create_compute(row, spec, way_host_addresses, no_claim_to_lose)
+        finally:
+            self._beside = False
+
+
+class _LostClaimSwallowingSandbox(_BesideComingSandbox):
+    """A provider that renews its claim at what stands on its key, swallows the lost claim and comes up beside it."""
+
     async def _create_compute(
         self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
     ) -> ProviderRef:
@@ -149,11 +164,35 @@ class _LostClaimSwallowingSandbox(FakeSandbox):
             return await super()._create_compute(row, spec, way_host_addresses, renew)
         with contextlib.suppress(ClaimLostError):
             await renew()
-        self._beside = True
-        try:
-            return await super()._create_compute(row, spec, way_host_addresses, no_claim_to_lose)
-        finally:
-            self._beside = False
+        return await self._create_beside(row, spec, way_host_addresses)
+
+
+class _LeftoverKeepingSandbox(_BesideComingSandbox):
+    """A provider that renews its claim at a compute standing under its key's name, then comes up beside it."""
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+    ) -> ProviderRef:
+        if self.computes_under_the_name_of(row.workspace_key, spec.durability):
+            await renew()
+        return await self._create_beside(row, spec, way_host_addresses)
+
+
+class _LateTidyingSandbox(_BesideComingSandbox):
+    """A provider that, never renewing its claim, comes up beside a compute standing under its key's name and
+    ends that compute only once its session is made."""
+
+    async def _create_compute(
+        self, row: SessionRow, spec: SandboxSessionSpec, way_host_addresses: Sequence[str], renew: ClaimRenewal
+    ) -> ProviderRef:
+        return await self._create_beside(row, spec, way_host_addresses)
+
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        session = await super().create_session(spec)
+        for listed in self.objects_of(str(spec.workspace_key)):
+            if listed.row_id != session.id:
+                await self._destroy_compute(listed.provider_ref)
+        return session
 
 
 class _RenewalErrorReplacingSandbox(FakeSandbox):
@@ -263,3 +302,13 @@ async def test_a_create_that_fails_on_a_leftover_under_its_key_s_name_is_caught(
 async def test_a_create_that_removes_a_leftover_under_its_key_s_name_without_renewing_is_caught() -> None:
     with pytest.raises(AssertionError, match="a creator whose claim lapsed over a compute standing on its key removed"):
         await _drive(check_a_create_over_a_leftover_under_the_key_s_name, _OwnNameRenewalSkippingSandbox())
+
+
+async def test_a_create_that_comes_up_beside_a_leftover_under_its_key_s_name_is_caught() -> None:
+    with pytest.raises(AssertionError, match="did not leave its row's one compute on its key"):
+        await _drive(check_a_create_over_a_leftover_under_the_key_s_name, _LeftoverKeepingSandbox())
+
+
+async def test_a_create_under_its_key_s_name_that_makes_a_compute_without_renewing_is_caught() -> None:
+    with pytest.raises(AssertionError, match="under the key's name, made a compute without renewing its claim"):
+        await _drive(check_a_create_over_a_leftover_under_the_key_s_name, _LateTidyingSandbox())
