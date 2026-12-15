@@ -1,9 +1,12 @@
-"""The commands of the engine's code, each run by ``python3 -m engine.tai_engine``, as both sides spell them."""
+"""The commands of the engine's code, each run by ``ENGINE_COMMAND``, as both sides spell them."""
 
 from __future__ import annotations
 
 from enum import StrEnum
 from typing import Final
+
+#: What every command starts with, run from the engine's home, where the engine's code is.
+ENGINE_COMMAND: Final = ("python3", "-m", "engine.tai_engine")
 
 
 class Command(StrEnum):
