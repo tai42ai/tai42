@@ -17,7 +17,7 @@ The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E
 the harness's own Redis) as a deployment configures it, through the ``TAI_SANDBOX_`` env.
 
 A live rootless-dind engine is addressed by the tcp endpoint the harness ``sandbox``
-compose profile publishes on loopback, or by ``SANDBOX_DOCKER_TEST_HOST`` where it is set.
+compose profile publishes on loopback.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import subprocess
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any
 
 from tai42_contract.sandbox import (
     SandboxDurability,
@@ -111,54 +111,37 @@ def _sandbox_profile() -> dict[str, Any]:
 
 # The ``sandbox`` compose profile is the one home of the engine's coordinates: its image, which the
 # provider's packet filter runs; the private network's subnet, which the ``internal`` tier reaches;
-# its published control API; and the host dir its client certs are shared through. A value the
-# environment already names wins.
+# its published control API; and the host dir its client certs are shared through.
 _PROFILE = _sandbox_profile()
-_ENGINE = _PROFILE["services"][_ENGINE_SERVICE]
+_SERVICES = _PROFILE["services"]
+_ENGINE = _SERVICES[_ENGINE_SERVICE]
 [_CONTROL_API] = _ENGINE["ports"]
 [_CERT_MOUNT] = _ENGINE["volumes"]
-os.environ.setdefault("SANDBOX_DOCKER_NETFILTER_IMAGE", _ENGINE["image"])
-os.environ.setdefault("TAI_SANDBOX_INTERNAL_CIDRS", _PROFILE["networks"]["sandbox-ctrl"]["ipam"]["config"][0]["subnet"])
+os.environ["SANDBOX_DOCKER_NETFILTER_IMAGE"] = _ENGINE["image"]
+os.environ["TAI_SANDBOX_INTERNAL_CIDRS"] = _PROFILE["networks"]["sandbox-ctrl"]["ipam"]["config"][0]["subnet"]
 
-TEST_HOST = os.environ.get("SANDBOX_DOCKER_TEST_HOST") or f"tcp://{_CONTROL_API['host_ip']}:{_CONTROL_API['published']}"
-TEST_IMAGE = os.environ.get("SANDBOX_DOCKER_TEST_IMAGE", "busybox:latest")
+TEST_HOST = f"tcp://{_CONTROL_API['host_ip']}:{_CONTROL_API['published']}"
+# Pinned by digest so the session base cannot float across a pull.
+TEST_IMAGE = "busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
 
 # The home every session names: the home of the test image's user.
 TEST_HOME = "/root"
 
 
-class _CertOverrides(TypedDict, total=False):
-    tls_cert_path: str
-    tls_key_path: str
-    tls_ca_path: str
-
-
-def _shared_cert_settings() -> _CertOverrides:
-    """Point the host-run SUT at the mTLS client certs the ``sandbox-engine`` shares
-    through its compose bind mount.
-
-    The provider's canonical default is the IN-CONTAINER ``/certs/client`` mount,
-    which does not exist on the host that runs this leg — so the harness takes the
-    bind mount's host dir as compose resolves it. An explicit ``SANDBOX_DOCKER_TLS_*``
-    still wins (we only fill a path the environment did not set)."""
-    cert_dir = Path(_CERT_MOUNT["source"])
-    overrides: _CertOverrides = {}
-    if "SANDBOX_DOCKER_TLS_CERT_PATH" not in os.environ:
-        overrides["tls_cert_path"] = str(cert_dir / "cert.pem")
-    if "SANDBOX_DOCKER_TLS_KEY_PATH" not in os.environ:
-        overrides["tls_key_path"] = str(cert_dir / "key.pem")
-    if "SANDBOX_DOCKER_TLS_CA_PATH" not in os.environ:
-        overrides["tls_ca_path"] = str(cert_dir / "ca.pem")
-    return overrides
-
-
 def engine_settings() -> DockerSandboxSettings:
     """The provider's settings for the live engine. ``host`` is :data:`TEST_HOST`
     (a ``tcp://`` endpoint — the provider normalizes it to mTLS ``https://`` itself);
-    the mTLS cert paths resolve to the engine's shared bind-mount dir
-    (see :func:`_shared_cert_settings`); every other ``SANDBOX_DOCKER_*``
-    knob resolves from the environment, exactly as in a deployment."""
-    return DockerSandboxSettings(host=TEST_HOST, **_shared_cert_settings())  # pyright: ignore[reportCallIssue]  # the netfilter image from env
+    the mTLS cert paths are the host dir of the engine's cert bind mount, since the
+    provider's default ``/certs/client`` is the in-container mount the host-run leg
+    lacks; every other ``SANDBOX_DOCKER_*`` knob resolves from the environment, exactly
+    as in a deployment."""
+    cert_dir = Path(_CERT_MOUNT["source"])
+    return DockerSandboxSettings(  # pyright: ignore[reportCallIssue]  # the netfilter image from env
+        host=TEST_HOST,
+        tls_cert_path=str(cert_dir / "cert.pem"),
+        tls_key_path=str(cert_dir / "key.pem"),
+        tls_ca_path=str(cert_dir / "ca.pem"),
+    )
 
 
 def build_sandbox() -> DockerSandbox:
@@ -209,16 +192,28 @@ def session_spec(
 
 # -- the topology's coordinates and the network probe -----------------------------
 
-# The ``sandbox`` compose profile: the private listener on ``sandbox-ctrl``, the
-# deployment's private network, and the public peers on ``sandbox-public``, the documentation
-# range, each LISTENING on :9000; ``192.0.2.9`` also answers DNS.
-PRIVATE_LISTENER = Endpoint("10.111.0.9", 9000)
+# The ``sandbox`` compose profile is the one home of the topology's addresses and ports: the
+# private listener on ``sandbox-ctrl``, the deployment's private network, and the public peers on
+# ``sandbox-public``; the public host also answers DNS.
 PRIVATE_LISTENER_NAME = "sandbox-ctrl-listener"
-PUBLIC_HOST = Endpoint("192.0.2.9", 9000)
-ALLOW_HOST = Endpoint("192.0.2.10", 9000)
-DENY_HOST = Endpoint("192.0.2.11", 9000)
-ENGINE_HOST = Endpoint("192.0.2.12", 9000)
-WAY_HOST = Endpoint("192.0.2.13", 9000)
+_LISTENER = _SERVICES[PRIVATE_LISTENER_NAME]
+_PEERS = _SERVICES["sandbox-public-peers"]
+_PEER_PORT = int(_PEERS["environment"]["LISTEN_PORT"])
+
+
+def _peer(role: str) -> Endpoint:
+    """The public peer of ``role``, as the peers' environment names its address."""
+    return Endpoint(_PEERS["environment"][f"{role}_ADDRESS"], _PEER_PORT)
+
+
+PRIVATE_LISTENER = Endpoint(
+    _LISTENER["networks"]["sandbox-ctrl"]["ipv4_address"], int(_LISTENER["environment"]["LISTEN_PORT"])
+)
+PUBLIC_HOST = Endpoint(_PEERS["networks"]["sandbox-public"]["ipv4_address"], _PEER_PORT)
+ALLOW_HOST = _peer("ALLOW")
+DENY_HOST = _peer("DENY")
+ENGINE_HOST = _peer("ENGINE")
+WAY_HOST = _peer("WAY")
 
 # A session on a user-defined network resolves through the engine's embedded resolver.
 SESSION_RESOLVER = "127.0.0.11"

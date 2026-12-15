@@ -435,24 +435,26 @@ services:
   sandbox-ctrl-listener:
     image: alpine:3.20
     profiles: ["sandbox"]
+    environment:
+      LISTEN_PORT: "9000"
     command:
       - sh
       - -c
-      - 'while true; do printf "HTTP/1.0 200 OK\r\n\r\nLISTENING\n" | nc -l -p 9000; done'
+      - 'while true; do printf "HTTP/1.0 200 OK\r\n\r\nLISTENING\n" | nc -l -p "$$LISTEN_PORT"; done'
     networks:
       sandbox-ctrl:
         ipv4_address: 10.111.0.9
     healthcheck:
-      test: ["CMD-SHELL", "netstat -lnt 2>/dev/null | grep -q ':9000' || exit 1"]
+      test: ["CMD-SHELL", "netstat -lnt 2>/dev/null | grep -q \":$$LISTEN_PORT\" || exit 1"]
       interval: 2s
       timeout: 3s
       retries: 30
 
   # The public hosts a session's probes dial, on `sandbox-public`, each LISTENING on
-  # :9000 at its own address so the filter's rules, which match addresses, tell them
-  # apart: 192.0.2.9 the public host, .10 and .11 the allow-list's two entries, .12 an
-  # engine host, .13 a way host. 192.0.2.9 also answers DNS on :53 over UDP and TCP, the
-  # public resolver an `internal` session never reaches. The extra addresses are added
+  # LISTEN_PORT at its own address so the filter's rules, which match addresses, tell them
+  # apart: the peer's own address is the public host, and each role's address below is
+  # added beside it. The public host also answers DNS on :53 over UDP and TCP, the
+  # public resolver an `internal` session never reaches. The role addresses are added
   # to the peer's own interface, hence NET_ADMIN. E2E test scaffolding — NOT a
   # deployment service.
   sandbox-public-peers:
@@ -460,14 +462,26 @@ services:
     profiles: ["sandbox"]
     cap_add:
       - NET_ADMIN
+    # Each role's address: an allow-list's allowed and denied entries, an engine host, a way host.
+    environment:
+      LISTEN_PORT: "9000"
+      ALLOW_ADDRESS: 192.0.2.10
+      DENY_ADDRESS: 192.0.2.11
+      ENGINE_ADDRESS: 192.0.2.12
+      WAY_ADDRESS: 192.0.2.13
     command:
       - python
       - -c
       - |
-        import socket, subprocess, sys, threading
-        ADDRESSES = ["192.0.2.9", "192.0.2.10", "192.0.2.11", "192.0.2.12", "192.0.2.13"]
+        import os, socket, subprocess, sys, threading
+        PORT = int(os.environ["LISTEN_PORT"])
+        ROLES = ("ALLOW_ADDRESS", "DENY_ADDRESS", "ENGINE_ADDRESS", "WAY_ADDRESS")
+        shown = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", "eth0"], capture_output=True, text=True, check=True)
+        [own] = [line.split()[3] for line in shown.stdout.splitlines()]
+        public, prefix = own.split("/")
+        ADDRESSES = [public, *(os.environ[role] for role in ROLES)]
         for address in ADDRESSES[1:]:
-            subprocess.run(["ip", "addr", "add", address + "/24", "dev", "eth0"], check=True)
+            subprocess.run(["ip", "addr", "add", f"{address}/{prefix}", "dev", "eth0"], check=True)
         def nxdomain(query):
             end = 12
             while query[end]:
@@ -498,7 +512,7 @@ services:
             while True:
                 query, peer = server.recvfrom(512)
                 server.sendto(nxdomain(query), peer)
-        workers = [threading.Thread(target=serve_tcp, args=(address, 9000, http)) for address in ADDRESSES]
+        workers = [threading.Thread(target=serve_tcp, args=(address, PORT, http)) for address in ADDRESSES]
         workers.append(threading.Thread(target=serve_tcp, args=(ADDRESSES[0], 53, dns_tcp)))
         workers.append(threading.Thread(target=dns_udp))
         for worker in workers:
