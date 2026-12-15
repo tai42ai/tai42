@@ -162,6 +162,8 @@ _AT_THE_MARKER = [
     pytest.param([("h", _HARD, SESSION_MARKER_NAME)], id="a-hard-link-to-it"),
     pytest.param([("h", _HARD, f"rootlink/{SESSION_MARKER_NAME}")], id="a-hard-link-to-it-through-a-link"),
     pytest.param([("h", _HARD, "mark"), ("h", _FILE, "forged")], id="at-a-hard-link-to-the-link-to-it"),
+    pytest.param([("h", _HARD, f"{SESSION_MARKER_NAME}/.")], id="a-hard-link-to-it-and-a-dot"),
+    pytest.param([("mark/.", _SYM, "x")], id="a-link-named-by-the-workspace-s-link-to-it-and-a-dot"),
 ]
 
 
@@ -202,6 +204,37 @@ async def test_a_link_with_no_name_of_its_own_is_refused(workspace: _Workspace, 
         await workspace.put(_tar(_FIRST, (name, kind, "sub/x/y/l"), ("after.txt", _FILE, "after")), at="d")
     assert str(refused.value) == f"tar member {name} is a link with no name of its own, which no unpack lays"
     assert not (workspace.root / "d/first.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("links", "target"),
+    [
+        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/.", id="a-dot"),
+        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/./.", id="two-dots"),
+        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/./", id="a-dot-and-a-slash"),
+        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/nope/..", id="a-parent-step-past-nothing"),
+        pytest.param([("x/y/lin", _SYM, "../..")], "x/y/lin/sub/..", id="a-parent-step-past-a-directory"),
+        pytest.param([("x/f", _SYM, ".."), ("x/nl", _SYM, "../d/e")], "x/nl/../f", id="a-parent-step-inside-the-name"),
+    ],
+)
+async def test_a_hard_link_to_a_target_with_a_parent_step_or_no_name_of_its_own_is_refused(
+    workspace: _Workspace, links: list[_Entry], target: str
+) -> None:
+    (workspace.root / "d/e").mkdir(parents=True)
+    # Not unpacked: a tar accepted in error writes above the test's own directory.
+    with pytest.raises(SandboxRefusedError) as refused:
+        await workspace.check(*links, ("h", _HARD, target), ("h/escaped.txt", _FILE, "outside"))
+    assert type(refused.value) is SandboxRefusedError
+    assert str(refused.value) == (
+        f"tar member h is a hard link to {target}, a target with a parent step or no name of its own"
+    )
+
+
+async def test_a_hard_link_to_an_earlier_member_named_from_the_put_s_directory_lands_as_a_hard_link(
+    workspace: _Workspace,
+) -> None:
+    await workspace.put(_tar(("./a/f", _FILE, "f"), ("./h", _HARD, "./a/f")))
+    assert (workspace.root / "h").samefile(workspace.root / "a/f")
 
 
 @pytest.mark.parametrize(

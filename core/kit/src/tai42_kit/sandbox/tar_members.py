@@ -46,11 +46,13 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
 
     Each member is judged where it lands: its name walked from ``path`` through ``stat``'s answers and the links the
     members before it make, the last component of a link's own name not followed. A symbolic link is carried whatever
-    it points at, since what goes through it is judged; a hard link's target is judged as a landing is. A member
-    outside, or named by an absolute path, raises :class:`SandboxTarMemberOutsideWorkspaceError`, one at the marker
-    :class:`~tai42_contract.sandbox.SandboxPlatformPathError`, one that is no directory, regular file, link or fifo,
-    or a link inside ``root`` whose name ends in ``.`` or ``..``, :class:`SandboxRefusedError`. The members are a
-    whole tar's, so a refusal comes before any is unpacked.
+    it points at, since what goes through it is judged; a hard link's target is walked as a link's own name is.
+    A member that is no directory, regular file, link or fifo raises :class:`SandboxRefusedError`. A member landing
+    outside, named by an absolute path, or a hard link whose target lies outside raises
+    :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker, or a hard link to it,
+    :class:`~tai42_contract.sandbox.SandboxPlatformPathError`. Past those, a link inside ``root`` whose name ends in
+    ``.`` or ``..``, and a hard link whose target has a ``..`` component or ends in ``.``, ``..`` or ``/``, raise
+    :class:`SandboxRefusedError`. The members are a whole tar's, so a refusal comes before any is unpacked.
     """
     landings = _Landings(path=path, root=root, stat=stat)
     for member in members:
@@ -68,6 +70,20 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
             raise SandboxRefusedError(
                 f"tar member {member.name} is a link with no name of its own, which no unpack lays"
             )
+        if member.islnk() and _target_read_apart(member.linkname):
+            raise SandboxRefusedError(
+                f"tar member {member.name} is a hard link to {member.linkname}, "
+                "a target with a parent step or no name of its own"
+            )
+
+
+def _target_read_apart(linkname: str) -> bool:
+    """Whether unpacks read the hard-link target ``linkname`` apart.
+
+    The kernel resolves such a target, tarfile's fallback normalises it, GNU tar drops all before its last ``..``.
+    """
+    parts = linkname.split("/")
+    return ".." in parts or parts[-1] in ("", ".")
 
 
 class _Landings:
