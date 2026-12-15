@@ -212,6 +212,23 @@ async def test_a_worker_refuses_a_session_whose_facts_name_no_home(fake_sandbox:
         await fake_sandbox.destroy_session(created.id)
 
 
+async def test_a_worker_refuses_a_session_whose_facts_name_an_image_that_is_no_string(fake_sandbox: Any) -> None:
+    created = await fake_sandbox.create_session(fake_spec("imageless", "persistent"))
+    [compute] = fake_sandbox.compute_dirs("imageless")
+    Path(compute, FACTS_NAME).unlink()
+    facts = SessionFacts(
+        workspace_path=fake_sandbox.workspace_disk("imageless"),
+        env={},
+        fields={"home_path": fake_sandbox.home_disk("imageless"), "image": 5},
+    )
+    write_session_facts(Path(compute), facts)
+    try:
+        with pytest.raises(SandboxError, match="name no home or image"):
+            await _peer(fake_sandbox).get_session(created.id)
+    finally:
+        await fake_sandbox.destroy_session(created.id)
+
+
 async def test_a_worker_ends_its_processes_in_a_compute_another_worker_removed_at_its_next_listing(
     fake_sandbox: Any,
 ) -> None:
