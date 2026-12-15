@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -166,6 +167,49 @@ def test_a_missing_base_env_file_fails_the_exec_and_runs_nothing(tmp_path: Path,
     assert done.returncode != 0
     assert done.stdout == b""
     assert str(missing).encode() in done.stderr
+
+
+# Each POSIX ``sh`` an image may carry: bash holds read-only variables, dash and busybox hold none.
+_SHELLS = {"bash": "bash", "dash": "dash", "busybox": "busybox"}
+# What a refused ``export`` leaves of the wrapper's stderr after the shell's own line.
+_ENVIRONMENT_REFUSED = b"tai-exec: cannot set the environment\n"
+
+
+def _host_tool(name: str) -> str:
+    """The host's ``name``; a host without it fails the cases that need it."""
+    found = shutil.which(name)
+    if found is None:
+        pytest.fail(f"{name} is not on this host: the {name}-sh cases need it")
+    return found
+
+
+@pytest.fixture(params=list(_SHELLS))
+def shell_path(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
+    """The param's shell name and the PATH of an image whose ``sh`` is that shell, its other commands the host's."""
+    bin_dir: Path = tmp_path_factory.mktemp(f"{request.param}-sh")
+    (bin_dir / "sh").symlink_to(_host_tool(_SHELLS[request.param]))
+    for command in ("dd", "cat", "echo"):
+        (bin_dir / command).symlink_to(_host_tool(command))
+    return request.param, str(bin_dir)
+
+
+@pytest.mark.parametrize(
+    ("spec", "overlay", "name"),
+    [({"UID": "5"}, {}, "UID"), ({}, {"PPID": "5"}, "PPID")],
+    ids=["a-spec-name", "an-overlay-name"],
+)
+def test_a_name_the_image_s_sh_holds_read_only_fails_the_exec_as_the_wrapper_s_own(
+    tmp_path: Path, shell_path: tuple[str, str], spec: dict[str, str], overlay: dict[str, str], name: str
+) -> None:
+    shell, path = shell_path
+    execs = _Exec(tmp_path, path, _env(**spec))
+    done = execs.run(["echo", "ran"], overlay=_env(**overlay))
+    if shell == "bash":
+        assert (done.returncode, done.stdout) == (126, b"")
+        assert done.stderr.endswith(_ENVIRONMENT_REFUSED)
+        assert f"{name}: readonly variable".encode() in done.stderr
+    else:
+        assert (done.returncode, done.stdout, done.stderr) == (0, b"ran\n", b"")
 
 
 def test_the_base_env_file_is_its_user_s_alone(tmp_path: Path, image_path: str) -> None:

@@ -7,8 +7,9 @@ block at the front of the exec's stdin. Both are ``export NAME='value'`` lines, 
 
 Every exec runs as :func:`wrap_exec`'s command: it reads the block, sources the file, evaluates the block, so an
 overlay key wins over the file's, and becomes the command by ``exec``, in the same process, session and process
-group. The stdin it is handed is the block, :data:`ENV_BLOCK_END`, then the command's own stdin; with an empty
-block, the command's own stdin alone. It needs ``sh`` and ``dd`` in the image.
+group; a line the shell refuses fails the exec with exit 126, the command not run. The stdin it is handed is the
+block, :data:`ENV_BLOCK_END`, then the command's own stdin; with an empty block, the command's own stdin alone. It
+needs ``sh`` and ``dd`` in the image.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ _WRAPPER_NAME = "tai-exec"
 # ``$1`` is the base-env file, ``$2`` the block's length, the command follows. The block is read before the file is
 # sourced, so ``dd`` is found on the compute's own PATH; ``dd`` a byte at a time takes nothing of the command's stdin,
 # as ``head -c`` may. The block and the file's path stay in positional parameters, which no ``export`` line can write.
+# An ``export`` the shell refuses, of a name it holds read-only, ends the shell that runs it, so the file and the block
+# are first set in a subshell, whose end is the wrapper's own failure.
 EXEC_WRAPPER = f"""\
 if [ "$2" -gt 0 ]; then
   b=$(dd bs=1 count="$2" 2>/dev/null) || {{ echo "$0: cannot read the environment block" >&2; exit 126; }}
@@ -40,8 +43,9 @@ if [ "$2" -gt 0 ]; then
   [ "$m" = "{_END_MARK}" ] || {{ echo "$0: the environment block did not arrive whole" >&2; exit 126; }}
 else b=; fi
 set -- "$b" "$@"
-. "$2" || exit 126
-eval "$1" || exit 126
+( . "$2" && eval "$1" ) || {{ echo "$0: cannot set the environment" >&2; exit 126; }}
+. "$2"
+eval "$1"
 shift 3
 exec "$@"
 """
@@ -92,7 +96,10 @@ def env_block(env: Mapping[str, SecretStr]) -> bytes:
 
 
 def check_spec_env(env: Mapping[str, SecretStr]) -> None:
-    """Refuse a spec's ``env`` that the base-env file cannot carry, by name and never by value."""
+    """Refuse a spec's ``env`` whose name is no shell variable name or whose value no shell holds, never by value.
+
+    A name the image's ``sh`` holds read-only passes; it fails each exec as the wrapper's own failure.
+    """
     _check_env(env, refusal=SandboxSpecRejectedError)
 
 
