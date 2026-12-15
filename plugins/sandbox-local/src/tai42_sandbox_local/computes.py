@@ -46,7 +46,7 @@ from tai42_kit.sandbox.host_compute_record import LOCK_WAIT_SECONDS, RECORD_NAME
 
 logger = logging.getLogger(__name__)
 
-_SESSIONS_SUBDIR = ".tai-sandbox"
+SESSIONS_DIRECTORY = ".tai-sandbox"
 _PREPARATIONS_SUBDIR = ".tai-prepare"
 _LOCK_NAME = "lock"
 _HOLDER_REF_KEYS = frozenset({"holder_pid", "holder_start", "boot_id"})
@@ -101,7 +101,7 @@ class HostComputes:
     def __init__(self, root: Path) -> None:
         """Bind ``root``, resolved: a compute directory has one name whatever spelling of the root a worker reads."""
         root = root.resolve()
-        self._sessions = root / _SESSIONS_SUBDIR
+        self._sessions = root / SESSIONS_DIRECTORY
         self._preparations = root / _PREPARATIONS_SUBDIR
 
     @asynccontextmanager
