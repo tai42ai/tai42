@@ -124,13 +124,16 @@ async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitab
 
 
 @asynccontextmanager
-async def _claimed_or_held(resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldStoredFileRecords]:
+async def _claimed_or_held(
+    resource_id: str, ownership: StoredFileOwnership, remove_object: Callable[[], Awaitable[None]]
+) -> AsyncIterator[HeldStoredFileRecords]:
     """The store's ``claim_or_hold`` of ``resource_id``, a claim landing at the block's clean exit.
 
     A block that ends without raising on a key it claimed has written the key's object. A landing
-    the records' home refuses wrote no record: the object is removed and the refusal raised,
-    nothing stored. A landing that raises otherwise is :class:`StoredFileRecordLandingError`, the
-    object left as written.
+    the records' home refuses wrote no record: the object is removed by ``remove_object``, the
+    door's removal through the store's delete seam of what its ``write_object`` wrote, and the
+    refusal raised, nothing stored. A landing that raises otherwise is
+    :class:`StoredFileRecordLandingError`, the object left as written.
     """
     object_written = False
     try:
@@ -139,7 +142,7 @@ async def _claimed_or_held(resource_id: str, ownership: StoredFileOwnership) -> 
             object_written = resource_id not in claim.records
     except StoredFileRecordHomeRefusalError:
         if object_written:
-            await require_storage_provider().delete_objects([resource_id])
+            await remove_object()
         raise
     except Exception as exc:
         if not object_written:
@@ -151,6 +154,7 @@ async def create_stored_file[T](
     resource_id: str,
     ownership: StoredFileOwnership,
     write_object: Callable[[], Awaitable[T]],
+    remove_object: Callable[[], Awaitable[None]],
     *,
     standing: AbstractAsyncContextManager[object],
 ) -> T:
@@ -168,7 +172,7 @@ async def create_stored_file[T](
     refusal in the log.
     """
     _refuse_reserved_key(resource_id)
-    async with standing, _claimed_or_held(resource_id, ownership) as claim:
+    async with standing, _claimed_or_held(resource_id, ownership, remove_object) as claim:
         existing = claim.records.get(resource_id)
         if existing is not None:
             raise StoredFileClaimedError(resource_id, existing)
@@ -176,7 +180,10 @@ async def create_stored_file[T](
 
 
 async def put_stored_file(
-    resource_id: str, ownership: StoredFileOwnership, write_object: Callable[[], Awaitable[None]]
+    resource_id: str,
+    ownership: StoredFileOwnership,
+    write_object: Callable[[], Awaitable[None]],
+    remove_object: Callable[[], Awaitable[None]],
 ) -> bool:
     """Write ``resource_id`` as the stored file ``ownership`` says, whether or not it is one; answer whether one stood.
 
@@ -191,7 +198,7 @@ async def put_stored_file(
     refusal in the log.
     """
     _refuse_reserved_key(resource_id)
-    async with _claimed_or_held(resource_id, ownership) as claim:
+    async with _claimed_or_held(resource_id, ownership, remove_object) as claim:
         if resource_id not in claim.records:
             await _claimed_write(resource_id, write_object)
             return False
@@ -218,7 +225,9 @@ async def _edit_stored_file[T](
             return await write_object()
 
 
-async def write_stored_file[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
+async def write_stored_file[T](
+    resource_id: str, write_object: Callable[[], Awaitable[T]], remove_object: Callable[[], Awaitable[None]]
+) -> T:
     """Write the stored file ``resource_id``: a create owned by the acting principal and private, or its owner's edit.
 
     The record is read, decided and written under its lock
@@ -235,7 +244,9 @@ async def write_stored_file[T](resource_id: str, write_object: Callable[[], Awai
         if existing is None:
             ownership = StoredFileOwnership(owner=decided.owner)
             try:
-                return await create_stored_file(resource_id, ownership, write_object, standing=nullcontext())
+                return await create_stored_file(
+                    resource_id, ownership, write_object, remove_object, standing=nullcontext()
+                )
             except StoredFileClaimedError as exc:
                 existing = exc.record
                 await check_act(existing, OwnershipAct.EDIT, name=resource_id, feature=FILE_FEATURE)

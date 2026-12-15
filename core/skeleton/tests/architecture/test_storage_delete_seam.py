@@ -1,9 +1,10 @@
 """Every delete of a stored object goes through the store writes, where a held object is refused.
 
 A storage provider's ``delete`` and ``delete_objects`` are called only from
-``template/store_writes.py``, and from ``storage/provider_records.py`` for the stored files'
-records under the platform's reserved prefix, a key no stored object takes; a call anywhere else
-would remove an object a stored object still names. A provider is recognised by its receiver: a
+``template/store_writes.py``, and from ``storage/provider_records.py`` for keys under the
+platform's reserved prefix, which no stored object takes: the boot proof's two deletes of its
+proof key and the landing's removal of records. A call anywhere else would remove an object a
+stored object still names. A provider is recognised by its receiver: a
 delete call whose receiver names a provider or a storage.
 """
 
@@ -54,7 +55,7 @@ def test_only_the_store_writes_and_the_records_store_delete_through_a_storage_pr
     sites = _provider_delete_sites()
     assert [site for site in sites if not site.startswith((f"{_SEAM}:", f"{_RECORDS_STORE}:"))] == []
     assert len([site for site in sites if site.startswith(f"{_SEAM}:")]) == 3
-    assert len([site for site in sites if site.startswith(f"{_RECORDS_STORE}:")]) == 1
+    assert len([site for site in sites if site.startswith(f"{_RECORDS_STORE}:")]) == 3
 
 
 def test_the_check_recognises_a_provider_delete() -> None:

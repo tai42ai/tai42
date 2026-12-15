@@ -370,12 +370,15 @@ async def _restore_storage_row(
     async def _write_object() -> None:
         await resource_manager.upload_bytes(path, data, entry.content_type)
 
+    async def _remove_object() -> None:
+        await resource_manager.delete_object(path, standing=nullcontext())
+
     try:
         if mode == "skip":
-            await create_stored_file(path, entry.ownership, _write_object, standing=nullcontext())
+            await create_stored_file(path, entry.ownership, _write_object, _remove_object, standing=nullcontext())
             replaced = False
         else:
-            replaced = await put_stored_file(path, entry.ownership, _write_object)
+            replaced = await put_stored_file(path, entry.ownership, _write_object, _remove_object)
     except StoredFileClaimedError:
         # Skip mode: an existing stored file is left untouched.
         report.details["skipped_existing"] += 1

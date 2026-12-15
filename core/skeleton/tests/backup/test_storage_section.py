@@ -28,7 +28,7 @@ from tai42_contract.template import TemplateEviction
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.registry import BackupMode, import_mode, take_deferred_imports
-from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.ownership import StoredFileOwnership, StoredFileRecordHomeRefusalError
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 from tai42_skeleton.storage.stored_files import StoredFileRecordLandingError
 from tai42_skeleton.template import ResourceManager
@@ -40,6 +40,7 @@ from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
     FailingClaimOrHoldLandings,
     HeldMemoryRecords,
+    HomeRefusedClaimLandings,
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
 )
@@ -441,6 +442,24 @@ async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails
         f"{FailingClaimOrHoldLandings.LANDING_ERROR}"
     )
     assert target.objects == {"a.txt": b"a"}
+    assert records.records == {}
+
+
+@pytest.mark.parametrize("mode", ["overwrite", "skip"])
+async def test_a_new_row_whose_record_the_home_refuses_removes_its_object_and_raises_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
+) -> None:
+    target = app_provider(_MemoryStorage())
+    records = install_stored_file_ownership(monkeypatch, HomeRefusedClaimLandings())
+
+    with (
+        _bound(_manager(target)),
+        import_mode(mode),
+        pytest.raises(StoredFileRecordHomeRefusalError, match=HomeRefusedClaimLandings.HOME_REFUSAL),
+    ):
+        await sections._import_storage({"a.txt": _row(content_text="a", content_type=None)})
+
+    assert target.objects == {}
     assert records.records == {}
 
 
