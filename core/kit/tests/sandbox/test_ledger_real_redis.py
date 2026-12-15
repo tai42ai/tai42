@@ -25,6 +25,7 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.conformance_holds import check_a_sleep_and_a_recovery_beside_a_destroy_that_fails
 from tai42_kit.sandbox.ledger import LedgerStore
 from tai42_kit.sandbox.settings import SandboxSettings
+from tai42_kit.time_testing import poll_until
 
 from .environment_ledger_cases import ENVIRONMENT_LEDGER_CASES
 from .fakes import FakeSandbox, fake_config
@@ -105,8 +106,11 @@ async def test_a_slow_prepare_keeps_its_claim_and_a_second_preparer_reads_its_en
         wrapped_primitive(sandbox, "_prepare_environment", delayed(1.0)),
     ):
         first = asyncio.ensure_future(sandbox.prepare_environment(_DEFINITION))
-        while not await sandbox.environment_ledger.list_rows():
-            await asyncio.sleep(0.01)
+
+        async def _the_first_holds_its_claim() -> bool:
+            return bool(await sandbox.environment_ledger.list_rows())
+
+        await poll_until(_the_first_holds_its_claim)
         second = await peer.prepare_environment(_DEFINITION)
         assert await first == second
     assert (sandbox.prepare_calls, peer.prepare_calls) == (1, 0)
