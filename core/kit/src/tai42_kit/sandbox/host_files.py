@@ -3,7 +3,8 @@
 An entry's answer is the host's ``lstat`` of the path, a link's target its own text. A transfer moves regular files
 alone, at the path the kit resolved. A read opens the path without blocking and reads its kind on the open
 descriptor, and a write reads its kind before writing, so a FIFO, a device or a socket is refused at once and no
-thread waits on it; the blocking part runs off the loop. A write lands whole by a rename, or not at all.
+thread waits on it; the blocking part runs off the loop. A write lands whole by a new entry in the file's directory
+renamed over it, or not at all; a directory that takes no new entry refuses the write.
 """
 
 from __future__ import annotations
@@ -59,8 +60,10 @@ async def write_host_file(path: str, data: bytes) -> None:
     """Write ``data`` to the regular file at the host ``path``, a link there writing its target.
 
     Its missing directories are made; a path that is no regular file, or cannot be one, raises the base
-    :class:`SandboxError` naming ``path``. A write whose caller is cancelled before it lands never lands: the file is
-    as it was, then and after the write's thread ends.
+    :class:`SandboxError` naming ``path``. The write lands by a new entry in the file's directory, so a directory that
+    takes none (no write permission on it, another user's file in a sticky directory, a file that is a mount point)
+    raises the base :class:`SandboxError` naming ``path`` and leaves the file as it was. A write whose caller is
+    cancelled before it lands never lands: the file is as it was, then and after the write's thread ends.
     """
     landing = _Landing()
     try:
@@ -69,7 +72,7 @@ async def write_host_file(path: str, data: bytes) -> None:
         landing.abandon()
         raise
     except OSError as exc:
-        raise SandboxError(f"sandbox put_file failed for {path!r}: {exc}") from exc
+        raise SandboxError(f"sandbox put_file failed for {path!r}: {exc.strerror}") from exc
 
 
 def _read_regular_file(path: str) -> bytes:
@@ -144,9 +147,8 @@ def _regular_file_mode(path: str, *, named: str) -> int | None:
 
 
 def _open_beside(path: str) -> tuple[int, str]:
-    """A new file, open for writing, of a random name in ``path``'s directory: its descriptor and its path."""
-    directory, name = os.path.split(path)
-    written = os.path.join(directory, f".{name}.{secrets.token_hex(8)}")
+    """A new file, open for writing, of a short random name in ``path``'s directory: its descriptor and its path."""
+    written = os.path.join(os.path.dirname(path), f".put-{secrets.token_hex(8)}")
     return os.open(written, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666), written
 
 

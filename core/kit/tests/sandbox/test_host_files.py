@@ -152,6 +152,32 @@ async def test_a_write_whose_landing_fails_leaves_the_file_and_nothing_beside_it
     assert (os.listdir(root), Path(path).read_bytes()) == (["note.txt"], b"before")
 
 
+@pytest.mark.parametrize("before", [b"before", None], ids=["over-a-file", "where-nothing-was"])
+async def test_a_write_to_a_name_as_long_as_the_host_allows_lands(root: str, before: bytes | None) -> None:
+    path = os.path.join(root, "n" * os.pathconf(root, "PC_NAME_MAX"))
+    if before is not None:
+        Path(path).write_bytes(before)
+    await write_host_file(path, b"new")
+    assert (Path(path).read_bytes(), os.listdir(root)) == (b"new", [os.path.basename(path)])
+
+
+async def test_a_write_whose_directory_takes_no_new_entry_is_refused_naming_its_path_and_leaves_the_file(
+    root: str,
+) -> None:
+    directory = Path(root, "closed")
+    directory.mkdir()
+    path = str(directory / "note.txt")
+    Path(path).write_bytes(b"before")
+    directory.chmod(0o555)
+    try:
+        with pytest.raises(SandboxError, match=rf"^sandbox put_file failed for '{path}': Permission denied$") as failed:
+            await write_host_file(path, b"new")
+        assert type(failed.value) is SandboxError
+        assert (Path(path).read_bytes(), os.listdir(directory)) == (b"before", ["note.txt"])
+    finally:
+        directory.chmod(0o755)
+
+
 async def test_a_write_through_a_link_to_a_file_writes_its_target(root: str) -> None:
     Path(root, "real.txt").write_bytes(b"old")
     os.symlink("real.txt", os.path.join(root, "link.txt"))
