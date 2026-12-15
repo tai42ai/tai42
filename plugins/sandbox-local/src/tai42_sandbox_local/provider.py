@@ -163,7 +163,7 @@ class LocalSandbox(ManagedSandbox):
                 path = _durable_disk(root, workspace_key, disk)
                 try:
                     os.makedirs(root, exist_ok=True)
-                    os.mkdir(path, 0o700)
+                    os.mkdir(path)
                 except FileExistsError:
                     continue
                 except OSError as exc:
@@ -219,7 +219,7 @@ class LocalSandbox(ManagedSandbox):
             if spec.durability == "ephemeral":
                 with _step("make the session's scratch"):
                     for disk in (workspace, home):
-                        os.makedirs(disk, 0o700)
+                        os.makedirs(disk)
             mounts = (DiskMount(str(workspace), WORKSPACE_MOUNT), DiskMount(str(home), spec.home_path))
             return mounts if environment_mount is None else (*mounts, environment_mount)
 

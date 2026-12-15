@@ -59,7 +59,7 @@ def make_rule_door(compute_directory: Path) -> None:
     """Make the two fifos a holder opens in its ``compute_directory`` as it starts."""
     for name in (RULES_FIFO, RESULT_FIFO):
         try:
-            os.mkfifo(compute_directory / name, 0o600)
+            os.mkfifo(compute_directory / name)
         except OSError as exc:
             raise SandboxError(f"the fifo {compute_directory / name} cannot be made: {exc}") from exc
 

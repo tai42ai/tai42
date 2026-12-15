@@ -115,7 +115,7 @@ class HostComputes:
         path = self._sessions / _LOCK_NAME
         try:
             os.makedirs(self._sessions, exist_ok=True)
-            lock_fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            lock_fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC)
         except OSError as exc:
             raise SandboxError(f"the host's lock {path} cannot be opened: {exc}") from exc
         try:

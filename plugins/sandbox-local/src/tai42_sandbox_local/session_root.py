@@ -233,7 +233,6 @@ def build_session_root(plan: RootPlan, mounts: Mounts, *, host: str = "/") -> No
         descriptor, written = tempfile.mkstemp(dir=plan.mount_point)
         with os.fdopen(descriptor, "w", encoding="ascii") as file:
             file.write(f"nameserver {plan.resolver}\n")
-            os.fchmod(descriptor, 0o644)
         mounts.bind(written, path)
         # The mount keeps the file.
         os.unlink(written)
@@ -251,4 +250,4 @@ def build_session_root(plan: RootPlan, mounts: Mounts, *, host: str = "/") -> No
 
 
 def _make_empty_file(path: str) -> None:
-    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644))
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC))
