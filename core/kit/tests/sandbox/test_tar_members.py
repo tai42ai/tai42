@@ -118,9 +118,12 @@ _OUTSIDE = [
     pytest.param([("out/./.", _SYM, "y")], id="a-symbolic-link-named-by-the-workspace-s-link-and-two-dots"),
     pytest.param([("out/./", _SYM, "y")], id="a-symbolic-link-named-by-the-workspace-s-link-a-dot-and-a-slash"),
     pytest.param([("l", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-the-tar-s-link"),
-    pytest.param([("l", _SYM, "../x"), ("l", _FILE, "x")], id="a-file-at-the-tar-s-link"),
     pytest.param([("l", _SYM, "sub"), ("l", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-the-last-link-of-a-name"),
     pytest.param([("new/l", _SYM, "/etc"), ("new/l/x", _FILE, "x")], id="through-a-link-in-a-directory-the-tar-makes"),
+    pytest.param(
+        [("d", _DIR, ""), ("d", _SYM, "/etc"), ("d/x", _FILE, "x")],
+        id="through-a-link-laid-over-a-directory-the-tar-makes",
+    ),
     pytest.param(
         [("new/deep/l", _SYM, "../.."), ("new/deep/l/../x", _FILE, "x")], id="stepping-up-from-a-link-the-tar-makes"
     ),
@@ -146,9 +149,7 @@ _AT_THE_MARKER = [
     pytest.param([(f"/{SESSION_MARKER_NAME}", _FILE, "forged")], id="by-an-absolute-name"),
     pytest.param([(f"sub/../{SESSION_MARKER_NAME}/", _SYM, "x")], id="by-a-link-s-name-with-a-trailing-slash"),
     pytest.param([(f"rootlink/{SESSION_MARKER_NAME}", _FILE, "forged")], id="through-the-workspace-s-link"),
-    pytest.param([("mark", _FILE, "forged")], id="at-the-workspace-s-link-to-it"),
     pytest.param([("x", _SYM, "."), (f"x/{SESSION_MARKER_NAME}", _FILE, "forged")], id="through-the-tar-s-link"),
-    pytest.param([("m", _SYM, SESSION_MARKER_NAME), ("m", _FILE, "forged")], id="at-the-tar-s-link-to-it"),
     pytest.param([("mark/.", _SYM, "x")], id="a-link-named-by-the-workspace-s-link-to-it-and-a-dot"),
 ]
 
@@ -176,6 +177,44 @@ async def test_a_symbolic_link_is_carried_whatever_it_points_at(workspace: _Work
     assert os.readlink(workspace.root / "bin/python") == "/usr/bin/python3"
     assert os.readlink(workspace.root / "up") == "../../x"
     assert (workspace.root / "mark").read_text() == "inside"
+
+
+def _unpack_as_the_runtime(stream: bytes, path: Path) -> None:
+    """Unpack ``stream`` in ``path`` as the runtime's ``tar -x`` does, a member laid in place of a link at its name."""
+    subprocess.run(["tar", "-x", "-C", str(path)], input=stream, check=True, timeout=WAIT_TIMEOUT_S)
+
+
+def _laid_alone(kind: bytes) -> str:
+    return "mine" if kind == _FILE else ""
+
+
+@pytest.mark.parametrize("kind", [_FILE, _FIFO], ids=["file", "fifo"])
+@pytest.mark.parametrize("name", ["./out", "rootlink", "mark"], ids=["out-of-it", "to-a-directory", "to-the-marker"])
+async def test_a_member_that_is_no_directory_takes_the_place_of_the_workspace_s_link_at_its_name(
+    workspace: _Workspace, name: str, kind: bytes
+) -> None:
+    entry = (name, kind, _laid_alone(kind))
+    await workspace.check(entry)
+    _unpack_as_the_runtime(_tar(entry), workspace.root)
+    landed = workspace.root / name
+    if kind == _FILE:
+        assert landed.read_text() == "mine"
+    else:
+        assert landed.is_fifo()
+    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
+    assert os.listdir(workspace.beside) == ["secret"]
+
+
+@pytest.mark.parametrize("kind", [_FILE, _FIFO], ids=["file", "fifo"])
+@pytest.mark.parametrize("target", ["../x", SESSION_MARKER_NAME], ids=["out-of-it", "to-the-marker"])
+async def test_a_member_that_is_no_directory_at_the_tar_s_link_is_judged_at_its_own_name(
+    workspace: _Workspace, target: str, kind: bytes
+) -> None:
+    entries = (("l", _SYM, target), ("l", kind, _laid_alone(kind)))
+    await workspace.check(*entries)
+    _unpack_as_the_runtime(_tar(*entries), workspace.root)
+    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
+    assert not (workspace.root.parent / "x").exists()
 
 
 @pytest.mark.parametrize(
@@ -275,7 +314,6 @@ _ON_A_DIRECTORY = [
     pytest.param([], "sub", id="the-workspace-s-directory"),
     pytest.param([], ".", id="the-put-s-own-directory"),
     pytest.param([("d", _DIR, "")], "d", id="a-directory-the-tar-makes"),
-    pytest.param([], "rootlink", id="the-workspace-s-link-to-a-directory"),
 ]
 
 
@@ -294,7 +332,7 @@ async def test_a_member_landing_on_a_directory_leaves_it_a_directory_for_the_mem
 
 
 @pytest.mark.parametrize("kind", [_FILE, _FIFO], ids=["file", "fifo"])
-@pytest.mark.parametrize("name", ["sub", ".", "rootlink"])
+@pytest.mark.parametrize("name", ["sub", "."])
 async def test_a_member_landing_on_a_directory_leaves_the_workspace_s_links_under_it_for_the_members_after_it(
     workspace: _Workspace, name: str, kind: bytes
 ) -> None:

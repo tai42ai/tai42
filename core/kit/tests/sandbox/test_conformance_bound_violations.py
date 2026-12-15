@@ -234,6 +234,16 @@ async def test_a_tar_entry_at_the_marker_taken_or_written_is_caught(
         await check_the_marker_is_the_platform_s(permissive_sandbox_handing(session_cls), FAKE_CONFORMANCE_CONFIG)
 
 
+class _FileThroughTheTarSLinkSession(FakeSandboxSession):
+    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
+        await super()._put_directory(path, tar_stream)
+        if any(member.isfile() and member.name == "m" for member in tar_members(tar_stream)):
+            # A file entry written through the tar's link at its name, onto the marker, the link left standing.
+            self._files.pop(f"{self.workspace_path}/m", None)
+            self._links[f"{self.workspace_path}/m"] = SESSION_MARKER_NAME
+            self._files[f"{self.workspace_path}/{SESSION_MARKER_NAME}"] = b"mine"
+
+
 @pytest.mark.parametrize(
     ("session_cls", "failure"),
     [
@@ -248,6 +258,10 @@ async def test_a_tar_entry_at_the_marker_taken_or_written_is_caught(
         (
             _LinkEntryLandingElsewhereSession,
             r"^a link replacing the link to the marker, put at the root as '\.', did not land$",
+        ),
+        (
+            _FileThroughTheTarSLinkSession,
+            r"^a file replacing the tar's link to the marker, put at the root as '\.', did not land$",
         ),
     ],
 )

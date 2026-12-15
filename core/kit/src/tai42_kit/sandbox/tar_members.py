@@ -49,10 +49,11 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
     """Refuse a tar that, unpacked in the resolved directory ``path``, writes outside ``root`` or at the marker.
 
     Each member is judged where it lands: its name walked from ``path`` through ``stat``'s answers and what the
-    members before it lay, the last component of a symbolic link's own name not followed. A symbolic link is carried
-    whatever it points at, since what goes through it is judged. A member that is no directory, regular file, symbolic
-    link or fifo, a hard link among them, raises :class:`SandboxRefusedError`. A member landing outside or named by an
-    absolute path raises :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker,
+    members before it lay. A member that is no directory lands in place of the file, link or fifo standing at its name,
+    a link there not followed; a file or fifo lands on a directory standing there. A symbolic link is carried whatever
+    it points at, since what goes through it is judged. A member that is no directory, regular file, symbolic link or
+    fifo, a hard link among them, raises :class:`SandboxRefusedError`. A member landing outside or named by an absolute
+    path raises :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker,
     :class:`~tai42_contract.sandbox.SandboxPlatformPathError`. Past those, a symbolic link inside ``root`` whose name
     ends in ``.`` or ``..`` raises :class:`SandboxRefusedError`. The members are a whole tar's, so a refusal comes
     before any is unpacked.
@@ -87,12 +88,11 @@ class _Landings:
     async def check(self, member: tarfile.TarInfo) -> None:
         """Refuse ``member`` by where it lands, or keep what it lays for the members after it."""
         name = member.name.lstrip("/")
-        if member.issym():
-            directory, landing = await self._own_path(name)
-            existing_directory = directory.existing_directory
-        else:
+        if member.isdir():
             walked = await self._walk(name)
             landing, existing_directory = walked.path, walked.existing_directory
+        else:
+            landing, existing_directory = await self._own_landing(name, keeps_a_directory=not member.issym())
         check_not_marker(landing, root=self._root, path=member.name)
         if member.name.startswith("/"):
             raise SandboxTarMemberOutsideWorkspaceError(member.name)
@@ -104,15 +104,27 @@ class _Landings:
         if existing_directory is not None:
             self._lay(landing, _laid_entry(member), existing_directory=existing_directory)
 
-    async def _own_path(self, name: str) -> tuple[WalkedPath, str]:
-        """``name``'s directory walked, and the path of ``name``'s own last component in it, not followed."""
+    async def _own_landing(self, name: str, *, keeps_a_directory: bool) -> tuple[str, str | None]:
+        """Where a file, fifo or symbolic link named ``name`` lands, and the deepest directory that exists on the way.
+
+        It lands at its own last component in its walked directory, in place of what stands there: a link there is not
+        followed. With ``keeps_a_directory`` a directory standing there is kept for the members after it, which cannot
+        reach past a file or fifo laid in its place; a symbolic link is laid there, since an unpack replaces an empty
+        directory with it.
+        """
         head, last = posixpath.split(name.rstrip("/"))
         if last in ("", ".", ".."):
             # The name is a directory's, reached through every component, with none of its own to keep.
             walked = await self._walk(name)
-            return walked, walked.path
-        walked = await self._walk(head)
-        return walked, posixpath.join(walked.path, last)
+            return walked.path, walked.existing_directory
+        directory = await self._walk(head)
+        landing = posixpath.join(directory.path, last)
+        if directory.existing_directory != directory.path or not keeps_a_directory:
+            return landing, directory.existing_directory
+        standing = await self._stat(landing)
+        if standing is not None and standing.kind == "directory":
+            return landing, landing
+        return landing, directory.path
 
     async def _walk(self, name: str) -> WalkedPath:
         return await walk_workspace_path(posixpath.join(self._path, name), root=self._root, stat=self._stat)
