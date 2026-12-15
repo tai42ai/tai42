@@ -10,11 +10,12 @@ built-in ``execute`` tool a LIVE durable shell (dormant under ``StateBackend``) 
 scratch tree durable across a threaded run's turns.
 
 ROOTING: the agent's non-skills tree is rooted at ``f"{session.workspace_path}/project"``
-— provider-agnostic (``/workspace/project`` under a container provider,
-``<root>/<workspace_key>/project`` under the direct-host provider). Every exec runs with
-that project dir as its cwd and every file-transfer path resolves under it, so a
-credential directory the adapter writes OUTSIDE ``project`` (``f"{ws}/.creds"``, the deep
-agent's bearer-cred path) is never reachable through the agent's file tools.
+— provider-agnostic (``/workspace/project`` under a container provider, and under the local
+provider, which runs each session in namespaces of its own with its workspace mounted at
+``/workspace``). Every exec runs with that project dir as its cwd and every file-transfer path
+resolves under it, so a credential directory the adapter writes OUTSIDE ``project``
+(``f"{ws}/.creds"``, the deep agent's bearer-cred path) is never reachable through the agent's
+file tools.
 
 ``BaseSandbox`` marks FOUR members abstract — the SYNC ``execute`` / ``upload_files`` /
 ``download_files`` and the ``id`` property. The deep agent drives only the async faces
