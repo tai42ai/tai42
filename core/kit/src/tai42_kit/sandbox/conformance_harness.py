@@ -293,6 +293,22 @@ def raising_once_done(error: BaseException) -> Callable[[Callable[..., Awaitable
     return _wrap
 
 
+def raising_on(
+    argument: object, error: BaseException
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """A :func:`wrapped_primitive` wrap whose primitive raises ``error`` where its first argument is ``argument``."""
+
+    def _wrap(original: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def _raise_on(first: object, *args: Any, **kwargs: Any) -> Any:
+            if first == argument:
+                raise error
+            return await original(first, *args, **kwargs)
+
+        return _raise_on
+
+    return _wrap
+
+
 def delayed(seconds: float) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
     """A :func:`wrapped_primitive` wrap whose primitive runs ``seconds`` late."""
 

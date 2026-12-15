@@ -23,6 +23,7 @@ from tai42_kit.sandbox.conformance_harness import (
     overridden_settings,
     preceded_by,
     raising,
+    raising_on,
     unanswered,
     with_permissive_policy,
     wrapped_primitive,
@@ -241,17 +242,9 @@ async def test_a_removal_that_raises_is_raised_once_the_others_are_done_and_its_
     failing, *others = await sandbox.list_prepared_environments()
     failure = SandboxError("removal failed")
 
-    def remove(original: _Primitive) -> _Primitive:
-        async def _remove(cache_key: str) -> None:
-            if cache_key == failing.cache_key:
-                raise failure
-            await original(cache_key)
-
-        return _remove
-
     _past_the_retention(sandbox)
     with (
-        wrapped_primitive(sandbox, "_remove_environment", remove),
+        wrapped_primitive(sandbox, "_remove_environment", raising_on(failing.cache_key, failure)),
         pytest.raises(SandboxActsFailedError) as raised,
     ):
         await sandbox.remove_expired_prepared_environments()

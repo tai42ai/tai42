@@ -35,6 +35,7 @@ from tai42_kit.sandbox.conformance_harness import (
     overridden_settings,
     preceded_by,
     raising,
+    raising_on,
     raising_once_done,
     recovered_beside,
     unanswered,
@@ -920,15 +921,9 @@ async def test_a_destroy_of_a_lapsed_create_tries_each_compute_and_keeps_the_dis
         ListedCompute(workspace_key=KEY, durability="persistent", row_id=row.id, provider_ref={"id": "second"})
     )
 
-    def _first_refuses(original: _Primitive) -> _Primitive:
-        async def _destroy(provider_ref: dict[str, Any]) -> Any:
-            if provider_ref["id"] == "half-made":
-                raise OSError("no answer")
-            return await original(provider_ref)
+    first_refuses = raising_on({"id": "half-made"}, OSError("no answer"))
 
-        return _destroy
-
-    with wrapped_primitive(sandbox, "_destroy_compute", _first_refuses), pytest.raises(SandboxActsFailedError):
+    with wrapped_primitive(sandbox, "_destroy_compute", first_refuses), pytest.raises(SandboxActsFailedError):
         await sandbox.destroy_session(row.id)
 
     assert [compute.provider_ref["id"] for compute in sandbox.orphans] == ["half-made"]

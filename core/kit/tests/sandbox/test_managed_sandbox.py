@@ -6,7 +6,6 @@ compute each ends where a peer slept and woke the session since the handle was m
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -20,8 +19,8 @@ from tai42_contract.sandbox import (
     SandboxVerbNotSupportedError,
 )
 
-from tai42_kit.sandbox import KitSandboxSession, ListedCompute, ManagedSandbox, ProviderRef
-from tai42_kit.sandbox.conformance_harness import raising, with_permissive_policy, wrapped_primitive
+from tai42_kit.sandbox import KitSandboxSession, ListedCompute, ManagedSandbox
+from tai42_kit.sandbox.conformance_harness import raising, raising_on, with_permissive_policy, wrapped_primitive
 from tai42_kit.sandbox.markers import MARKER_SANDBOX
 
 from .fakes import FakeSandbox, session_spec
@@ -108,16 +107,11 @@ async def test_a_reap_whose_first_end_raises_ends_every_other_expired_session_th
     failing, *others = await sandbox.session_ledger.list_rows()
     failure = SandboxError("destroy failed")
 
-    def destroy(original: Callable[..., Awaitable[bool]]) -> Callable[..., Awaitable[bool]]:
-        async def _destroy(provider_ref: ProviderRef) -> bool:
-            if provider_ref == failing.provider_ref:
-                raise failure
-            return await original(provider_ref)
-
-        return _destroy
-
     sandbox.clock += timedelta(seconds=60)
-    with wrapped_primitive(sandbox, "_destroy_compute", destroy), pytest.raises(SandboxActsFailedError) as raised:
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", raising_on(failing.provider_ref, failure)),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
         await sandbox.reap()
 
     assert raised.value.exceptions == (failure,)

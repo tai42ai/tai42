@@ -19,13 +19,14 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import ListedCompute, ListedEnvironment, ProviderObject, ProviderRef
+from tai42_kit.sandbox import ListedCompute, ListedEnvironment, ProviderObject
 from tai42_kit.sandbox.claims import Claim, ClaimLostError
 from tai42_kit.sandbox.conformance_harness import (
     followed_by,
     held,
     preceded_by,
     raising,
+    raising_on,
     unanswered,
     with_permissive_policy,
     wrapped_primitive,
@@ -89,18 +90,6 @@ async def _lapsed_create(sandbox: FakeSandbox, key: str, durability: SandboxDura
     await sandbox.session_ledger.take_for_create(row, Claim.new(_SHORT_SECONDS))
     await asyncio.sleep(_PAST_SHORT_SECONDS)
     return row
-
-
-def _refusing_to_end(compute_id: str, failure: Exception) -> Callable[[_Primitive], _Primitive]:
-    def _wrap(original: _Primitive) -> _Primitive:
-        async def _destroy(provider_ref: ProviderRef) -> bool:
-            if provider_ref["id"] == compute_id:
-                raise failure
-            return await original(provider_ref)
-
-        return _destroy
-
-    return _wrap
 
 
 @contextlib.asynccontextmanager
@@ -298,7 +287,7 @@ async def test_a_lapsed_creating_row_whose_compute_does_not_end_is_removed_and_t
 
     with (
         caplog.at_level(logging.WARNING),
-        wrapped_primitive(sandbox, "_destroy_compute", _refusing_to_end("stuck", failure)),
+        wrapped_primitive(sandbox, "_destroy_compute", raising_on({"id": "stuck"}, failure)),
         pytest.raises(SandboxActsFailedError) as raised,
     ):
         await sandbox.recover_orphans()
@@ -630,7 +619,7 @@ async def test_an_ending_that_raises_is_raised_once_every_other_case_is_done() -
     failure = SandboxError("engine refused")
 
     with (
-        wrapped_primitive(sandbox, "_destroy_compute", _refusing_to_end("bad", failure)),
+        wrapped_primitive(sandbox, "_destroy_compute", raising_on({"id": "bad"}, failure)),
         pytest.raises(SandboxActsFailedError) as raised,
     ):
         await sandbox.recover_orphans()
