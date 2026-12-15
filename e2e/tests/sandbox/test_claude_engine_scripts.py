@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
+from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.scripted_engine.left_on_home import (
     leave_endless_placed_values,
     leave_irremovable_credentials,
@@ -151,3 +153,116 @@ async def test_settle_on_a_home_whose_record_is_never_written_does_not_end(home:
     settling = await home.spawn("settle")
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(settling.wait(), timeout=1)
+
+
+def _input_turn(turn: int, steps: Mapping[str, object]) -> protocol.TurnFrame:
+    """A turn whose text names the steps ``plays_each_input.py`` plays."""
+    text = protocol.TurnInput(text=json.dumps(steps), attachments=[])
+    return protocol.TurnFrame(id=f"turn-{turn}", turn=turn, input=text, reach=[])
+
+
+async def _written_down(home: EngineHome, record: str, count: int = 1) -> list[dict[str, object]]:
+    """The lines of the home's ``record``, once it holds ``count`` whole ones."""
+
+    async def written() -> list[dict[str, object]] | None:
+        path = home.path / record
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        lines = text.splitlines() if text.endswith("\n") else []
+        return [json.loads(line) for line in lines] if len(lines) >= count else None
+
+    return await wait_for_async(written, deadline=20, interval=0.02, message=f"the home never held {record}")
+
+
+async def test_the_engine_that_plays_each_input_sends_the_turn_s_frames_then_the_steps_after_its_end(
+    home: EngineHome,
+) -> None:
+    home.play_script(_SCRIPTS / "plays_each_input.py")
+    assert await home.start() == (0, "")
+    relay = await home.attach()
+    steps = {
+        "turn": [
+            {"event": "message.final", "data": {"text": "done"}},
+            {"figures": {"input_tokens": 3, "output_tokens": 4, "cost_usd": 0.5}},
+        ],
+        "after": [{"fail": "relay_killed", "message": "the relay was killed"}],
+    }
+    await relay.send(_input_turn(1, steps))
+    assert await relay.read_a(protocol.TakenFrame) == protocol.TakenFrame(id="turn-1")
+    event = await relay.read_a(protocol.EventFrame)
+    assert (event.turn, event.event) == (1, protocol.EngineEvent(name="message.final", data={"text": "done"}))
+    figures = await relay.read_a(protocol.FiguresFrame)
+    assert (figures.input_tokens, figures.output_tokens, figures.cost_usd) == (3, 4, 0.5)
+    done = await relay.read_a(protocol.TurnDoneFrame)
+    await relay.ack(event.seq, done.seq)
+    failed = await relay.read_a(protocol.FailFrame)
+    assert (failed.code, failed.message) == ("relay_killed", "the relay was killed")
+    assert relay.hello is not None
+    (written,) = await _written_down(home, "turns")
+    assert written == {
+        "engine_id": relay.hello.engine_id,
+        "frame": {"id": "turn-1", "turn": 1, "input": {"text": json.dumps(steps), "attachments": []}, "reach": []},
+    }
+
+
+async def test_the_engine_that_plays_each_input_writes_down_each_request_s_end_and_each_engine_turn_s_answer(
+    home: EngineHome,
+) -> None:
+    home.play_script(_SCRIPTS / "plays_each_input.py")
+    assert await home.start() == (0, "")
+    relay = await home.attach()
+    steps = {"turn": [{"describe": "acme_echo"}], "after": [{"engine_turn": "peer"}]}
+    await relay.send(_input_turn(1, steps))
+    await relay.read_a(protocol.TakenFrame)
+    described = await relay.read_a(protocol.DescribeFrame)
+    await relay.send(protocol.DescribeResultFrame(name="acme_echo", error="no tool acme_echo"))
+    done = await relay.read_a(protocol.TurnDoneFrame)
+    await relay.ack(done.seq)
+    asked = await relay.read_a(protocol.EngineTurnFrame)
+    assert asked.kind == "peer"
+    await relay.send(protocol.TurnOpenedFrame(seq=asked.seq, error="a turn is running"))
+    assert described.name == "acme_echo"
+    assert relay.hello is not None
+    engine_id = relay.hello.engine_id
+    assert await _written_down(home, "requests") == [
+        {"engine_id": engine_id, "describe": {"name": "acme_echo", "error": "no tool acme_echo"}}
+    ]
+    assert await _written_down(home, "engine-turns") == [
+        {"engine_id": engine_id, "seq": asked.seq, "error": "a turn is running"}
+    ]
+
+
+async def test_the_engine_that_plays_each_input_writes_down_each_credentials_frame_with_the_files_it_found(
+    home: EngineHome,
+) -> None:
+    home.play_script(_SCRIPTS / "plays_each_input.py")
+    assert await home.start() == (0, "")
+    relay = await home.attach()
+    (home.path / "creds").mkdir(exist_ok=True)
+    (home.path / "creds" / "ANTHROPIC_API_KEY").write_text("acme", encoding="utf-8")
+    signin = protocol.ConnectionSignin(way="api_key", label="API key")
+    await relay.send(protocol.CredentialsFrame(id="creds-1", signin=signin, secret=["ANTHROPIC_API_KEY"], options={}))
+    assert await relay.read_a(protocol.TakenFrame) == protocol.TakenFrame(id="creds-1")
+    assert relay.hello is not None
+    assert await _written_down(home, "credentials") == [
+        {
+            "engine_id": relay.hello.engine_id,
+            "frame": {
+                "id": "creds-1",
+                "signin": {"way": "api_key", "label": "API key"},
+                "secret": ["ANTHROPIC_API_KEY"],
+                "options": {},
+            },
+            "files": {"ANTHROPIC_API_KEY": "acme"},
+        }
+    ]
+
+
+async def test_the_engine_that_plays_each_input_ends_with_the_fatal_a_step_names(home: EngineHome) -> None:
+    home.play_script(_SCRIPTS / "plays_each_input.py")
+    assert await home.start() == (0, "")
+    relay = await home.attach()
+    await relay.send(_input_turn(1, {"turn": [{"fatal": "the vendor's process failed"}]}))
+    await relay.read_a(protocol.TakenFrame)
+    fatal = await relay.read_a(protocol.FatalFrame)
+    assert fatal.message.startswith("RuntimeError: the vendor's process failed")
+    await home.wait_until_free()
