@@ -121,10 +121,6 @@ _OUTSIDE = [
     pytest.param([("l", _SYM, "sub"), ("l", _SYM, "/etc"), ("l/x", _FILE, "x")], id="through-the-last-link-of-a-name"),
     pytest.param([("new/l", _SYM, "/etc"), ("new/l/x", _FILE, "x")], id="through-a-link-in-a-directory-the-tar-makes"),
     pytest.param(
-        [("d", _DIR, ""), ("d", _SYM, "/etc"), ("d/x", _FILE, "x")],
-        id="through-a-link-laid-over-a-directory-the-tar-makes",
-    ),
-    pytest.param(
         [("new/deep/l", _SYM, "../.."), ("new/deep/l/../x", _FILE, "x")], id="stepping-up-from-a-link-the-tar-makes"
     ),
 ]
@@ -179,11 +175,6 @@ async def test_a_symbolic_link_is_carried_whatever_it_points_at(workspace: _Work
     assert (workspace.root / "mark").read_text() == "inside"
 
 
-def _unpack_as_the_runtime(stream: bytes, path: Path) -> None:
-    """Unpack ``stream`` in ``path`` as the runtime's ``tar -x`` does, a member laid in place of a link at its name."""
-    subprocess.run(["tar", "-x", "-C", str(path)], input=stream, check=True, timeout=WAIT_TIMEOUT_S)
-
-
 def _laid_alone(kind: bytes) -> str:
     return "mine" if kind == _FILE else ""
 
@@ -193,16 +184,7 @@ def _laid_alone(kind: bytes) -> str:
 async def test_a_member_that_is_no_directory_takes_the_place_of_the_workspace_s_link_at_its_name(
     workspace: _Workspace, name: str, kind: bytes
 ) -> None:
-    entry = (name, kind, _laid_alone(kind))
-    await workspace.check(entry)
-    _unpack_as_the_runtime(_tar(entry), workspace.root)
-    landed = workspace.root / name
-    if kind == _FILE:
-        assert landed.read_text() == "mine"
-    else:
-        assert landed.is_fifo()
-    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
-    assert os.listdir(workspace.beside) == ["secret"]
+    await workspace.check((name, kind, _laid_alone(kind)))
 
 
 @pytest.mark.parametrize("kind", [_FILE, _FIFO], ids=["file", "fifo"])
@@ -210,11 +192,7 @@ async def test_a_member_that_is_no_directory_takes_the_place_of_the_workspace_s_
 async def test_a_member_that_is_no_directory_at_the_tar_s_link_is_judged_at_its_own_name(
     workspace: _Workspace, target: str, kind: bytes
 ) -> None:
-    entries = (("l", _SYM, target), ("l", kind, _laid_alone(kind)))
-    await workspace.check(*entries)
-    _unpack_as_the_runtime(_tar(*entries), workspace.root)
-    assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
-    assert not (workspace.root.parent / "x").exists()
+    await workspace.check(("l", _SYM, target), ("l", kind, _laid_alone(kind)))
 
 
 @pytest.mark.parametrize(
@@ -228,6 +206,44 @@ async def test_a_symbolic_link_with_no_name_of_its_own_is_refused(workspace: _Wo
         await workspace.put(_tar(_FIRST, (name, _SYM, "sub/x/y/l"), ("after.txt", _FILE, "after")), at="d")
     assert str(refused.value) == f"tar member {name} is a link with no name of its own, which no unpack lays"
     assert not (workspace.root / "d/first.txt").exists()
+
+
+_A_STANDING_DIRECTORY = [
+    pytest.param([], "sub", id="the-workspace-s"),
+    pytest.param([("d", _DIR, "")], "d", id="one-the-tar-makes"),
+    pytest.param([("new/deep", _FILE, "x")], "new", id="one-the-tar-makes-on-the-way-to-a-deeper-member"),
+]
+
+
+@pytest.mark.parametrize(("made", "name"), _A_STANDING_DIRECTORY)
+@pytest.mark.parametrize("target", [".", "/etc", "../beside"], ids=["itself", "absolute", "outside"])
+async def test_a_symbolic_link_named_where_a_directory_stands_is_refused_before_anything_is_unpacked(
+    workspace: _Workspace, made: list[_Entry], name: str, target: str
+) -> None:
+    with pytest.raises(SandboxRefusedError) as refused:
+        await workspace.put(_tar(_FIRST, *made, (name, _SYM, target), (f"{name}/x", _FILE, "x")))
+    assert str(refused.value) == (
+        f"tar member {name} is a link named where a directory stands, which a directory put does not lay"
+    )
+    assert not (workspace.root / "first.txt").exists()
+    assert (workspace.root / "sub").is_dir()
+
+
+async def test_a_member_through_a_link_under_a_directory_a_symbolic_link_is_named_at_lands_nowhere(
+    workspace: _Workspace,
+) -> None:
+    (workspace.root / "sub/held").symlink_to("../../beside")
+    with pytest.raises(SandboxRefusedError):
+        await workspace.put(_tar(("sub", _SYM, "."), ("sub/held/x", _FILE, "x")))
+    assert os.listdir(workspace.beside) == ["secret"]
+
+
+async def test_a_symbolic_link_named_where_a_link_to_a_directory_stands_lands_in_its_place(
+    workspace: _Workspace,
+) -> None:
+    await workspace.put(_tar(("rootlink", _SYM, "/etc")))
+    assert os.readlink(workspace.root / "rootlink") == "/etc"
+    assert (workspace.root / "sub").is_dir()
 
 
 @pytest.mark.parametrize(

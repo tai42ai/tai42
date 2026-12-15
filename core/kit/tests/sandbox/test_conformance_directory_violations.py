@@ -262,6 +262,7 @@ class _MemberTakenSession(KitSandboxSession):
         ("out/conf-escape.txt", "a member landing outside through the tar's link"),
         ("device", "a device"),
         ("same", "a hard link"),
+        ("sub/conf-escape.txt", "a symbolic link named where a directory stands"),
     ],
 )
 async def test_a_directory_put_that_takes_a_member_it_must_refuse_is_caught(

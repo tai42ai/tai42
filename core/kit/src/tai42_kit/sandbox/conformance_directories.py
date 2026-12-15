@@ -204,7 +204,7 @@ _UNCARRIED_MEMBERS: dict[str, tuple[tuple[str, str, bytes | str | None], str]] =
 
 
 async def check_directory_put_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A directory put holding a member landing outside the workspace, a device or a hard link writes nothing.
+    """A directory put of a member landing outside, a device, a hard link or a link named at a directory writes nothing.
 
     The refused member is the tar's last, so a put that judges each member as it lands has written the first.
     """
@@ -214,6 +214,7 @@ async def check_directory_put_containment(sandbox: ManagedSandbox, config: Sandb
             await expect_refused(sandbox, "directory_transfer", session.put_file("into", EMPTY_TAR, directory=True))
             return
         await session.put_file("into/held.txt", b"held")
+        await session.put_file("into/sub/kept.txt", b"kept")
         await make_symbolic_link(session, "/", "outside")
         for shape, entries in _ESCAPING_TARS.items():
             await _expect_put_refused(
@@ -231,6 +232,13 @@ async def check_directory_put_containment(sandbox: ManagedSandbox, config: Sandb
                 f"tar member {entry[1]} is {named}, which a directory put does not carry",
                 refusal=SandboxRefusedError,
             )
+        await _expect_put_refused(
+            session,
+            (("sym", "sub", "/"), ("file", "sub/conf-escape.txt", b"escape")),
+            "a directory put with a symbolic link named where a directory stands",
+            "tar member sub is a link named where a directory stands, which a directory put does not lay",
+            refusal=SandboxRefusedError,
+        )
     finally:
         await session.destroy()
 

@@ -50,8 +50,9 @@ async def check_tar_members(members: Iterable[tarfile.TarInfo], *, path: str, ro
 
     Each member is judged where it lands: its name walked from ``path`` through ``stat``'s answers and what the
     members before it lay. A member that is no directory lands in place of the file, link or fifo standing at its name,
-    a link there not followed; a file or fifo lands on a directory standing there. A symbolic link is carried whatever
-    it points at, since what goes through it is judged. A member that is no directory, regular file, symbolic link or
+    a link there not followed; a file or fifo lands on a directory standing there; a symbolic link named where a
+    directory stands raises :class:`SandboxRefusedError`. A symbolic link is carried whatever it points at, since what
+    goes through it is judged. A member that is no directory, regular file, symbolic link or
     fifo, a hard link among them, raises :class:`SandboxRefusedError`. A member landing outside or named by an absolute
     path raises :class:`SandboxTarMemberOutsideWorkspaceError`; one landing at the marker,
     :class:`~tai42_contract.sandbox.SandboxPlatformPathError`. Past those, a symbolic link inside ``root`` whose name
@@ -92,7 +93,7 @@ class _Landings:
             walked = await self._walk(name)
             landing, existing_directory = walked.path, walked.existing_directory
         else:
-            landing, existing_directory = await self._own_landing(name, keeps_a_directory=not member.issym())
+            landing, existing_directory = await self._own_landing(name)
         check_not_marker(landing, root=self._root, path=member.name)
         if member.name.startswith("/"):
             raise SandboxTarMemberOutsideWorkspaceError(member.name)
@@ -101,16 +102,19 @@ class _Landings:
             raise SandboxRefusedError(
                 f"tar member {member.name} is a link with no name of its own, which no unpack lays"
             )
+        if member.issym() and landing == existing_directory:
+            # The unpackers differ there: one drops the link, one replaces the directory, one fails the put.
+            raise SandboxRefusedError(
+                f"tar member {member.name} is a link named where a directory stands, which a directory put does not lay"
+            )
         if existing_directory is not None:
             self._lay(landing, _laid_entry(member), existing_directory=existing_directory)
 
-    async def _own_landing(self, name: str, *, keeps_a_directory: bool) -> tuple[str, str | None]:
+    async def _own_landing(self, name: str) -> tuple[str, str | None]:
         """Where a file, fifo or symbolic link named ``name`` lands, and the deepest directory that exists on the way.
 
         It lands at its own last component in its walked directory, in place of what stands there: a link there is not
-        followed. With ``keeps_a_directory`` a directory standing there is kept for the members after it, which cannot
-        reach past a file or fifo laid in its place; a symbolic link is laid there, since an unpack replaces an empty
-        directory with it.
+        followed. A directory standing there is the deepest existing one, kept for the members after it.
         """
         head, last = posixpath.split(name.rstrip("/"))
         if last in ("", ".", ".."):
@@ -119,7 +123,7 @@ class _Landings:
             return walked.path, walked.existing_directory
         directory = await self._walk(head)
         landing = posixpath.join(directory.path, last)
-        if directory.existing_directory != directory.path or not keeps_a_directory:
+        if directory.existing_directory != directory.path:
             return landing, directory.existing_directory
         standing = await self._stat(landing)
         if standing is not None and standing.kind == "directory":

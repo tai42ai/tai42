@@ -180,8 +180,9 @@ class SessionSandbox(ABC):
         an absolute path with :class:`SandboxTarMemberOutsideWorkspaceError`, and one that is no
         directory, regular file, symbolic link or fifo, a hard link among them, with
         :class:`SandboxRefusedError`, each before anything is unpacked. A symbolic-link member is
-        written with its target as given; one whose own name ends in ``.`` or ``..`` is refused with
-        :class:`SandboxRefusedError` before anything is unpacked.
+        written with its target as given; one whose own name ends in ``.`` or ``..``, and one named
+        where a directory stands, is refused with :class:`SandboxRefusedError` before anything is
+        unpacked.
         """
 
     @abstractmethod
