@@ -68,6 +68,10 @@ _TIMED_OUT_EXEC_ARGV = ("sleep", "60")
 # that kills the exec at its deadline meets it.
 _TIMED_OUT_EXEC_END_SECONDS = 10.0
 
+# The ``timeout_seconds`` of the timeout-count cases' execs, which give their output before it and
+# run on past it: room for a loaded host to start the exec and take its output well before it.
+_COUNTED_EXEC_TIMEOUT_SECONDS = 5.0
+
 # The output the timeout-count case's ``cat`` echoes before its deadline, never read before the
 # timeout raises.
 _COUNTED_OUTPUT = b"conf-counted\n"
@@ -400,9 +404,9 @@ async def check_interactive_timeout_counts_output(sandbox: ManagedSandbox, confi
     """
     session = await sandbox.create_session(conformance_spec(config))
     try:
-        handle = await session.exec_start(["cat"], timeout_seconds=_TIMED_OUT_EXEC_TIMEOUT_SECONDS)
+        handle = await session.exec_start(["cat"], timeout_seconds=_COUNTED_EXEC_TIMEOUT_SECONDS)
         await handle.write_stdin(_COUNTED_OUTPUT)
-        await asyncio.sleep(_TIMED_OUT_EXEC_TIMEOUT_SECONDS * 1.5)
+        await asyncio.sleep(_COUNTED_EXEC_TIMEOUT_SECONDS * 1.5)
         _assert_counted(await _timeout_of(handle), len(_COUNTED_OUTPUT))
     finally:
         await session.destroy()
@@ -421,9 +425,9 @@ async def check_interactive_timeout_counts_large_output(
     session = await sandbox.create_session(conformance_spec(config))
     try:
         handle = await session.exec_start(
-            list(_LARGE_OUTPUT_THEN_SLEEP_ARGV), timeout_seconds=_TIMED_OUT_EXEC_TIMEOUT_SECONDS
+            list(_LARGE_OUTPUT_THEN_SLEEP_ARGV), timeout_seconds=_COUNTED_EXEC_TIMEOUT_SECONDS
         )
-        await asyncio.sleep(_TIMED_OUT_EXEC_TIMEOUT_SECONDS * 1.5)
+        await asyncio.sleep(_COUNTED_EXEC_TIMEOUT_SECONDS * 1.5)
         _assert_counted(await _timeout_of(handle), _LARGE_OUTPUT_LEN)
     finally:
         await session.destroy()

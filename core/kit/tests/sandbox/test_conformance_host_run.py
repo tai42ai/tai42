@@ -92,6 +92,25 @@ class _HostRunSession(FakeSandboxSession):
         return HostExecHandle(process, deadline=ExecDeadline.from_now(timeout_seconds))
 
 
+# How long the slow host takes to start an interactive exec's command, its deadline running.
+_SLOW_HOST_START_SECONDS = 1.5
+
+
+class _SlowStartHostRunSession(_HostRunSession):
+    """A loaded host: each interactive exec's command starts :data:`_SLOW_HOST_START_SECONDS` after the exec."""
+
+    async def exec_start(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str,
+        env: dict[str, SecretStr] | None = None,
+        timeout_seconds: float,
+    ) -> SandboxExecHandle:
+        delayed = ["sh", "-c", f'sleep {_SLOW_HOST_START_SECONDS}; exec "$@"', "sh", *argv]
+        return await super().exec_start(delayed, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+
+
 class _HostRunSandbox(FakeSandbox):
     session_cls: ClassVar[type[FakeSandboxSession]] = _HostRunSession
 
@@ -101,6 +120,10 @@ class _HostRunSandbox(FakeSandbox):
         for process in session.processes:
             await process.kill()
         return await super()._destroy_compute(provider_ref)
+
+
+class _SlowStartHostRunSandbox(_HostRunSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _SlowStartHostRunSession
 
 
 def _live_pids_in(workdir: Path) -> list[int]:
@@ -183,6 +206,15 @@ async def test_a_host_exec_ended_in_time_passes_the_large_output_slow_read_check
 
 async def test_a_host_exec_timeout_passes_the_large_output_count_check(sandbox: _HostRunSandbox) -> None:
     await check_interactive_timeout_counts_large_output(sandbox, _HOST_RUN_CONFIG)
+
+
+@pytest.mark.parametrize(
+    "check", [check_interactive_timeout_counts_output, check_interactive_timeout_counts_large_output]
+)
+async def test_a_slow_host_exec_timeout_passes_the_output_count_checks(
+    workdir: Path, check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]]
+) -> None:
+    await check(with_permissive_policy(_SlowStartHostRunSandbox()), _HOST_RUN_CONFIG)
 
 
 @pytest.mark.parametrize(

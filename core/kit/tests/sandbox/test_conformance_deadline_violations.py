@@ -491,7 +491,7 @@ async def test_a_large_output_exec_whose_grace_counts_its_slow_reader_is_caught(
 
 async def test_the_fake_passes_the_large_output_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conformance_deadline, "_LATE_READ_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(conformance_deadline, "_COUNTED_EXEC_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(conformance_deadline, "_SLOW_READ_PAUSE_SECONDS", _READER_BOUND_GRACE * 2)
     monkeypatch.setattr(conformance_deadline, "_SLOW_READ_SECONDS", _READER_BOUND_GRACE * 2)
     await check_late_read_of_large_output(with_permissive_policy(FakeSandbox()), FAKE_CONFORMANCE_CONFIG)
@@ -579,7 +579,7 @@ async def test_an_unread_exec_marker_probe_that_fails_is_caught(monkeypatch: pyt
 
 
 async def test_a_timeout_that_counts_only_the_output_read_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(conformance_deadline, "_COUNTED_EXEC_TIMEOUT_SECONDS", 0.01)
     with pytest.raises(AssertionError, match="timeout counted stdout 0 and stderr 0 bytes"):
         await check_interactive_timeout_counts_output(
             with_permissive_policy(_CountsReadOutputSandbox()), FAKE_CONFORMANCE_CONFIG
@@ -589,7 +589,7 @@ async def test_a_timeout_that_counts_only_the_output_read_is_caught(monkeypatch:
 async def test_a_timeout_that_misses_the_output_its_transport_did_not_take_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(conformance_deadline, "_COUNTED_EXEC_TIMEOUT_SECONDS", 0.01)
     with pytest.raises(AssertionError, match="timeout counted stdout 131072 and stderr 0 bytes of the 163840"):
         await check_interactive_timeout_counts_large_output(
             with_permissive_policy(_TransportBoundSandbox()), FAKE_CONFORMANCE_CONFIG
@@ -597,7 +597,7 @@ async def test_a_timeout_that_misses_the_output_its_transport_did_not_take_is_ca
 
 
 async def test_a_counted_exec_that_ignores_its_timeout_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(conformance_deadline, "_COUNTED_EXEC_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_END_SECONDS", 0.05)
     with pytest.raises(AssertionError, match=r"did not raise its timeout within 0\.05s"):
         await check_interactive_timeout_counts_output(
@@ -608,7 +608,7 @@ async def test_a_counted_exec_that_ignores_its_timeout_is_caught(monkeypatch: py
 async def test_a_counted_exec_whose_deadline_ends_it_with_an_exit_item_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(conformance_deadline, "_COUNTED_EXEC_TIMEOUT_SECONDS", 0.01)
     with pytest.raises(AssertionError, match=r"ended with \[SandboxStreamExit.*instead of raising its timeout"):
         await check_interactive_timeout_counts_output(
             with_permissive_policy(_DeadlineEndsWithExitSandbox()), FAKE_CONFORMANCE_CONFIG
