@@ -41,7 +41,7 @@ from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 logger = logging.getLogger(__name__)
 
 #: The ``attach`` to an engine the log holds nothing of, or that this hold has already told what the log holds.
-NOTHING_ACKNOWLEDGED: Final = AttachFrame(acknowledged=None, turn=None, asks=[])
+NOTHING_ACKNOWLEDGED: Final = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
 
 _HAS_SOCKET: Final = f"test -S {shlex.quote(f'{ENGINE_HOME}/{SOCKET_NAME}')}"
 
@@ -104,6 +104,7 @@ async def attach_engine(rt: SessionRuntime, delivery: Delivery, acknowledged: Ac
         acknowledged=acknowledged.frame_id,
         turn=None if turn is None else OpenTurn(turn=turn.turn, frame_id=turn.frame_id),
         asks=[RaisedAsk(frame_id=ask.frame_id, ask_id=ask.ask_id) for ask in acknowledged.asks],
+        held=[],
     )
     try:
         hello = await _in_time(join_engine(rt, delivery, attach))

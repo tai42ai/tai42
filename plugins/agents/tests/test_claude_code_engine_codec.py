@@ -116,20 +116,27 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
             "remote_control": None,
         },
     ),
-    (AttachFrame(acknowledged=None, turn=None, asks=[]), {"acknowledged": None, "turn": None, "asks": []}),
+    (
+        AttachFrame(acknowledged=None, turn=None, asks=[], held=[]),
+        {"acknowledged": None, "turn": None, "asks": [], "held": []},
+    ),
     (
         AttachFrame(
-            acknowledged="e/7", turn=OpenTurn(turn=3, frame_id="e/5"), asks=[RaisedAsk(frame_id="e/6", ask_id="a")]
+            acknowledged="e/7",
+            turn=OpenTurn(turn=3, frame_id="e/5"),
+            asks=[RaisedAsk(frame_id="e/6", ask_id="a")],
+            held=["e/4"],
         ),
         {
             "acknowledged": "e/7",
             "turn": {"turn": 3, "frame_id": "e/5"},
             "asks": [{"frame_id": "e/6", "ask_id": "a"}],
+            "held": ["e/4"],
         },
     ),
     (
-        AttachFrame(acknowledged="e/7", turn=OpenTurn(turn=3, frame_id=None), asks=[]),
-        {"acknowledged": "e/7", "turn": {"turn": 3, "frame_id": None}, "asks": []},
+        AttachFrame(acknowledged="e/7", turn=OpenTurn(turn=3, frame_id=None), asks=[], held=[]),
+        {"acknowledged": "e/7", "turn": {"turn": 3, "frame_id": None}, "asks": [], "held": []},
     ),
     (
         TurnFrame(
@@ -637,9 +644,18 @@ def test_a_stream_that_ends_before_a_whole_frame_has_no_frame(data: bytes) -> No
             },
             "start lacks remote_control",
         ),
-        ({"type": "attach", "acknowledged": 1, "turn": None, "asks": []}, "attach.acknowledged is not str and "),
-        ({"type": "attach", "acknowledged": None, "turn": None, "asks": [1]}, "attach.asks[0] is not RaisedAsk"),
-        ({"type": "attach", "acknowledged": None, "turn": {"turn": 1}, "asks": []}, "attach.turn lacks frame_id"),
+        (
+            {"type": "attach", "acknowledged": 1, "turn": None, "asks": [], "held": []},
+            "attach.acknowledged is not str and ",
+        ),
+        (
+            {"type": "attach", "acknowledged": None, "turn": None, "asks": [1], "held": []},
+            "attach.asks[0] is not RaisedAsk",
+        ),
+        (
+            {"type": "attach", "acknowledged": None, "turn": {"turn": 1}, "asks": [], "held": []},
+            "attach.turn lacks frame_id",
+        ),
         (
             {"type": "credentials", "id": "d", "signin": {"way": "w"}, "secret": [], "options": {}},
             "credentials.signin lacks label",

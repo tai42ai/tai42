@@ -24,7 +24,7 @@ from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 from ._kind_engine import HELLO, LOOK, Hold, read, run, send
 from ._session_runtime_fake import ExecCall, FakeSessionRuntime, FakeSessionSandbox, agent_template
 
-EMPTY_ATTACH = {"type": "attach", "acknowledged": None, "turn": None, "asks": []}
+EMPTY_ATTACH = {"type": "attach", "acknowledged": None, "turn": None, "asks": [], "held": []}
 REPLAY_TEXT = (
     "the claude_code kind calls its vendor from inside the session, so its model calls cannot be recorded or "
     "replayed, and MODEL_REPLAY_MODE is {mode}: run the server with MODEL_REPLAY_MODE=off"
@@ -397,6 +397,7 @@ def test_the_engine_is_told_what_the_log_holds() -> None:
             "acknowledged": "life/9",
             "turn": {"turn": 4, "frame_id": "life/2"},
             "asks": [{"frame_id": "life/7", "ask_id": "ask-1"}],
+            "held": [],
         },
         EMPTY_ATTACH,
     ]

@@ -41,7 +41,7 @@ from ._engine_home import (
 from ._fetch_nothing import fetch_nothing
 from ._waits import DEADLINE_SECONDS, wait_until
 
-ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[]))
+ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[], held=[]))
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 
 

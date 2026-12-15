@@ -72,7 +72,7 @@ class _Engine:
 
     def attach(self) -> None:
         self._written = b""
-        self.delivery.attach(AttachFrame(acknowledged=None, turn=None, asks=[]))
+        self.delivery.attach(AttachFrame(acknowledged=None, turn=None, asks=[], held=[]))
         self.delivery.present(HELLO, self._write)
 
     def _write(self, data: bytes) -> None:

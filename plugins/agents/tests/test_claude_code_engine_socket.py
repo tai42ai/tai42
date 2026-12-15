@@ -33,7 +33,7 @@ from tai42_agents.claude_code.engine.protocol import (
 from ._engine_home import ENGINE_ID, SDK_VERSION, start_frame
 from ._waits import DEADLINE_SECONDS, until
 
-ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
+ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 
 
@@ -117,7 +117,7 @@ def run(scenario: Callable[[Engine], Awaitable[None]], *, close_timeout_seconds:
 def test_an_attach_is_answered_with_hello_the_kept_frames_and_every_later_one() -> None:
     async def scenario(engine: Engine) -> None:
         logged, kept = engine.send(), engine.send()
-        relay = await Relay.join(AttachFrame(acknowledged=f"{ENGINE_ID}/1", turn=None, asks=[]))
+        relay = await Relay.join(AttachFrame(acknowledged=f"{ENGINE_ID}/1", turn=None, asks=[], held=[]))
 
         assert await relay.read() == HELLO
         assert await relay.read() == kept

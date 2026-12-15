@@ -27,7 +27,7 @@ from tai42_agents.claude_code.engine.relay import EXIT_NO_DAEMON
 from ._engine_home import ENGINE_ID, SDK_VERSION, EngineHome
 from ._waits import DEADLINE_SECONDS
 
-ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[]))
+ATTACH = write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[], held=[]))
 HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
 RELAY_END = frame_bytes(b'{"v":2,"type":"relay_end"}')
 
@@ -136,7 +136,7 @@ def test_the_frame_a_relay_ended_before_is_presented_on_the_next(daemon_home: En
     assert frames(stdout) == [HELLO, event(1, "x" * 500), RelayEndFrame()]
     assert len(stdout) <= bound
     relay = daemon_home.run("attach")
-    write(relay, write_down_frame(AttachFrame(acknowledged=f"{ENGINE_ID}/1", turn=None, asks=[])))
+    write(relay, write_down_frame(AttachFrame(acknowledged=f"{ENGINE_ID}/1", turn=None, asks=[], held=[])))
     assert read(relay, len(hello) + len(second)) == hello + second
 
 

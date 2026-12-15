@@ -59,7 +59,7 @@ from tai42_agents.claude_code.kind.relay import RelaySettings
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime
 
 SETTINGS = RelaySettings(frame_max_bytes=10_000, exec_output_bytes=50_000, exec_timeout_seconds=60)
-ATTACH = AttachFrame(acknowledged="life/3", turn=None, asks=[])
+ATTACH = AttachFrame(acknowledged="life/3", turn=None, asks=[], held=[])
 HELLO = HelloFrame(engine_id="life", sdk_version="1", state="idle")
 NO_FRAME_FITS = (
     "the relay ends before the engine's next frame; set TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES over "
@@ -173,6 +173,10 @@ def event(seq: int) -> EventFrame:
     return EventFrame(seq=seq, turn=1, event=EngineEvent(name="message.final", data={"text": str(seq)}))
 
 
+def call(seq: int) -> CallFrame:
+    return CallFrame(seq=seq, turn=1, call_id=f"c{seq}", name="relay_send", arguments={})
+
+
 def asked(frame: Any, engine_id: str = "life") -> str:
     """The id an engine life's frame is acted on and answered by."""
     return frame_id(engine_id, frame.seq)
@@ -208,7 +212,7 @@ def test_the_attach_is_the_relays_first_frame_and_the_hello_is_given() -> None:
         assert not hold.delivery.is_open
         opening = asyncio.create_task(hold.delivery.open(ATTACH, SETTINGS))
         handle = await asyncio.wait_for(hold.sandbox.started.get(), 5)
-        assert await read(handle) == {"type": "attach", "acknowledged": "life/3", "turn": None, "asks": []}
+        assert await read(handle) == {"type": "attach", "acknowledged": "life/3", "turn": None, "asks": [], "held": []}
         send(handle, HELLO)
         assert await opening == HELLO
         assert hold.delivery.is_open
@@ -264,10 +268,10 @@ def test_an_answered_call_or_describe_presented_again_is_acted_on_again() -> Non
     async def scenario(hold: Hold) -> None:
         first = await hold.opened(call, describe, event(3))
         assert await read(first) == ack(3)
-        first.exit(0)
-        # Neither answer finds a relay that takes it.
+        # The relay takes both answers and ends before the engine reads them.
         await hold.delivery.answer(asked(call), CallResultFrame(call_id="c", ok=False, error="no"))
         await hold.delivery.answer(asked(describe), DescribeResultFrame(name="relay_send", error="no"))
+        first.exit(0)
         second = await hold.relay(HELLO, call, describe, event(4))
         assert await read(second) == ack(4)
         assert hold.kind.acted == [call, describe, event(3), call, describe, event(4)]
@@ -1064,3 +1068,76 @@ def test_each_runtime_has_its_own_delivery_until_the_platform_drops_it() -> None
             await delivery.open(ATTACH, SETTINGS)
 
     asyncio.run(scenario())
+
+
+async def joined(hold: Hold) -> tuple[FakeExecHandle, dict[str, Any]]:
+    """The next relay the holder started, and its ``attach``."""
+    handle = await asyncio.wait_for(hold.sandbox.started.get(), 5)
+    return handle, await read(handle)
+
+
+def test_a_new_relay_tells_the_engine_what_the_holder_has_of_its_frames() -> None:
+    async def scenario(hold: Hold) -> None:
+        first = await hold.opened(event(4), call(5), call(6), RelayEndFrame())
+        first.exit(0)
+        _, attach = await joined(hold)
+        assert attach == {
+            "type": "attach",
+            "acknowledged": "life/4",
+            "turn": None,
+            "asks": [],
+            "held": ["life/5", "life/6"],
+        }
+
+    run(scenario)
+
+
+def test_an_answer_no_relay_took_goes_first_on_the_next_and_its_frame_is_held_until_then() -> None:
+    async def scenario(hold: Hold) -> None:
+        first = await hold.opened(call(5), RelayEndFrame())
+        while not hold.kind.acted:
+            await asyncio.sleep(0)
+        for _ in range(10):  # The relay's end is read, its exec has not exited.
+            await asyncio.sleep(0)
+        await hold.delivery.answer("life/5", CallResultFrame(call_id="c5", ok=True, result=1))
+        await hold.delivery.post(InterruptFrame(id="1", turn=1))
+        assert first.written.empty()
+        first.exit(0)
+        second, attach = await joined(hold)
+        assert attach["held"] == ["life/5"]
+        send(second, HELLO)
+        assert [(await read(second))["type"] for _ in range(2)] == ["call_result", "interrupt"]
+        second.exit(0)
+        _, attach = await joined(hold)
+        assert attach["held"] == []
+
+    run(scenario)
+
+
+def test_an_answer_given_before_its_act_failed_goes_on_the_next_relay() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.kind.hold.clear()
+        hold.kind.act_error = RuntimeError("the log refused it")
+        first = await hold.opened(call(5))
+        while not hold.kind.acted:
+            await asyncio.sleep(0)
+        first.exit(0)
+        await hold.delivery.answer("life/5", CallResultFrame(call_id="c5", ok=True, result=1))
+        hold.kind.hold.set()
+        await hold.wait_closed()
+        assert hold.kind.ends == [("act_failed", "the log refused it")]
+        second = await hold.opened()
+        assert (await read(second))["type"] == "call_result"
+
+    run(scenario)
+
+
+def test_a_relay_that_carries_figures_alone_is_not_started_for_ever() -> None:
+    async def scenario(hold: Hold) -> None:
+        figures = FiguresFrame(seq=1, turn=1, input_tokens=1, output_tokens=1, cost_usd=None)
+        (await hold.opened(figures, RelayEndFrame())).exit(0)
+        await hold.wait_closed()
+        assert hold.kind.ends == [("protocol_fault", NO_FRAME_FITS)]
+        assert hold.sandbox.started.empty()
+
+    run(scenario)

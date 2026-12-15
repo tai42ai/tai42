@@ -239,7 +239,7 @@ class EngineHome:
     ) -> Relay:
         """Start a relay and read the daemon's ``hello`` on it."""
         relay = await self.relay(output_max_bytes=output_max_bytes)
-        await relay.send(protocol.AttachFrame(acknowledged=acknowledged, turn=turn, asks=asks or []))
+        await relay.send(protocol.AttachFrame(acknowledged=acknowledged, turn=turn, asks=asks or [], held=[]))
         relay.hello = await relay.read_a(protocol.HelloFrame)
         return relay
 

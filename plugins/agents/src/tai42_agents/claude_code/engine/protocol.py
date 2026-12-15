@@ -103,7 +103,8 @@ class AttachFrame:
 
     ``acknowledged`` is the newest frame id on the log. Where it names the daemon's own engine life, the
     daemon drops each kept ``event`` at or below it, and each kept ``turn_done`` at or below it with its
-    turn's ``figures``; it presents every other kept frame again unless ``turn`` or ``asks`` answers it.
+    turn's ``figures``; it presents every other kept frame again unless ``turn`` or ``asks`` answers it, or
+    ``held`` names it: the holder has that one and answers it on this connection or a later one.
     """
 
     type: ClassVar[str] = "attach"
@@ -111,6 +112,7 @@ class AttachFrame:
     acknowledged: str | None
     turn: OpenTurn | None
     asks: list[RaisedAsk]
+    held: list[str]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -316,7 +318,7 @@ DownFrame = (
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class KeptUpFrame:
-    """An up frame the daemon keeps, and presents again on a new relay, until its acknowledgement.
+    """An up frame the daemon keeps until its acknowledgement, presented on each new relay whose holder lacks it.
 
     ``seq`` is the daemon's own number, rising over the engine's life. The holder reads kept frames in
     ``seq`` order and acknowledges an ``event`` only once the log holds it or, for one no log keeps, once it

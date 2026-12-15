@@ -212,7 +212,7 @@ async def test_hello_names_the_engines_turn_the_attach_has_just_numbered() -> No
         asked = await holder.next(EngineTurnFrame)
         holder.close()
         opened = OpenTurn(turn=2, frame_id=f"{ENGINE_ID}/{asked.seq}")
-        again = await Holder.join(AttachFrame(acknowledged=None, turn=opened, asks=[]))
+        again = await Holder.join(AttachFrame(acknowledged=None, turn=opened, asks=[], held=[]))
         hello = await again.next(HelloFrame)
         assert (hello.state, hello.turn) == ("mid_turn", 2)
         life.claude.play(frames.result())

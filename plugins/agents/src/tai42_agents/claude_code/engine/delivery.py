@@ -1,7 +1,7 @@
 """The daemon's side of the delivery rule: no frame is lost with a connection, and none is acted on twice.
 
-A numbered up frame is kept until its acknowledgement and presented again on each new connection. A down
-frame is taken once by its ``id``, and one sent again is answered with the same reply.
+A numbered up frame is kept until its acknowledgement and presented on each new connection whose holder
+does not have it yet. A down frame is taken once by its ``id``, and one sent again is answered with the same reply.
 """
 
 from __future__ import annotations
@@ -248,6 +248,8 @@ class Delivery:
         # Each kept frame's bytes, by its ``seq``: what could be written once needs no second encoding.
         self._bytes: dict[int, bytes] = {}
         self._none_kept = asyncio.Event()
+        # The ``seq``s of the kept frames the connection's holder has, which are not presented to it again.
+        self._held: set[int] = set()
         # The workspace-relative paths of the payloads spilled for kept frames.
         self._spilled: set[str] = set()
         # Every down frame taken, by its id; ``None`` while its reply is not given.
@@ -277,17 +279,20 @@ class Delivery:
             seq = self._seq_of_this_life(ask.frame_id)
             if seq is not None:
                 answers.append(AskRaisedFrame(seq=seq, ask_id=ask.ask_id))
+        self._held = {seq for held in frame.held if (seq := self._seq_of_this_life(held)) is not None}
         ended = [self._end(answer, read=frame) for answer in answers]
         return [acknowledged for acknowledged in ended if acknowledged is not None]
 
     def present(self, hello: HelloFrame, write: Callable[[bytes], None]) -> None:
-        """Open the connection with ``hello`` and every kept frame, and write to it from here on.
+        """Open the connection with ``hello`` and every kept frame its holder has not, and write to it from here on.
 
         What this raises leaves every frame kept and the holder without one it is owed: the engine's end.
         """
         self._write = write
         write(self.bytes_of(hello))
         for seq, frame in self._kept.items():
+            if seq in self._held:
+                continue
             path = _spill_path(frame)
             if path is not None and path in self._spilled and not _spill_is_there(self._workspace, path):
                 # The session's own tools reach the workspace, and the holder reads the file once more.

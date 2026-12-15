@@ -38,7 +38,7 @@ from ._claude_turn_engine import turn_frame
 from ._engine_home import ENGINE_ID, SDK_VERSION, start_frame
 from ._waits import DEADLINE_SECONDS, until
 
-ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
+ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
 #: Claude Code's answer to an interrupt that found no message waiting.
 CANCELLED = {"still_queued": [], "cancelled": []}
 

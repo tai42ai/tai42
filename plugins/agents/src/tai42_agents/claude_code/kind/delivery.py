@@ -1,8 +1,9 @@
 """The holder's side of the delivery rule: over any number of relays, no frame is lost and none is acted on twice.
 
 A down frame with an ``id`` is kept until the engine's reply names it, and sent again on each new relay, after the
-answer that told the engine of the ask or the turn it names. An up frame is handed to the kind once; one the engine
-presents again, its answer lost with a relay, is answered again.
+answer that told the engine of the ask or the turn it names. An up frame is handed to the kind once: each new relay
+tells the engine which frames this side has, and an answer no relay took goes on the next. One the engine presents
+again, its answer lost with a relay, is answered again.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import contextlib
 import logging
 import weakref
 from collections.abc import Awaitable, Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from tai42_contract.agent_kinds import SessionRuntime
@@ -154,6 +155,8 @@ class _Engine:
     acted_through: int = 0
     #: The ``AskingFrame``s acted on, by their id: the answer, or ``None`` while there is none.
     answers: dict[str, Answer | None] = field(default_factory=dict)
+    #: The bytes of the answers no relay took yet, by the id of the frame each answers.
+    unsent: dict[str, bytes] = field(default_factory=dict)
 
 
 class Delivery:
@@ -269,7 +272,7 @@ class Delivery:
     async def _greet(self, relay: Relay, attach: AttachFrame) -> HelloFrame | None:
         """The engine's ``hello``, or ``None`` where the relay ended before it and the next may give it."""
         with contextlib.suppress(SandboxError):  # A relay that takes no input has ended, which the read gives.
-            await relay.write(write_down_frame(attach))
+            await relay.write(write_down_frame(self._as_it_stands(attach)))
         while (frame := await relay.read(self._fetch)) is not None:
             if isinstance(frame, HelloFrame):
                 return frame
@@ -286,12 +289,25 @@ class Delivery:
             raise self._engine_gone()
         return None
 
+    def _as_it_stands(self, attach: AttachFrame) -> AttachFrame:
+        """``attach`` with what was done with the engine's frames since: the relay carries none of them again."""
+        engine = self._engine
+        if engine is None:
+            return attach
+        acted_through = engine.acted_through
+        return replace(
+            attach,
+            acknowledged=frame_id(engine.engine_id, acted_through) if acted_through else attach.acknowledged,
+            held=[asked for asked, answer in engine.answers.items() if answer is None or asked in engine.unsent],
+        )
+
     async def _resume(self, relay: Relay, hello: HelloFrame) -> None:
         if self._engine is None or self._engine.engine_id != hello.engine_id:
             self._forget_engine()
             self._engine = _Engine(hello.engine_id)
         async with self._writing:
             self._relay = relay
+            await self._write_unsent()
             for kept in self._kept.values():
                 await self._write_kept(kept)
                 kept.of_engine = True
@@ -350,19 +366,30 @@ class Delivery:
     async def answer(self, asked: str, answer: Answer) -> None:
         """Give the engine the answer to the frame of the id ``asked``, as ``act`` was given it.
 
+        An answer no relay takes now is kept for the next.
+
         Raises ``UnsendableFrameError`` with the frame still unanswered: the caller answers with that failure.
         """
         data = _frame_data(answer)
         engine = self._engine
         if engine is None or asked not in engine.answers:
             return  # The engine that asked has ended.
-        if isinstance(answer, AskRaisedFrame | TurnOpenedFrame):
-            engine.answers[asked] = answer
-        else:
-            # Its act runs again where it is presented again: the platform answers a ``call_id`` from its log.
-            del engine.answers[asked]
+        engine.answers[asked] = answer
+        engine.unsent[asked] = data
         async with self._writing:
-            await self._write(data)
+            await self._write_unsent()
+
+    async def _write_unsent(self) -> None:
+        engine = self._engine
+        if engine is None:
+            return
+        for asked, data in list(engine.unsent.items()):
+            if not await self._write(data):
+                return
+            del engine.unsent[asked]
+            if not isinstance(engine.answers[asked], AskRaisedFrame | TurnOpenedFrame):
+                # Its act runs again where it is presented again: the platform answers a ``call_id`` from its log.
+                del engine.answers[asked]
 
     async def _write_kept(self, kept: _Kept) -> None:
         # The answer that gave the engine the id or the number the frame names may be lost with an earlier relay, and
@@ -373,13 +400,16 @@ class Delivery:
             await self._write(write_down_frame(answer))
         await self._write(kept.data)
 
-    async def _write(self, data: bytes) -> None:
+    async def _write(self, data: bytes) -> bool:
+        """Write to the relay; whether there is one that took it."""
         if self._relay is None:
-            return
-        # A relay that takes no more has ended: the next carries a kept frame again, and the engine presents again
-        # a frame whose answer it did not read.
+            return False
+        # A relay that takes no more has ended: the next carries what is kept, and the engine presents again an
+        # event whose ``ack`` it did not read.
         with contextlib.suppress(SandboxError):
             await self._relay.write(data)
+            return True
+        return False
 
     # --- Up frames --------------------------------------------------------------------------
 
@@ -447,7 +477,8 @@ class Delivery:
         """Act on the relay's frames until it ends; ``False`` where the engine was shut down."""
         carried = shut_down = False
         while (frame := await relay.read(self._fetch)) is not None:
-            carried = True
+            # Figures are carried by every relay until their turn's end, and say nothing of the next frame's place.
+            carried = carried or not isinstance(frame, FiguresFrame)
             if isinstance(frame, TakenFrame | RewindResultFrame | ShutdownResultFrame):
                 self._replied(frame)
                 shut_down = shut_down or isinstance(frame, ShutdownResultFrame)
@@ -491,7 +522,9 @@ class Delivery:
                 try:
                     await self._acts.act(self._held(), frame, asked)
                 except BaseException:
-                    del engine.answers[asked]
+                    # An answer given before the failure stands.
+                    if engine.answers.get(asked) is None:
+                        engine.answers.pop(asked, None)
                     raise
             elif (answer := engine.answers[asked]) is not None:
                 await self._acknowledge(answer)

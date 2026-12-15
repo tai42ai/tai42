@@ -142,7 +142,7 @@ def test_an_engine_with_no_relay_to_it_is_joined_first() -> None:
     async def scenario(hold: Hold) -> None:
         ending = asyncio.create_task(failure_of(hold))
         relay = await hold.relay(HELLO)
-        assert await read(relay) == {"type": "attach", "acknowledged": None, "turn": None, "asks": []}
+        assert await read(relay) == {"type": "attach", "acknowledged": None, "turn": None, "asks": [], "held": []}
         send(relay, result(await asked(relay)))
         relay.exit(0)
         assert await ending is None

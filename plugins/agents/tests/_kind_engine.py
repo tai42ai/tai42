@@ -23,10 +23,14 @@ REFUSED = 3
 
 
 class Hold:
-    """The hold's runtime and delivery; ``reports`` is each end of the relays the kind was told of."""
+    """The hold's runtime and delivery.
+
+    ``acted`` is each frame the kind was handed, ``reports`` each end of the relays it was told of.
+    """
 
     def __init__(self, runtime: FakeSessionRuntime) -> None:
         self.runtime = runtime
+        self.acted: list[object] = []
         self.reports: list[tuple[str, str]] = []
         self.act_error: Exception | None = None
         self.delivery = Delivery(
@@ -46,6 +50,7 @@ class Hold:
         return self.runtime.sandbox
 
     async def _act(self, runtime: SessionRuntime, frame: object, frame_id: str) -> None:
+        self.acted.append(frame)
         if self.act_error is not None:
             raise self.act_error
 

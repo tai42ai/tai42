@@ -471,7 +471,7 @@ async def play(engine):
 async def test_a_relays_whole_output_is_within_its_bound(home: EngineHome) -> None:
     await home.started(_ANSWER)
     relay = await home.relay(output_max_bytes=400)
-    await relay.send(protocol.AttachFrame(acknowledged=None, turn=None, asks=[]), turn_frame(1))
+    await relay.send(protocol.AttachFrame(acknowledged=None, turn=None, asks=[], held=[]), turn_frame(1))
     written = await relay.stdout.read()
     assert len(written) <= 400
     assert written.endswith(b'"type":"relay_end"}')
