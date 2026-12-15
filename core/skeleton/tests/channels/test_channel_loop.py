@@ -784,14 +784,16 @@ async def test_hung_delivery_times_out_prunes_and_raises(wired, register_channel
     # ``deliver`` is one sub-second send attempt bounded by the ask's whole
     # timeout budget; a deliver still running at that deadline is a hung plugin,
     # so the ask fails loudly instead of blocking forever on the send.
+    budget_s = 60.0
+
     class HungChannel(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-            await asyncio.sleep(2 * WAIT_TIMEOUT_S)
+            await asyncio.sleep(2 * budget_s)
             return self.outcome(delivery, [])
 
     register_channel("hung", HungChannel())
     with pytest.raises(ChannelDeliveryError, match=r"delivery timed out after .*interaction"):
-        await ask("q", channel="hung", timeout=WAIT_TIMEOUT_S)
+        await ask("q", channel="hung", timeout=budget_s)
 
     # The persisted question was pruned: nothing open, nothing claimable.
     assert await wired.store.count_open(wired.fake) == 0
