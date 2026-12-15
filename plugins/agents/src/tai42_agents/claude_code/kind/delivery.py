@@ -378,17 +378,21 @@ class Delivery:
 
     # --- Down frames ------------------------------------------------------------------------
 
-    async def post(self, frame: KeptFrame) -> None:
+    async def post(self, frame: KeptFrame, *, wanted: Callable[[], bool] | None = None) -> bool:
         """Send ``frame``, on the next relay where there is none now, and keep it until the engine took it.
 
-        A ``CredentialsFrame`` takes the place of an earlier one no member waits on.
+        Whether the frame was sent and kept: where ``wanted`` is given, only where it returns true once the frame is
+        next to be written. A ``CredentialsFrame`` takes the place of an earlier one no member waits on.
         """
         data = _frame_data(frame)
         async with self._writing:
+            if wanted is not None and not wanted():
+                return False
             if isinstance(frame, CredentialsFrame):
                 self._drop_credentials()
             self._kept[frame.id] = _Kept(frame, data, of_engine=self.is_open)
             await self._write(data)
+        return True
 
     def _drop_credentials(self) -> None:
         # The files an earlier frame tells of are written over: the engine would miss a secret it names.

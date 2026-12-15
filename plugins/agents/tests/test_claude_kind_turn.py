@@ -192,6 +192,117 @@ def test_a_turn_whose_frame_is_never_sent_is_no_open_turn() -> None:
     run(scenario)
 
 
+class SlowListing(FakeToolBridge):
+    """A bridge whose listing returns, or raises ``failure``, once ``release`` is set."""
+
+    def __init__(self, failure: Exception | None = None) -> None:
+        super().__init__([TOOL])
+        self.failure = failure
+        self.listing = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def list(self) -> Sequence[BridgeTool]:
+        self.listing.set()
+        await self.release.wait()
+        if self.failure is not None:
+            raise self.failure
+        return await super().list()
+
+
+async def building(kind: ClaudeCodeKind, rt: FakeSessionRuntime, bridge: SlowListing) -> AsyncIterator[KindEvent]:
+    """Turn 3 begun, its frame being built."""
+    rt._bridge = bridge
+    events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Go")))
+    first = asyncio.ensure_future(anext(events))
+    await bridge.listing.wait()
+    return _first_then(first, events)
+
+
+@pytest.mark.parametrize("end", ["engine_gone", "protocol_fault"])
+def test_a_turn_the_reported_end_ended_while_its_frame_was_built_gives_that_end_and_is_sent_never(end: str) -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        bridge = SlowListing()
+        events = await building(kind, rt, bridge)
+        if end == "engine_gone":
+            relay.exit(1)
+            (await next_relay(rt)).exit(REFUSED)
+            await until(lambda: rt.gone)
+        else:
+            relay.send(b"no frame\n")
+            await until(lambda: relay.killed)
+            await let_run(20)
+        bridge.release.set()
+        given = [event async for event in events]
+        assert given[-1] == usage(None)
+        assert [event.data.code for event in given[:-1] if isinstance(event, ErrorEvent)] == (
+            [] if end == "engine_gone" else ["engine_protocol"]
+        )
+        assert relay.written.empty()
+        # Nothing was kept for it: the next engine is sent nothing.
+        later = await started(kind, rt)
+        await let_run(20)
+        assert later.written.empty()
+
+    run(scenario)
+
+
+def test_a_turn_whose_relays_end_unreported_while_its_frame_is_built_raises_and_is_sent_never() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        bridge = SlowListing()
+        events = await building(kind, rt, bridge)
+        shutting_down = asyncio.create_task(kind.shutdown(rt))
+        assert (await read(relay))["type"] == "shutdown"
+        relay.exit(137, output_truncated=True)
+        await shutting_down
+        bridge.release.set()
+        with pytest.raises(DeliveryEndedError, match=f"^{re.escape(RELAY_KILLED)}$"):
+            await anext(events)
+        assert relay.written.empty()
+        # The shutdown is kept for the next engine, and the turn is not.
+        later = await started(kind, rt)
+        assert (await read(later))["type"] == "shutdown"
+        await let_run(20)
+        assert later.written.empty()
+
+    run(scenario)
+
+
+def test_a_stop_while_the_turns_frame_is_built_is_sent_after_the_frame() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        bridge = SlowListing()
+        await building(kind, rt, bridge)
+        stopping = asyncio.create_task(kind.interrupt(rt))
+        await let_run(20)
+        assert relay.written.empty()
+        bridge.release.set()
+        frame, stop = await read(relay), await read(relay)
+        assert [(frame["type"], frame["turn"]), (stop["type"], stop["turn"])] == [("turn", 3), ("interrupt", 3)]
+        send(relay, TakenFrame(id=stop["id"]))
+        await stopping
+
+    run(scenario)
+
+
+def test_a_stop_of_a_turn_whose_frame_build_raises_sends_nothing() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        bridge = SlowListing(RuntimeError("listing failed"))
+        events = await building(kind, rt, bridge)
+        stopping = asyncio.create_task(kind.interrupt(rt))
+        await let_run(20)
+        bridge.release.set()
+        with pytest.raises(RuntimeError, match=r"^listing failed$"):
+            await anext(events)
+        await stopping
+        await let_run(20)
+        assert relay.written.empty()
+
+    run(scenario)
+
+
 def test_a_turn_with_no_relay_open_is_refused() -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         with pytest.raises(RuntimeError, match=r"^the engine's relay is not open$"):

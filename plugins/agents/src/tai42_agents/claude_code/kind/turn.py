@@ -68,12 +68,30 @@ class _Handed:
 
 
 class _InputTurn:
-    """The events of an input's turn, from the frames read to the turn's iterator."""
+    """The events of an input's turn, from the frames read to the turn's iterator, and whether its frame went out."""
 
-    def __init__(self, number: int) -> None:
+    def __init__(self, number: int, *, frame_out: bool) -> None:
         self.number = number
         self._handed: asyncio.Queue[_Handed] = asyncio.Queue()
         self._closed = False
+        # Whether the engine was sent the turn: unset while its frame is built and posted.
+        self._frame_out: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        if frame_out:
+            self._frame_out.set_result(True)
+
+    def sent(self) -> None:
+        """The turn's frame went out."""
+        if not self._frame_out.done():
+            self._frame_out.set_result(True)
+
+    def let_go(self) -> None:
+        """No frame of the turn goes out from now: a frame not sent is sent never."""
+        if not self._frame_out.done():
+            self._frame_out.set_result(False)
+
+    async def wait_frame_out(self) -> bool:
+        """Wait until the turn's frame went out or the turn was let go first; whether it went out."""
+        return await asyncio.shield(self._frame_out)
 
     def hand(self, event: KindEvent, *, last: bool = False) -> asyncio.Future[None]:
         """Give the iterator ``event``; what is returned is set once it was taken, or the iterator closed."""
@@ -176,21 +194,31 @@ class HoldTurns:
         if not self.delivery.is_open:
             raise RuntimeError("the engine's relay is not open")
         turn = self._input_turn(turn_input.turn)
-        frame = None if turn is not None else await _turn_frame(rt, turn_input)
+        new = turn is None
         if turn is None:
-            # Open before the frame goes out: the engine's frames of the turn may be read before ``post`` returns.
-            turn = self._input = _InputTurn(turn_input.turn)
+            # Open before any wait: the relays' end and a stop read the open turn, and the engine's frames of the turn
+            # may be read before ``post`` returns.
+            turn = self._input = _InputTurn(turn_input.turn, frame_out=False)
         try:
-            if frame is not None:
-                await self.delivery.post(frame)
+            if new:
+                frame = await _turn_frame(rt, turn_input)
+                # A turn the relays' end ended while its frame was built is sent never: the end gave it its events.
+                if await self.delivery.post(frame, wanted=lambda: self._input is turn and self.delivery.is_open):
+                    turn.sent()
             async for event in turn.events(self.delivery):
                 yield event
         finally:
             self._ended(turn)
 
     async def interrupt(self) -> None:
-        """Stop the running turn once each of its calls is answered; nothing where no turn runs."""
-        number = self._input.number if self._input is not None else self._engine.open_number()
+        """Stop the running turn once its frame went out and each of its calls is answered.
+
+        Nothing where no turn runs, or where the turn ended before its frame went out.
+        """
+        turn = self._input
+        if turn is not None and not await turn.wait_frame_out():
+            return
+        number = self._engine.open_number() if turn is None else turn.number
         if number is None or not self.delivery.is_open:
             return
         await self._requests.wait_turn_calls_answered(number)
@@ -255,13 +283,15 @@ class HoldTurns:
     def _input_turn(self, number: int) -> _InputTurn | None:
         """The input's turn ``number``, where it runs or is the one taken up."""
         if self._input is None and number == self._taken_up:
-            self._input = _InputTurn(number)
+            # The engine runs the turn taken up: its frame went out with an earlier holder.
+            self._input = _InputTurn(number, frame_out=True)
         if self._input is not None and self._input.number == number:
             return self._input
         return None
 
     def _ended(self, turn: _InputTurn) -> None:
         """Let ``turn`` go: no frame read after is its."""
+        turn.let_go()
         if self._input is turn:
             self._input = None
         if self._taken_up == turn.number:
