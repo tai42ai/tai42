@@ -54,6 +54,21 @@ async def test_every_create_writes_its_spec_s_env_into_its_compute(way: CreateOu
     assert (await session.exec(["printenv", "WHICH"], timeout_seconds=5)).stdout == "this create's\n"
 
 
+class _DeclaredHomeSession(FakeSandboxSession):
+    """A session whose home an exec finds at a path of its own, not the spec's."""
+
+    @property
+    def home_path(self) -> str:
+        return "/declared/home"
+
+
+async def test_the_file_s_home_is_where_the_session_declares_an_exec_finds_it() -> None:
+    sandbox = permissive_sandbox_of(_DeclaredHomeSession)
+    session = await sandbox.create_session(session_spec(workspace_key=KEY))
+    assert _runtime(sandbox).scratch == {_ENV_FILE: b"export HOME='/declared/home'\n"}
+    assert (await session.exec(["printenv", "HOME"], timeout_seconds=5)).stdout == "/declared/home\n"
+
+
 async def test_a_create_s_env_reaches_no_primitive_and_no_command_line() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     session = await sandbox.create_session(session_spec(workspace_key=KEY, env=_OVERLAY))
