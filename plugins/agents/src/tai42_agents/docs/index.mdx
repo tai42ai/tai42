@@ -365,12 +365,13 @@ machine.
 
 ### MCP servers
 
-Claude Code loads the MCP servers of the template's `mcp_servers` and the platform's own server,
-`tai42`. That server lists the platform's tools the session reaches, by the template's `tools`, each
-with its full description and argument schema. A call of one runs on the platform as the act of the
-turn, or of the background work whose agent made it, and the platform's own checks decide whether
-it may run: Claude Code never asks a person about one, except in plan mode. A change to the session's
-tools reaches Claude Code at its next restart.
+Claude Code loads the MCP servers of the template's `mcp_servers`, the platform's own server,
+`tai42`, and the ones its own configuration names, as on a machine: the workspace's `.mcp.json`, its
+settings files and the plugins it loads. The `tai42` server lists the platform's tools the session
+reaches, by the template's `tools`, each with its full description and argument schema. A call of
+one runs on the platform as the act of the turn, or of the background work whose agent made it, and
+the platform's own checks decide whether it may run: Claude Code never asks a person about one,
+except in plan mode. A change to the session's tools reaches Claude Code at its next restart.
 
 ### System prompt
 
