@@ -271,6 +271,25 @@ async def test_a_hard_link_is_refused_whatever_it_links_to(workspace: _Workspace
     assert (workspace.root / SESSION_MARKER_NAME).read_text() == "platform"
 
 
+@pytest.mark.parametrize("kind", [_FILE, _FIFO], ids=["file", "fifo"])
+@pytest.mark.parametrize(
+    ("made", "name"),
+    [
+        pytest.param([], "sub", id="the-workspace-s-directory"),
+        pytest.param([], ".", id="the-put-s-own-directory"),
+        pytest.param([("d", _DIR, "")], "d", id="a-directory-the-tar-makes"),
+        pytest.param([], "rootlink", id="the-workspace-s-link-to-a-directory"),
+    ],
+)
+async def test_a_member_landing_on_a_directory_leaves_it_a_directory_for_the_members_after_it(
+    workspace: _Workspace, made: list[_Entry], name: str, kind: bytes
+) -> None:
+    value = "x" if kind == _FILE else ""
+    with pytest.raises(SandboxTarMemberOutsideWorkspaceError) as refused:
+        await workspace.check(*made, (name, kind, value), (f"{name}/l", _SYM, "/etc"), (f"{name}/l/x", _FILE, "x"))
+    assert str(refused.value) == f"tar member {name}/l/x leaves the workspace"
+
+
 async def test_a_loop_of_the_tar_s_links_is_refused(workspace: _Workspace) -> None:
     with pytest.raises(SandboxRefusedError, match="follows too many symbolic links"):
         await workspace.check(("a", _SYM, "b"), ("b", _SYM, "a"), ("a/x", _FILE, "x"))

@@ -124,7 +124,12 @@ class _Landings:
         return self._entries[path]
 
     def _lay(self, landing: str, entry: PathEntry, *, existing_directory: str) -> None:
-        """Keep ``entry`` at ``landing``, the missing directories down to it made, a directory ``entry`` among them."""
+        """Keep ``entry`` at ``landing``, the missing directories down to it made, a directory ``entry`` among them.
+
+        A directory already at ``landing`` is kept: where an unpack replaces it, nothing lands under it after.
+        """
+        if landing == existing_directory:
+            return
         made = landing if entry.kind == "directory" else posixpath.dirname(landing)
         while made != existing_directory:
             self._entries[made] = _DIRECTORY
