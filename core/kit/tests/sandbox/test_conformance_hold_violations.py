@@ -278,7 +278,14 @@ async def test_a_reap_that_writes_no_entry_is_caught() -> None:
         )
 
 
-@pytest.mark.parametrize("check", [check_a_sleep_and_a_recovery_on_one_key, check_a_reap_and_a_recovery_on_one_key])
+@pytest.mark.parametrize(
+    "check",
+    [
+        check_a_sleep_and_a_recovery_on_one_key,
+        check_a_reap_and_a_recovery_on_one_key,
+        check_a_sleep_and_a_recovery_beside_a_destroy_that_fails,
+    ],
+)
 async def test_a_recovery_that_tells_of_a_session_a_verb_is_ending_is_caught(check: _Check) -> None:
     with pytest.raises(AssertionError, match="a recovery acted on a session being"):
         await _drive(check, _EveryRowTellingSandbox())
