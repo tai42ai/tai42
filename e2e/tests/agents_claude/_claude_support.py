@@ -1,5 +1,5 @@
-"""Shared helpers of the ``claude_code`` sets: a person signed in, a session of the kind, what its model was asked,
-its processes, and what the engine left on the session's home.
+"""Shared helpers of the ``claude_code`` sets: a person signed in, a session of the kind, what its model was asked
+and told, its turns and its holder's loss, its processes, and what the engine left on the session's home.
 
 A set drives the ``claude_agent_stack`` fixture through the sessions' doors (``tai42_e2e.session_driving``). A
 session runs the engine and Claude Code as they ship, their model calls answered by the stack's ``llm_stub``, which
