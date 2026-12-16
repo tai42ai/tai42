@@ -328,6 +328,10 @@ class ConversationRecord(BaseModel):
     # here, so its size is whatever the door that read it admitted on its own body. A
     # ``client`` record carries the message it answers; an ``operator`` record carries ``""``.
     inbound_text: str
+    # The caller's opaque ``params`` the message was posted with, kept for a turn that starts later and on another
+    # worker (a session's start program reads them). ``None`` when the message carried none and on every record that
+    # is no participant's message.
+    inbound_params: dict[str, str] | None = None
     # The structured submission that rode WITH the inbound text (an ask-less form's
     # answers), bounded by the door's transport checks (``validate_inbound_form``) and
     # stored beside the text as opaque, untrusted participant data — never schema-conformant by
@@ -564,6 +568,8 @@ class ConversationRecord(BaseModel):
         """An operator record carries no inbound: no text, form, media, quote or event payload."""
         if self.inbound_text != "":
             raise ValueError("an operator record carries no inbound_text (must be '')")
+        if self.inbound_params is not None:
+            raise ValueError("an operator record carries no inbound_params (it answers, it does not submit)")
         if self.inbound_form is not None:
             raise ValueError("an operator record carries no inbound_form (it answers, it does not submit)")
         if self.inbound_form_tag is not None:
@@ -614,14 +620,17 @@ class ConversationRecord(BaseModel):
         if self.inbound_text != "":
             raise ValueError("a send record carries no inbound_text (must be '')")
         if (
-            self.inbound_form is not None
+            self.inbound_params is not None
+            or self.inbound_form is not None
             or self.inbound_form_tag is not None
             or self.inbound_attachments is not None
             or self.inbound_location is not None
             or self.inbound_message_id is not None
             or self.inbound_reply_to is not None
         ):
-            raise ValueError("a send record carries no inbound form, tag, media, location, message id or reply_to")
+            raise ValueError(
+                "a send record carries no inbound params, form, tag, media, location, message id or reply_to"
+            )
         if self.answer_status != "answered":
             raise ValueError(f"a send record is always answered, got answer_status {self.answer_status!r}")
         if (self.sent_by == "ask") != (self.ask is not None):

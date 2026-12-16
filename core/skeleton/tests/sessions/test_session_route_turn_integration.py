@@ -47,7 +47,7 @@ from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding, Inpu
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import LoggedEvent
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
 
 from .conftest import (
     SESSIONS_DOOR,
@@ -239,6 +239,7 @@ async def test_an_input_from_no_route_opens_no_route_turn(world: SessionWorld) -
     ("raised", "code"),
     [
         pytest.param(InputBindingError("state binding injection failed: boom"), "state_binding_failed", id="binding"),
+        pytest.param(StartProgramError("start_expr error: boom"), "start_program_failed", id="start program"),
         pytest.param(ConnectionError("the record store went away"), "turn_failed", id="read"),
     ],
 )
@@ -262,6 +263,30 @@ async def test_an_opening_that_fails_ends_the_turn_before_the_kind_runs(
     row = await input_of_turn(session_id, 1)
     assert row is not None
     assert (row.shaped, row.binding) == (None, None)
+
+
+async def test_a_start_program_that_builds_no_input_drops_it_with_no_turn_and_sends_nothing(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    world.route_turns.builds_none = True
+    session_id = await world.opened()
+    replies.session_id = session_id
+    answer = await _delivered(session_id, "hi")
+    (dropped,) = await world.until_event(session_id, "input.dropped")
+    await until_commands_done(world, session_id, "input")
+    world.route_turns.builds_none = False
+
+    await _delivered(session_id, "second", "m-2")
+    await _turn_ended(world, session_id)
+
+    assert dropped.data["cause"] == "no input"
+    assert (dropped.data["input_id"], dropped.turn) == (answer["input_id"], 0)
+    assert [turn.opening.message_id for turn in world.route_turns.opened] == ["m-2"]
+    assert [handed.text for handed in world.kind.inputs] == ["second"]
+    (started,) = await world.events_named(session_id, "turn.started")
+    assert started.data["input_id"] != answer["input_id"]
+    assert [(reply.text, reply.line) for reply in replies.sent] == [("echo: second", None)]
+    assert world.route_turns.taken_back == []
 
 
 async def test_a_handing_that_fails_is_taken_back_and_ends_the_turn_before_the_kind_runs(

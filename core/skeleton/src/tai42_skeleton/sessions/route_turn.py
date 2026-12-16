@@ -1,10 +1,10 @@
 """What the conversation route an input answers to owes the session's turn on it, and the one carrier of it.
 
 Before a route-delivered input's turn starts, the route's turn is opened on it: the thread's lines the session has not
-seen are read, then the route's state binding runs over the whole input; the input is handed the lines as the last act
-before the kind runs. A turn that ended holding an update for its reply's outcome has it settled on its replies. The
-conversations bridge carries it; the app sets the carrier when it is built, so a route turn opened before it is set is
-an error.
+seen are read, then the route's start program builds the whole input, then the route's state binding runs over it; the
+input is handed the lines as the last act before the kind runs. A turn that ended holding an update for its reply's
+outcome has it settled on its replies. The conversations bridge carries it; the app sets the carrier when it is built,
+so a route turn opened before it is set is an error.
 """
 
 from __future__ import annotations
@@ -19,12 +19,17 @@ from tai42_skeleton.sessions.input_binding import InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 
+class StartProgramError(Exception):
+    """The route's start program failed on the input's turn, or built an input the session does not take."""
+
+
 @dataclass(frozen=True, slots=True)
 class RouteTurnOpening:
     """A route-delivered input's turn: its session, the route and its record of the message, the input as written.
 
     ``read_queued`` reads the ids of the route's records of the messages whose inputs wait untaken on the session's
-    queue.
+    queue. ``admit_media`` admits to the input the media its start program built that the written input did not carry,
+    as the input act admits an input's; a media it refuses raises :class:`StartProgramError`.
     """
 
     session_id: str
@@ -32,6 +37,7 @@ class RouteTurnOpening:
     message_id: str
     body: SessionInput
     read_queued: Callable[[], Awaitable[frozenset[str]]]
+    admit_media: Callable[[Sequence[str]], Awaitable[None]]
 
 
 class OpenedRouteTurn(Protocol):
@@ -39,12 +45,12 @@ class OpenedRouteTurn(Protocol):
 
     @property
     def input(self) -> ShapedInput:
-        """The input the turn is handed: the lines the session is owed, then the binding's injections, applied."""
+        """The input the turn is handed: the lines the session is owed, the start program's input, the injections."""
         ...
 
     @property
     def shaped(self) -> ShapedInput | None:
-        """The input the record stores as shaped: :attr:`input` where the route shaped it, else ``None``."""
+        """The input the record stores as shaped: :attr:`input` where a start program or a binding shaped it."""
         ...
 
     @property
@@ -60,8 +66,12 @@ class OpenedRouteTurn(Protocol):
 class RouteTurnHooks(Protocol):
     """The route's side of a session's turn on a route-delivered input."""
 
-    async def open(self, opening: RouteTurnOpening) -> OpenedRouteTurn:
-        """Open the route's turn; a binding's failure raises ``InputBindingError``, any other failure as it is."""
+    async def open(self, opening: RouteTurnOpening) -> OpenedRouteTurn | None:
+        """Open the route's turn; ``None`` where its start program built no input.
+
+        A start program's failure raises :class:`StartProgramError`, a binding's ``InputBindingError``, any other
+        failure as it is.
+        """
         ...
 
     async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
@@ -93,6 +103,7 @@ __all__ = [
     "OpenedRouteTurn",
     "RouteTurnHooks",
     "RouteTurnOpening",
+    "StartProgramError",
     "route_turn_hooks",
     "set_route_turn_hooks",
 ]

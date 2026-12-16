@@ -52,6 +52,7 @@ def _new_record(
     operator_send: bool = False,
     engine_originated: bool = False,
     turn_message_id: str | None = None,
+    inbound_params: dict[str, str] | None = None,
     inbound_form: dict[str, Any] | None = None,
     inbound_form_tag: str | None = None,
     inbound_attachments: list[MediaItem] | None = None,
@@ -73,9 +74,9 @@ def _new_record(
     That state is ``accepted``, ``pending_delivery`` or ``shed``; a parked turn's completion record
     is minted straight into its outcome (:func:`_outcome_fields`), terminal ``silent`` included.
     ``inbound_text`` is the message verbatim, durable from here so the record reads as a turn of a conversation and not
-    only as its answer; ``inbound_form`` is the structured submission that rode WITH it
-    (an ask-less form's answers), ``inbound_form_tag`` the caller-set opaque per-send tag that
-    rode back with that submission, ``inbound_attachments``/``inbound_location`` are the media
+    only as its answer; ``inbound_params`` the caller's params it was posted with; ``inbound_form`` is the structured
+    submission that rode WITH it (an ask-less form's answers), ``inbound_form_tag`` the caller-set opaque per-send
+    tag that rode back with that submission, ``inbound_attachments``/``inbound_location`` are the media
     and location the participant sent with it, ``inbound_reply_to`` the message it quotes as the
     door resolved it, and ``inbound_message_id`` the id the medium gave it — all stored beside
     the text, ``None`` for an ordinary text-only inbound. A ``client`` api-door record MUST name
@@ -116,6 +117,7 @@ def _new_record(
         reply_pending=reply_pending,
         provider_message_id=provider_message_id,
         inbound_text=inbound_text,
+        inbound_params=inbound_params,
         inbound_form=inbound_form,
         inbound_form_tag=inbound_form_tag,
         inbound_attachments=inbound_attachments,

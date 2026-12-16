@@ -33,7 +33,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.conversations.turn.payload import turn_payload
 
 from .conftest import (
     NO_REPLY_WINDOW,
@@ -678,7 +678,7 @@ def test_the_tool_payload_carries_messages_and_superseded_under_deliver_all():
     dropped = _msg_record("m1", 1.0, "one")
     batch = overlap_module.Batch(lead=lead, members=[lead, follower], superseded=[dropped])
 
-    payload = tool_turn_module._tool_payload(
+    payload = turn_payload(
         route,
         "one\n\ntwo\n\nthree",
         _ADDR,
@@ -708,7 +708,7 @@ def test_the_tool_payload_is_byte_identical_under_deliver_one():
     lead = _msg_record("m1", 1.0, "one")
     batch = overlap_module.Batch(lead=lead, members=[lead])
 
-    payload = tool_turn_module._tool_payload(
+    payload = turn_payload(
         route,
         "one",
         _ADDR,

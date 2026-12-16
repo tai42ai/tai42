@@ -5858,6 +5858,21 @@
             "default": null,
             "title": "Inbound Message Id"
           },
+          "inbound_params": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inbound Params"
+          },
           "inbound_reply_to": {
             "anyOf": [
               {

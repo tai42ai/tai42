@@ -12,7 +12,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -70,6 +70,7 @@ from tai42_skeleton.conversations.managers.redis_conversations_manager import Re
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.conversations.turn import accessors as accessors_module
@@ -83,6 +84,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.access_control_gate import set_access_control
@@ -672,6 +674,18 @@ NO_REPLY_WINDOW = ReplyWindow(state="none", closes_at=None)
 # The unseen block a turn carries when nothing on its thread is unseen: what a test driving a turn
 # seam directly hands it.
 NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("tool", "echo"))
+
+
+async def opened_route_turn(opening: RouteTurnOpening) -> OpenedRouteTurn:
+    """The route's turn opened on ``opening``, whose route builds an input."""
+    opened = await RouteTurns().open(opening)
+    assert opened is not None, "the route's start program built no input"
+    return opened
+
+
+async def admits_no_media(media_ids: Sequence[str]) -> None:
+    """The media admission of a session's turn whose route builds no input: never called."""
+    raise AssertionError(f"a route that builds no input admits no media, asked to admit {list(media_ids)}")
 
 
 class EchoTool:

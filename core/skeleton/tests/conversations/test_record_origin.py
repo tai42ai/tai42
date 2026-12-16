@@ -132,6 +132,11 @@ def test_operator_record_refuses_an_inbound_form_tag():
         _record(origin="operator", inbound_text="", caller_principal="op-1", inbound_form_tag="ref-42")
 
 
+def test_operator_record_refuses_inbound_params():
+    with pytest.raises(ValueError, match="operator record carries no inbound_params"):
+        _record(origin="operator", inbound_text="", caller_principal="op-1", inbound_params={"order": "A-7"})
+
+
 def test_caller_view_publishes_origin():
     view = _record(origin="operator", inbound_text="", caller_principal="op-1").caller_view()
     assert view["origin"] == "operator"

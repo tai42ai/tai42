@@ -208,7 +208,8 @@ class RecordedRouteTurns:
     """The route's side of each route-delivered turn, recorded in place of the conversations bridge.
 
     Each opened turn gives ``injected`` (else the input as written, with ``lines``) and runs under ``binding``;
-    ``open_raises`` and ``hand_raises`` have the step raise. An opening sets ``opening_reached``, then waits for
+    ``builds_none`` has it build no input, as a start program's null; ``open_raises`` and ``hand_raises`` have the step
+    raise. An opening sets ``opening_reached``, then waits for
     ``hold_open``. ``ends`` holds each settle and take-back, in order. ``applied`` holds each apply of a turn's
     binding's updates, ``(bound, value, input_id)``, recorded in place of the states side; ``apply_raises`` has it
     raise.
@@ -221,17 +222,20 @@ class RecordedRouteTurns:
     injected: ShapedInput | None = None
     lines: list[ShapedLine] = field(default_factory=list[ShapedLine])
     binding: InputBinding | None = None
+    builds_none: bool = False
     open_raises: BaseException | None = None
     hand_raises: BaseException | None = None
     apply_raises: BaseException | None = None
     opening_reached: asyncio.Event = field(default_factory=asyncio.Event)
     hold_open: asyncio.Event = field(default_factory=_set_event)
 
-    async def open(self, opening: RouteTurnOpening) -> RecordedRouteTurn:
+    async def open(self, opening: RouteTurnOpening) -> RecordedRouteTurn | None:
         self.opening_reached.set()
         await park_until(self.hold_open)
         if self.open_raises is not None:
             raise self.open_raises
+        if self.builds_none:
+            return None
         written = ShapedInput(text=opening.body.text, attachments=opening.body.attachments, unseen=list(self.lines))
         opened = RecordedRouteTurn(opening=opening, turns=self, input=self.injected or written, binding=self.binding)
         self.opened.append(opened)

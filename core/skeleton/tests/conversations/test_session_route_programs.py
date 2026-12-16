@@ -1,0 +1,275 @@
+"""A route's start program on a session's turn, between the thread's read and the state binding.
+
+Driven through :class:`RouteTurns` as the session's holder drives it, over the real record store on the faked Redis and
+a neutral states facet, on an agent- and on a session-targeted route alike. The start program reads the document a tool
+target's turn is dispatched from, its ``params`` read from the route's record of the message, and builds the whole
+input ``{text, attachments, unseen}``: the lines it leaves out are handed neither then nor later, the media it adds are
+admitted to the input, and the binding then reads and writes what it built. Its null builds no input; its failure, and
+every input of another shape, is the program's failure. The reply window and the parked questions are read only where a
+program is set.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from tai42_contract.conversations import ConversationRoute
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.states import StateInjection
+from tai42_contract.template import TemplatedText
+
+from tai42_skeleton.conversations import route_turn as route_turn_module
+from tai42_skeleton.conversations.route_turn import RouteTurns
+from tai42_skeleton.conversations.turn import accessors
+from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
+
+from ..tools._fake_states_facet import FakeStates, fake_app
+from .conftest import FakeChannel, FakeManager, _wire, opened_route_turn, serve_stores
+from .test_session_route_turn import (
+    SESSION,
+    THREAD,
+    T,
+    _binding,
+    _Configs,
+    _delivered,
+    _opening,
+    _operator,
+    _operator_send,
+    _record,
+    _reply,
+    _said,
+    _seed,
+    _session_route,
+    _settles,
+    _started,
+    _TurnStates,
+)
+
+
+@pytest.fixture(params=["agent", "session"])
+def target_kind(request) -> str:
+    """The route's target kind: every case holds on an agent- and on a session-targeted route."""
+    return request.param
+
+
+# Stored media ids, each the 43 characters the platform mints.
+X1, X2, X3, OWN = (f"{name}{'a' * (43 - len(name))}" for name in ("x1", "x2", "x3", "own-1"))
+
+
+def _program_route(target_kind: str, start: str) -> ConversationRoute:
+    return _session_route(target_kind).model_copy(update={"start_expr": TemplatedText(content=start)})
+
+
+def _wired(monkeypatch, route: ConversationRoute, *, binding: Any = None) -> FakeStates:
+    states = _TurnStates(record={"note": "n1"})
+    _wire(monkeypatch, serve_stores(FakeManager(route), target_configs=_Configs(binding)), FakeChannel())
+    monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
+    return states
+
+
+class _Admitted:
+    """The media admission of the turn's input: each call's media, or the refusal it raises."""
+
+    def __init__(self, refusal: str | None = None) -> None:
+        self.calls: list[list[str]] = []
+        self.refusal = refusal
+
+    async def __call__(self, media_ids: Sequence[str]) -> None:
+        self.calls.append(list(media_ids))
+        if self.refusal is not None:
+            raise StartProgramError(self.refusal)
+
+
+def _admitting(opening: RouteTurnOpening, admitted: _Admitted) -> RouteTurnOpening:
+    return replace(opening, admit_media=admitted)
+
+
+async def test_the_start_program_builds_the_whole_input_the_turn_is_handed(conversations_env, monkeypatch, target_kind):
+    conversations_env.seed_route("line")
+    start = (
+        '{text: "built: \\(.message) after \\(.turn.unseen.entries | length)", '
+        f'attachments: ["{MEDIA_ROUTE_PREFIX}{X1}", "{X2}", "{OWN}"], '
+        f'unseen: [{{role: "user", content: "kept", attachments: ["{MEDIA_ROUTE_PREFIX}{X3}"]}}]}}'
+    )
+    _wired(monkeypatch, _program_route(target_kind, start))
+    await _seed(_started("m0", T), _operator_send("o1", T + 1), _delivered("m1", T + 2))
+    admitted = _Admitted()
+
+    opening = _admitting(_opening("m1", "hi"), admitted)
+    opening = replace(opening, body=opening.body.model_copy(update={"attachments": [X2]}))
+    opened = await opened_route_turn(opening)
+
+    assert opened.input == ShapedInput(
+        text="built: hi after 1",
+        attachments=[X1, X2, OWN],
+        unseen=[ShapedLine(role="user", content="kept", attachments=[X3])],
+    )
+    assert opened.shaped == opened.input
+    assert opened.binding is None
+    assert admitted.calls == [[X1, OWN]]
+
+
+async def test_a_line_the_start_program_left_out_is_handed_neither_then_nor_later(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _program_route(target_kind, "{text: .message, unseen: []}"))
+    await _seed(_started("m0", T), _operator_send("o1", T + 1), _delivered("m1", T + 2))
+
+    opened = await opened_route_turn(_opening("m1", "hi"))
+    await opened.hand()
+    await _seed(_delivered("m2", T + 3))
+    later = await opened_route_turn(_opening("m2", "next"))
+
+    assert opened.input == ShapedInput(text="hi")
+    record = await _record("m1")
+    assert record.memory_appended is not None
+    assert record.memory_appended.lines == {"o1": ["assistant"]}
+    assert _said(later.input.unseen) == []
+
+
+async def test_the_start_program_reads_the_message_s_params_from_the_route_s_record(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _program_route(target_kind, '{text: "\\(.message) for \\(.params.order)"}'))
+    await _seed(_delivered("m1", T, inbound_params={"order": "A-7"}))
+
+    opened = await opened_route_turn(_opening("m1", "hi"))
+
+    assert opened.input == ShapedInput(text="hi for A-7")
+
+
+async def test_the_binding_reads_and_writes_the_input_the_start_program_built(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    injection = '"\\(.note): \\($input.text)"'
+    states = _wired(
+        monkeypatch,
+        _program_route(target_kind, '{text: "built \\(.message)"}'),
+        binding=_binding(input_injections=[StateInjection(jq=TemplatedText(content=injection), into="text")]),
+    )
+    await _seed(_delivered("m1", T))
+
+    opened = await opened_route_turn(_opening("m1", "hi"))
+
+    assert opened.input == ShapedInput(text="n1: built hi")
+    assert opened.shaped == opened.input
+    ((_, subject),) = states.read_calls
+    assert (subject.kind, subject.key) == ("thread", THREAD)
+
+
+class _Reads:
+    """The reply window and parked questions reads a turn's opening makes."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.windows = 0
+        self.parked = 0
+        window = route_turn_module.read_turn_reply_window
+        parked = route_turn_module.list_parked_for
+
+        async def counted_window(*args: Any) -> Any:
+            self.windows += 1
+            return await window(*args)
+
+        async def counted_parked(*args: Any) -> Any:
+            self.parked += 1
+            return await parked(*args)
+
+        monkeypatch.setattr(route_turn_module, "read_turn_reply_window", counted_window)
+        monkeypatch.setattr(route_turn_module, "list_parked_for", counted_parked)
+
+
+@pytest.mark.parametrize(("start", "reads"), [(None, 0), ('{text: "\\($parked | length)"}', 1)])
+async def test_the_reply_window_and_the_parked_questions_are_read_only_where_a_program_is_set(
+    conversations_env, monkeypatch, target_kind, start, reads
+):
+    conversations_env.seed_route("line")
+    route = _session_route(target_kind) if start is None else _program_route(target_kind, start)
+    _wired(monkeypatch, route)
+    counted = _Reads(monkeypatch)
+    await _seed(_delivered("m1", T))
+
+    opened = await opened_route_turn(_opening("m1", "hi"))
+
+    assert (counted.windows, counted.parked) == (reads, reads)
+    assert opened.input.text == ("hi" if start is None else "0")
+    assert opened.shaped == (None if start is None else opened.input)
+
+
+async def test_a_start_program_s_null_builds_no_input_and_hands_nothing(conversations_env, monkeypatch, target_kind):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _program_route(target_kind, "null"))
+    await _seed(_started("m0", T), _operator_send("o1", T + 1), _delivered("m1", T + 2))
+
+    assert await RouteTurns().open(_opening("m1", "hi")) is None
+    record = await _record("m1")
+    assert (record.target_action, record.memory_appended) == ("none", None)
+
+
+@pytest.mark.parametrize(
+    ("start", "match"),
+    [
+        pytest.param(".message | error", "start_expr error", id="a failure"),
+        pytest.param('"a text"', "start_expr error", id="no object"),
+        pytest.param("{text: 7}", "of another shape", id="text not a string"),
+        pytest.param('{text: "x", context: 1}', "of another shape", id="another member"),
+        pytest.param('{text: "x", unseen: [{role: "user"}]}', "of another shape", id="a line of another shape"),
+        pytest.param("{attachments: [7]}", "of another shape", id="an attachment no media id"),
+        pytest.param("{}", "empty input", id="neither a text nor an attachment"),
+        pytest.param("{text: null, attachments: []}", "empty input", id="a null text and no attachment"),
+    ],
+)
+async def test_a_start_program_s_failure_and_every_input_of_another_shape_fail_the_opening(
+    conversations_env, monkeypatch, target_kind, start, match
+):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _program_route(target_kind, start))
+    await _seed(_delivered("m1", T))
+
+    with pytest.raises(StartProgramError, match=match):
+        await RouteTurns().open(_opening("m1", "hi"))
+    assert (await _record("m1")).target_action == "none"
+
+
+async def test_a_media_the_input_act_refuses_fails_the_opening(conversations_env, monkeypatch, target_kind):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _program_route(target_kind, f'{{text: "see", attachments: ["{X1}"]}}'))
+    await _seed(_delivered("m1", T))
+    admitted = _Admitted(refusal=f"media {X1} is unknown, expired or not yours")
+
+    with pytest.raises(StartProgramError, match="is unknown, expired or not yours"):
+        await RouteTurns().open(_admitting(_opening("m1", "hi"), admitted))
+    assert admitted.calls == [[X1]]
+
+
+async def test_the_message_s_own_media_named_by_its_served_reference_need_no_admission(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _program_route(target_kind, "{text: .message, attachments: (.attachments | map(.url))}"))
+    photo = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{X1}")
+    await _seed(_delivered("m1", T, inbound_attachments=[photo]))
+    opening = _opening("m1", "hi")
+
+    opened = await opened_route_turn(replace(opening, body=opening.body.model_copy(update={"attachments": [X1]})))
+
+    assert opened.input == ShapedInput(text="hi", attachments=[X1])
+
+
+async def test_a_reply_its_program_made_silence_is_no_reply_the_settle_reads(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    _wired(monkeypatch, _session_route(target_kind))
+    await _seed(_delivered("m1", T), _reply("r1", T + 1, turn="m1"), _operator("r2", T + 2, session=SESSION))
+    settled = _settles(monkeypatch)
+
+    await RouteTurns().settle("m1", ["r1", "r2"])
+
+    assert settled == [("m1", ["r1"])]

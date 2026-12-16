@@ -2,16 +2,19 @@
 
 An input turn that answers to a route's message has the route's turn opened on its input before its ``turn.started``
 write, under the identity the turn runs under: the thread's lines the session has not seen are read, then the route's
-binding runs over the whole input. A shaping that fails is the turn's: its ``turn.started`` is written and the turn
-ends failed before the kind runs. The route hands the turn the message and the lines as the last act before the kind
-runs. At the turn's end the input's binding applies its updates over the turn's value where it ended clean, whichever
-holder ends it, and what they held for the reply's outcome is settled on the turn's replies. A turn whose kind is not
-known to have run on the input — a lost holder's turn ended ``worker lost``, one stopped before its kind ran, or one
-whose handing failed — has its handing taken back: the message and the lines stay owed.
+start program builds the whole input, the media it adds admitted to the input as the input act admits them, then the
+route's binding runs over it. A start program that builds no input drops the input with no turn. A shaping that fails is
+the turn's: its ``turn.started`` is written and the turn ends failed before the kind runs. The route hands the turn the
+message and the lines as the last act before the kind runs. At the turn's end the input's binding applies its updates
+over the turn's value where it ended clean, whichever holder ends it, and what they held for the reply's outcome is
+settled on the turn's replies. A turn whose kind is not known to have run on the input — a lost holder's turn ended
+``worker lost``, one stopped before its kind ran, or one whose handing failed — has its handing taken back: the message
+and the lines stay owed.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -21,13 +24,15 @@ from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.sessions.media_binding import bind_input_media
 from tai42_skeleton.sessions.actor.address_replies import input_address, reply_ids_of
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
 from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.log import LoggedEvent, turn_finals
 from tai42_skeleton.sessions.queue import queued_input_messages
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening, route_turn_hooks
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError, route_turn_hooks
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.inputs import InputRecord
@@ -38,12 +43,14 @@ if TYPE_CHECKING:
 class TurnShaping:
     """An input's shaping before its turn starts: the route's turn opened on it, or the failure the opening met.
 
-    An input from no route has neither, and is handed as written.
+    An input from no route has neither, and is handed as written; ``no_input`` marks one whose route's start program
+    built none.
     """
 
     written: SessionInput
     opened: OpenedRouteTurn | None = None
     failure: Exception | None = None
+    no_input: bool = False
 
     @property
     def input(self) -> ShapedInput:
@@ -67,18 +74,28 @@ async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -
     if address is None or address.message_id is None:
         return TurnShaping(written)
     session_id = held.session_id
+
+    async def admit_media(media_ids: Sequence[str]) -> None:
+        try:
+            await bind_input_media(held.record, row.input_id, media_ids, route_delivered=True)
+        except BadRequestError as exc:
+            raise StartProgramError(f"start_expr built an input the session does not take: {exc}") from exc
+
     opening = RouteTurnOpening(
         session_id=session_id,
         route_name=address.route,
         message_id=address.message_id,
         body=written,
         read_queued=lambda: queued_input_messages(session_id),
+        admit_media=admit_media,
     )
     try:
         with execution_identity_scope(identity):
             opened = await route_turn_hooks().open(opening)
     except Exception as exc:
         return TurnShaping(written, failure=exc)
+    if opened is None:
+        return TurnShaping(written, no_input=True)
     return TurnShaping(written, opened=opened)
 
 

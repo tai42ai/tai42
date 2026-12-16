@@ -590,6 +590,47 @@ async def test_api_submit_with_form_stamps_the_record_and_the_tool_payload(conve
     assert record.caller_view()["inbound_form"] == {"name": "Alice"}
 
 
+@pytest.mark.parametrize(("params", "kept"), [({"order": "A-7"}, {"order": "A-7"}), ({}, None), (None, None)])
+async def test_accept_keeps_the_message_s_params_on_its_record(conversations_env, monkeypatch, params, kept):
+    route = _tool_channel_route(start_expr="{msg: .message}")
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    _wire_tool(monkeypatch, lambda kw: "ok")
+
+    message_id = await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        "hi",
+        "PID1",
+        params=params,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await _settle()
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.inbound_params == kept
+    assert "inbound_params" not in record.caller_view()
+
+
+async def test_api_submit_keeps_the_message_s_params_on_its_record(conversations_env, monkeypatch):
+    route = _tool_api_route(start_expr="{msg: .message}")
+    _wire(monkeypatch, FakeManager(route))
+    _wire_tool(monkeypatch, lambda kw: "ok")
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+
+    result = await turn_module.submit_api_message(
+        "tool-api", "u-7", "hi", "caller", 2, {"order": "A-7"}, client_connected=_connected
+    )
+    await _settle()
+
+    record = await _store().get_record(result.message_id)
+    assert record is not None
+    assert record.inbound_params == {"order": "A-7"}
+
+
 _DOC = MediaItem(kind=MediaKind.DOCUMENT, url="https://cdn.example/report.pdf", filename="report.pdf")
 
 

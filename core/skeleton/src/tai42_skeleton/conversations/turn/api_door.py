@@ -68,7 +68,7 @@ async def submit_api_message(
     another's conversation memory by naming its ``external_user_id``) and it alone keys the
     rate bucket (so the cap bounds the accountable party, not a value the caller picks).
 
-    Non-empty ``params`` reach a tool target's payload under ``params``; ``None``/empty
+    Non-empty ``params`` are kept on the record and reach the turn's payload under ``params``; ``None``/empty
     leave the turn without a ``params`` block. The door validates their bounds before submit;
     this seam runs only a cheap isinstance sweep against its in-process caller.
 
@@ -138,6 +138,7 @@ async def submit_api_message(
         caller_principal=caller_principal,
         provider_message_id=None,
         inbound_text=text,
+        inbound_params=checked_params or None,
         inbound_form=checked_form,
         inbound_form_tag=checked_form_tag,
         inbound_attachments=checked_attachments,

@@ -1,14 +1,15 @@
 """A turn: the input's execution, the turn's events read to their end, the stop, an answer's hand-off, a work's acts.
 
-An input runs only on a session that has not ended when its turn would start: the wake, the build,
-the engine's start and the credentials' placement it needs come first, each of them dropping the
-input where it fails, or ``engine gone`` in the write of the kind's report of its engine's end during them, and the
-input is taken in the write of its ``turn.started``, where a kind's ``fail`` pending then is executed instead and
-drops it. The input is shaped before that write (:mod:`.route_turns`): an input its route delivered is caught up with
-its thread and run under the route's state binding, and the input it leaves and that binding are written on the input
-record in the ``turn.started`` write. A shaping, or a step after it, that fails writes its ``error`` and ends the turn
-failed before the kind runs, and a turn stopped by then ends as its stop ends it, the kind never called. Every event the
-kind yields is checked against the vocabulary; a ``message.delta`` reaches the live stream alone.
+An input runs only on a session that has not ended when its turn would start: the wake, the build, the engine's start
+and the credentials' placement it needs come first, each of them dropping the input where it fails, or ``engine gone``
+in the write of the kind's report of its engine's end during them, and the input is taken in the write of its
+``turn.started``, where a kind's ``fail`` pending then is executed instead and drops it. The input is shaped before that
+write (:mod:`.route_turns`): an input its route delivered is caught up with its thread, built by the route's start
+program and run under the route's state binding, and the input it leaves and that binding are written on the input
+record in the ``turn.started`` write; one its start program built none for is dropped ``no input`` in that write
+instead. A shaping, or a step after it, that fails writes its ``error`` and ends the turn failed before the kind runs,
+and a turn stopped by then ends as its stop ends it, the kind never called. Every event the kind yields is checked
+against the vocabulary; a ``message.delta`` reaches the live stream alone.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from tai42_contract.agent_kinds import (
     BridgeCallResult,
@@ -87,6 +88,7 @@ from tai42_skeleton.sessions.input_binding import InputBindingError
 from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input, read_input_in
 from tai42_skeleton.sessions.log import LoggedEvent, bridge_result_of
 from tai42_skeleton.sessions.queue import Command
+from tai42_skeleton.sessions.route_turn import StartProgramError
 from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
 from tai42_skeleton.sessions.streams import publish_delta
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
@@ -102,18 +104,22 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+#: The cause of the drop of an input whose route's start program built none: nothing is sent to its address.
+NO_INPUT_CAUSE: Final = "no input"
+
+
 def dropping(holder: Holder, command: Command, cause: str) -> Ending:
     """The ending that drops the input, read in the write: taken in the same write as its ``input.dropped``.
 
-    The command is done in that write where the input answers to no address, else once its line is sent
-    (:func:`~tai42_skeleton.sessions.actor.address_replies.finish_answered`).
+    The command is done in that write where the input answers to no address or owes it nothing (``no input``), else
+    once its line is sent (:func:`~tai42_skeleton.sessions.actor.address_replies.finish_answered`).
     """
 
     async def ending(write: SessionWrite) -> None:
         row = await read_input_in(write, command.payload["input_id"])
         await write.take(command.id, holder.held.token)
         await write.append(holder.held.session_id, 0, "input.dropped", {**row.echo(), "cause": cause})
-        if row.reply_to is None:
+        if row.reply_to is None or cause == NO_INPUT_CAUSE:
             await write.done(command.id)
 
     return ending
@@ -168,9 +174,16 @@ async def _end_failed_before_kind(holder: Holder, turn: RunningTurn, failure: Ex
 
 
 async def _write_failure(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
-    """Write ``failure`` as the turn's ``error``, ``state_binding_failed`` for the input's state binding."""
-    code = "state_binding_failed" if isinstance(failure, InputBindingError) else "turn_failed"
-    await write_error(holder.held, turn.number, code, str(failure) or type(failure).__name__)
+    """Write ``failure`` as the turn's ``error``, its code naming the input's state binding or start program."""
+    await write_error(holder.held, turn.number, _failure_code(failure), str(failure) or type(failure).__name__)
+
+
+def _failure_code(failure: Exception) -> str:
+    if isinstance(failure, InputBindingError):
+        return "state_binding_failed"
+    if isinstance(failure, StartProgramError):
+        return "start_program_failed"
+    return "turn_failed"
 
 
 async def _end_stopped_before_kind(holder: Holder, turn: RunningTurn) -> None:
@@ -272,7 +285,8 @@ async def _start_turn(
 ) -> tuple[RunningTurn, TurnShaping] | None:
     """Shape the input, then take it in the write of its ``turn.started``; ``None`` where the step ended before it.
 
-    The shaped input and the binding its turn runs under are written on the input record in that write.
+    The shaped input and the binding its turn runs under are written on the input record in that write; an input its
+    route's start program built none for is dropped ``no input`` in it instead.
     """
     held = holder.held
     reach = await compute_tool_reach(held.template.tools, identity)
@@ -286,6 +300,9 @@ async def _start_turn(
             await step.ending(dropping(holder, command, "expired"))(write)
             return None
         if await execute_pending_fail(held, write, step.ending(dropping(holder, command, "failed"))):
+            return None
+        if shaping.no_input:
+            await step.ending(dropping(holder, command, NO_INPUT_CAUSE))(write)
             return None
         number = await next_turn_number(write, held.session_id)
         principal = identity.principal if identity.principal is not None else held.record.owner

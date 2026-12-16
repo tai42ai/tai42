@@ -39,7 +39,9 @@ from ...conversations.conftest import (
     _channel_route,
     _store,
     _wire,
+    admits_no_media,
     create_record,
+    opened_route_turn,
     serve_stores,
 )
 from ...tools._fake_states_facet import fake_app
@@ -184,13 +186,14 @@ def _opening(message_id: str, text: str) -> RouteTurnOpening:
         message_id=message_id,
         body=SessionInput(text=text),
         read_queued=read_queued,
+        admit_media=admits_no_media,
     )
 
 
 async def _handed_turn(message_id: str = "m1", *, at_intake: bool = False) -> OpenedRouteTurn:
     """The session's turn on ``message_id``'s message, opened and handed to its kind."""
     await _seeded(_delivered(message_id, time.time(), at_intake=at_intake))
-    opened = await RouteTurns().open(_opening(message_id, "hi"))
+    opened = await opened_route_turn(_opening(message_id, "hi"))
     await opened.hand()
     return opened
 
@@ -258,7 +261,7 @@ async def _held(bed: OutboxBed) -> list[str]:
 async def _next_turn_reads() -> str:
     """The text the address's next turn is handed: its own behind the mark the state holds."""
     await _seeded(_delivered("m-next", time.time() + 1))
-    opened = await RouteTurns().open(_opening("m-next", "next"))
+    opened = await opened_route_turn(_opening("m-next", "next"))
     return str(opened.input.text)
 
 

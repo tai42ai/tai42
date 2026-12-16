@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+from pydantic import JsonValue
 from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAddress
@@ -60,6 +61,7 @@ async def _send(
     text: str | None,
     line: Literal["unavailable", "error"] | None = None,
     session_id: str | None = None,
+    structured: JsonValue = None,
 ) -> None:
     """Send one reply to ``address``: ``session_id``'s text, naming the message its turn answers, or a line."""
     await send_address_reply(
@@ -72,6 +74,7 @@ async def _send(
             engine_originated=address.engine,
             session_id=session_id,
             turn_message_id=address.message_id if text is not None else None,
+            structured=structured,
         )
     )
 
@@ -79,7 +82,8 @@ async def _send(
 async def _send_final(session_id: str, address: TurnAddress, event: LoggedEvent) -> None:
     text = _final_text(event)
     if text is not None:
-        await _send(_final_reply_id(session_id, event), address, text=text, session_id=session_id)
+        reply_id = _final_reply_id(session_id, event)
+        await _send(reply_id, address, text=text, session_id=session_id, structured=event.data.get("structured"))
 
 
 def _with_text(finals: list[LoggedEvent]) -> list[LoggedEvent]:

@@ -83,7 +83,7 @@ async def accept(
     Both are canonicalized and a blank ``cap_key`` is refused, so a door that omits the
     accountable key fails loudly rather than silently sharing one bucket.
 
-    Non-empty ``params`` reach a tool target's payload under ``params``; ``None``/empty
+    Non-empty ``params`` are kept on the record and reach the turn's payload under ``params``; ``None``/empty
     leave the turn without a ``params`` block. The door validates their bounds before accept;
     this seam runs only a cheap isinstance sweep against its in-process caller.
 
@@ -250,6 +250,7 @@ async def _accept_for_turn(
         provider_message_id=provider_message_id,
         inbound_message_id=medium_message_id,
         inbound_text=text,
+        inbound_params=params or None,
         inbound_form=form,
         inbound_form_tag=form_tag,
         inbound_attachments=attachments,

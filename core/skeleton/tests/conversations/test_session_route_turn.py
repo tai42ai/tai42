@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -38,7 +39,17 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.door_run import outermost_run
 
 from ..tools._fake_states_facet import FakeStates, fake_app
-from .conftest import FakeChannel, FakeManager, _channel_route, _store, _wire, create_record, serve_stores
+from .conftest import (
+    FakeChannel,
+    FakeManager,
+    _channel_route,
+    _store,
+    _wire,
+    admits_no_media,
+    create_record,
+    opened_route_turn,
+    serve_stores,
+)
 
 THREAD = "bridge:line:+15550002222"
 OTHER_THREAD = "bridge:line:+15550003333"
@@ -247,12 +258,13 @@ def _opening(
         message_id=message_id,
         body=SessionInput(text=text),
         read_queued=read_queued,
+        admit_media=admits_no_media,
     )
 
 
 async def _handed(message_id: str, *, session: str = SESSION, queued: Iterable[str] = ()) -> list[tuple[str, str]]:
     """Open the session's turn on ``message_id``'s message and hand it: the lines it was handed."""
-    opened = await RouteTurns().open(_opening(message_id, session=session, queued=queued))
+    opened = await opened_route_turn(_opening(message_id, session=session, queued=queued))
     await opened.hand()
     return _said(opened.input.unseen)
 
@@ -558,7 +570,7 @@ async def test_taking_back_a_gone_record_is_logged(route, caplog):
 
 async def test_handing_a_gone_record_raises(route):
     await _seed(_delivered("m1", T))
-    opened = await RouteTurns().open(_opening("m1"))
+    opened = await opened_route_turn(_opening("m1"))
     await _store().delete_record(await _record("m1"))
 
     with pytest.raises(RuntimeError, match="is gone"):
@@ -575,13 +587,18 @@ async def test_an_unseen_read_that_fails_fails_the_opening_and_leaves_no_scope(r
     opening = _opening("m1")
     if failing == "read_queued":
         opening = RouteTurnOpening(
-            session_id=SESSION, route_name="line", message_id="m1", body=opening.body, read_queued=fails
+            session_id=SESSION,
+            route_name="line",
+            message_id="m1",
+            body=opening.body,
+            read_queued=fails,
+            admit_media=admits_no_media,
         )
     else:
         monkeypatch.setattr(route_turn_module, failing, fails)
 
     with pytest.raises(ConnectionError, match="went away"):
-        await RouteTurns().open(opening)
+        await opened_route_turn(opening)
     assert outermost_run() is True
     assert current_state_context() is None
 
@@ -589,16 +606,10 @@ async def test_an_unseen_read_that_fails_fails_the_opening_and_leaves_no_scope(r
 @pytest.mark.parametrize("gone", ["route", "record"])
 async def test_an_opening_on_a_gone_route_or_record_raises(route, conversations_env, gone):
     await _seed(_delivered("m1", T))
-    opening = _opening("m1")
-    if gone == "route":
-        opening = RouteTurnOpening(
-            session_id=SESSION, route_name="gone", message_id="m1", body=opening.body, read_queued=opening.read_queued
-        )
-    else:
-        opening = _opening("missing")
+    opening = replace(_opening("m1"), route_name="gone") if gone == "route" else _opening("missing")
 
     with pytest.raises(LookupError, match="no longer exists"):
-        await RouteTurns().open(opening)
+        await opened_route_turn(opening)
 
 
 # -- the route's state binding ----------------------------------------------------------------------
@@ -618,7 +629,7 @@ async def test_an_injection_writes_the_session_s_input(conversations_env, monkey
     states = _wired(monkeypatch, binding, target_kind=target_kind)
     await _seed(_client("m1", T, status="pending", target=None))
 
-    opened = await RouteTurns().open(_opening("m1", "hi"))
+    opened = await opened_route_turn(_opening("m1", "hi"))
 
     assert opened.input == ShapedInput(text="n1")
     assert opened.shaped == opened.input
@@ -640,7 +651,7 @@ async def test_the_lines_are_read_before_the_binding_whose_injections_read_and_w
     )
     await _seed(_started("m0", T), _operator_send("o1", T + 1), _delivered("m1", T + 2))
 
-    opened = await RouteTurns().open(_opening("m1", "hi"))
+    opened = await opened_route_turn(_opening("m1", "hi"))
 
     assert opened.input == ShapedInput(
         text="n1: hi after sent o1", unseen=[ShapedLine(role="assistant", content="sent o1")]
@@ -650,7 +661,7 @@ async def test_the_lines_are_read_before_the_binding_whose_injections_read_and_w
 async def test_a_route_with_no_binding_shapes_nothing_the_record_stores(route):
     await _seed(_delivered("m1", T))
 
-    opened = await RouteTurns().open(_opening("m1", "hi"))
+    opened = await opened_route_turn(_opening("m1", "hi"))
 
     assert (opened.input, opened.shaped, opened.binding) == (ShapedInput(text="hi"), None, None)
 
@@ -667,7 +678,7 @@ async def test_a_binding_naming_no_subject_keeps_one_record_per_address_s_thread
     await _seed(_delivered("a1", T), _delivered("a2", T + 1), _delivered("b1", T + 2, thread=OTHER_THREAD))
 
     for message_id, session in (("a1", SESSION), ("a2", "s-2"), ("b1", SESSION)):
-        await RouteTurns().open(_opening(message_id, "hi", session=session))
+        await opened_route_turn(_opening(message_id, "hi", session=session))
 
     assert [(subject.kind, subject.key) for _, subject in states.read_calls] == [
         ("thread", THREAD),
@@ -697,7 +708,7 @@ async def test_an_injection_that_leaves_an_input_of_another_shape_fails_the_open
     await _seed(_client("m1", T, status="pending", target=None))
 
     with pytest.raises(InputBindingError, match="left an input of another shape"):
-        await RouteTurns().open(_opening("m1", "hi"))
+        await opened_route_turn(_opening("m1", "hi"))
     assert (outermost_run(), current_state_context()) == (True, None)
     assert (await _record("m1")).target_action is None
 
@@ -712,7 +723,7 @@ async def test_a_failed_injection_fails_the_opening(conversations_env, monkeypat
     await _seed(_client("m1", T, status="pending", target=None))
 
     with pytest.raises(InputBindingError, match="injection failed"):
-        await RouteTurns().open(_opening("m1", "hi"))
+        await opened_route_turn(_opening("m1", "hi"))
     assert (outermost_run(), current_state_context()) == (True, None)
 
 
@@ -723,7 +734,7 @@ async def test_the_binding_runs_under_the_route_s_conversation_context_stored_wi
     _wired(monkeypatch, _binding(updates=[_LAST]), target_kind=target_kind)
     await _seed(_client("m1", T, status="pending", target=None))
 
-    opened = await RouteTurns().open(_opening("m1", "hi"))
+    opened = await opened_route_turn(_opening("m1", "hi"))
 
     assert opened.binding is not None
     context = opened.binding.state_context
@@ -757,7 +768,7 @@ async def test_updates_apply_over_the_turn_s_value_on_the_address_s_thread(conve
     conversations_env.seed_route("line")
     states = _wired(monkeypatch, _binding(updates=[_LAST]), target_kind=target_kind)
     await _seed(_client("m1", T, status="pending", target=None))
-    opened = await RouteTurns().open(_opening("m1", "hi"))
+    opened = await opened_route_turn(_opening("m1", "hi"))
 
     await (await _bound(opened)).apply_updates(fake_app(states), {"status": "open"}, input_id="in-1")
 
@@ -773,7 +784,7 @@ async def test_an_update_with_no_op_id_is_keyed_by_the_input_and_its_place_in_th
     conversations_env.seed_route("line")
     states = _wired(monkeypatch, _binding(updates=[_LAST, _LAST]), target_kind=target_kind)
     await _seed(_client("m1", T, status="pending", target=None))
-    bound = await _bound(await RouteTurns().open(_opening("m1", "hi")))
+    bound = await _bound(await opened_route_turn(_opening("m1", "hi")))
 
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
@@ -788,7 +799,7 @@ async def test_a_failed_update_is_the_binding_s_failure(conversations_env, monke
         monkeypatch, _binding(updates=[StateUpdate(jq=TemplatedText(content="error"))]), target_kind=target_kind
     )
     await _seed(_client("m1", T, status="pending", target=None))
-    bound = await _bound(await RouteTurns().open(_opening("m1", "hi")))
+    bound = await _bound(await opened_route_turn(_opening("m1", "hi")))
 
     with pytest.raises(InputBindingError, match="update failed"):
         await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
@@ -807,7 +818,7 @@ async def test_a_turn_taken_up_applies_the_stored_binding_and_input_under_the_st
     _wire(monkeypatch, serve_stores(manager, target_configs=configs))
     monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
     await _seed(_client("m1", T, status="pending", target=None))
-    opened = await RouteTurns().open(_opening("m1", "hi"))
+    opened = await opened_route_turn(_opening("m1", "hi"))
     await opened.hand()
     assert opened.binding is not None
     stored = InputBinding.model_validate(opened.binding.model_dump(mode="json"))
@@ -836,7 +847,7 @@ async def test_an_input_bound_holds_an_update_for_its_reply_only_where_one_is_on
     _wired(monkeypatch, _binding(updates=updates), target_kind=target_kind)
     await _seed(_delivered("m1", T))
 
-    bound = await _bound(await RouteTurns().open(_opening("m1", "hi")))
+    bound = await _bound(await opened_route_turn(_opening("m1", "hi")))
 
     assert bound.holds_outcome_updates is holds
 
@@ -935,6 +946,7 @@ class _Costs:
             message_id=message_id,
             body=SessionInput(text="hi"),
             read_queued=read_queued,
+            admit_media=admits_no_media,
         )
 
     def counts(self) -> tuple[int, int, int, int, int]:
@@ -945,7 +957,7 @@ async def test_a_handed_turn_writes_its_record_once_and_queries_the_queue_once(r
     await _seed(_started("m0", T), _operator_send("o1", T + 1), _delivered("m1", T + 2))
     costs = _Costs(monkeypatch)
 
-    opened = await RouteTurns().open(costs.opening("m1"))
+    opened = await opened_route_turn(costs.opening("m1"))
     await opened.hand()
 
     assert costs.counts() == (1, 0, 3, 0, 1)
@@ -955,10 +967,10 @@ async def test_a_turn_ending_before_its_kind_writes_nothing_and_a_take_back_writ
     await _seed(_started("m0", T), _delivered("m1", T + 1), _delivered("m2", T + 2))
     costs = _Costs(monkeypatch)
 
-    await RouteTurns().open(costs.opening("m1"))
+    await opened_route_turn(costs.opening("m1"))
     assert costs.counts()[:2] == (0, 0)
 
-    handed = await RouteTurns().open(costs.opening("m2"))
+    handed = await opened_route_turn(costs.opening("m2"))
     await handed.hand()
     await RouteTurns().take_back("m2")
     assert costs.counts()[:2] == (1, 1)
@@ -969,12 +981,12 @@ async def test_the_read_walks_to_the_started_turn_and_without_one_to_its_budget(
     await _seed(*(_operator_send(f"o{n}", T + n) for n in range(60)), _started("m0", T + 60))
     await _seed(*(_operator_send(f"p{n}", T + 61 + n) for n in range(5)), _delivered("m1", T + 70))
     costs = _Costs(monkeypatch)
-    await RouteTurns().open(costs.opening("m1"))
+    await opened_route_turn(costs.opening("m1"))
     walked_to_the_turn = costs.walked
 
     await _store().delete_record(await _record("m0"))
     costs.walked = 0
-    await RouteTurns().open(costs.opening("m1"))
+    await opened_route_turn(costs.opening("m1"))
 
     assert (walked_to_the_turn, costs.walked) == (7, 51)
 
