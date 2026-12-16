@@ -73,9 +73,9 @@ async def _claim_kill(fake_redis, store: InteractionStore, iid: str, *, days: in
     return due
 
 
-async def _enqueue_kill(fake_redis, store: InteractionStore, iid: str, *, kill_due_ttl: int = 500) -> str:
+async def _enqueue_kill(fake_redis, store: InteractionStore, iid: str, *, horizon: int = 250) -> str:
     now_ms = int(datetime.now(UTC).timestamp() * 1000)
-    return await store.enqueue_kill(
+    result, _due = await store.enqueue_kill(
         fake_redis,
         iid,
         "gr",
@@ -84,12 +84,12 @@ async def _enqueue_kill(fake_redis, store: InteractionStore, iid: str, *, kill_d
         subjects=None,
         chain_keys=[],
         reason="cancelled",
-        kill_due_ttl=kill_due_ttl,
+        horizon=horizon,
         first_attempt_at_ms=now_ms,
-        deadline_ms=now_ms + 100_000,
         act_on=KILL_ACT_ON_ANY,
         continuation_tool="resume_tool",
     )
+    return result
 
 
 async def test_a_park_joins_its_runs_index_and_the_index_outlives_it(fake_redis):
@@ -124,7 +124,7 @@ async def test_a_killed_park_stays_in_its_runs_index_to_its_clear_and_the_mark_o
     await _add(fake_redis, store, "c1")
     assert not await store.run_killed(fake_redis, _RID)
 
-    assert await _enqueue_kill(fake_redis, store, "a1", kill_due_ttl=500) == "pruned"
+    assert await _enqueue_kill(fake_redis, store, "a1", horizon=250) == "pruned"
 
     assert await store.run_members(fake_redis, _RID) == ["a1", "b1", "c1"]
     assert await store.run_killed(fake_redis, _RID)
@@ -133,12 +133,12 @@ async def test_a_killed_park_stays_in_its_runs_index_to_its_clear_and_the_mark_o
     assert await fake_redis.ttl(store.run_parks_key(_RID)) >= await fake_redis.ttl(store.kill_due_key("a1"))
     # A second kill of the run keeps the first mark's reason and extends its TTL to its own record's.
     fake_redis.time += 10
-    assert await _enqueue_kill(fake_redis, store, "b1", kill_due_ttl=5000) == "pruned"
+    assert await _enqueue_kill(fake_redis, store, "b1", horizon=2500) == "pruned"
     assert await fake_redis.get(store.run_killed_key(_RID)) == "cancelled"
     assert await fake_redis.ttl(store.run_killed_key(_RID)) >= await fake_redis.ttl(store.kill_due_key("b1"))
     assert await fake_redis.ttl(store.run_parks_key(_RID)) >= await fake_redis.ttl(store.kill_due_key("b1"))
     # A smaller kill-due TTL never shortens the index or the mark.
-    assert await _enqueue_kill(fake_redis, store, "c1", kill_due_ttl=50) == "pruned"
+    assert await _enqueue_kill(fake_redis, store, "c1", horizon=25) == "pruned"
     assert await fake_redis.ttl(store.run_killed_key(_RID)) >= await fake_redis.ttl(store.kill_due_key("b1"))
     assert await fake_redis.ttl(store.run_parks_key(_RID)) >= await fake_redis.ttl(store.kill_due_key("b1"))
     assert await store.run_members(fake_redis, _RID) == ["a1", "b1", "c1"]
@@ -170,7 +170,7 @@ async def test_a_kill_of_an_answered_park_keeps_it_in_its_runs_index_to_the_kill
     await _add(fake_redis, store, "a1")
     await _answer(fake_redis, store, "a1")
 
-    assert await _enqueue_kill(fake_redis, store, "a1", kill_due_ttl=50_000) == "answered"
+    assert await _enqueue_kill(fake_redis, store, "a1", horizon=25_000) == "answered"
 
     assert await store.run_members(fake_redis, _RID) == ["a1"]
     assert await store.run_killed(fake_redis, _RID)
@@ -253,7 +253,7 @@ async def test_a_live_drive_moves_a_continuation_dues_deadline_and_ends_its_give
 async def test_a_live_drive_moves_a_kill_dues_deadline_and_extends_the_runs_mark(fake_redis):
     store = InteractionStore("t:")
     await _add(fake_redis, store, "a1")
-    assert await _enqueue_kill(fake_redis, store, "a1", kill_due_ttl=KILL_DUE_TTL_HORIZONS * _HORIZON) == "pruned"
+    assert await _enqueue_kill(fake_redis, store, "a1", horizon=_HORIZON) == "pruned"
     due = await _claim_kill(fake_redis, store, "a1")
     fake_redis.time += _HORIZON
 

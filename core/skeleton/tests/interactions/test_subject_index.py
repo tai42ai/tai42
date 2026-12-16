@@ -136,22 +136,19 @@ async def test_kill_teardown_leaves_the_index(fake_redis):
     await store.add(fake_redis, req, idle_ttl=86400, thread_id="th")
     target = await store.read_kill_target(fake_redis, "i1")
     assert target is not None
-    assert (
-        await store.enqueue_kill(
-            fake_redis,
-            "i1",
-            "g1",
-            delivery=target.delivery,
-            run_delivery_id=target.run_delivery_id,
-            subjects=target.subjects,
-            chain_keys=target.chain_keys,
-            reason="thread_deleted",
-            kill_due_ttl=86400,
-            first_attempt_at_ms=0,
-            deadline_ms=0,
-        )
-        == "pruned"
+    result, _due = await store.enqueue_kill(
+        fake_redis,
+        "i1",
+        "g1",
+        delivery=target.delivery,
+        run_delivery_id=target.run_delivery_id,
+        subjects=target.subjects,
+        chain_keys=target.chain_keys,
+        reason="thread_deleted",
+        horizon=43200,
+        first_attempt_at_ms=0,
     )
+    assert result == "pruned"
     assert await fake_redis.smembers(store.subject_parks_key("agent", "a", "person", "pA")) == set()
 
 

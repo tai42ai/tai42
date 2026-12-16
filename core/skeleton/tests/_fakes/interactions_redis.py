@@ -524,7 +524,8 @@ class FakeRedis:
           admits (ZADD) the member only while the live count is below the limit,
           all in one call (the atomicity the concurrency-cap test relies on).
         * ``interactions:continuation-retry-claim`` — score-guards a due
-          continuation record, advances its exponential backoff, and returns the
+          continuation record, advances its exponential backoff (never past the record's
+          ``deadline_ms`` before it, where the claim asks), and returns the
           record hash as a flat ``[k, v, ...]`` array (matching Lua ``HGETALL``);
           ``nil`` when not due or already re-claimed, and the ``'dropped'`` marker
           on an orphan member whose record TTL-expired (reconciled off the index).
@@ -590,7 +591,12 @@ class FakeRedis:
             delay = base_ms * (2 ** (attempts - 1))
             if delay > cap_ms:
                 delay = cap_ms
-            self._zadd(index_key, {member: now_ms + delay})
+            next_at = now_ms + delay
+            if len(args) > 4 and str(args[4]) == "deadline":
+                deadline_ms = float(self._hashes[record_key]["deadline_ms"])
+                if now_ms < deadline_ms < next_at:
+                    next_at = deadline_ms
+            self._zadd(index_key, {member: next_at})
             flat: list[str] = []
             for field, value in self._hashes.get(record_key, {}).items():
                 flat.extend((field, value))

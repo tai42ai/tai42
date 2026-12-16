@@ -167,7 +167,8 @@ class _StoreReaperDues(_StoreKeys):
         """Atomically claim a due kill-due record for redelivery, advancing its backoff.
 
         Reuses the continuation retry-claim script (index + record key generic): advances the
-        record's next-attempt score by an exponential backoff and returns it to re-fire, ``None``
+        record's next-attempt score by an exponential backoff, never past the record's
+        ``deadline_ms`` while the claim is before it, and returns it to re-fire, ``None``
         when not (or no longer) due, and :data:`KILL_DROPPED` when the record hash TTL-expired and
         the orphan index member is reconciled off. The reaper's ordinary give-up is governed by the
         record's own ``deadline_ms`` (read here while the record still stands), not by this drop.
@@ -186,6 +187,7 @@ class _StoreReaperDues(_StoreKeys):
                 str(int(now.timestamp() * 1000)),
                 str(backoff_base_ms),
                 str(backoff_cap_ms),
+                "deadline",
             ),
         )
         if not raw:

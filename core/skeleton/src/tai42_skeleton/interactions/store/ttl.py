@@ -1,7 +1,7 @@
 """Deadline, TTL and media-id computation from a request.
 
-The millisecond clocks, the served-media id extraction, and the per-key TTL an async
-park's horizon needs.
+The millisecond clocks, the served-media id extraction, the per-key TTL an async
+park's horizon needs, and the deadline and TTL of a record the machinery owes a park.
 """
 
 from __future__ import annotations
@@ -14,6 +14,14 @@ from tai42_contract.interactions import InteractionRequest, served_media_id
 
 def _now_ms() -> int:
     return int(datetime.now(UTC).timestamp() * 1000)
+
+
+def owed_record_timing(horizon: int, ttl_horizons: int) -> tuple[int, int]:
+    """``(deadline_ms, ttl seconds)`` of a record the machinery owes a park, written or moved now.
+
+    The deadline is one ``horizon`` (seconds) from now; the TTL a backstop of ``ttl_horizons`` horizons.
+    """
+    return _now_ms() + horizon * 1000, ttl_horizons * horizon
 
 
 def _created_ms(request: InteractionRequest) -> int:

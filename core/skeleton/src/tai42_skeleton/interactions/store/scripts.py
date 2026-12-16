@@ -116,9 +116,11 @@ return #members
 # entry — reconciled off the index (ZREM) rather than re-firing a record that no
 # longer exists, and returns the ``'dropped'`` marker so the caller can surface a
 # LOUD terminal give-up (no further redelivery will ever fire that resume).
+# With ARGV[5] = 'deadline', a claim before the record's ``deadline_ms`` never schedules its next
+# attempt past it, so a record whose deadline is its bound gets an attempt at that bound.
 #   KEYS[1] = continuation_due_index_key,  KEYS[2] = continuation_due_record_key  # noqa: ERA001 (Lua param docs)
 #   ARGV[1] = interaction_id (member),  ARGV[2] = now_ms (due cutoff),
-#   ARGV[3] = backoff_base_ms,  ARGV[4] = backoff_cap_ms  # noqa: ERA001 (Lua param docs)
+#   ARGV[3] = backoff_base_ms,  ARGV[4] = backoff_cap_ms,  ARGV[5] = '' or 'deadline'  # noqa: ERA001 (Lua param docs)
 _CONTINUATION_RETRY_CLAIM_LUA = """
 -- interactions:continuation-retry-claim
 local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
@@ -131,6 +133,11 @@ end
 local attempts = redis.call('HINCRBY', KEYS[2], 'attempts', 1)
 local delay = tonumber(ARGV[3]) * (2 ^ (attempts - 1))
 if delay > tonumber(ARGV[4]) then delay = tonumber(ARGV[4]) end
-redis.call('ZADD', KEYS[1], tonumber(ARGV[2]) + delay, ARGV[1])
+local next_at = tonumber(ARGV[2]) + delay
+if ARGV[5] == 'deadline' then
+    local deadline = tonumber(redis.call('HGET', KEYS[2], 'deadline_ms'))
+    if tonumber(ARGV[2]) < deadline and next_at > deadline then next_at = deadline end
+end
+redis.call('ZADD', KEYS[1], next_at, ARGV[1])
 return redis.call('HGETALL', KEYS[2])
 """

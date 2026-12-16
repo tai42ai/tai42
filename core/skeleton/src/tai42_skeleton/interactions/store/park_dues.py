@@ -96,10 +96,10 @@ class _StoreParkDues(_StoreWritesBase):
         """
         if isinstance(due, KillDue):
             record_key = self.kill_due_key(due.interaction_id)
-            record_ttl = records.KILL_DUE_TTL_HORIZONS * horizon
+            ttl_horizons = records.KILL_DUE_TTL_HORIZONS
         else:
             record_key = self.continuation_due_key(due.interaction_id)
-            record_ttl = records.CONTINUATION_DUE_TTL_HORIZONS * horizon
+            ttl_horizons = records.CONTINUATION_DUE_TTL_HORIZONS
         async with r.pipeline() as pipe:
             while True:
                 try:
@@ -107,8 +107,9 @@ class _StoreParkDues(_StoreWritesBase):
                     if not await pipe.exists(record_key):
                         await pipe.reset()
                         return False
+                    deadline_ms, record_ttl = ttl.owed_record_timing(horizon, ttl_horizons)
                     pipe.multi()
-                    pipe.hset(record_key, "deadline_ms", str(ttl._now_ms() + horizon * 1000))
+                    pipe.hset(record_key, "deadline_ms", str(deadline_ms))
                     pipe.hdel(record_key, "giveup_since")
                     pipe.expire(record_key, record_ttl)
                     if due.run_delivery_id is not None:

@@ -522,7 +522,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         assert continuation_first_attempt_at_ms is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
         interaction_id = response.interaction_id
         due_key = self.continuation_due_key(interaction_id)
-        due_ttl = records.CONTINUATION_DUE_TTL_HORIZONS * continuation_horizon
+        deadline_ms, due_ttl = ttl.owed_record_timing(continuation_horizon, records.CONTINUATION_DUE_TTL_HORIZONS)
         due_mapping = records._continuation_due_mapping(
             claim.continuation_tool,
             claim.continuation_identity,
@@ -541,7 +541,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             response.params,
             claim.deferred_output_stages,
             answered_by=response.answered_by,
-            deadline_ms=ttl._now_ms() + continuation_horizon * 1000,
+            deadline_ms=deadline_ms,
             session=claim.session,
         )
         pipe.hset(due_key, mapping=due_mapping)

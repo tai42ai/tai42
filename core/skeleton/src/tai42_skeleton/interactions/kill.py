@@ -56,7 +56,6 @@ from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_
 from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import KILL_ACT_ON_ANY, InteractionStore, KillDue, PruneResult
-from tai42_skeleton.interactions.store.records import KILL_DUE_TTL_HORIZONS
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -116,9 +115,10 @@ async def _revoke(
         return result, None
 
     horizon = interactions_settings().idle_ttl_seconds
-    now_ms = int(datetime.now(UTC).timestamp() * 1000)
-    deadline_ms = now_ms + horizon * 1000
-    result = await store.enqueue_kill(
+    first_attempt_at_ms = int(datetime.now(UTC).timestamp() * 1000) + int(
+        interactions_settings().redelivery_delay_seconds * 1000
+    )
+    result, due = await store.enqueue_kill(
         r,
         interaction_id,
         group_id if group_id is not None else target.group_id,
@@ -132,36 +132,16 @@ async def _revoke(
         identity=target.identity,
         fingerprint=target.fingerprint,
         state_context=target.state_context,
-        # A TTL backstop; the record's own ``deadline_ms`` (one horizon out) governs the reaper's close
-        # while the record still stands, so ``run_delivery_id`` is readable then.
-        kill_due_ttl=KILL_DUE_TTL_HORIZONS * horizon,
-        first_attempt_at_ms=now_ms + int(interactions_settings().redelivery_delay_seconds * 1000),
-        deadline_ms=deadline_ms,
+        horizon=horizon,
+        first_attempt_at_ms=first_attempt_at_ms,
         act_on=act_on,
     )
-    if result == "gone":
-        return "gone", None
     if result == "skipped":
         # A single-park door on a park answered in the claim window: nothing was written, the run
         # keeps resuming under its own continuation.
         return "answered", None
     if result == "pruned":
         await complete_owed_settle(r, store, interaction_id)
-    due = KillDue(
-        interaction_id=interaction_id,
-        reason=reason,
-        attempts=0,
-        deadline_ms=deadline_ms,
-        delivery=target.delivery,
-        run_delivery_id=target.run_delivery_id,
-        subjects=target.subjects,
-        chain_keys=target.chain_keys,
-        terminal=terminal,
-        continuation_tool=target.continuation_tool,
-        identity=target.identity,
-        fingerprint=target.fingerprint,
-        state_context=target.state_context,
-    )
     return result, due
 
 

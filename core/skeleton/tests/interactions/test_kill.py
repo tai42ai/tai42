@@ -10,6 +10,7 @@ expiry reaper's ``on_expiry="kill"`` branch all reach it.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +28,7 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.interactions import park_kill as kit_park_kill
 from tai42_kit.interactions.park_index import DriveInProgressError
-from tai42_kit.interactions.park_kill import register_park_kill_handler
+from tai42_kit.interactions.park_kill import ParkKillNotReadyError, register_park_kill_handler
 from tests._fakes.addressing_channels import AddressingChannel
 from tests._fakes.settling_channel import settle_deadline
 
@@ -650,6 +651,46 @@ async def test_a_kill_whose_driver_is_not_ready_moves_nothing_and_closes_at_the_
     assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
     assert [e.topic for e in events.events] == [reaper_module.KILL_ABANDONED_EVENT_TOPIC]
     assert not await _kill_due_present(wired, "nr2")
+
+
+async def test_an_attempt_just_before_a_moved_deadline_never_schedules_the_kill_past_its_bound(
+    wired, monkeypatch, kill_handlers, events
+):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    holding = {"on": True}
+
+    async def _handler(key: str, reason: str) -> bool:
+        if holding["on"]:
+            raise DriveInProgressError("thread-1", key)
+        raise ParkKillNotReadyError(key, "a nested link still pending")
+
+    _register(_handler)
+    await _add_park(wired, iid="gap", delivery=_ADDRESS, run_delivery_id="rd-gap")
+    await kill_park(wired.fake, wired.store, "gap", "kg", reason="cancelled")
+    key = wired.store.kill_due_key("gap")
+    # Enough attempts made that the backoff sits at its cap, one horizon.
+    await wired.fake.hset(key, "attempts", "20")
+    await _past_its_deadline(wired, "gap")
+    assert await reaper_module.redeliver_due_kills_once() == 1
+
+    # The drive has ended but a link is not ready. A pass lands just before the moved deadline,
+    # the record's TTL ending one horizon past that deadline, as the move set it.
+    holding["on"] = False
+    deadline_ms = _now_ms() + 150
+    await wired.fake.hset(key, "deadline_ms", str(deadline_ms))
+    await wired.fake.pexpire(key, wired.settings.idle_ttl_seconds * 1000 + 150)
+    await wired.fake.zadd(wired.store.kill_due_index_key, {"gap": 0})
+    assert await reaper_module.redeliver_due_kills_once() == 1
+    assert _deliver_statuses(tools) == []
+
+    # The kill's next attempt is due at its deadline, so the pass past it closes the kill at its bound.
+    await asyncio.sleep((deadline_ms - _now_ms()) / 1000 + 0.05)
+    assert await reaper_module.redeliver_due_kills_once() == 1
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert [(e.topic, e.payload) for e in events.events] == [
+        (reaper_module.KILL_ABANDONED_EVENT_TOPIC, {"interaction_id": "gap", "run_delivery_id": "rd-gap"})
+    ]
+    assert not await _kill_due_present(wired, "gap")
 
 
 async def test_a_second_revoke_of_a_park_whose_kill_is_owed_writes_nothing(wired, monkeypatch, kill_handlers):
@@ -1623,8 +1664,6 @@ def _owning_handler(owned: set[str], seen: list[str], *, not_ready: set[str] | N
     async def _handler(key: str, reason: str) -> bool:
         seen.append(key)
         if key in pending:
-            from tai42_kit.interactions.park_kill import ParkKillNotReadyError
-
             raise ParkKillNotReadyError(key, "a drive holds it")
         return key in owned
 
@@ -1978,9 +2017,8 @@ async def test_kill_due_redelivery_walks_the_run_index(wired, monkeypatch, kill_
         subjects=None,
         chain_keys=[],
         reason="cancelled",
-        kill_due_ttl=3600,
+        horizon=3600,
         first_attempt_at_ms=0,
-        deadline_ms=int(datetime.now(UTC).timestamp() * 1000) + 3_600_000,
         terminal=PARK_COMPLETION_WITHDRAWN,
         continuation_tool="resume_tool",
         identity="svc-key",

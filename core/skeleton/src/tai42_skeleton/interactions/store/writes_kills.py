@@ -15,7 +15,8 @@ from redis.exceptions import WatchError
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, DeliveryAddress
 from tai42_contract.states import StateContext
 
-from . import records, serde
+from . import records, serde, ttl
+from .records import KillDue
 from .writes_base import _StoreWritesBase
 
 # ``enqueue_kill``'s outcome. The three ``PruneResult`` states plus ``"skipped"``: the target was
@@ -47,16 +48,15 @@ class _StoreKillWrites(_StoreWritesBase):
         subjects: dict[str, Any] | None,
         chain_keys: list[str],
         reason: str,
-        kill_due_ttl: int,
+        horizon: int,
         first_attempt_at_ms: int,
-        deadline_ms: int,
         act_on: frozenset[str] = KILL_ACT_ON_ANY,
         terminal: str = PARK_COMPLETION_FAILED,
         continuation_tool: str | None = None,
         identity: str | None = None,
         fingerprint: str | None = None,
         state_context: StateContext | None = None,
-    ) -> KillEnqueueResult:
+    ) -> tuple[KillEnqueueResult, KillDue | None]:
         """The whole-run kill's teardown MULTI: prune the park, clear its continuation-due, enqueue the kill-due.
 
         Status-gated exactly like :meth:`prune_pending`, atomically under WATCH — and, when the
@@ -100,14 +100,17 @@ class _StoreKillWrites(_StoreWritesBase):
         park of a taken-down run stays open, keeps a channel slot, or keeps a continuation ticket.
 
         The caller passes the run's ``delivery``/``run_delivery_id``/``subjects``/``chain_keys``/
-        ``continuation_tool``/``turn_id`` it read off the surviving record (state hash or continuation-due), and
-        the kill-due TTL, first-attempt score and hard ``deadline_ms`` (the reaper's give-up
-        horizon).
+        ``continuation_tool``/``turn_id`` it read off the surviving record (state hash or continuation-due), the
+        ``horizon`` (seconds) and the first-attempt score. The record's ``deadline_ms``, past which the
+        reaper closes the kill, is one ``horizon`` out; its TTL a backstop of
+        :data:`~.records.KILL_DUE_TTL_HORIZONS` horizons. Returns the outcome with the
+        :class:`KillDue` the MULTI wrote, ``None`` where it wrote nothing (``"gone"``, ``"skipped"``).
         """
         state_key = self.state_key(interaction_id)
         due_key = self.continuation_due_key(interaction_id)
         kill_key = self.kill_due_key(interaction_id)
         watch_keys = [state_key, due_key, kill_key] + ([self.count_key(group_id)] if group_id is not None else [])
+        deadline_ms, kill_due_ttl = ttl.owed_record_timing(horizon, records.KILL_DUE_TTL_HORIZONS)
         kill_mapping = records._kill_due_mapping(
             reason,
             deadline_ms,
@@ -135,11 +138,11 @@ class _StoreKillWrites(_StoreWritesBase):
                     if await pipe.exists(kill_key):
                         # Revoked once: the standing kill-due record owns the park's end.
                         await pipe.reset()
-                        return "gone"
+                        return "gone", None
                     if status is None and not due_exists:
                         # Nothing live to kill: no park state and no running-entry due record.
                         await pipe.reset()
-                        return "gone"
+                        return "gone", None
                     # The target's resolved state: pending (a live park) or answered (an
                     # answered/running entry, its state retained or aged to its due record alone).
                     resolved = "pending" if status == "pending" else "answered"
@@ -147,7 +150,7 @@ class _StoreKillWrites(_StoreWritesBase):
                         # The door may act only on a still-pending target and the park was resolved in
                         # the claim window: write nothing, so the answer's own continuation owns the run.
                         await pipe.reset()
-                        return "skipped"
+                        return "skipped", None
                     prune = (
                         await self._read_prune_fields(pipe, state_key, group_id, count) if status == "pending" else None
                     )
@@ -172,14 +175,29 @@ class _StoreKillWrites(_StoreWritesBase):
                 except WatchError:
                     continue
                 else:
+                    due = KillDue(
+                        interaction_id=interaction_id,
+                        reason=reason,
+                        attempts=0,
+                        deadline_ms=deadline_ms,
+                        delivery=delivery,
+                        run_delivery_id=run_delivery_id,
+                        subjects=subjects,
+                        chain_keys=chain_keys,
+                        terminal=terminal,
+                        continuation_tool=continuation_tool,
+                        identity=identity,
+                        fingerprint=fingerprint,
+                        state_context=state_context,
+                    )
                     if status == "answered":
-                        return "answered"
+                        return "answered", due
                     # A pending park was pruned, or a running entry whose state hash aged out
                     # (``status`` is None — reached only WITH a continuation-due record present, the
                     # ``status is None and not due_exists`` case returns ``"gone"`` before the MULTI)
                     # had that due record cleared and its kill-due written: either way the entry is
                     # now torn down, so the caller delivers the terminal and clears the kill-due at once.
-                    return "pruned"
+                    return "pruned", due
 
     async def thread_park_members(self, r: Redis, thread_id: str) -> list[str]:
         """The interaction ids of the async parks bound to ``thread_id`` — the thread reverse-index snapshot.
