@@ -1,9 +1,12 @@
 """The model loop: one run of a model over tools, on a thread where its caller gives one.
 
-The caller's middlewares run before the step bound, which raises ``ModelCallLimitExceededError``
-before a model request past ``max_steps``; the structured rail is innermost. The system prompt is
-each run's and never enters the thread. On a thread, each tool call of the thread's last model
-answer that has no tool message is answered as interrupted before the run's messages are written.
+The stack, in order: the caller's middlewares; the step bound, which raises
+``ModelCallLimitExceededError`` before a model request past ``max_steps``; tools on demand, where
+the caller gives it; the history shaping for the provider; the context overflow; the tool error
+handler; the structured rail, innermost. The system prompt is the instructions, then tools on
+demand's block, each run's, counted by the context overflow and never entering the thread. On a
+thread, each tool call of the thread's last model answer that has no tool message is answered as
+interrupted before the run's messages are written.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from tai42_kit.llm.runtime import build_system_message
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent, project_loop_stream
 from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware
 from tai42_kit.llm.thread_write import write_thread_messages
+from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import RunUsageCallbackHandler
 
 __all__ = ["INTERRUPTED_TOOL_RESULT", "LoopThread", "ModelLoop", "build_model_loop"]
@@ -132,19 +136,25 @@ async def build_model_loop(
     rail: StructuredOutputRailMiddleware | None = None,
     thread: LoopThread | None = None,
     middlewares: Sequence[AgentMiddleware[Any, Any, Any]] = (),
+    tools_on_demand: ToolsOnDemandMiddleware | None = None,
     trace: TraceContext | None = None,
 ) -> ModelLoop:
     """The loop of ``llm`` of ``provider`` over ``tools``, bounded at ``max_steps`` model requests.
 
     ``rail`` serves this loop's one run. ``middlewares`` run before every other of the stack.
-    ``trace`` is the lineage the run is recorded under; with none, nothing records it.
+    ``tools_on_demand`` defers the tools of its reach, which ``tools`` binds as handles; with none,
+    every request carries ``tools`` as bound. ``trace`` is the lineage the run is recorded under;
+    with none, nothing records it.
     """
+    block = tools_on_demand.prompt_block if tools_on_demand is not None else None
+    system_text = "\n\n".join(part for part in (instructions, block) if part)
     system_prompt = build_system_message(
-        instructions, system_prompt_content_kwargs(provider, instructions, system_content_kwargs)
+        system_text, system_prompt_content_kwargs(provider, system_text, system_content_kwargs)
     )
     stack: list[AgentMiddleware[Any, Any, Any]] = [
         *middlewares,
         ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"),
+        *([tools_on_demand] if tools_on_demand is not None else []),
         *history_middlewares(provider),
         *await context_overflow_middlewares(system_prompt=system_prompt),
         ToolErrorMiddleware(on_error),

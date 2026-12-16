@@ -15,14 +15,18 @@ from langgraph.checkpoint.memory import InMemorySaver
 from mcp.types import ResourceLink, TextContent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import AnyUrl
+from tai42_contract.agent_kinds.runtime import BridgeTool, BridgeToolDefinition
 from tai42_contract.monitoring import SpanKind, StepRole, TraceContext
 from tai42_contract.tools import ClientToolError
 
+from tai42_kit.llm import loop as loop_module
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
+from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError, platform_tool_handle
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
+from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.otel import OtelWriter
 
@@ -246,6 +250,68 @@ async def test_a_callers_middleware_that_raises_ends_the_run_with_its_error() ->
 
     assert raised.value.args == ("the caller's hook failed",)
     assert model.sent == []
+
+
+class _OneToolReach:
+    """A reach of the one tool ``lookup``."""
+
+    async def list(self) -> list[BridgeTool]:
+        return [BridgeTool(name="lookup", description="The lookup tool.")]
+
+    async def describe(self, name: str) -> BridgeToolDefinition:
+        return BridgeToolDefinition(name=name, description="The lookup tool.", schema={"type": "object"})
+
+    async def search(self, query: str, max_results: int) -> list[BridgeTool]:
+        return (await self.list())[:max_results]
+
+
+async def test_tools_on_demand_runs_after_the_step_bound_and_before_the_history_shaping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    for name, middleware in (("tools on demand", ToolsOnDemandMiddleware), ("history", RollingCacheMarkMiddleware)):
+        wrapped = middleware.awrap_model_call
+
+        async def noting(self: Any, request: Any, handler: Any, _name: str = name, _wrapped: Any = wrapped) -> Any:
+            order.append(_name)
+            return await _wrapped(self, request, handler)
+
+        monkeypatch.setattr(middleware, "awrap_model_call", noting)
+    caller = _OrderMiddleware()
+    call = _RecordingCall(lookup="again")
+    model = _model(*(answer(tool_calls=[_call("lookup", {}, f"c{n}")]) for n in range(2)))
+    tools_on_demand = await ToolsOnDemandMiddleware.start(_OneToolReach(), search_max_results=10)
+    loop = await _loop(model, call, max_steps=1, middlewares=[caller], tools_on_demand=tools_on_demand)
+
+    with pytest.raises(ModelCallLimitExceededError):
+        await loop.run([HumanMessage("loop")])
+
+    assert caller.counts == [0, 1]
+    assert order == ["tools on demand", "history"]
+
+
+async def test_the_context_overflow_counts_the_instructions_and_the_tools_on_demand_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counted: list[SystemMessage | None] = []
+
+    async def overflow(system_prompt: SystemMessage | None = None) -> list[AgentMiddleware]:
+        counted.append(system_prompt)
+        return []
+
+    monkeypatch.setattr(loop_module, "context_overflow_middlewares", overflow)
+    tools_on_demand = await ToolsOnDemandMiddleware.start(_OneToolReach(), search_max_results=10)
+    model = _model(answer("hello"))
+    loop = await _loop(model, _RecordingCall(lookup="x"), tools_on_demand=tools_on_demand)
+
+    await loop.run([HumanMessage("hi")])
+
+    assert tools_on_demand.prompt_block is not None
+    (system,) = counted
+    assert system is not None
+    text = f"Be brief.\n\n{tools_on_demand.prompt_block}"
+    assert system.content == [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+    assert model.sent[0][0].content == system.content
 
 
 async def test_the_rail_answers_with_the_validated_structured_value() -> None:
