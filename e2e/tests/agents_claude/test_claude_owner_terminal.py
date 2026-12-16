@@ -8,7 +8,6 @@ Claude Code answers it at once, and the plugin's unit tests hold it."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 import pytest
@@ -16,6 +15,7 @@ import pytest
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, person, state
+from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import CHECKPOINTS, rewound, said
@@ -71,7 +71,7 @@ async def test_a_terminal_asked_for_on_an_api_key_is_the_turn_s_error_with_its_t
 async def test_a_terminal_asked_for_on_the_deployment_s_credential_is_the_turn_s_error_with_its_text(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    credential = json.dumps({"way": "api_key", "fields": {"anthropic_api_key": "acme"}})
+    credential = fallback_credential("api_key", {"anthropic_api_key": "acme"})
     llm_stub.script([DONE])
     with deployment_settings(claude_agent_stack, {"TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL": credential}):
         api = person(claude_agent_stack, uniq)
