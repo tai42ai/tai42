@@ -1,6 +1,6 @@
 """The engine of a ``claude_code`` session ending inside a rewind: read from what it left on the home, the rewind
-refused with the text of where it stopped and finished by a rewind again to the same turn; and the engine killed
-under a cut with the next prompt written."""
+refused with the text of where it stopped and finished by a rewind again to the same turn; and the engine's daemon
+killed after a rewind with the next prompt written, its guard ending Claude Code."""
 
 from __future__ import annotations
 
@@ -37,7 +37,6 @@ from ._claude_support import (
     ENGINE_ENDED,
     claude_code_pids,
     engine_home,
-    kill_engine,
     model_held,
     session_workspace,
     signal_claude_code,
@@ -52,7 +51,7 @@ RESTORE_LOST: Final = "Exception: Control request timeout: initialize"
 #: The refusal of a rewind to before turn 2 its engine's end left part done.
 PENDING: Final = (
     "the engine ended during the rewind to turn 2; the files may be restored to its point already and the "
-    "conversation is not cut: rewind again to finish it"
+    "conversation may be cut already: rewind again to finish it"
 )
 
 #: How long the SDK waits for a Claude Code it connects, and a little more.
@@ -134,7 +133,7 @@ async def test_a_rewind_its_engine_ended_in_is_refused_with_where_it_stopped_and
     await close(api, session_id)
 
 
-async def test_a_prompt_written_under_a_cut_before_the_engine_was_killed_is_the_conversation_s_after(
+async def test_a_prompt_written_after_a_rewind_before_the_daemon_was_killed_is_the_conversation_s_after(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack
@@ -146,7 +145,7 @@ async def test_a_prompt_written_under_a_cut_before_the_engine_was_killed_is_the_
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "three"})
     # The prompt is in the conversation once the model is asked it.
     await model_held(llm_stub)
-    kill_engine(stack, session_id)
+    signal_engine_daemon(stack, session_id, signal.SIGKILL)
     await engine_died(api, session_id)
     llm_stub.reset()
     assert conversation(engine_home(stack, session_id))[-1] == "three"

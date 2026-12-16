@@ -12,6 +12,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, Final
 
+from tai42_e2e.claude_code_queue import waits_until_queued
 from tai42_e2e.engine_code import conversation_files, rewind_record, turns_ledger
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
@@ -24,6 +25,7 @@ from ._claude_support import (
     claude_session,
     content_texts,
     engine_home,
+    model_held,
     sent_turn,
     session_workspace,
     signal_claude_code,
@@ -38,10 +40,16 @@ CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
 #: A template's settings under which Claude Code writes the workspace's files without asking.
 WRITES: Final = {"permission_mode": "acceptEdits"}
 
+#: The line a ``SESSION_START_HOOK`` says.
+SESSION_START_SAID: Final = "a session began"
+
 #: A template's settings whose ``SessionStart`` hook says a line as Claude Code begins a conversation.
 SESSION_START_HOOK: Final = {
-    "settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo a session began"}]}]}}
+    "settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"echo {SESSION_START_SAID}"}]}]}}
 }
+
+#: How the row Claude Code keeps of a ``/clear`` names the command.
+CLEAR_COMMAND: Final = "<command-name>/clear</command-name>"
 
 #: Holders whose leases lapse within seconds, taken over by the walk.
 SHORT_LEASES: Final = {
@@ -69,7 +77,7 @@ NO_POINT: Final = (
 #: The refusal of the point before a turn behind a compaction.
 COMPACTED: Final = (
     "turn {} has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only its "
-    "summary, or its message was never answered; name another turn"
+    "summary and the last messages before it; name another turn"
 )
 
 
@@ -92,6 +100,25 @@ def run_in_background(command: str) -> dict[str, Any]:
 def waits_for(path: Path) -> str:
     """A shell command that ends once ``path`` is there."""
     return f"until [ -e {path} ]; do sleep 0.1; done"
+
+
+async def folded(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> int:
+    """Run a turn of ``one`` that starts a background task; at the task's end Claude Code begins a turn of its own,
+    whose first model call is held while the turn of ``two`` is sent, and whose tool call ends once Claude Code queued
+    ``two``, which it then folds into that turn, answered ``reply to two``. The number of the turn of ``two``, ended.
+    The session's template runs the shell unasked and keeps its engine running."""
+    go = session_workspace(stack, session_id) / "go"
+    queued = waits_until_queued(claude_code_projects(engine_home(stack, session_id)), "two")
+    llm_stub.script([run_in_background(waits_for(go)), reply("one")])
+    await turn_ended(api, session_id, await sent_turn(api, session_id, "one"))
+    llm_stub.script([tool_call("Bash", command=queued, description="wait"), reply("two")])
+    llm_stub.hold()
+    go.touch()
+    await model_held(llm_stub)
+    number = await sent_turn(api, session_id, "two")
+    llm_stub.release()
+    await turn_ended(api, session_id, number)
+    return number
 
 
 async def said(api: ApiClient, llm_stub: LlmStub, session_id: str, *texts: str) -> None:
@@ -206,12 +233,16 @@ async def fork_refused(api: ApiClient, source: str, turn: int) -> str:
 def asked(llm_stub: LlmStub, text: str, among: Collection[str]) -> list[str]:
     """What the model was asked of ``among`` in the first call of the turn of ``text``: each text of ``among`` the
     call's messages hold, in order, apart from all Claude Code adds of its own."""
+    return [said for said in call_texts(llm_stub, text) if said in among]
+
+
+def call_texts(llm_stub: LlmStub, text: str) -> list[str]:
+    """Every text the messages of the first call of the turn of ``text`` hold, in order."""
     calls = [_texts_of(request["messages"]) for request in llm_stub.message_turns]
     for request, texts in zip(llm_stub.message_turns, calls, strict=True):
         if text in _texts_of(_since_the_last_reply(request["messages"])):
-            return [said for said in texts if said in among]
-    held = [[said for said in texts if said in among] for texts in calls]
-    raise AssertionError(f"the model was never asked {text!r}; what each call held of the case's texts: {held}")
+            return texts
+    raise AssertionError(f"the model was never asked {text!r}; what each call held: {calls}")
 
 
 def _since_the_last_reply(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -229,10 +260,14 @@ def kept_conversation(home: Path) -> str | None:
     return stored.read_text(encoding="utf-8").strip() if stored.exists() else None
 
 
+def claude_code_projects(home: Path) -> Path:
+    """The folder of Claude Code's projects on the home of the engine's ``home``, each project's transcripts in it."""
+    return conversation_files.projects_directory(home.parent / conversation_files.CLAUDE_CODE_DIRECTORY)
+
+
 def transcripts(home: Path) -> list[Path]:
     """Every transcript Claude Code keeps on the home of the engine's ``home``."""
-    projects = conversation_files.projects_directory(home.parent / conversation_files.CLAUDE_CODE_DIRECTORY)
-    return sorted(projects.glob("*/*.jsonl"))
+    return sorted(claude_code_projects(home).glob("*/*.jsonl"))
 
 
 def transcript(home: Path, conversation_id: str) -> Path:
@@ -295,11 +330,10 @@ def ledger(home: Path) -> list[str]:
     return [str(line) for line in turns_ledger.TurnsLedger(home).read().lines]
 
 
-def first_message(home: Path, turn: int) -> str:
-    """The uuid of the first message of ``turn`` in the engine's ledger of turns on ``home``."""
-    message = turns_ledger.TurnsLedger(home).read().first_message(turn)
-    assert message is not None
-    return message
+def lines_below(home: Path, turn: int) -> list[str]:
+    """The lines of the engine's ledger of turns on ``home`` of the turns below ``turn``: what a rewind to before
+    ``turn`` leaves of it."""
+    return [line for line in ledger(home) if line.split(" ")[0].isdigit() and int(line.split(" ")[0]) < turn]
 
 
 def recorded_rewind(home: Path) -> rewind_record.RecordedRewind | None:
