@@ -188,7 +188,7 @@ def test_the_runtime_tells_of_its_holds_end() -> None:
     asyncio.run(scenario())
 
 
-def test_the_runtime_leaves_every_act_after_its_holds_end_to_the_next_holder() -> None:
+def test_the_runtime_refuses_a_failure_an_engines_end_and_a_turn_after_its_holds_end() -> None:
     async def scenario() -> None:
         fake = FakeSessionRuntime()
         fake.end_hold()
