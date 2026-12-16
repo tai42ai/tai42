@@ -3,9 +3,9 @@
 A route or middleware that matches a path itself reads the sent or decoded form here,
 with a mounted ``root_path`` stripped as an ordinary route strips it.
 
-Access control's ``/api``/``/mcp`` exclusion, reserved-set membership test and
-route-table match run on the ONE canonical form, so those three checks can never disagree
-on the shape of a path. The prefix helper is SEGMENT-aware:
+On a request, access control's ``/api``/``/mcp`` exclusion, reserved-set membership test
+and route-table match run on the ONE canonical form of its path, so those three checks
+can never disagree on its shape. The prefix helper is SEGMENT-aware:
 ``/api`` guards ``/api`` and ``/api/...`` but never ``/apiary``.
 
 The canonical form is the RAW request path split on ``/``, each segment
