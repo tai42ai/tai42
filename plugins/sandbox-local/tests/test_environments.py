@@ -1,6 +1,6 @@
 """The prepared environments: a directory per key, filled in a preparation namespace, mounted in each session on it.
 
-On the stand-in tools of :mod:`fake_host`, its ``python`` and ``npm`` first on the sessions' ``PATH``.
+On the stand-in tools of :mod:`fake_host`, its ``python3`` and ``npm`` first on the sessions' ``PATH``.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ K1, K2, K3 = (f"sha256:{digit * 64}" for digit in "123")
 
 @pytest.fixture(autouse=True)
 def _stand_ins_first(stand_in_path: str) -> None:
-    """The stand-in ``python`` and ``npm`` first on the ``PATH`` the provider runs commands on."""
+    """The stand-in ``python3`` and ``npm`` first on the ``PATH`` the provider runs commands on."""
 
 
 def _definition(*, pip: list[str] | None = None, npm: list[str] | None = None) -> PreparedEnvironment:
@@ -112,9 +112,14 @@ async def test_a_prepare_installs_each_list_in_a_preparation_namespace_on_the_eg
     assert Path(plan.compute_directory).parent == local_root.resolve() / ".tai-prepare"
     assert Path(plan.compute_directory).name.startswith(f"{K1}.")
     assert written_rules == [rule_lists("egress", way_hosts=(), internal_cidrs=(), reach=_NO_REACH)]
-    [python] = fake_host.python_calls()
-    assert python == {
-        "argv": ["-m", "venv", str(environment / "venv")],
+    made, layered = fake_host.python_calls()
+    assert made == {
+        "argv": ["-m", "venv", "--system-site-packages", str(environment / "venv")],
+        "cwd": str(environment),
+        "path": stand_in_path,
+    }
+    assert layered == {
+        "argv": ["-c", layered["argv"][1], str(environment / "venv")],
         "cwd": str(environment),
         "path": stand_in_path,
     }
@@ -177,7 +182,7 @@ async def test_a_prepare_renews_its_claim_before_each_command_and_for_no_removal
         renewals.append("renewed")
 
     await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew)
-    assert renewals == ["renewed", "renewed"]
+    assert renewals == ["renewed", "renewed", "renewed"]
 
 
 @pytest.mark.parametrize(
@@ -250,8 +255,10 @@ async def test_a_command_the_host_lacks_fails_the_prepare_with_what_was_said_of_
     (tmp_path / "no-tools").mkdir()
     monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", str(tmp_path / "no-tools"))
     reset_all_settings()
-    lacking = "exited 127: setpriv: failed to execute python: No such file or directory"
-    with pytest.raises(SandboxError, match=rf"^the prepare's command python -m venv \S+ {lacking}$"):
+    lacking = "exited 127: setpriv: failed to execute python3: No such file or directory"
+    with pytest.raises(
+        SandboxError, match=rf"^the prepare's command python3 -m venv --system-site-packages \S+ {lacking}$"
+    ):
         await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose)
     assert not _environment(local_root).exists()
     assert _preparations(local_root) == []

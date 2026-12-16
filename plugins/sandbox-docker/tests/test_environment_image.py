@@ -23,6 +23,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ListedEnvironment, ReadyEnvironment, put_reach_in_force
 from tai42_kit.sandbox.claims import ClaimLostError
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
+from tai42_kit.sandbox.environment import materialisation_commands
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import reach_in_force
 
@@ -101,13 +102,15 @@ def test_an_environment_is_mounted_only_where_it_installs_pip_or_npm_packages(
 
 def test_the_dockerfile_installs_every_package_list_as_root_then_runs_as_the_base_image_s_user() -> None:
     dockerfile = environment_dockerfile(_definition(apt=("jq", "curl"), pip=("six",), npm=("left-pad",)), "app")
+    [script] = [argv[2] for argv in materialisation_commands(_definition(pip=("six",)), "/x") if argv[1] == "-c"]
     assert dockerfile.splitlines() == [
         f"FROM {_BASE}",
         "USER root",
         'RUN ["apt-get", "update"]',
         'RUN ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends", "jq", '
         '"curl"]',
-        'RUN ["python", "-m", "venv", "/opt/tai-env/venv"]',
+        'RUN ["python3", "-m", "venv", "--system-site-packages", "/opt/tai-env/venv"]',
+        f'RUN ["python3", "-c", {json.dumps(script)}, "/opt/tai-env/venv"]',
         'RUN ["/opt/tai-env/venv/bin/pip", "install", "six"]',
         'RUN ["npm", "install", "-g", "--prefix", "/opt/tai-env/node", "left-pad"]',
         "USER app",
@@ -116,6 +119,14 @@ def test_the_dockerfile_installs_every_package_list_as_root_then_runs_as_the_bas
 
 def test_the_dockerfile_of_a_base_image_run_as_root_ends_as_root() -> None:
     assert environment_dockerfile(_definition(), "").splitlines() == [f"FROM {_BASE}", "USER root", "USER root"]
+
+
+def test_each_of_the_kit_s_commands_is_one_line_that_gives_its_arguments_back() -> None:
+    definition = _definition(pip=("six",), npm=("left-pad",))
+    steps = [line for line in environment_dockerfile(definition, "").splitlines() if line.startswith("RUN ")]
+    assert [json.loads(step.removeprefix("RUN ")) for step in steps] == materialisation_commands(
+        definition, "/opt/tai-env"
+    )
 
 
 def test_a_package_name_is_one_argument_of_its_step_whatever_it_holds() -> None:

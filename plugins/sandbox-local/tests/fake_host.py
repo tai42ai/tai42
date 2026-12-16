@@ -9,8 +9,9 @@ kills the process group of every command entered into its holder's session once 
 A ``SIGTERM`` to ``unshare`` kills its holder; ``unshare`` is sent one when the thread that started
 it ends, and ends at once where the process that wrote the tools did not start it: a kept holder
 outlives no test run, though it outlives the worker in the product.
-``python -m venv`` makes a ``pip`` that installs a package as a command of its name, and ``npm`` does
+``python3 -m venv`` makes a ``pip`` that installs a package as a command of its name, and ``npm`` does
 the same under its prefix; the package ``broken`` fails its install, and ``hanging`` never ends it.
+``python3 -c`` only records its run.
 ``pasta`` and both restores record what they were given; each fails where its ``*-fails`` file
 stands in the tools' directory. That the real tools make, enter and confine the namespaces is shown
 where they can be made.
@@ -162,10 +163,12 @@ import json, os, sys
 from pathlib import Path
 with open(BIN / "python.log", "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "path": os.environ["PATH"]}) + "\\n")
-if sys.argv[1:3] != ["-m", "venv"] or len(sys.argv) != 4:
-    print(f"python: not a venv: {sys.argv[1:]}", file=sys.stderr)
+if sys.argv[1] == "-c" and len(sys.argv) == 4:
+    sys.exit(0)
+if sys.argv[1:4] != ["-m", "venv", "--system-site-packages"] or len(sys.argv) != 5:
+    print(f"python3: not a venv: {sys.argv[1:]}", file=sys.stderr)
     sys.exit(2)
-venv = Path(sys.argv[3])
+venv = Path(sys.argv[4])
 (venv / "bin").mkdir(parents=True)
 (venv / "bin" / "pip").write_text(HEAD + INSTALL)
 (venv / "bin" / "pip").chmod(0o755)
@@ -216,7 +219,7 @@ class FakeHost:
         (self.bin / f"{tool}-fails").touch()
 
     def python_calls(self) -> list[dict[str, Any]]:
-        """Each run of ``python``: its arguments, its directory and its ``PATH``."""
+        """Each run of ``python3``: its arguments, its directory and its ``PATH``."""
         if not (self.bin / "python.log").exists():
             return []
         return [json.loads(line) for line in (self.bin / "python.log").read_text().splitlines()]
@@ -279,7 +282,7 @@ def install_fake_tools(directory: Path) -> FakeHost:
         "iptables-restore": _RESTORE.replace("RESTORE", "iptables-restore").replace("RULES", "rules.v4"),
         "ip6tables-restore": _RESTORE.replace("RESTORE", "ip6tables-restore").replace("RULES", "rules.v6"),
         "pasta": _PASTA,
-        "python": _PYTHON,
+        "python3": _PYTHON,
         "npm": _INSTALL,
         "pwd": _SESSION_VIEW + _PWD,
         "mktemp": _SESSION_VIEW + _MKTEMP,
@@ -288,7 +291,7 @@ def install_fake_tools(directory: Path) -> FakeHost:
         tool = directory / name
         head = f"#!{sys.executable} -S\nfrom pathlib import Path\n"
         head += f"BIN = Path({str(directory)!r})\nHOLDER = {str(_HOLDER)!r}\nSTARTER = {os.getpid()}\n"
-        if name == "python":
+        if name == "python3":
             head += f"HEAD = {head!r}\nINSTALL = {_INSTALL!r}\n"
         tool.write_text(head + body)
         tool.chmod(0o755)
