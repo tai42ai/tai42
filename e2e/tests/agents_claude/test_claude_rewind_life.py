@@ -31,7 +31,7 @@ def _runs(pid: int) -> bool:
 
 
 @pytest.mark.parametrize("keep_running", [True, False])
-async def test_a_rewind_ends_the_running_claude_code_first_and_leaves_the_engine_as_the_session_keeps_it(
+async def test_a_rewind_ends_the_running_claude_code_and_leaves_the_engine_as_the_session_keeps_it(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], keep_running: bool
 ) -> None:
     stack = claude_agent_stack

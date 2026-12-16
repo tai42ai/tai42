@@ -15,12 +15,13 @@ from typing import Any
 import pytest
 
 from tai42_e2e.claude_code_transcript import transcript_entries
-from tai42_e2e.engine_home_files import transcripts
+from tai42_e2e.engine_home_files import kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, event_names, events, file_put, media_upload, state, turn_row
 from tai42_e2e.stack import TaiStack
 
+from ._claude_conversation import conversing, ledger, lines_below, recorded_rewind, rewound, said
 from ._claude_support import (
     DONE,
     asked_blocks,
@@ -262,10 +263,14 @@ async def test_the_connect_s_report_of_a_failed_server_is_logged_in_its_turn_whi
 async def test_a_resume_claude_code_refuses_is_logged_with_its_text_and_the_turn_goes_on_in_a_new_conversation(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    llm_stub.script([{"content": "first"}, {"content": "second"}])
-    api, session_id, _ = await ran_turn(claude_agent_stack, uniq)
-    (transcript,) = transcripts(engine_home(claude_agent_stack, session_id))
+    api, session_id = await conversing(claude_agent_stack, uniq)
+    await said(api, llm_stub, session_id, "one", "two")
+    assert await rewound(api, session_id, 2) is False
+    home = engine_home(claude_agent_stack, session_id)
+    assert recorded_rewind(home) is not None
+    (transcript,) = transcripts(home)
     transcript.unlink()
+    llm_stub.script([{"content": "second"}])
     number = await sent_turn(api, session_id, "again")
     await turn_ended(api, session_id, number)
 
@@ -277,6 +282,9 @@ async def test_a_resume_claude_code_refuses_is_logged_with_its_text_and_the_turn
     ]
     assert [name for name, _ in logged[2:]] == ["usage"]
     assert "session.failed" not in await event_names(api, session_id)
+    assert [path.stem for path in transcripts(home)] == [kept_conversation(home)] != [transcript.stem]
+    assert (len(ledger(home)), lines_below(home, number)) == (1, [])
+    assert recorded_rewind(home) is None
     await close(api, session_id)
 
 

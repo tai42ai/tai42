@@ -41,13 +41,17 @@ CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
 #: A template's settings under which Claude Code writes the workspace's files without asking.
 WRITES: Final = {"permission_mode": "acceptEdits"}
 
+
+def session_start_hook(command: str) -> dict[str, Any]:
+    """A template's settings under which each Claude Code the engine connects runs ``command`` first."""
+    return {"settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}}
+
+
 #: The line a ``SESSION_START_HOOK`` says.
 SESSION_START_SAID: Final = "a session began"
 
 #: A template's settings whose ``SessionStart`` hook says a line as Claude Code begins a conversation.
-SESSION_START_HOOK: Final = {
-    "settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"echo {SESSION_START_SAID}"}]}]}}
-}
+SESSION_START_HOOK: Final = session_start_hook(f"echo {SESSION_START_SAID}")
 
 #: How the row Claude Code keeps of a ``/clear`` names the command.
 CLEAR_COMMAND: Final = "<command-name>/clear</command-name>"

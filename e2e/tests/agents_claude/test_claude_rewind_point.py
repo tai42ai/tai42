@@ -50,6 +50,7 @@ from ._claude_conversation import (
     rewound,
     said,
     sent_nothing,
+    session_start_hook,
     wrote,
 )
 from ._claude_support import BASH_ALLOWED, claude_code_killed, engine_home, session_workspace
@@ -58,9 +59,7 @@ pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_cod
 
 #: The workspace file that holds a line for each Claude Code the engine connected, and the hook that writes it.
 _CONNECTS: Final = "connects.txt"
-_CONNECTS_NOTED: Final = {
-    "settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"echo one >> {_CONNECTS}"}]}]}}
-}
+_CONNECTS_NOTED: Final = session_start_hook(f"echo one >> {_CONNECTS}")
 
 
 @pytest.mark.timeout(240)

@@ -47,6 +47,7 @@ from ._claude_conversation import (
     fork_refused,
     forked,
     hook_entry,
+    kept_entries,
     notified,
     reply,
     rewound,
@@ -83,12 +84,15 @@ type Compaction = Callable[[TaiStack, ApiClient, LlmStub, str], Awaitable[None]]
 
 
 # Before turn 1 the hook's entry is the empty point, so nothing is copied.
-@pytest.mark.parametrize(("turn", "hooked", "expected"), [(1, False, []), (2, True, ["one", "reply to one"])])
+@pytest.mark.parametrize(
+    ("turn", "before", "hooked", "expected"), [(1, "one", False, []), (2, "two", True, ["one", "reply to one"])]
+)
 async def test_a_fork_before_a_turn_copies_up_to_the_entry_before_its_message(
     claude_agent_stack: TaiStack,
     llm_stub: LlmStub,
     uniq: Callable[[str], str],
     turn: int,
+    before: str,
     hooked: bool,
     expected: list[str],
 ) -> None:
@@ -97,6 +101,9 @@ async def test_a_fork_before_a_turn_copies_up_to_the_entry_before_its_message(
     fork = await forked(api, source, turn=turn)
     entries = copied_entries(claude_agent_stack, fork)
     assert (any(hook_entry(entry) for entry in entries[:1]), spoken(entries)) == (hooked, expected)
+    kept = kept_entries(engine_home(claude_agent_stack, source))
+    (point,) = [entry["parentUuid"] for entry in kept if spoken([entry]) == [before]]
+    assert [entry["forkedFrom"]["messageUuid"] for entry in entries[-1:]] == ([point] if hooked else [])
     marked = await event(api, source, "session.forked")
     assert marked["data"] == {"session": fork, "turn": turn}
     await close(api, fork)

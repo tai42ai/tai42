@@ -97,7 +97,8 @@ async def test_a_copy_taken_while_the_engine_is_up_holds_no_placed_value(
         fork = await forked(api, source)
         assert copied(stack, fork) == ["use [REDACTED]", "reply to use [REDACTED]", "one", "reply to one"]
         assert "[REDACTED]" in _printed(copied_entries(stack, fork))
-        assert key not in json.dumps(copied_entries(stack, fork))
+        for path in transcripts(engine_home(stack, fork)):
+            assert key not in path.read_text(encoding="utf-8")
         await close(api, fork)
         await close(api, source)
 
