@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Final
@@ -96,6 +97,42 @@ async def connected(api: ApiClient, uniq: Callable[[str], str]) -> ApiClient:
     """``api``'s person holding their own connection of the kind's connector, by its ``api_key`` way."""
     await start_connect(api, CLAUDE_CODE, way="api_key", fields={"anthropic_api_key": uniq("key")})
     return api
+
+
+async def login_connected(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
+    """A person acting through a key of their own, holding their own connection of the kind's connector by the Claude
+    sign-in, the ``login`` way."""
+    api = person(stack, uniq)
+    await start_connect(api, CLAUDE_CODE, way="login")
+    return api
+
+
+#: The binary's login file and its settings file, by their paths on the session's home.
+_LOGIN_FILE = ".claude/.credentials.json"
+_HOME_SETTINGS_FILE = ".claude/settings.json"
+
+#: How far ahead a placed login's token's date is, in seconds.
+_LOGIN_AHEAD_SECONDS = 30 * 24 * 3600
+
+
+def place_login(stack: TaiStack, session_id: str) -> None:
+    """Put a standing login on the session's home, as the binary keeps one: a placeholder token whose date is ahead,
+    and no refresh token."""
+    ahead = int((time.time() + _LOGIN_AHEAD_SECONDS) * 1000)
+    login = {"accessToken": "acme-access", "refreshToken": None, "expiresAt": ahead, "scopes": ["user:inference"]}
+    _write_home_file(stack, session_id, _LOGIN_FILE, {"claudeAiOauth": login})
+
+
+def force_hyperlinks(stack: TaiStack, session_id: str) -> None:
+    """Have the session's Claude Code print each address as a terminal hyperlink, by its home's settings."""
+    _write_home_file(stack, session_id, _HOME_SETTINGS_FILE, {"env": {"FORCE_HYPERLINK": "1"}})
+
+
+def _write_home_file(stack: TaiStack, session_id: str, path: str, content: dict[str, Any]) -> None:
+    file = session_home(stack, session_id) / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(content))
+    file.chmod(0o600)
 
 
 async def signed_in(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
