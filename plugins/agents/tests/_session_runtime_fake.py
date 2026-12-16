@@ -145,7 +145,7 @@ class FakeSessionSandbox(SessionSandbox):
     ``start_error`` set, the next ones fail to start with it.
 
     Every exec holds ``home`` as its ``HOME``, ``None`` for none: ``printenv HOME``, kept in ``execs`` as any exec,
-    prints it as the session's own does.
+    prints it as the session's own does, or raises ``home_error`` where that is set.
     """
 
     root = "/workspace"
@@ -157,6 +157,7 @@ class FakeSessionSandbox(SessionSandbox):
         self.started: asyncio.Queue[FakeExecHandle] = asyncio.Queue()
         self.start_error: SandboxError | None = None
         self.files: dict[str, bytes] = dict(files or {})
+        self.home_error: SandboxError | None = None
         self._policy = SandboxPolicy(egress="egress", isolation="none", scrub_transcript=scrub_transcript, durable=True)
 
     @property
@@ -184,6 +185,8 @@ class FakeSessionSandbox(SessionSandbox):
         call = _exec_call(argv, cwd, env, stdin, timeout_seconds)
         self.execs.append(call)
         if call.argv == HOME_READ:
+            if self.home_error is not None:
+                raise self.home_error
             return exited(1) if self.home is None else ExecResult(exit_code=0, stdout=f"{self.home}\n", stderr="")
         return self.on_exec(call)
 

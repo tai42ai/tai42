@@ -474,6 +474,18 @@ def test_a_socket_that_cannot_be_looked_for_fails_the_session() -> None:
     run(FakeSessionRuntime(), scenario)
 
 
+def test_a_home_that_cannot_be_read_at_an_attach_fails_the_session() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.sandbox.home_error = SandboxError("the host is gone")
+        assert await attach_engine(hold.runtime, hold.delivery, hold.home, ON_TURN_4) == "idle"
+        message = "the session's home could not be read: the host is gone"
+        assert hold.runtime.failures == [("engine_protocol", message)]
+        assert [call.argv for call in hold.sandbox.execs] == [HOME_READ]
+        assert hold.sandbox.started.empty()
+
+    run(FakeSessionRuntime(), scenario)
+
+
 @pytest.mark.usefixtures("short_deadline")
 @pytest.mark.parametrize("said", [b"not a frame\n", None])
 def test_an_attach_with_no_hello_to_read_fails_the_session(said: bytes | None) -> None:

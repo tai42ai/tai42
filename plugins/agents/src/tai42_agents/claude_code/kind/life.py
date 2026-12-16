@@ -113,8 +113,8 @@ async def attach_engine(
         asks=[RaisedAsk(frame_id=ask.frame_id, ask_id=ask.ask_id) for ask in acknowledged.asks],
         held=[],
     )
-    home = await session_home.read(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
     try:
+        home = await _home_to_attach_in(rt, session_home)
         hello = await _in_time(join_engine(rt, delivery, home, attach))
     except EngineGoneError:
         return "gone"
@@ -129,6 +129,14 @@ async def attach_engine(
         return "idle"
     # An engine on another turn than the log's never gives the end of the log's.
     return "mid_turn" if turn is not None and hello.turn == turn.turn else "idle"
+
+
+async def _home_to_attach_in(rt: SessionRuntime, session_home: SessionHome) -> str:
+    """The session's home; a sandbox that cannot run the read is a ``ProtocolFault``, as at the socket's look."""
+    try:
+        return await session_home.read(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
+    except SandboxError as error:
+        raise ProtocolFault("the session's home could not be read", str(error).encode()) from error
 
 
 async def _in_time(hello: Awaitable[HelloFrame]) -> HelloFrame:
