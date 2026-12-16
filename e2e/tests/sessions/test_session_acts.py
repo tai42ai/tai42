@@ -308,16 +308,10 @@ async def test_a_placement_the_kind_fails_on_its_own_terms_takes_its_code(
     await close(api, session_id)
 
 
-async def test_a_build_that_raises_fails_the_open_and_a_waiting_put_answers_it(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
+async def test_a_build_that_raises_fails_the_open(sessions_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind_settings={"fail_at": "build", "fail_text": "no disk"})
     session_id = (await api.post("/api/sessions", json={"agent": agent}))["id"]
-    assert await refusal_of(api, "PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x") == (
-        409,
-        f"session {session_id} failed to open: no disk",
-    )
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "open_failed", "message": "no disk"}
     await close(api, session_id)

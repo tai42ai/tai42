@@ -5,8 +5,11 @@ OPT-IN (the harness in ``conftest.py``).
 
 from __future__ import annotations
 
+import asyncio
 import io
+import re
 import tarfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -14,6 +17,7 @@ import pytest
 from tai42_contract.errors import UnavailableError
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
@@ -25,6 +29,7 @@ from tai42_skeleton.operations.sessions.session_files import (
     put_session_file,
 )
 from tai42_skeleton.sessions.actor.compute import ComputeState, compute_state
+from tai42_skeleton.sessions.log import LoggedEvent
 from tai42_skeleton.sessions.reaper import walk_session
 from tai42_skeleton.sessions.store import read_record
 
@@ -73,6 +78,69 @@ async def test_a_put_waiting_on_an_open_the_deadline_passed_under_is_refused_exp
     with pytest.raises(ConflictError, match=f"^session {view['id']} expired at "):
         await put_session_file(str(view["id"]), "late.txt", b"x", directory=False)
     assert "late.txt" not in world.sandbox.workspace_files(str(view["id"]))
+
+
+def _engine_hosts_refused(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, released: asyncio.Event) -> str:
+    """The holder's engine-hosts read raises once ``released``; the prepare before it waits for ``released``."""
+    prepare = world.sandbox.prepare_environment
+
+    async def prepared_once_released(environment: Any) -> Any:
+        await park_until(released)
+        return await prepare(environment)
+
+    def hosts() -> list[str]:
+        if released.is_set():
+            raise RuntimeError("no hosts")
+        return []
+
+    monkeypatch.setattr(world.sandbox, "prepare_environment", prepared_once_released)
+    monkeypatch.setattr(world.kind, "engine_hosts", hosts)
+    return f"agent kind {world.kind.name} declares no valid engine hosts: no hosts"
+
+
+def _build_raises(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, released: asyncio.Event) -> str:
+    async def build_raising_once_released(rt: Any, template: Any, previous: Any) -> None:
+        await park_until(released)
+        raise RuntimeError("no disk")
+
+    monkeypatch.setattr(world.kind, "build", build_raising_once_released)
+    return "no disk"
+
+
+def _start_raises(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, released: asyncio.Event) -> str:
+    world.kind.hold_start = released
+    world.kind.start_raises = "the engine would not start"
+    return "the engine would not start"
+
+
+def _start_fails_through_the_kind(world: SessionWorld, monkeypatch: pytest.MonkeyPatch, released: asyncio.Event) -> str:
+    world.kind.hold_start = released
+    world.kind.start_fails = ("engine_refused", "the engine refused to start")
+    return "the engine refused to start"
+
+
+@pytest.mark.parametrize(
+    "failing_step", [_engine_hosts_refused, _build_raises, _start_raises, _start_fails_through_the_kind]
+)
+async def test_a_put_waiting_on_an_open_that_fails_is_refused_failed_to_open(
+    world: SessionWorld,
+    monkeypatch: pytest.MonkeyPatch,
+    failing_step: Callable[[SessionWorld, pytest.MonkeyPatch, asyncio.Event], str],
+) -> None:
+    # The open's failing step waits until the put is waiting on the log for the open's end.
+    released = asyncio.Event()
+    message = failing_step(world, monkeypatch, released)
+    first_event_after = session_files.first_event_after
+
+    async def waited_once_seen(session_id: str, after: int, ends: Callable[[LoggedEvent], bool]) -> LoggedEvent:
+        released.set()
+        return await first_event_after(session_id, after, ends)
+
+    monkeypatch.setattr(session_files, "first_event_after", waited_once_seen)
+    view = await open_session(agent=world.agent, keep_running=True)
+    with pytest.raises(ConflictError, match=f"^session {view['id']} failed to open: {re.escape(message)}$"):
+        await put_session_file(str(view["id"]), "x.txt", b"x", directory=False)
+    assert "x.txt" not in world.sandbox.workspace_files(str(view["id"]))
 
 
 async def test_a_put_on_an_asleep_compute_writes_a_wake_and_waits_for_it(world: SessionWorld) -> None:

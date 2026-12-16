@@ -7,13 +7,10 @@ The fake kind's script fails the step it names at every call, or at the calls it
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
-from pathlib import Path
 
 import pytest
 
-from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
     close,
@@ -27,23 +24,18 @@ from tai42_e2e.session_driving import (
     state,
     template,
 )
-from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
 
-async def test_a_start_that_raises_at_a_keep_running_open_fails_it_and_answers_the_waiting_put(
+async def test_a_start_that_raises_at_a_keep_running_open_fails_it(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
     script = {"fail_at": "start", "fail_text": "the engine would not start"}
     agent = await template(api, uniq, keep_running=True, kind_settings=script)
     session_id = (await api.post("/api/sessions", json={"agent": agent}))["id"]
-    assert await refusal_of(api, "PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x") == (
-        409,
-        f"session {session_id} failed to open: the engine would not start",
-    )
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "start_failed", "message": "the engine would not start"}
     await state(api, session_id, "failed", compute="none")
@@ -51,24 +43,13 @@ async def test_a_start_that_raises_at_a_keep_running_open_fails_it_and_answers_t
     await close(api, session_id)
 
 
-async def test_a_start_failed_through_the_kind_at_a_keep_running_open_fails_it_once_and_answers_the_waiting_put(
-    sessions_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
+async def test_a_start_failed_through_the_kind_at_a_keep_running_open_fails_it_once(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
-    script = held_call_script(
-        tmp_path, "start", fail_at="start", fail_code="engine_refused", fail_text="the engine refused to start"
-    )
+    script = {"fail_at": "start", "fail_code": "engine_refused", "fail_text": "the engine refused to start"}
     agent = await template(api, uniq, keep_running=True, kind_settings=script)
     session_id = (await api.post("/api/sessions", json={"agent": agent}))["id"]
-    wait_for_held_call(tmp_path, "start")
-    waiting = asyncio.ensure_future(api.request_raw("PUT", f"/api/sessions/{session_id}/files/x.txt", content=b"x"))
-    release_held_call(tmp_path)
-
-    put = await waiting
-    assert (put.status_code, put.json()["error"]) == (
-        409,
-        f"session {session_id} failed to open: the engine refused to start",
-    )
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "engine_refused", "message": "the engine refused to start"}
     names = await event_names(api, session_id)
