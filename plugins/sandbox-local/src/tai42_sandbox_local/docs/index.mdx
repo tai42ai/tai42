@@ -35,8 +35,8 @@ sandbox_module: tai42_sandbox_local.provider
   `pivot_root` (Docker's default profile admits them only with `CAP_SYS_ADMIN`). A
   host that denies one fails the create with a `SandboxError` naming the step:
   `the local provider could not start the namespace holder: ...`.
-- `python3` with its `venv` module, and `npm`, on `SANDBOX_LOCAL_BASE_PATH`, where a
-  prepared environment names `pip` or `npm` packages.
+- `python3` with its `venv` module, and `npm` with the `node` it runs on, on
+  `SANDBOX_LOCAL_BASE_PATH`, where a prepared environment names `pip` or `npm` packages.
 - The server runs under an init process (`docker run --init`, or an init as the
   entrypoint — the published `tai` image runs under `tini`): see Stopping a command.
 

@@ -42,9 +42,9 @@ def materialisation_commands(definition: PreparedEnvironment, mount: str) -> lis
     """The commands, in order, that install ``definition``'s ``pip`` and ``npm`` packages under ``mount``.
 
     ``mount`` is the absolute path a session finds the environment at: a virtual environment holds its own path.
-    The commands need ``python3`` with its ``venv`` for ``pip`` packages and ``npm`` for ``npm`` ones; a definition
-    with neither gives none, whatever its ``mount``. A ``mount`` that ``PATH`` cannot carry is refused where there
-    are packages to install under it.
+    The commands need ``python3`` with its ``venv`` for ``pip`` packages and ``npm`` with the ``node`` it runs on for
+    ``npm`` ones; a definition with neither gives none, whatever its ``mount``. A ``mount`` that ``PATH`` cannot
+    carry is refused where there are packages to install under it.
     """
     packages = definition.packages
     commands: list[MaterialisationCommand] = []

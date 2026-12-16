@@ -127,7 +127,7 @@ async def test_a_prepare_installs_each_list_in_a_preparation_namespace_on_the_eg
     await all_ended(fake_host.holder_pids())
 
 
-async def test_a_base_path_holding_python3_and_npm_alone_prepares_both_lists(
+async def test_a_base_path_holding_the_install_programs_alone_prepares_both_lists(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", str(fake_host.bin))
