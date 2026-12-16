@@ -1,0 +1,153 @@
+"""The one projection of a model loop's stream onto the run events a person reads.
+
+It reads the library's ``astream(..., stream_mode=["updates", "messages"])`` items:
+
+* ``reasoning.delta {text}`` and ``message.delta {text}`` from the ``model`` node's answers as
+  they stream, their ``reasoning`` and ``text`` content blocks;
+* ``tool.call {call_id, name, arguments}`` for each tool call of a model answer, and
+  ``tool.result {call_id, name, ok, result | error}`` for each tool message;
+* ``message.final {text, structured?}`` once the stream ends, from the last model answer and the
+  structured response, unless the run stopped on an interrupt.
+
+Each event carries the id of the message it was read from. The structured-output tools the rail
+binds are no tool's call, so neither their calls nor their tool messages are an event.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Collection, Iterator
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.types import Overwrite
+
+__all__ = ["LoopEvent", "LoopEventName", "project_loop_stream"]
+
+LoopEventName = Literal["reasoning.delta", "message.delta", "tool.call", "tool.result", "message.final"]
+
+_MODEL_NODE = "model"
+_INTERRUPT_KEY = "__interrupt__"
+
+
+@dataclass(frozen=True)
+class LoopEvent:
+    """One event of a loop's run: its name, its data, and the id of the message it was read from."""
+
+    name: LoopEventName
+    data: dict[str, Any]
+    message_id: str | None
+
+
+def _chunk_events(chunk: Any) -> Iterator[LoopEvent]:
+    """The delta events of a ``messages`` item: ``(message, metadata)``.
+
+    The message is a chunk of a streamed answer, or the whole answer of a model that does not
+    stream. Only the ``model`` node's answers are the loop's; the answer of a model another node
+    calls is none. An item that is not such a pair raises ``ValueError``.
+    """
+    if not (isinstance(chunk, tuple) and len(chunk) == 2 and isinstance(chunk[1], dict)):
+        raise ValueError(f"a messages stream item is not a (message, metadata) pair: {chunk!r}")
+    message, metadata = chunk
+    if metadata.get("langgraph_node") != _MODEL_NODE or not isinstance(message, AIMessage):
+        return
+    for block in message.content_blocks:
+        if block["type"] == "reasoning" and (reasoning := block.get("reasoning")):
+            yield LoopEvent("reasoning.delta", {"text": reasoning}, message.id)
+        elif block["type"] == "text" and block["text"]:
+            yield LoopEvent("message.delta", {"text": block["text"]}, message.id)
+
+
+def _node_writes(chunk: Any) -> tuple[list[dict[str, Any]], bool]:
+    """The channel writes of an ``updates`` item, ``{node: write, ...}``, and whether it reports an interrupt.
+
+    A node's write is a mapping, a list of mappings, or ``None`` for none. Any other shape raises
+    ``ValueError``.
+    """
+    if not isinstance(chunk, dict):
+        raise ValueError(f"an updates stream item is not a node->write mapping: {chunk!r}")  # noqa: TRY004 a malformed stream is a value error
+    writes: list[dict[str, Any]] = []
+    for node, write in chunk.items():
+        if node == _INTERRUPT_KEY:
+            continue
+        for one in write if isinstance(write, list) else [write]:
+            if one is None:
+                continue
+            if not isinstance(one, dict):
+                raise ValueError(f"the updates stream write of node {node!r} is not a mapping: {one!r}")  # noqa: TRY004 a malformed stream is a value error
+            writes.append(one)
+    return writes, _INTERRUPT_KEY in chunk
+
+
+class _Projection:
+    """What a projection keeps over the stream: the last model answer and the structured response."""
+
+    def __init__(self, structured_tool_names: Collection[str]) -> None:
+        self.structured_tool_names = frozenset(structured_tool_names)
+        self.last_answer: AIMessage | None = None
+        self.structured: Any = None
+        self.interrupted = False
+
+    def write_events(self, write: dict[str, Any]) -> Iterator[LoopEvent]:
+        if write.get("structured_response") is not None:
+            self.structured = write["structured_response"]
+        messages = write.get("messages") or []
+        if isinstance(messages, Overwrite):
+            messages = messages.value
+        for message in messages:
+            if isinstance(message, AIMessage):
+                self.last_answer = message
+                yield from self._call_events(message)
+            elif isinstance(message, ToolMessage) and message.name not in self.structured_tool_names:
+                yield _result_event(message)
+
+    def _call_events(self, answer: AIMessage) -> Iterator[LoopEvent]:
+        for call in answer.tool_calls:
+            if call["name"] in self.structured_tool_names:
+                continue
+            data = {"call_id": call["id"], "name": call["name"], "arguments": call["args"]}
+            yield LoopEvent("tool.call", data, answer.id)
+
+    def final_events(self) -> Iterator[LoopEvent]:
+        if self.interrupted or self.last_answer is None:
+            return
+        data: dict[str, Any] = {"text": self.last_answer.text}
+        if self.structured is not None:
+            data["structured"] = self.structured
+        yield LoopEvent("message.final", data, self.last_answer.id)
+
+
+def _result_event(message: ToolMessage) -> LoopEvent:
+    data: dict[str, Any] = {"call_id": message.tool_call_id, "name": message.name}
+    if message.status == "error":
+        data |= {"ok": False, "error": message.text}
+    else:
+        data |= {"ok": True, "result": message.content}
+    return LoopEvent("tool.result", data, message.id)
+
+
+async def project_loop_stream(
+    items: AsyncIterator[Any], *, structured_tool_names: Collection[str] = ()
+) -> AsyncIterator[LoopEvent]:
+    """The events of a loop's stream ``items``, each ``(mode, chunk)``; ``structured_tool_names`` the rail's tools.
+
+    An item of another shape or mode raises ``ValueError``.
+    """
+    projection = _Projection(structured_tool_names)
+    async for item in items:
+        if not (isinstance(item, tuple) and len(item) == 2):
+            raise ValueError(f"a loop stream item is not a (mode, chunk) pair: {item!r}")
+        mode, chunk = item
+        if mode == "messages":
+            for event in _chunk_events(chunk):
+                yield event
+        elif mode == "updates":
+            writes, interrupted = _node_writes(chunk)
+            projection.interrupted = projection.interrupted or interrupted
+            for write in writes:
+                for event in projection.write_events(write):
+                    yield event
+        else:
+            raise ValueError(f"a loop stream item of mode {mode!r} is neither updates nor messages")
+    for event in projection.final_events():
+        yield event

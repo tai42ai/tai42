@@ -1,0 +1,363 @@
+"""The model loop over a scripted model and the adapter's handles: one run, its thread, its stack, its events."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastmcp.utilities.types import Image
+from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
+from langchain_core.language_models.model_profile import ModelProfile
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_contract.monitoring import SpanKind, StepRole, TraceContext
+from tai42_contract.tools import ClientToolError
+
+from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
+from tai42_kit.llm.platform_tools import media_content_block, platform_tool_handle
+from tai42_kit.llm.stream_projection import LoopEvent
+from tai42_kit.llm.structured_rail import structured_output_rail
+from tai42_kit.llm.thread_write import write_thread_messages
+from tai42_kit.llm.usage import UsageFiguresMissingError
+from tai42_kit.monitoring.otel import OtelWriter
+
+from ._scripted_chat import ScriptedChatModel, answer
+from .conftest import finished_observations
+
+_PROVIDER = "anthropic"
+_TOOL_TIER: ModelProfile = {}
+_SCHEMA = {
+    "title": "Answer",
+    "type": "object",
+    "properties": {"value": {"type": "integer"}},
+    "required": ["value"],
+    "additionalProperties": False,
+}
+
+
+class _RecordingCall:
+    """The caller-given call: answers each tool call from ``results`` by name, keeping each ``(name, arguments)``."""
+
+    def __init__(self, **results: Any) -> None:
+        self.results = results
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def __call__(self, name: str, arguments: dict[str, Any]) -> Any:
+        self.calls.append((name, arguments))
+        result = self.results[name]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def _call(name: str, args: dict[str, Any], call_id: str) -> dict[str, Any]:
+    return {"name": name, "args": args, "id": call_id, "type": "tool_call"}
+
+
+def _model(*script: AIMessage) -> ScriptedChatModel:
+    return ScriptedChatModel(script=list(script), profile=_TOOL_TIER)
+
+
+async def _loop(model: ScriptedChatModel, call: _RecordingCall | None = None, **options: Any) -> ModelLoop:
+    tools = [platform_tool_handle(name, f"The {name} tool.", call) for name in call.results] if call else []
+    options.setdefault("instructions", "Be brief.")
+    options.setdefault("max_steps", 5)
+    return await build_model_loop(model, _PROVIDER, tools=tools, **options)
+
+
+def _contents(messages: list[BaseMessage]) -> list[tuple[str, Any]]:
+    return [(type(message).__name__, message.content) for message in messages]
+
+
+# --- one run -------------------------------------------------------------------------------------
+
+
+async def test_one_run_calls_a_tool_through_the_callers_call_and_ends_on_the_answer() -> None:
+    call = _RecordingCall(lookup="found x")
+    model = _model(answer(tool_calls=[_call("lookup", {"q": "x"}, "c1")]), answer("It is x."))
+    loop = await _loop(model, call)
+
+    state = await loop.run([HumanMessage("what is x?")])
+
+    assert call.calls == [("lookup", {"q": "x"})]
+    assert state["messages"][-1].content == "It is x."
+    second = model.sent[1]
+    assert isinstance(second[-1], ToolMessage)
+    assert (second[-1].tool_call_id, second[-1].content) == ("c1", "found x")
+
+
+async def test_a_run_needs_a_message() -> None:
+    loop = await _loop(_model())
+
+    with pytest.raises(ValueError, match=r"^a model loop run needs at least one message$"):
+        await loop.run([])
+
+
+async def test_the_system_prompt_takes_the_providers_default_mark_and_stays_out_of_the_thread() -> None:
+    model = _model(answer("hello"))
+    saver = InMemorySaver()
+    loop = await _loop(model, thread=LoopThread(saver, "t-1"))
+
+    await loop.run([HumanMessage("hi")])
+
+    system = model.sent[0][0]
+    assert isinstance(system, SystemMessage)
+    assert system.content == [{"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}}]
+    stored = (await loop.graph.aget_state({"configurable": {"thread_id": "t-1"}})).values["messages"]
+    assert not any(isinstance(message, SystemMessage) for message in stored)
+
+
+async def test_a_callers_system_content_kwargs_stand_in_the_defaults_place() -> None:
+    model = _model(answer("hello"))
+    loop = await _loop(model, system_content_kwargs={})
+
+    await loop.run([HumanMessage("hi")])
+
+    assert model.sent[0][0].content == "Be brief."
+
+
+async def test_a_run_with_no_thread_has_no_saver_and_writes_nothing() -> None:
+    loop = await _loop(_model(answer("hello")))
+
+    await loop.run([HumanMessage("hi")])
+
+    assert loop.graph.checkpointer is None
+    with pytest.raises(ValueError, match="No checkpointer set"):
+        await loop.graph.aget_state({"configurable": {"thread_id": "t-1"}})
+
+
+# --- the stack -----------------------------------------------------------------------------------
+
+
+async def test_a_refused_tool_call_is_an_error_tool_message_and_the_loop_goes_on() -> None:
+    call = _RecordingCall(lookup=ClientToolError("lookup", "tool lookup refused: q is required"))
+    model = _model(answer(tool_calls=[_call("lookup", {}, "c1")]), answer("I could not look it up."))
+    loop = await _loop(model, call)
+
+    state = await loop.run([HumanMessage("what is x?")])
+
+    error = model.sent[1][-1]
+    assert isinstance(error, ToolMessage)
+    assert (error.content, error.status) == ("tool lookup refused: q is required", "error")
+    assert state["messages"][-1].content == "I could not look it up."
+
+
+async def test_any_other_tool_failure_ends_the_run() -> None:
+    call = _RecordingCall(lookup=RuntimeError("a platform fault"))
+    loop = await _loop(_model(answer(tool_calls=[_call("lookup", {}, "c1")])), call)
+
+    with pytest.raises(RuntimeError) as raised:
+        await loop.run([HumanMessage("what is x?")])
+
+    assert raised.value.args == ("a platform fault",)
+
+
+async def test_a_media_result_reaches_the_model_as_its_content_block() -> None:
+    image = Image(data=b"png-bytes", format="png")
+    call = _RecordingCall(render=image)
+    model = _model(answer(tool_calls=[_call("render", {}, "c1")]), answer("A picture."))
+    loop = await _loop(model, call)
+
+    await loop.run([HumanMessage("draw")])
+
+    (block,) = model.sent[1][-1].content
+    assert isinstance(block, dict)
+    expected: dict[str, Any] = dict(media_content_block(image))
+    assert {key: block[key] for key in ("type", "base64", "mime_type")} == {
+        key: expected[key] for key in ("type", "base64", "mime_type")
+    }
+
+
+async def test_the_step_bound_counts_model_requests_and_raises_at_the_bound() -> None:
+    call = _RecordingCall(lookup="again")
+    model = _model(*(answer(tool_calls=[_call("lookup", {}, f"c{n}")]) for n in range(3)))
+    loop = await _loop(model, call, max_steps=2)
+
+    with pytest.raises(ModelCallLimitExceededError):
+        await loop.run([HumanMessage("loop")])
+
+    assert len(model.sent) == 2
+
+
+class _OrderMiddleware(AgentMiddleware):
+    """Notes, before each model request, the step bound's count of the run's requests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.counts: list[int] = []
+
+    async def abefore_model(self, state: Any, runtime: Any) -> None:
+        self.counts.append(state.get("run_model_call_count", 0))
+
+
+async def test_a_callers_middleware_runs_before_the_step_bound() -> None:
+    caller = _OrderMiddleware()
+    call = _RecordingCall(lookup="again")
+    model = _model(*(answer(tool_calls=[_call("lookup", {}, f"c{n}")]) for n in range(2)))
+    loop = await _loop(model, call, max_steps=1, middlewares=[caller])
+
+    with pytest.raises(ModelCallLimitExceededError):
+        await loop.run([HumanMessage("loop")])
+
+    assert caller.counts == [0, 1]
+
+
+async def test_the_rail_answers_with_the_validated_structured_value() -> None:
+    model = _model(answer(tool_calls=[_call("Answer", {"value": 7}, "c1")]))
+    rail = structured_output_rail(model, _PROVIDER, _SCHEMA)
+    loop = await _loop(model, rail=rail)
+
+    state = await loop.run([HumanMessage("seven?")])
+
+    assert state["structured_response"] == {"value": 7}
+
+
+# --- the usage sum -------------------------------------------------------------------------------
+
+
+async def test_the_runs_figures_are_summed_over_its_responses() -> None:
+    call = _RecordingCall(lookup="x")
+    loop = await _loop(
+        _model(answer(tool_calls=[_call("lookup", {}, "c1")], usage=(10, 2)), answer("done", usage=(20, 3))), call
+    )
+
+    await loop.run([HumanMessage("go")])
+
+    total = loop.usage_total()
+    assert (total["input_tokens"], total["output_tokens"], total["total_tokens"]) == (30, 5, 35)
+
+
+async def test_a_response_with_no_figures_is_the_loops_loud_end() -> None:
+    loop = await _loop(_model(answer("done", usage=None)))
+
+    await loop.run([HumanMessage("go")])
+
+    with pytest.raises(UsageFiguresMissingError, match=r"^the model's response carried no usage figures$"):
+        loop.usage_total()
+
+
+# --- the thread ----------------------------------------------------------------------------------
+
+
+async def test_a_second_run_of_one_thread_reads_the_first() -> None:
+    saver = InMemorySaver()
+    await (await _loop(_model(answer("hello")), thread=LoopThread(saver, "t-1"))).run([HumanMessage("hi")])
+    model = _model(answer("again to you"))
+
+    await (await _loop(model, thread=LoopThread(saver, "t-1"))).run([HumanMessage("again")])
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "hi"),
+        ("AIMessage", "hello"),
+        ("HumanMessage", "again"),
+    ]
+
+
+async def test_a_run_from_an_earlier_checkpoint_leaves_what_followed_it_out() -> None:
+    saver = InMemorySaver()
+    first = await _loop(_model(answer("one back")), thread=LoopThread(saver, "t-1"))
+    await first.run([HumanMessage("one")])
+    after_first = (await first.graph.aget_state({"configurable": {"thread_id": "t-1"}})).config
+    await (await _loop(_model(answer("two back")), thread=LoopThread(saver, "t-1"))).run([HumanMessage("two")])
+    model = _model(answer("three back"))
+    loop = await _loop(model, thread=LoopThread(saver, "t-1", after_first.get("configurable", {})["checkpoint_id"]))
+
+    await loop.run([HumanMessage("three")])
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "one"),
+        ("AIMessage", "one back"),
+        ("HumanMessage", "three"),
+    ]
+    head = await loop.graph.aget_state({"configurable": {"thread_id": "t-1"}})
+    assert head.values["messages"][-1].content == "three back"
+
+
+async def test_a_tool_call_left_unanswered_is_answered_as_interrupted_before_the_input() -> None:
+    saver = InMemorySaver()
+    holder = await _loop(_model(), thread=LoopThread(saver, "t-1"))
+    left = AIMessage("", tool_calls=[_call("lookup", {}, "c1"), _call("lookup", {}, "c2")])
+    answered = ToolMessage("found", tool_call_id="c1", name="lookup")
+    await write_thread_messages(
+        holder.graph, {"configurable": {"thread_id": "t-1"}}, [HumanMessage("q"), left, answered]
+    )
+    model = _model(answer("sorry, go on"))
+
+    await (await _loop(model, thread=LoopThread(saver, "t-1"))).run([HumanMessage("and now?")])
+
+    sent = model.sent[0]
+    interrupted = sent[4]
+    assert isinstance(interrupted, ToolMessage)
+    assert (interrupted.tool_call_id, interrupted.content, interrupted.status) == (
+        "c2",
+        INTERRUPTED_TOOL_RESULT,
+        "error",
+    )
+    assert _contents(sent[1:4]) == [("HumanMessage", "q"), ("AIMessage", ""), ("ToolMessage", "found")]
+    assert _contents(sent[5:]) == [("HumanMessage", "and now?")]
+
+
+async def test_a_thread_whose_last_answer_called_nothing_is_written_as_it_is() -> None:
+    saver = InMemorySaver()
+    await (await _loop(_model(answer("hello")), thread=LoopThread(saver, "t-1"))).run([HumanMessage("hi")])
+    model = _model(answer("fine"))
+
+    await (await _loop(model, thread=LoopThread(saver, "t-1"))).run([HumanMessage("how are you?")])
+
+    assert not any(isinstance(message, ToolMessage) for message in model.sent[0])
+
+
+# --- the stream ----------------------------------------------------------------------------------
+
+
+async def test_the_stream_is_the_projection_of_the_run() -> None:
+    call = _RecordingCall(lookup="found x")
+    asking = answer(tool_calls=[_call("lookup", {"q": "x"}, "c1")])
+    final = answer("It is x.")
+    asking.id, final.id = "ai-1", "ai-2"
+    loop = await _loop(_model(asking, final), call, thread=LoopThread(InMemorySaver(), "t-1"))
+
+    events = [event async for event in loop.stream([HumanMessage("what is x?")])]
+
+    steps = [event for event in events if event.name != "message.delta"]
+    assert steps[0] == LoopEvent("tool.call", {"call_id": "c1", "name": "lookup", "arguments": {"q": "x"}}, "ai-1")
+    assert steps[1].name == "tool.result"
+    assert steps[1].data == {"call_id": "c1", "name": "lookup", "ok": True, "result": "found x"}
+    assert steps[2:] == [LoopEvent("message.final", {"text": "It is x."}, "ai-2")]
+    assert [event.data["text"] for event in events if event.name == "message.delta"] == ["It is x."]
+
+
+async def test_the_stream_leaves_the_rails_call_out() -> None:
+    model = _model(answer(tool_calls=[_call("Answer", {"value": 7}, "c1")]))
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+
+    events = [event async for event in loop.stream([HumanMessage("seven?")])]
+
+    assert [event.name for event in events] == ["message.final"]
+    assert events[0].data["structured"] == {"value": 7}
+
+
+# --- the recording -------------------------------------------------------------------------------
+
+
+async def test_a_run_records_each_model_request_under_the_lineage_in_grouping_steps(
+    writer: OtelWriter, exporter: InMemorySpanExporter
+) -> None:
+    context = TraceContext(trace_id="1" * 32, parent_span_id="c" * 16)
+    call = _RecordingCall(lookup="found x")
+    loop = await _loop(_model(answer(tool_calls=[_call("lookup", {}, "c1")]), answer("It is x.")), call, trace=context)
+
+    await loop.run([HumanMessage("what is x?")])
+
+    observations = finished_observations(writer, exporter)
+    root = next(o for o in observations if o.parent_id == "c" * 16)
+    groups = {o.id: o for o in observations if o.name in ("model", "tools")}
+    assert {o.name for o in groups.values()} == {"model", "tools"}
+    for group in groups.values():
+        assert (group.metadata or {})["tai42.step_role"] == StepRole.GROUPING.value
+    requests = [o for o in observations if o.kind is SpanKind.LLM]
+    assert len(requests) == 2
+    assert all(groups[request.parent_id].name == "model" for request in requests if request.parent_id)
+    assert all(o.trace_id == root.trace_id for o in observations)

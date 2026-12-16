@@ -1,0 +1,169 @@
+"""The model loop: one run of a model over tools, on a thread where its caller gives one.
+
+The caller's middlewares run before the step bound, which raises ``ModelCallLimitExceededError``
+before a model request past ``max_steps``; the structured rail is innermost. The system prompt is
+each run's and never enters the thread. On a thread, each tool call of the thread's last model
+answer that has no tool message is answered as interrupted before the run's messages are written.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, ModelCallLimitMiddleware, ToolErrorMiddleware
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages.ai import UsageMetadata
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph.state import CompiledStateGraph
+from tai42_contract.monitoring import TraceContext
+
+from tai42_kit.llm.cache_mark import system_prompt_content_kwargs
+from tai42_kit.llm.middleware import history_middlewares
+from tai42_kit.llm.middleware.context_overflow import context_overflow_middlewares
+from tai42_kit.llm.platform_tools import on_error
+from tai42_kit.llm.run_trace import bind_run_trace
+from tai42_kit.llm.runtime import build_system_message
+from tai42_kit.llm.stream_projection import LoopEvent, project_loop_stream
+from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware
+from tai42_kit.llm.thread_write import write_thread_messages
+from tai42_kit.llm.usage import RunUsageCallbackHandler
+
+__all__ = ["INTERRUPTED_TOOL_RESULT", "LoopThread", "ModelLoop", "build_model_loop"]
+
+#: The tool message that answers a tool call a run left without one.
+INTERRUPTED_TOOL_RESULT = "the run was interrupted before this tool produced a result"
+
+_GROUPING_NODES = frozenset({"model", "tools"})
+
+
+@dataclass(frozen=True)
+class LoopThread:
+    """The thread a loop runs on: its saver, its id and, to run from an earlier point, a checkpoint of it."""
+
+    checkpointer: BaseCheckpointSaver[Any]
+    thread_id: str
+    checkpoint_id: str | None = None
+
+
+class ModelLoop:
+    """One built loop, for one run: :meth:`run` or :meth:`stream`, then :meth:`usage_total`."""
+
+    def __init__(
+        self,
+        graph: CompiledStateGraph[Any, Any, Any, Any],
+        config: RunnableConfig,
+        thread: LoopThread | None,
+        usage: RunUsageCallbackHandler,
+        structured_tool_names: Sequence[str],
+    ) -> None:
+        """Bind the compiled ``graph``, its run ``config``, the ``thread`` it runs on and its ``usage`` sum."""
+        self.graph = graph
+        self._config = config
+        self._thread = thread
+        self._usage = usage
+        self._structured_tool_names = tuple(structured_tool_names)
+
+    async def run(self, messages: Sequence[BaseMessage]) -> dict[str, Any]:
+        """Run the loop on ``messages`` to its end and return the graph's final state."""
+        graph_input, config = await self._start(messages)
+        return await self.graph.ainvoke(graph_input, config)
+
+    async def stream(self, messages: Sequence[BaseMessage]) -> AsyncIterator[LoopEvent]:
+        """Run the loop on ``messages``, yielding the events the stream projection reads from its stream."""
+        graph_input, config = await self._start(messages)
+        items = self.graph.astream(graph_input, config, stream_mode=["updates", "messages"])
+        async for event in project_loop_stream(items, structured_tool_names=self._structured_tool_names):
+            yield event
+
+    def usage_total(self) -> UsageMetadata:
+        """The run's figures, summed; a model response that carried none raises ``UsageFiguresMissingError``."""
+        return self._usage.total()
+
+    async def _start(self, messages: Sequence[BaseMessage]) -> tuple[dict[str, Any] | None, RunnableConfig]:
+        """The graph's input and config for a run on ``messages``; on a thread, the thread made ready first."""
+        if not messages:
+            raise ValueError("a model loop run needs at least one message")
+        if self._thread is None:
+            return {"messages": list(messages)}, self._config
+        point = self._at(None)
+        answers = await self._interrupted_answers(point)
+        if answers:
+            point = self._at(await write_thread_messages(self.graph, point, answers))
+        point = self._at(await write_thread_messages(self.graph, point, messages))
+        return None, point
+
+    def _at(self, written: RunnableConfig | None) -> RunnableConfig:
+        """The run's config at the checkpoint ``written`` names, else at the thread's given point."""
+        configurable = dict(self._config.get("configurable", {}))
+        if written is not None:
+            configurable.update(written.get("configurable", {}))
+        return {**self._config, "configurable": configurable}
+
+    async def _interrupted_answers(self, config: RunnableConfig) -> list[ToolMessage]:
+        """A tool message for each tool call of the thread's last model answer that has none."""
+        snapshot = await self.graph.aget_state(config)
+        history: list[BaseMessage] = snapshot.values.get("messages", []) if snapshot.values else []
+        results = list(itertools.takewhile(lambda message: isinstance(message, ToolMessage), reversed(history)))
+        if len(history) == len(results) or not isinstance(answer := history[-len(results) - 1], AIMessage):
+            return []
+        answered = {result.tool_call_id for result in results if isinstance(result, ToolMessage)}
+        return [
+            ToolMessage(content=INTERRUPTED_TOOL_RESULT, tool_call_id=call["id"], name=call["name"], status="error")
+            for call in answer.tool_calls
+            if call["id"] is not None and call["id"] not in answered
+        ]
+
+
+async def build_model_loop(
+    llm: BaseChatModel,
+    provider: str,
+    *,
+    tools: Sequence[BaseTool],
+    instructions: str,
+    max_steps: int,
+    system_content_kwargs: dict[str, Any] | None = None,
+    rail: StructuredOutputRailMiddleware | None = None,
+    thread: LoopThread | None = None,
+    middlewares: Sequence[AgentMiddleware[Any, Any, Any]] = (),
+    trace: TraceContext | None = None,
+) -> ModelLoop:
+    """The loop of ``llm`` of ``provider`` over ``tools``, bounded at ``max_steps`` model requests.
+
+    ``rail`` serves this loop's one run. ``middlewares`` run before every other of the stack.
+    ``trace`` is the lineage the run is recorded under; with none, nothing records it.
+    """
+    system_prompt = build_system_message(
+        instructions, system_prompt_content_kwargs(provider, instructions, system_content_kwargs)
+    )
+    stack: list[AgentMiddleware[Any, Any, Any]] = [
+        *middlewares,
+        ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"),
+        *history_middlewares(provider),
+        *await context_overflow_middlewares(system_prompt=system_prompt),
+        ToolErrorMiddleware(on_error),
+    ]
+    if rail is not None:
+        stack.append(rail)
+    graph = create_agent(
+        llm,
+        tools=list(tools),
+        system_prompt=system_prompt,
+        middleware=stack,
+        response_format=rail.strategy if rail is not None else None,
+        checkpointer=thread.checkpointer if thread is not None else None,
+    )
+    usage = RunUsageCallbackHandler()
+    configurable: dict[str, Any] = {}
+    if thread is not None:
+        configurable["thread_id"] = thread.thread_id
+        if thread.checkpoint_id is not None:
+            configurable |= {"checkpoint_ns": "", "checkpoint_id": thread.checkpoint_id}
+    config = bind_run_trace({"configurable": configurable, "callbacks": [usage]}, trace, grouping_nodes=_GROUPING_NODES)
+    return ModelLoop(graph, RunnableConfig(**config), thread, usage, rail.tool_names if rail is not None else ())
