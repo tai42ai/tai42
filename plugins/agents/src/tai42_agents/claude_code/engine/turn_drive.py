@@ -439,16 +439,27 @@ class TurnDrive:
 
     async def _refuse_engine_turn(self, frame: TurnOpenedFrame) -> None:
         async with self._one_at_a_time:
-            held = self._engine_turns.refuse(frame.seq)
+            held = self._engine_turns.asked_by(frame.seq)
             if held is None:
                 return
             _logger.warning("the session refused a turn the engine began: %s", frame.error)
+            # It is held until the works' ends among its messages are told: till then those works read as open.
             for message in held.messages:
-                await self._refuse_start(message)
+                await self._write_of_open_work(message)
+            self._engine_turns.refuse_first()
             self._engine_turns.ask_next()
             self._on_quieter()
         if not held.has_ended and await self._interrupt({}) is not None:
             self._on_interrupted()
+
+    async def _write_of_open_work(self, message: Held) -> None:
+        """Write a message of a refused turn where it is an open work's of an earlier one, and drop it where not."""
+        task_id = self._lineage.task_of(message)
+        # A task the refused turn resumed may have been started by an open work, and is the refused turn's now.
+        if self._lineage.is_refused(task_id) or self._work.open_work_of(task_id) is None:
+            await self._refuse_start(message)
+        else:
+            await self._write(message)
 
     def _open(self, number: int, *, message: str | None) -> _Turn:
         if self._turn is not None:

@@ -123,25 +123,27 @@ class EngineTurns:
             turn = self._held[0]
             turn.seq = self._delivery.send(lambda seq: EngineTurnFrame(seq=seq, kind=turn.kind)).seq
 
+    def asked_by(self, seq: int) -> HeldTurn | None:
+        """The turn that asked by ``seq``, still held; ``None`` where none waits for that answer."""
+        return self._held[0] if self._held and self._held[0].seq == seq else None
+
     def open(self, seq: int, number: int) -> HeldTurn | None:
         """Let go the turn that asked by ``seq``, under its number; ``None`` where none waits for that answer."""
-        turn = self._answered(seq)
+        turn = self.asked_by(seq)
         if turn is not None:
+            self._held.popleft()
             if turn.echo is None:
                 self._ledger.drop_unopened(turn.standing)
             else:
                 self._ledger.open_unopened(number, turn.echo)
         return turn
 
-    def refuse(self, seq: int) -> HeldTurn | None:
-        """Drop the turn that asked by ``seq``, its line on the ledger kept; ``None`` where none waits for that answer.
+    def refuse_first(self) -> None:
+        """Drop the first held turn, its line on the ledger kept.
 
         Where its result is not read, what comes of it up to that result is to be given to ``drop``.
         """
-        turn = self._answered(seq)
-        if turn is not None:
-            self._refused_runs = not turn.has_ended
-        return turn
+        self._refused_runs = not self._held.popleft().has_ended
 
     def take_all(self, number: int) -> list[Held]:
         """Let go every held turn as part of the platform turn ``number``, their messages in order."""
@@ -155,9 +157,6 @@ class EngineTurns:
         messages = [message for turn in self._held for message in turn.messages]
         self._held.clear()
         return messages
-
-    def _answered(self, seq: int) -> HeldTurn | None:
-        return self._held.popleft() if self._held and self._held[0].seq == seq else None
 
     def _begin(self, message: Held) -> HeldTurn:
         standing = self._ledger.read().unopened

@@ -706,6 +706,21 @@ async def test_a_work_whose_end_the_failed_turn_holds_is_told_finished_and_the_e
         await runs_turn(life, holder, 4)
 
 
+@asynchronous
+async def test_a_work_whose_end_the_failed_turn_holds_is_told_finished_though_that_turn_is_refused() -> None:
+    async with a_life() as (life, holder):
+        seq = await _work_of_an_ended_turn(life, holder)
+        life.claude.play(frames.text_delta("half"), frames.task_notification("k", run_id="r", tool_use_id="a"))
+        life.claude.write_unreadable_line()
+        await until(lambda: life.disconnects() == 1)
+        holder.send(TurnOpenedFrame(seq=seq, turn=2))
+        second = await holder.next(EngineTurnFrame, 2)
+        holder.send(TurnOpenedFrame(seq=second.seq, error="no"))
+        await holder.until(lambda: _finished(holder) == [2])
+        assert codes(holder) == []
+        await runs_turn(life, holder, 3)
+
+
 def _finished(holder: Holder) -> list[int]:
     """The turn of each work told as finished."""
     return [frame.turn for frame in sent(holder, EventFrame) if frame.event.name == "background.finished"]

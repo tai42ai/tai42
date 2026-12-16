@@ -468,6 +468,80 @@ async def test_a_task_of_a_refused_turn_held_beside_the_next_is_refused_as_that_
         assert engine.work.refused == ["k", "n"]
 
 
+async def _refuse_a_turn_held_behind_a_works(engine: TurnEngine, *beside: frames.Frame) -> None:
+    """Have turn 1 of Claude Code's own start the work ``r`` of the agent ``k``, and refuse the one ``beside`` is in."""
+    await engine.read(
+        frames.agent_call("t"),
+        frames.task_started("k", run_id="r", tool_use_id="t"),
+        frames.result(),
+        frames.echo("b", "go", origin=PEER),
+        *beside,
+        frames.text_delta("refused"),
+        frames.result(),
+    )
+    engine.open_engine_turn(1)
+    await engine.until(lambda: len(engine.asked()) == 2)
+    engine.refuse_engine_turn()
+    engine.delivery.sent.clear()
+
+
+@asynchronous
+async def test_what_an_earlier_turns_work_did_beside_a_refused_turn_is_told(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await _refuse_a_turn_held_behind_a_works(
+            engine,
+            frames.agent_call("u", by="t"),
+            frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
+            frames.task_notification("n", run_id="s", tool_use_id="u"),
+            frames.task_notification("k", run_id="r", tool_use_id="t"),
+        )
+        await engine.until(lambda: not engine.drive.holds_engine_turn)
+        assert engine.log() == [
+            "1/r tool.call u",
+            "1/r background.started s",
+            "1/s background.finished s",
+            "1/r background.finished r",
+        ]
+        assert engine.work.refused == []
+
+
+@asynchronous
+async def test_an_open_works_agent_a_refused_turn_resumed_is_dropped_with_that_turn(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await _refuse_a_turn_held_behind_a_works(
+            engine,
+            frames.agent_call("u", by="t"),
+            frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
+            frames.task_notification("n", run_id="s", tool_use_id="u"),
+            frames.agent_call("v"),
+            frames.task_started("n", run_id="s2", tool_use_id="v"),
+            frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="u"),
+            frames.task_notification("n", run_id="s2", tool_use_id="v"),
+        )
+        await engine.until(lambda: not engine.drive.holds_engine_turn)
+        assert engine.log() == ["1/r tool.call u", "1/r background.started s", "1/s background.finished s"]
+        assert engine.work.refused == ["n"]
+        assert [run for run in engine.work.read_in if run[1] == "n"] == [
+            ("task_started", "n", None),
+            ("task_notification", "n", None),
+        ]
+
+
+@asynchronous
+async def test_a_refused_turn_is_held_until_the_end_of_a_work_beside_it_is_told(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        end = frames.task_notification("k", run_id="r", tool_use_id="t")
+        started = len(engine.work.read_in) + 1
+        await _refuse_a_turn_held_behind_a_works(engine, end)
+        engine.work.may_read = asyncio.Event()
+        await engine.until(lambda: len(engine.work.read_in) > started)
+        assert engine.drive.holds_engine_turn
+        assert engine.work.open_work_of("k") is not None
+        engine.work.may_read.set()
+        await engine.until(lambda: not engine.drive.holds_engine_turn)
+        assert engine.log() == ["1/r background.finished r"]
+
+
 @asynchronous
 async def test_a_task_a_refused_turn_starts_after_its_refusal_is_refused(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
