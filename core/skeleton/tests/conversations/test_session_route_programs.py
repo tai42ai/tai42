@@ -44,7 +44,7 @@ from .session_route_wiring import (
     turn_opening,
     wire_session_route,
 )
-from .thread_records import THREAD, T, seed
+from .thread_records import THREAD, THREAD_BASE_EPOCH, seed
 
 
 @pytest.fixture(params=["agent", "session"])
@@ -86,7 +86,11 @@ async def test_the_start_program_builds_the_whole_input_the_turn_is_handed(conve
         f'unseen: [{{role: "user", content: "kept", attachments: ["{MEDIA_ROUTE_PREFIX}{X3}"]}}]}}'
     )
     wire_session_route(monkeypatch, _program_route(target_kind, start))
-    await seed(started_message("m0", T), operator_send("o1", T + 1), delivered_message("m1", T + 2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m1", THREAD_BASE_EPOCH + 2),
+    )
     admitted = _Admitted()
 
     opening = _admitting(turn_opening("m1", "hi"), admitted)
@@ -108,11 +112,15 @@ async def test_a_line_the_start_program_left_out_is_handed_neither_then_nor_late
 ):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, _program_route(target_kind, "{text: .message, unseen: []}"))
-    await seed(started_message("m0", T), operator_send("o1", T + 1), delivered_message("m1", T + 2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m1", THREAD_BASE_EPOCH + 2),
+    )
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
     await opened.hand()
-    await seed(delivered_message("m2", T + 3))
+    await seed(delivered_message("m2", THREAD_BASE_EPOCH + 3))
     later = await opened_route_turn(turn_opening("m2", "next"))
 
     assert opened.input == ShapedInput(text="hi")
@@ -127,7 +135,7 @@ async def test_the_start_program_reads_the_message_s_params_from_the_route_s_rec
 ):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, _program_route(target_kind, '{text: "\\(.message) for \\(.params.ref)"}'))
-    await seed(delivered_message("m1", T, inbound_params={"ref": "R-7"}))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH, inbound_params={"ref": "R-7"}))
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
@@ -144,7 +152,7 @@ async def test_the_binding_reads_and_writes_the_input_the_start_program_built(
         _program_route(target_kind, '{text: "built \\(.message)"}'),
         binding=state_binding(input_injections=[StateInjection(jq=TemplatedText(content=injection), into="text")]),
     )
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
@@ -190,7 +198,7 @@ async def test_a_program_is_one_jq_evaluation_and_the_reply_window_and_parked_qu
     route = session_route(target_kind) if start is None else _program_route(target_kind, start)
     wire_session_route(monkeypatch, route)
     counted = _Reads(monkeypatch)
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
@@ -202,7 +210,11 @@ async def test_a_program_is_one_jq_evaluation_and_the_reply_window_and_parked_qu
 async def test_a_start_program_s_null_builds_no_input_and_hands_nothing(conversations_env, monkeypatch, target_kind):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, _program_route(target_kind, "null"))
-    await seed(started_message("m0", T), operator_send("o1", T + 1), delivered_message("m1", T + 2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m1", THREAD_BASE_EPOCH + 2),
+    )
 
     assert await RouteTurns().open(turn_opening("m1", "hi")) is None
     record = await stored_record("m1")
@@ -227,7 +239,7 @@ async def test_a_start_program_s_failure_and_every_input_of_another_shape_fail_t
 ):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, _program_route(target_kind, start))
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
 
     with pytest.raises(StartProgramError, match=match):
         await RouteTurns().open(turn_opening("m1", "hi"))
@@ -237,7 +249,7 @@ async def test_a_start_program_s_failure_and_every_input_of_another_shape_fail_t
 async def test_a_media_the_input_act_refuses_fails_the_opening(conversations_env, monkeypatch, target_kind):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, _program_route(target_kind, f'{{text: "see", attachments: ["{X1}"]}}'))
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
     admitted = _Admitted(refusal=f"media {X1} is unknown, expired or not yours")
 
     with pytest.raises(StartProgramError, match="is unknown, expired or not yours"):
@@ -253,7 +265,7 @@ async def test_the_message_s_own_media_named_by_its_served_reference_need_no_adm
         monkeypatch, _program_route(target_kind, "{text: .message, attachments: (.attachments | map(.url))}")
     )
     photo = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{X1}")
-    await seed(delivered_message("m1", T, inbound_attachments=[photo]))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH, inbound_attachments=[photo]))
     opening = turn_opening("m1", "hi")
 
     opened = await opened_route_turn(replace(opening, body=opening.body.model_copy(update={"attachments": [X1]})))
@@ -272,7 +284,7 @@ async def test_a_text_then_a_photo_gathered_into_one_turn_are_both_in_the_progra
     route = _program_route(target_kind, start).model_copy(update={"overlap": OverlapPolicy(deliver="all")})
     wire_session_route(monkeypatch, route)
     photo = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{X1}")
-    merged = client_message("m2", T + 1, target=None).model_copy(
+    merged = client_message("m2", THREAD_BASE_EPOCH + 1, target=None).model_copy(
         update={
             "inbound_text": "[photo]",
             "inbound_attachments": [photo],
@@ -280,7 +292,7 @@ async def test_a_text_then_a_photo_gathered_into_one_turn_are_both_in_the_progra
             "successor_id": "m1",
         }
     )
-    await seed(delivered_message("m1", T), merged)
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH), merged)
     opening = turn_opening("m1", "one")
 
     opened = await opened_route_turn(replace(opening, body=opening.body.model_copy(update={"attachments": [X1]})))
@@ -294,9 +306,10 @@ async def test_a_missed_line_s_files_reach_the_program_in_turn_lines_and_the_def
     conversations_env.seed_route("line")
     photo = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{X1}")
     await seed(
-        started_message("m0", T), client_message("m1", T + 1, status="error", target=None, inbound_attachments=[photo])
+        started_message("m0", THREAD_BASE_EPOCH),
+        client_message("m1", THREAD_BASE_EPOCH + 1, status="error", target=None, inbound_attachments=[photo]),
     )
-    await seed(delivered_message("m2", T + 2))
+    await seed(delivered_message("m2", THREAD_BASE_EPOCH + 2))
     line = ShapedLine(role="user", content="text m1", attachments=[X1])
 
     wire_session_route(monkeypatch, session_route(target_kind))
@@ -317,7 +330,9 @@ async def test_a_reply_its_program_made_silence_is_no_reply_the_settle_reads(
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, session_route(target_kind))
     await seed(
-        delivered_message("m1", T), session_reply("r1", T + 1, turn="m1"), operator_line("r2", T + 2, session=SESSION)
+        delivered_message("m1", THREAD_BASE_EPOCH),
+        session_reply("r1", THREAD_BASE_EPOCH + 1, turn="m1"),
+        operator_line("r2", THREAD_BASE_EPOCH + 2, session=SESSION),
     )
     settled = recorded_settles(monkeypatch)
 

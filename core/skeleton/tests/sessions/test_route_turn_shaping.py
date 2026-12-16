@@ -1,8 +1,9 @@
 """An input turn's shaping by the route that delivered it: the media its start program adds, admitted as the input act.
 
 A media the route's start program built that the written input did not carry is bound to the input where it is the
-acting principal's own pending file, and refused as the input act refuses it otherwise — the program's failure; a start
-program that builds no input marks the shaping so, and the input is dropped with no turn.
+pending file of the principal the turn acts as — its identity's, else the session's owner — and refused as the input
+act refuses it otherwise: the program's failure, which returns what the opening bound to pending. A start program that
+builds no input marks the shaping so, and the input is dropped with no turn.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import pytest
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.sessions import media_binding, route_turn
+from tai42_skeleton.sessions.actor import route_turns
 from tai42_skeleton.sessions.actor.route_turns import shape_turn_input
 from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
@@ -56,12 +58,24 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     return calls
 
 
+@pytest.fixture
+def unbound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str]]]:
+    """Each return of an input's media to pending, ``(input_id, media_ids)``."""
+    calls: list[tuple[str, list[str]]] = []
+
+    async def unbind(input_id: str, media_ids: Sequence[str]) -> None:
+        calls.append((input_id, list(media_ids)))
+
+    monkeypatch.setattr(route_turns, "unbind_input_media", unbind)
+    return calls
+
+
 # The identity the turn acts as: alice's.
 _ALICE = CallerIdentity(user_id="alice", principal="alice")
 
 
 def _held() -> Any:
-    return SimpleNamespace(session_id="s-1", record=SimpleNamespace(kind="scripted"))
+    return SimpleNamespace(session_id="s-1", record=SimpleNamespace(kind="scripted", owner="alice"))
 
 
 def _row() -> InputRecord:
@@ -85,12 +99,12 @@ async def test_the_owner_s_own_file_the_start_program_adds_is_bound_to_the_input
 
     shaping = await shape_turn_input(_held(), _row(), _ALICE)
 
-    assert (shaping.failure, shaping.no_input) == (None, False)
+    assert (shaping.failure, shaping.no_input, shaping.admitted) == (None, False, ("own-1",))
     assert bound == [("own-1", "i-1")]
 
 
 async def test_a_media_the_platform_does_not_hold_fails_the_start_program(
-    monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
+    monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]], unbound: list[tuple[str, list[str]]]
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["gone-1"]))
 
@@ -101,18 +115,19 @@ async def test_a_media_the_platform_does_not_hold_fails_the_start_program(
         "start_expr built an input the session does not take: media gone-1 is unknown, expired or not yours"
     )
     assert bound == []
+    assert unbound == [("i-1", ["gone-1"])]
+    assert shaping.admitted == ()
 
 
-async def test_a_media_added_on_a_turn_that_acts_as_no_principal_fails_the_start_program(
+async def test_a_turn_whose_identity_has_no_principal_binds_the_session_owner_s_file(
     monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["own-1"]))
 
     shaping = await shape_turn_input(_held(), _row(), CallerIdentity(user_id="alice"))
 
-    assert isinstance(shaping.failure, StartProgramError)
-    assert str(shaping.failure) == "start_expr built media for a turn that acts as no principal"
-    assert bound == []
+    assert shaping.failure is None
+    assert bound == [("own-1", "i-1")]
 
 
 async def test_a_start_program_that_builds_no_input_marks_the_shaping(

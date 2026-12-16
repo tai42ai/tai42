@@ -208,11 +208,11 @@ class RecordedRouteTurns:
     """The route's side of each route-delivered turn, recorded in place of the conversations bridge.
 
     Each opened turn gives ``injected`` (else the input as written, with ``lines``) and runs under ``binding``;
-    ``builds_none`` has it build no input, as a start program's null; ``open_raises`` and ``hand_raises`` have the step
-    raise. An opening sets ``opening_reached``, then waits for
-    ``hold_open``. ``ends`` holds each settle and take-back, in order. ``applied`` holds each apply of a turn's
-    binding's updates, ``(bound, value, input_id)``, recorded in place of the states side; ``apply_raises`` has it
-    raise.
+    ``builds_none`` has it build no input, as a start program's null; ``admits`` are the media its start program adds,
+    admitted to the input before the opening goes on; ``open_raises`` and ``hand_raises`` have the step raise. An
+    opening sets ``opening_reached``, then waits for ``hold_open``. ``ends`` holds each settle and take-back, in order.
+    ``applied`` holds each apply of a turn's binding's updates, ``(bound, value, input_id)``, recorded in place of the
+    states side; ``apply_raises`` has it raise.
     """
 
     opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
@@ -223,6 +223,7 @@ class RecordedRouteTurns:
     lines: list[ShapedLine] = field(default_factory=list[ShapedLine])
     binding: InputBinding | None = None
     builds_none: bool = False
+    admits: list[str] = field(default_factory=list[str])
     open_raises: BaseException | None = None
     hand_raises: BaseException | None = None
     apply_raises: BaseException | None = None
@@ -232,6 +233,8 @@ class RecordedRouteTurns:
     async def open(self, opening: RouteTurnOpening) -> RecordedRouteTurn | None:
         self.opening_reached.set()
         await park_until(self.hold_open)
+        if self.admits:
+            await opening.admit_media(self.admits)
         if self.open_raises is not None:
             raise self.open_raises
         if self.builds_none:
@@ -667,6 +670,12 @@ async def walked(session_id: str) -> None:
 async def input_pending(session_id: str) -> bool:
     """Whether an ``input`` command of ``session_id`` is still pending."""
     return any(command.kind == "input" for command in await pending_commands(session_id))
+
+
+def conversations_on_the_real_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have the conversations store, the media door's metadata among it, on the live Redis of these tests."""
+    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
+    reset_all_settings()
 
 
 def notifications_on_the_real_redis(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1169,6 +1178,7 @@ __all__ = [
     "cancelled_while_ending",
     "commands_taken_and_done",
     "commands_taken_by",
+    "conversations_on_the_real_redis",
     "deltas_published",
     "ended_hold",
     "engine_turn_left_by_a_lost_holder",

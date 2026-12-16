@@ -136,9 +136,10 @@ async def deliver_input(
         raise ended_refusal(detail)
     input_id = input_id or str(uuid.uuid4())
     try:
-        await bind_input_media(
-            record, input_id, body.attachments, principal=caller(), route_delivered=reply_to is not None
-        )
+        if body.attachments:
+            await bind_input_media(
+                record, input_id, body.attachments, principal=caller(), route_delivered=reply_to is not None
+            )
         command_id, echo, started = await _write_input(session_id, input_id, body, door, reply_to)
     except BaseException:
         await unbind_input_media(input_id, body.attachments)

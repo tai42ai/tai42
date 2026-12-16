@@ -62,7 +62,7 @@ from tai42_skeleton.sessions.actor.failure import (
     nothing_more,
     write_error,
 )
-from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnBind
+from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnBind, turn_principal
 from tai42_skeleton.sessions.actor.inbox import resolve_attachments
 from tai42_skeleton.sessions.actor.route_turns import (
     TurnShaping,
@@ -282,13 +282,41 @@ async def _start_turn(
 ) -> tuple[RunningTurn, TurnShaping] | None:
     """Shape the input, then take it in the write of its ``turn.started``; ``None`` where the step ended before it.
 
-    The shaped input and the binding its turn runs under are written on the input record in that write; an input its
-    route's start program built none for is dropped ``no input`` in it instead.
+    A media the shaping bound to the input goes back to pending where that write does not land.
     """
     held = holder.held
     reach = await compute_tool_reach(held.template.tools, identity)
     shaping = await shape_turn_input(held, row, identity)
     held.read_stop()
+    try:
+        turn = await _write_turn_start(holder, command, row, identity, step, shaping, reach)
+    except BaseException:
+        await shaping.unbind_admitted(row.input_id)
+        raise
+    if turn is None:
+        await shaping.unbind_admitted(row.input_id)
+        return None
+    await held.reread()
+    held.turn_binds[turn.number] = TurnBind(door=row.door, identity=identity, reach=reach)
+    held.turn = turn
+    return turn, shaping
+
+
+async def _write_turn_start(
+    holder: Holder,
+    command: Command,
+    row: InputRecord,
+    identity: Any,
+    step: EngineStep,
+    shaping: TurnShaping,
+    reach: list[str],
+) -> RunningTurn | None:
+    """Take the input in the write of its ``turn.started``: its turn, or ``None`` where the step ended before it.
+
+    The shaped input and the binding its turn runs under are written on the input record in that write; an input its
+    route's start program built none for is dropped ``no input`` in it instead.
+    """
+    held = holder.held
     async with held.fenced() as write:
         if step.taken:
             return None
@@ -302,13 +330,12 @@ async def _start_turn(
             await step.ending(dropping(holder, command, NO_INPUT_CAUSE))(write)
             return None
         number = await next_turn_number(write, held.session_id)
-        principal = identity.principal if identity.principal is not None else held.record.owner
         turn = RunningTurn(
             number=number,
             command_id=command.id,
             input_id=row.input_id,
             door=row.door,
-            principal=principal,
+            principal=turn_principal(held.record, identity),
             key=row.key,
             run_id=turn_run_id(held.session_id, number),
             started_at=_now(),
@@ -328,10 +355,7 @@ async def _start_turn(
         await write.append(held.session_id, number, "turn.started", {"input_id": row.input_id})
         await write.set(held.session_id, state="running", last_turn_at=await write.now())
         await keep_tool_reach(write, held.session_id, reach)
-    await held.reread()
-    held.turn_binds[number] = TurnBind(door=row.door, identity=identity, reach=reach)
-    held.turn = turn
-    return turn, shaping
+    return turn
 
 
 async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput) -> None:

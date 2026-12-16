@@ -420,6 +420,11 @@ class HeldSession:
         return self.record
 
 
+def turn_principal(record: SessionRecord, identity: Any) -> str:
+    """The principal a turn of the session ``record`` acts as under ``identity``: its own, else the session's owner."""
+    return getattr(identity, "principal", None) or record.owner
+
+
 async def read_held_record(session_id: str) -> SessionRecord:
     """Read the record of a session this holder holds, outside the fence; a row gone raises ``LookupError``."""
     record = await read_record(session_id)
@@ -438,4 +443,5 @@ __all__ = [
     "TurnBind",
     "WorkerStoppedError",
     "read_held_record",
+    "turn_principal",
 ]

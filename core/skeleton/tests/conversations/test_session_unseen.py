@@ -27,7 +27,7 @@ from .conftest import FakeManager, _channel_route, _store, _wire
 from .session_route_wiring import SESSION
 from .thread_records import (
     THREAD,
-    T,
+    THREAD_BASE_EPOCH,
     client_record,
     operator_record,
     seed,
@@ -39,7 +39,7 @@ from .thread_records import (
 OTHER = "s-2"
 # The turn's own message: newer than every record a case seeds before it.
 OWN = "own"
-_OWN_AT = T + 10_000
+_OWN_AT = THREAD_BASE_EPOCH + 10_000
 
 
 def _client(
@@ -113,7 +113,11 @@ def _ids(unseen: unseen_module.ThreadUnseen) -> list[str]:
 
 @pytest.mark.parametrize("stop_status", ["answered", "silent", "error"])
 async def test_the_session_s_started_turn_is_the_stop_whatever_its_outcome(thread, stop_status):
-    await seed(_before_kind("c0", T), _started("c1", T + 1, status=stop_status), _before_kind("c2", T + 2))
+    await seed(
+        _before_kind("c0", THREAD_BASE_EPOCH),
+        _started("c1", THREAD_BASE_EPOCH + 1, status=stop_status),
+        _before_kind("c2", THREAD_BASE_EPOCH + 2),
+    )
 
     unseen = await _read()
 
@@ -122,19 +126,19 @@ async def test_the_session_s_started_turn_is_the_stop_whatever_its_outcome(threa
 
 
 async def test_the_turn_s_own_message_is_skipped(thread):
-    await seed(_started("c1", T + 1), _before_kind("c2", T + 2))
+    await seed(_started("c1", THREAD_BASE_EPOCH + 1), _before_kind("c2", THREAD_BASE_EPOCH + 2))
 
     assert _ids(await _read()) == ["c2"]
 
 
 async def test_the_session_s_own_words_are_never_unseen_and_the_walk_goes_past_them_to_its_turn(thread):
     await seed(
-        _before_kind("c0", T),
-        _started("p", T + 1),
-        _operator("o", T + 2),
-        _before_kind("e", T + 3),
-        _operator("r", T + 4, session=SESSION),
-        send_record("a", T + 5, session=SESSION),
+        _before_kind("c0", THREAD_BASE_EPOCH),
+        _started("p", THREAD_BASE_EPOCH + 1),
+        _operator("o", THREAD_BASE_EPOCH + 2),
+        _before_kind("e", THREAD_BASE_EPOCH + 3),
+        _operator("r", THREAD_BASE_EPOCH + 4, session=SESSION),
+        send_record("a", THREAD_BASE_EPOCH + 5, session=SESSION),
     )
 
     assert _ids(await _read()) == ["o", "e"]
@@ -142,7 +146,9 @@ async def test_the_session_s_own_words_are_never_unseen_and_the_walk_goes_past_t
 
 
 async def test_a_failed_send_of_the_session_s_own_is_still_its_own(thread):
-    await seed(_started("c1", T + 1), _operator("r", T + 2, session=SESSION, status="error"))
+    await seed(
+        _started("c1", THREAD_BASE_EPOCH + 1), _operator("r", THREAD_BASE_EPOCH + 2, session=SESSION, status="error")
+    )
 
     assert _ids(await _read()) == []
 
@@ -159,13 +165,20 @@ async def test_a_failed_send_of_the_session_s_own_is_still_its_own(thread):
     ids=["manual-turn", "answered-by-a-line", "stranded-redrive", "ended-before-the-kind", "another-session-s-turn"],
 )
 async def test_a_message_whose_turn_never_handed_the_session_its_kind_is_unseen(thread, status, target, target_action):
-    await seed(_started("c0", T), _client("c1", T + 1, status=status, target=target, target_action=target_action))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("c1", THREAD_BASE_EPOCH + 1, status=status, target=target, target_action=target_action),
+    )
 
     assert _ids(await _read()) == ["c1"]
 
 
 async def test_two_messages_ended_before_the_kind_are_both_unseen_oldest_first(thread):
-    await seed(_started("c0", T), _before_kind("c1", T + 1), _before_kind("c2", T + 2))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _before_kind("c1", THREAD_BASE_EPOCH + 1),
+        _before_kind("c2", THREAD_BASE_EPOCH + 2),
+    )
 
     unseen = await _read()
 
@@ -174,7 +187,7 @@ async def test_two_messages_ended_before_the_kind_are_both_unseen_oldest_first(t
 
 
 async def test_a_message_at_intake_older_than_the_turn_s_own_waits_and_is_never_listed(thread):
-    await seed(_started("c0", T), _intake("c1", T + 1))
+    await seed(_started("c0", THREAD_BASE_EPOCH), _intake("c1", THREAD_BASE_EPOCH + 1))
 
     unseen = await _read()
 
@@ -184,7 +197,9 @@ async def test_a_message_at_intake_older_than_the_turn_s_own_waits_and_is_never_
 
 
 async def test_a_newer_message_neither_listed_nor_left_waiting(thread):
-    await seed(_started("c0", T), _before_kind("c1", T + 1), _intake("next", _OWN_AT + 1))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH), _before_kind("c1", THREAD_BASE_EPOCH + 1), _intake("next", _OWN_AT + 1)
+    )
 
     unseen = await _read()
 
@@ -193,7 +208,12 @@ async def test_a_newer_message_neither_listed_nor_left_waiting(thread):
 
 
 async def test_a_message_whose_input_waits_on_the_queue_is_never_listed_with_what_rides_with_it(thread):
-    await seed(_started("c0", T), _client("c1", T + 1), send_record("s1", T + 1.5, turn="c1"), _operator("o", T + 2))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("c1", THREAD_BASE_EPOCH + 1),
+        send_record("s1", THREAD_BASE_EPOCH + 1.5, turn="c1"),
+        _operator("o", THREAD_BASE_EPOCH + 2),
+    )
 
     unseen = await _read(queued=("c1",))
 
@@ -202,26 +222,33 @@ async def test_a_message_whose_input_waits_on_the_queue_is_never_listed_with_wha
 
 
 async def test_an_operator_send_is_unseen(thread):
-    await seed(_started("c0", T), _operator("op1", T + 1))
+    await seed(_started("c0", THREAD_BASE_EPOCH), _operator("op1", THREAD_BASE_EPOCH + 1))
 
     assert _ids(await _read()) == ["op1"]
 
 
 async def test_a_send_outside_any_turn_is_unseen(thread):
-    await seed(_started("c0", T), send_record("s1", T + 1))
+    await seed(_started("c0", THREAD_BASE_EPOCH), send_record("s1", THREAD_BASE_EPOCH + 1))
 
     assert _ids(await _read()) == ["s1"]
 
 
 async def test_a_send_inside_a_turn_ended_before_the_kind_is_surfaced_with_it(thread):
-    await seed(_started("c0", T), _before_kind("c1", T + 1), send_record("s1", T + 1.5, turn="c1"))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _before_kind("c1", THREAD_BASE_EPOCH + 1),
+        send_record("s1", THREAD_BASE_EPOCH + 1.5, turn="c1"),
+    )
 
     assert _ids(await _read()) == ["c1", "s1"]
 
 
 async def test_a_send_inside_the_session_s_started_turn_is_not_surfaced(thread):
     await seed(
-        _before_kind("c0", T), _started("c1", T + 1), send_record("s1", T + 1.5, turn="c1"), _before_kind("c2", T + 2)
+        _before_kind("c0", THREAD_BASE_EPOCH),
+        _started("c1", THREAD_BASE_EPOCH + 1),
+        send_record("s1", THREAD_BASE_EPOCH + 1.5, turn="c1"),
+        _before_kind("c2", THREAD_BASE_EPOCH + 2),
     )
 
     assert _ids(await _read()) == ["c2"]
@@ -232,10 +259,14 @@ async def test_a_send_inside_the_session_s_started_turn_is_not_surfaced(thread):
     [("ended-before-the-kind", ["m1", "c2"]), ("started", [])],
 )
 async def test_a_merged_record_rides_with_its_successor(thread, successor, expected):
-    successor_record = _before_kind("c2", T + 2) if successor == "ended-before-the-kind" else _started("c2", T + 2)
+    successor_record = (
+        _before_kind("c2", THREAD_BASE_EPOCH + 2)
+        if successor == "ended-before-the-kind"
+        else _started("c2", THREAD_BASE_EPOCH + 2)
+    )
     await seed(
-        _started("c0", T),
-        _client("m1", T + 1, status="merged", target=None, target_action=None, successor_id="c2"),
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("m1", THREAD_BASE_EPOCH + 1, status="merged", target=None, target_action=None, successor_id="c2"),
         successor_record,
     )
 
@@ -243,7 +274,7 @@ async def test_a_merged_record_rides_with_its_successor(thread, successor, expec
 
 
 async def test_the_first_turn_after_a_turn_answered_by_a_line_alone_reads_it(thread):
-    await seed(_client("c1", T + 1, status="answered", target=None))
+    await seed(_client("c1", THREAD_BASE_EPOCH + 1, status="answered", target=None))
 
     assert _ids(await _read()) == ["c1"]
 
@@ -268,9 +299,9 @@ async def test_a_person_thread_reads_every_route_the_person_spans(thread, conver
     conversations_env.seed_person(person)
     person_thread = person_thread_id(person.person_id)
     await seed(
-        _started("r1", T + 1, thread_id=person_thread),
-        _before_kind("r2", T + 2, route_name="other", thread_id=person_thread),
-        _client("r3", T + 3, thread_id=person_thread, target=None),
+        _started("r1", THREAD_BASE_EPOCH + 1, thread_id=person_thread),
+        _before_kind("r2", THREAD_BASE_EPOCH + 2, route_name="other", thread_id=person_thread),
+        _client("r3", THREAD_BASE_EPOCH + 3, thread_id=person_thread, target=None),
     )
 
     assert _ids(await _read(thread_id=person_thread)) == ["r2", "r3"]
@@ -278,7 +309,7 @@ async def test_a_person_thread_reads_every_route_the_person_spans(thread, conver
 
 async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatch, caplog):
     monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
-    await seed(*(_before_kind(f"c{n}", T + n) for n in range(5)))
+    await seed(*(_before_kind(f"c{n}", THREAD_BASE_EPOCH + n) for n in range(5)))
 
     with caplog.at_level(logging.WARNING):
         unseen = await _read()
@@ -293,9 +324,9 @@ async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatc
 async def test_a_reread_past_the_budget_warns_with_the_unseen_records_handed(thread, monkeypatch, caplog):
     monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 4)
     await seed(
-        *(_before_kind(f"a{n}", T + n) for n in range(1, 4)),
-        _started("s", T + 4, unseen_pending=["a1", "a2", "a3"]),
-        _before_kind("x", T + 5),
+        *(_before_kind(f"a{n}", THREAD_BASE_EPOCH + n) for n in range(1, 4)),
+        _started("s", THREAD_BASE_EPOCH + 4, unseen_pending=["a1", "a2", "a3"]),
+        _before_kind("x", THREAD_BASE_EPOCH + 5),
     )
 
     with caplog.at_level(logging.WARNING):
@@ -311,7 +342,11 @@ async def test_a_reread_past_the_budget_warns_with_the_unseen_records_handed(thr
 
 
 async def test_a_line_is_what_the_participant_saw_and_never_the_error_detail(thread):
-    await seed(_started("c0", T), _before_kind("c1", T + 1), _operator("op2", T + 2))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _before_kind("c1", THREAD_BASE_EPOCH + 1),
+        _operator("op2", THREAD_BASE_EPOCH + 2),
+    )
 
     lines = (await _read()).memory_lines()
 
@@ -334,7 +369,9 @@ def _lines(unseen: unseen_module.ThreadUnseen) -> list[tuple[str, str, str, tupl
 
 
 async def test_a_missed_message_s_files_are_its_line_s_attachments_by_their_media_ids(thread):
-    await seed(_started("c0", T), _before_kind("c1", T + 1, inbound_attachments=[_PHOTO, _DOC]))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH), _before_kind("c1", THREAD_BASE_EPOCH + 1, inbound_attachments=[_PHOTO, _DOC])
+    )
 
     assert _lines(await _read()) == [
         ("c1", "user", "text c1", (_PHOTO_ID, _DOC_ID)),
@@ -344,7 +381,10 @@ async def test_a_missed_message_s_files_are_its_line_s_attachments_by_their_medi
 
 async def test_an_attachment_the_platform_does_not_serve_is_left_out_of_its_line_logged(thread, caplog):
     elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
-    await seed(_started("c0", T), _client("c1", T + 1, target=None, inbound_attachments=[elsewhere, _DOC]))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("c1", THREAD_BASE_EPOCH + 1, target=None, inbound_attachments=[elsewhere, _DOC]),
+    )
 
     with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
         lines = _lines(await _read())
@@ -355,9 +395,9 @@ async def test_an_attachment_the_platform_does_not_serve_is_left_out_of_its_line
 
 async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from_the_same_records(thread):
     await seed(
-        _before_kind("c1", T + 1, inbound_attachments=[_DOC]),
-        _operator("op2", T + 2),
-        _client("c3", T + 3, target=None, inbound_text="[photo]", inbound_attachments=[_PHOTO]),
+        _before_kind("c1", THREAD_BASE_EPOCH + 1, inbound_attachments=[_DOC]),
+        _operator("op2", THREAD_BASE_EPOCH + 2),
+        _client("c3", THREAD_BASE_EPOCH + 3, target=None, inbound_text="[photo]", inbound_attachments=[_PHOTO]),
     )
     session = await _read()
     own = await _store().get_record(OWN)
@@ -381,10 +421,15 @@ async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from
 
 
 async def test_a_message_failed_after_the_stop_left_it_waiting_reaches_the_next_turn(thread):
-    await seed(_started("s", T + 2, unseen_pending=["c1"]), _intake("c1", T + 1))
+    await seed(_started("s", THREAD_BASE_EPOCH + 2, unseen_pending=["c1"]), _intake("c1", THREAD_BASE_EPOCH + 1))
     waiting = await _read()
 
-    assert await _store().complete_record(_client("c1", T + 1, status="error", target=None, target_action=None)) == 1
+    assert (
+        await _store().complete_record(
+            _client("c1", THREAD_BASE_EPOCH + 1, status="error", target=None, target_action=None)
+        )
+        == 1
+    )
     failed = await _read()
 
     assert (_ids(waiting), waiting.waiting) == ([], ("c1",))
@@ -393,19 +438,19 @@ async def test_a_message_failed_after_the_stop_left_it_waiting_reaches_the_next_
 
 @pytest.mark.parametrize("waits_on", ["intake", "the-queue"])
 async def test_what_rides_with_a_waiting_message_waits_with_it_and_reaches_the_turn_after_it_ends(thread, waits_on):
-    anchor = _intake("c2", T + 2) if waits_on == "intake" else _before_kind("c2", T + 2)
+    anchor = _intake("c2", THREAD_BASE_EPOCH + 2) if waits_on == "intake" else _before_kind("c2", THREAD_BASE_EPOCH + 2)
     await seed(
-        _started("c0", T),
-        _client("m1", T + 1, status="merged", target=None, target_action=None, successor_id="c2"),
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("m1", THREAD_BASE_EPOCH + 1, status="merged", target=None, target_action=None, successor_id="c2"),
         anchor,
-        send_record("s1", T + 2.5, turn="c2"),
+        send_record("s1", THREAD_BASE_EPOCH + 2.5, turn="c2"),
     )
     waiting = await _read(queued=("c2",) if waits_on == "the-queue" else ())
 
     if waits_on == "intake":
-        ended = _client("c2", T + 2, status="answered", target=("tool", "t"), target_action="started")
+        ended = _client("c2", THREAD_BASE_EPOCH + 2, status="answered", target=("tool", "t"), target_action="started")
         assert await _store().complete_record(ended) == 1
-    await seed(_started("s", T + 3, unseen_pending=list(waiting.waiting)))
+    await seed(_started("s", THREAD_BASE_EPOCH + 3, unseen_pending=list(waiting.waiting)))
     after = await _read()
 
     assert (_ids(waiting), waiting.waiting, waiting.memory_lines()) == ([], ("m1", "c2", "s1"), [])
@@ -420,9 +465,11 @@ async def test_what_rides_with_a_waiting_message_waits_with_it_and_reaches_the_t
 async def test_an_older_message_that_ends_after_a_newer_one_started_the_session(thread, older, expected):
     # ``b`` started the session before the older ``a`` ended and left ``a`` waiting.
     await seed(
-        _started("c0", T),
-        _before_kind("a", T + 1) if older == "ended-before-the-kind" else _started("a", T + 1),
-        _started("b", T + 2, unseen_pending=["a"]),
+        _started("c0", THREAD_BASE_EPOCH),
+        _before_kind("a", THREAD_BASE_EPOCH + 1)
+        if older == "ended-before-the-kind"
+        else _started("a", THREAD_BASE_EPOCH + 1),
+        _started("b", THREAD_BASE_EPOCH + 2, unseen_pending=["a"]),
     )
 
     assert _ids(await _read()) == expected
@@ -433,8 +480,8 @@ async def test_an_older_message_that_ends_after_a_newer_one_started_the_session(
 
 async def test_a_route_moved_to_the_session_hands_it_another_target_s_whole_thread(thread):
     await seed(
-        _client("a0", T, target=("agent", "prior"), target_action="started"),
-        _client("a1", T + 1, target=("session", OTHER), target_action="started"),
+        _client("a0", THREAD_BASE_EPOCH, target=("agent", "prior"), target_action="started"),
+        _client("a1", THREAD_BASE_EPOCH + 1, target=("session", OTHER), target_action="started"),
     )
 
     unseen = await _read()
@@ -444,14 +491,22 @@ async def test_a_route_moved_to_the_session_hands_it_another_target_s_whole_thre
 
 
 async def test_a_route_moved_back_stops_at_the_session_s_own_last_turn(thread):
-    await seed(_started("a0", T, session=OTHER), _started("b1", T + 1), _before_kind("b2", T + 2))
+    await seed(
+        _started("a0", THREAD_BASE_EPOCH, session=OTHER),
+        _started("b1", THREAD_BASE_EPOCH + 1),
+        _before_kind("b2", THREAD_BASE_EPOCH + 2),
+    )
 
     assert _ids(await _read(session=OTHER)) == ["b1", "b2"]
     assert _ids(await _read()) == ["b2"]
 
 
 async def test_a_session_s_reply_is_its_own_line_and_another_session_s_unseen(thread):
-    await seed(_before_kind("c0", T), _operator("done", T + 1, session=SESSION), _before_kind("c2", T + 2))
+    await seed(
+        _before_kind("c0", THREAD_BASE_EPOCH),
+        _operator("done", THREAD_BASE_EPOCH + 1, session=SESSION),
+        _before_kind("c2", THREAD_BASE_EPOCH + 2),
+    )
 
     assert _ids(await _read()) == ["c0", "c2"]
     assert _ids(await _read(session=OTHER)) == ["c0", "done", "c2"]
@@ -465,9 +520,11 @@ async def test_what_the_started_turn_left_waiting_is_reread_past_the_session_s_r
     thread, m2, expected_ids, expected_waiting
 ):
     await seed(
-        _before_kind("m2", T + 1) if m2 == "ended-before-the-kind" else _intake("m2", T + 1),
-        _started("p", T + 2, unseen_pending=["m2"]),
-        _operator("late", T + 3, session=SESSION),
+        _before_kind("m2", THREAD_BASE_EPOCH + 1)
+        if m2 == "ended-before-the-kind"
+        else _intake("m2", THREAD_BASE_EPOCH + 1),
+        _started("p", THREAD_BASE_EPOCH + 2, unseen_pending=["m2"]),
+        _operator("late", THREAD_BASE_EPOCH + 3, session=SESSION),
     )
 
     unseen = await _read()
@@ -476,7 +533,11 @@ async def test_what_the_started_turn_left_waiting_is_reread_past_the_session_s_r
 
 
 async def test_another_session_s_started_turn_never_stops_the_session_s_walk(thread):
-    await seed(_before_kind("c0", T), _started("c1", T + 1, session=OTHER), _before_kind("c2", T + 2))
+    await seed(
+        _before_kind("c0", THREAD_BASE_EPOCH),
+        _started("c1", THREAD_BASE_EPOCH + 1, session=OTHER),
+        _before_kind("c2", THREAD_BASE_EPOCH + 2),
+    )
 
     assert _ids(await _read()) == ["c0", "c1", "c2"]
 
@@ -485,7 +546,7 @@ async def test_another_session_s_started_turn_never_stops_the_session_s_walk(thr
 
 
 async def test_the_turn_facts_of_a_session_s_message_are_on_the_admin_view_only(thread):
-    record = _started("c1", T + 1, unseen_pending=["c0"])
+    record = _started("c1", THREAD_BASE_EPOCH + 1, unseen_pending=["c0"])
 
     view = record.view()
 
@@ -497,7 +558,7 @@ async def test_the_turn_facts_of_a_session_s_message_are_on_the_admin_view_only(
 
 
 async def test_the_turn_facts_of_a_session_s_message_round_trip_through_the_store(thread):
-    await seed(_started("c1", T + 1, unseen_pending=["c0"]), _intake("c2", T + 2))
+    await seed(_started("c1", THREAD_BASE_EPOCH + 1, unseen_pending=["c0"]), _intake("c2", THREAD_BASE_EPOCH + 2))
 
     stamped = await _store().get_record("c1")
     plain = await _store().get_record("c2")

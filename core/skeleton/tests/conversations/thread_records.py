@@ -14,7 +14,7 @@ from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 
 from .conftest import _store, create_record
 
-T = 1_700_000_000.0
+THREAD_BASE_EPOCH = 1_700_000_000.0
 THREAD = "bridge:line:+15550002222"
 ADDRESS = "+15550002222"
 IDENTITY = "+15550001111"

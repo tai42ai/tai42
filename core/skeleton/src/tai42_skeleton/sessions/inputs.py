@@ -1,7 +1,8 @@
 """The input record: where an input came from, who delivered it and where its answer goes, written once at enqueue.
 
 ``shaped`` and ``binding`` are written where its turn starts, for an input its door shaped there. The media an input's
-attachments name are the input's, released with it; an input never written returns them to pending.
+attachments and its shaped input name are the input's, released with it; an input never written returns them to
+pending.
 """
 
 from __future__ import annotations
@@ -30,8 +31,11 @@ _GET_SQL: Final = f"SELECT {_COLUMNS} FROM session_inputs WHERE input_id = %s"  
 
 _OF_TURN_SQL: Final = f"SELECT {_COLUMNS} FROM session_inputs WHERE session_id = %s AND turn = %s"  # noqa: S608 -- constant fragment
 
+# The media an input's record names: those its sender sent, then those of the input its turn was handed.
 _ATTACHED_SQL: Final = (
-    "SELECT input_id, attachments FROM session_inputs WHERE session_id = %s AND attachments <> '[]'::jsonb"
+    "SELECT input_id, media FROM ("
+    "SELECT input_id, attachments || COALESCE(shaped -> 'attachments', '[]'::jsonb) AS media "
+    "FROM session_inputs WHERE session_id = %s) AS named WHERE media <> '[]'::jsonb"
 )
 
 
@@ -149,10 +153,10 @@ async def input_of_turn(session_id: str, turn: int) -> InputRecord | None:
 
 
 async def inputs_with_attachments(session_id: str) -> list[tuple[str, list[str]]]:
-    """Each input of the session that holds attachments, with their media ids."""
+    """Each input of the session whose record names media, with their ids: those sent, then those it was handed."""
     async with sessions_read() as conn:
         cursor = await conn.execute(_ATTACHED_SQL, (session_id,))
-        return [(str(input_id), list(attachments)) for input_id, attachments in await cursor.fetchall()]
+        return [(str(input_id), list(dict.fromkeys(media))) for input_id, media in await cursor.fetchall()]
 
 
 async def release_input_media(input_id: str, media_ids: Sequence[str]) -> None:

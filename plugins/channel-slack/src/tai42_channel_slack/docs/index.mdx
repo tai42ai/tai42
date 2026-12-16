@@ -124,7 +124,8 @@ parent's `ts` to the platform beside the reply, on every file turn of a threaded
 too, and the platform resolves it against the conversation's own records into a typed
 `reply_to` (`{message_id, status, text}`) on the turn's payload, which a route's `start_expr`
 reads on every target kind; with no `start_expr`, an `agent` or `session` target's session
-reads the message alone. An option-button tap is a
+reads the default input — the turn's messages and the thread's missed lines as `unseen` — and no
+`reply_to`. An option-button tap is a
 reply to the message holding the buttons. A form modal submission names no message, so it
 quotes none.
 

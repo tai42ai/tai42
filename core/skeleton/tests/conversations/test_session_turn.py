@@ -258,7 +258,7 @@ def _committed_then(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> 
     async def reached(session_id: str, *, delivering: bool = False) -> Any:
         return None
 
-    async def bound(record: Any, input_id: str, media: Any, *, route_delivered: bool) -> None:
+    async def bound(record: Any, input_id: str, media: Any, *, principal: str, route_delivered: bool) -> None:
         return None
 
     async def written(

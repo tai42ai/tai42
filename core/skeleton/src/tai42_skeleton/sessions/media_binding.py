@@ -39,8 +39,6 @@ async def bind_input_media(
     record: SessionRecord, input_id: str, media_ids: Sequence[str], *, principal: str, route_delivered: bool
 ) -> None:
     """Bind each attachment to ``input_id``; refuse one not ``principal``'s and an image the kind reads not."""
-    if not media_ids:
-        return
     metas = [await _usable(media_id, principal, route_delivered=route_delivered) for media_id in media_ids]
     if not kind_reads_images(record.kind) and any(meta.kind is MediaKind.IMAGE for meta in metas):
         raise BadRequestError(f"kind {record.kind} accepts no images")

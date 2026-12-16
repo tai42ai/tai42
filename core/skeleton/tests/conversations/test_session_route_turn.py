@@ -64,7 +64,7 @@ from .session_route_wiring import (
     turn_opening,
     wire_session_route,
 )
-from .thread_records import THREAD, T, seed, send_record
+from .thread_records import THREAD, THREAD_BASE_EPOCH, seed, send_record
 
 OTHER_THREAD = "bridge:line:+15550003333"
 
@@ -99,14 +99,14 @@ async def _dropped(message_id: str, at: float) -> None:
 
 async def test_a_session_is_handed_what_it_neither_wrote_nor_was_handed_since_its_last_turn(route):
     await seed(
-        started_message("m1", T),
-        session_reply("r1", T + 1, turn="m1"),
-        operator_send("o1", T + 2),
-        delivered_message("m2", T + 3),
-        operator_line("e2", T + 4),
-        client_message("m3", T + 5, status="error", target=None),
-        send_record("n1", T + 6),
-        delivered_message("m4", T + 7),
+        started_message("m1", THREAD_BASE_EPOCH),
+        session_reply("r1", THREAD_BASE_EPOCH + 1, turn="m1"),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
+        operator_line("e2", THREAD_BASE_EPOCH + 4),
+        client_message("m3", THREAD_BASE_EPOCH + 5, status="error", target=None),
+        send_record("n1", THREAD_BASE_EPOCH + 6),
+        delivered_message("m4", THREAD_BASE_EPOCH + 7),
     )
 
     lines = await _handed("m4")
@@ -136,30 +136,34 @@ async def test_a_session_is_handed_what_it_neither_wrote_nor_was_handed_since_it
 
 async def test_the_session_s_own_words_are_never_handed_to_it_and_never_stop_its_read(route):
     await seed(
-        started_message("m1", T),
-        session_reply("r1", T + 1, turn="m1"),
-        operator_send("o1", T + 2),
-        operator_line("re", T + 3, session=SESSION),
-        send_record("a1", T + 4, session=SESSION),
-        session_reply("r2", T + 5, turn="m1"),
-        delivered_message("m2", T + 6),
+        started_message("m1", THREAD_BASE_EPOCH),
+        session_reply("r1", THREAD_BASE_EPOCH + 1, turn="m1"),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        operator_line("re", THREAD_BASE_EPOCH + 3, session=SESSION),
+        send_record("a1", THREAD_BASE_EPOCH + 4, session=SESSION),
+        session_reply("r2", THREAD_BASE_EPOCH + 5, turn="m1"),
+        delivered_message("m2", THREAD_BASE_EPOCH + 6),
     )
 
     assert await _handed("m2") == [("assistant", "sent o1")]
 
 
 async def test_a_turn_that_failed_after_its_kind_ran_hands_its_error_line_and_not_its_message(route):
-    await seed(started_message("m1", T), operator_line("e1", T + 1), delivered_message("m2", T + 2))
+    await seed(
+        started_message("m1", THREAD_BASE_EPOCH),
+        operator_line("e1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2),
+    )
 
     assert await _handed("m2") == [("assistant", "line e1")]
 
 
 async def test_a_message_waiting_on_the_queue_is_never_handed_and_runs_as_its_own_input(route):
     await seed(
-        started_message("m0", T),
-        delivered_message("m1", T + 1),
-        operator_send("o1", T + 2),
-        delivered_message("m2", T + 3),
+        started_message("m0", THREAD_BASE_EPOCH),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
 
     assert await _handed("m2", queued=["m1"]) == [("assistant", "sent o1")]
@@ -168,7 +172,11 @@ async def test_a_message_waiting_on_the_queue_is_never_handed_and_runs_as_its_ow
 
 
 async def test_a_newer_message_waiting_on_the_queue_is_neither_handed_nor_left_pending(route):
-    await seed(started_message("m1", T), delivered_message("m2", T + 1), delivered_message("m3", T + 2))
+    await seed(
+        started_message("m1", THREAD_BASE_EPOCH),
+        delivered_message("m2", THREAD_BASE_EPOCH + 1),
+        delivered_message("m3", THREAD_BASE_EPOCH + 2),
+    )
 
     assert await _handed("m2", queued=["m3"]) == []
     assert (await stored_record("m2")).unseen_pending == []
@@ -176,30 +184,30 @@ async def test_a_newer_message_waiting_on_the_queue_is_neither_handed_nor_left_p
 
 async def test_a_message_at_intake_is_not_handed_and_refused_it_is_handed_with_its_refusal_line(route):
     await seed(
-        started_message("m0", T),
-        client_message("m1", T + 1, status="pending", target=None),
-        delivered_message("m2", T + 2),
+        started_message("m0", THREAD_BASE_EPOCH),
+        client_message("m1", THREAD_BASE_EPOCH + 1, status="pending", target=None),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2),
     )
     assert await _handed("m2") == []
     assert (await stored_record("m2")).unseen_pending == ["m1"]
 
-    assert await _store().complete_record(client_message("m1", T + 1, status="error", target=None)) == 1
-    await seed(delivered_message("m3", T + 3))
+    assert await _store().complete_record(client_message("m1", THREAD_BASE_EPOCH + 1, status="error", target=None)) == 1
+    await seed(delivered_message("m3", THREAD_BASE_EPOCH + 3))
 
     assert await _handed("m3") == [("user", "text m1"), ("assistant", "line m1")]
 
 
 async def test_a_line_written_while_two_inputs_wait_is_handed_once_over_three_turns_in_record_order(route):
     await seed(
-        started_message("m0", T),
-        delivered_message("m1", T + 1),
-        operator_send("o1", T + 2),
-        delivered_message("m2", T + 3),
+        started_message("m0", THREAD_BASE_EPOCH),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
 
     assert await _handed("m1", queued=["m2"]) == [("assistant", "sent o1")]
     assert await _handed("m2") == []
-    await seed(delivered_message("m3", T + 4))
+    await seed(delivered_message("m3", THREAD_BASE_EPOCH + 4))
     assert await _handed("m3") == []
 
 
@@ -208,7 +216,7 @@ async def test_an_engine_originated_turn_s_reply_is_never_handed_to_its_session(
 ):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, session_route(target_kind), channel=FakeChannel())
-    await seed(started_message("m1", T), session_reply("r1", T + 1, turn="m1"))
+    await seed(started_message("m1", THREAD_BASE_EPOCH), session_reply("r1", THREAD_BASE_EPOCH + 1, turn="m1"))
     await send_session_reply(
         SessionReply(
             reply_id=f"session-{SESSION}-9",
@@ -226,10 +234,10 @@ async def test_an_engine_originated_turn_s_reply_is_never_handed_to_its_session(
 
 async def test_a_session_s_own_ask_is_never_handed_to_it_and_another_session_s_is(route):
     await seed(
-        started_message("m1", T),
-        send_record("a1", T + 1, session=SESSION),
-        send_record("a2", T + 2, session="s-2"),
-        delivered_message("m2", T + 3),
+        started_message("m1", THREAD_BASE_EPOCH),
+        send_record("a1", THREAD_BASE_EPOCH + 1, session=SESSION),
+        send_record("a2", THREAD_BASE_EPOCH + 2, session="s-2"),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
 
     assert await _handed("m2") == [("assistant", "sent a2")]
@@ -237,73 +245,73 @@ async def test_a_session_s_own_ask_is_never_handed_to_it_and_another_session_s_i
 
 async def test_a_line_written_while_two_inputs_wait_is_handed_once_over_three_turns_in_the_opposite_order(route):
     await seed(
-        started_message("m0", T),
-        delivered_message("m1", T + 1),
-        operator_send("o1", T + 2),
-        delivered_message("m2", T + 3),
+        started_message("m0", THREAD_BASE_EPOCH),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
 
     assert await _handed("m2", queued=["m1"]) == [("assistant", "sent o1")]
     assert await _handed("m1") == []
-    await seed(delivered_message("m3", T + 4))
+    await seed(delivered_message("m3", THREAD_BASE_EPOCH + 4))
     assert await _handed("m3") == []
 
 
 async def test_in_the_opposite_order_the_older_input_dropped_is_handed_once_with_its_line(route):
     await seed(
-        started_message("m0", T),
-        delivered_message("m1", T + 1),
-        operator_send("o1", T + 2),
-        delivered_message("m2", T + 3),
+        started_message("m0", THREAD_BASE_EPOCH),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
     assert await _handed("m2", queued=["m1"]) == [("assistant", "sent o1")]
-    await _dropped("m1", T + 4)
-    await seed(delivered_message("m3", T + 5))
+    await _dropped("m1", THREAD_BASE_EPOCH + 4)
+    await seed(delivered_message("m3", THREAD_BASE_EPOCH + 5))
 
     assert await _handed("m3") == [("user", "text m1"), ("assistant", "line u-m1")]
-    await seed(delivered_message("m4", T + 6))
+    await seed(delivered_message("m4", THREAD_BASE_EPOCH + 6))
     assert await _handed("m4") == []
 
 
 async def test_in_the_opposite_order_the_older_input_s_turn_taken_back_hands_its_message_once(route):
     await seed(
-        started_message("m0", T),
-        delivered_message("m1", T + 1),
-        operator_send("o1", T + 2),
-        delivered_message("m2", T + 3),
+        started_message("m0", THREAD_BASE_EPOCH),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
     assert await _handed("m2", queued=["m1"]) == [("assistant", "sent o1")]
     assert await _handed("m1") == []
     await RouteTurns().take_back("m1")
-    await seed(operator_line("e1", T + 4), delivered_message("m3", T + 5))
+    await seed(operator_line("e1", THREAD_BASE_EPOCH + 4), delivered_message("m3", THREAD_BASE_EPOCH + 5))
 
     assert await _handed("m3") == [("user", "text m1"), ("assistant", "line e1")]
-    await seed(delivered_message("m4", T + 6))
+    await seed(delivered_message("m4", THREAD_BASE_EPOCH + 6))
     assert await _handed("m4") == []
 
 
 async def test_a_message_another_target_still_runs_waits_and_is_read_again_once_it_ends(route):
     await seed(
-        started_message("m0", T),
-        client_message("m1", T + 1, status="pending", target=("tool", "echo")),
-        delivered_message("m2", T + 2),
+        started_message("m0", THREAD_BASE_EPOCH),
+        client_message("m1", THREAD_BASE_EPOCH + 1, status="pending", target=("tool", "echo")),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2),
     )
     assert await _handed("m2") == []
     assert (await stored_record("m2")).unseen_pending == ["m1"]
 
     await _store().complete_record(
-        client_message("m1", T + 1, status="error", target=("tool", "echo"), target_action="started")
+        client_message("m1", THREAD_BASE_EPOCH + 1, status="error", target=("tool", "echo"), target_action="started")
     )
-    await seed(delivered_message("m3", T + 3))
+    await seed(delivered_message("m3", THREAD_BASE_EPOCH + 3))
 
     assert await _handed("m3") == [("user", "text m1"), ("assistant", "line m1")]
 
 
 async def test_a_new_session_of_the_address_is_handed_the_thread_back(route):
     await seed(
-        started_message("m1", T, session="s-0"),
-        session_reply("r1", T + 1, turn="m1", session="s-0"),
-        delivered_message("m2", T + 2),
+        started_message("m1", THREAD_BASE_EPOCH, session="s-0"),
+        session_reply("r1", THREAD_BASE_EPOCH + 1, turn="m1", session="s-0"),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2),
     )
 
     assert await _handed("m2") == [("user", "text m1"), ("assistant", "reply r1")]
@@ -311,10 +319,10 @@ async def test_a_new_session_of_the_address_is_handed_the_thread_back(route):
 
 async def test_a_session_that_started_no_turn_of_the_thread_reads_it_back_within_the_budget(route, monkeypatch, caplog):
     await seed(
-        client_message("m1", T, status="error", target=("tool", "echo"), target_action="started"),
-        operator_send("o1", T + 1),
-        operator_send("o2", T + 2),
-        delivered_message("m2", T + 3),
+        client_message("m1", THREAD_BASE_EPOCH, status="error", target=("tool", "echo"), target_action="started"),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        operator_send("o2", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
     monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
 
@@ -327,13 +335,13 @@ async def test_a_session_that_started_no_turn_of_the_thread_reads_it_back_within
 
 async def test_each_address_of_one_session_is_handed_its_own_thread_and_its_turn_ends_no_other_s_read(route):
     await seed(
-        started_message("a0", T),
-        operator_send("oa", T + 1),
-        started_message("b0", T + 2, thread=OTHER_THREAD),
-        operator_send("ob", T + 3, thread=OTHER_THREAD),
-        client_message("mb", T + 4, target=None, thread=OTHER_THREAD),
-        delivered_message("a1", T + 5),
-        delivered_message("b1", T + 6, thread=OTHER_THREAD),
+        started_message("a0", THREAD_BASE_EPOCH),
+        operator_send("oa", THREAD_BASE_EPOCH + 1),
+        started_message("b0", THREAD_BASE_EPOCH + 2, thread=OTHER_THREAD),
+        operator_send("ob", THREAD_BASE_EPOCH + 3, thread=OTHER_THREAD),
+        client_message("mb", THREAD_BASE_EPOCH + 4, target=None, thread=OTHER_THREAD),
+        delivered_message("a1", THREAD_BASE_EPOCH + 5),
+        delivered_message("b1", THREAD_BASE_EPOCH + 6, thread=OTHER_THREAD),
     )
 
     assert await _handed("a1") == [("assistant", "sent oa")]
@@ -342,12 +350,12 @@ async def test_each_address_of_one_session_is_handed_its_own_thread_and_its_turn
 
 async def test_a_manual_period_s_message_and_the_operator_s_send_reach_that_address_s_next_turn(route):
     await seed(
-        started_message("m0", T),
-        client_message("mm", T + 1, target=None),
-        operator_send("om", T + 2),
-        started_message("b0", T + 3, thread=OTHER_THREAD),
-        delivered_message("m1", T + 4),
-        delivered_message("b1", T + 5, thread=OTHER_THREAD),
+        started_message("m0", THREAD_BASE_EPOCH),
+        client_message("mm", THREAD_BASE_EPOCH + 1, target=None),
+        operator_send("om", THREAD_BASE_EPOCH + 2),
+        started_message("b0", THREAD_BASE_EPOCH + 3, thread=OTHER_THREAD),
+        delivered_message("m1", THREAD_BASE_EPOCH + 4),
+        delivered_message("b1", THREAD_BASE_EPOCH + 5, thread=OTHER_THREAD),
     )
 
     assert await _handed("m1") == [("user", "text mm"), ("assistant", "sent om")]
@@ -355,53 +363,61 @@ async def test_a_manual_period_s_message_and_the_operator_s_send_reach_that_addr
 
 
 async def test_a_handing_taken_back_leaves_the_message_and_the_lines_owed(route):
-    await seed(started_message("m1", T), operator_send("o1", T + 1), delivered_message("m2", T + 2))
+    await seed(
+        started_message("m1", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2),
+    )
     await _handed("m2")
 
     await RouteTurns().take_back("m2")
 
     taken_back = await stored_record("m2")
     assert (taken_back.target_action, taken_back.unseen_pending, taken_back.memory_appended) == ("none", None, None)
-    await seed(delivered_message("m3", T + 3))
+    await seed(delivered_message("m3", THREAD_BASE_EPOCH + 3))
     assert await _handed("m3") == [("assistant", "sent o1"), ("user", "text m2")]
 
 
 async def test_a_take_back_made_again_by_the_next_holder_leaves_the_message_and_the_lines_owed_once(route):
-    await seed(started_message("m1", T), operator_send("o1", T + 1), delivered_message("m2", T + 2))
+    await seed(
+        started_message("m1", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2),
+    )
     await _handed("m2")
 
     await RouteTurns().take_back("m2")
     await RouteTurns().take_back("m2")
 
-    await seed(delivered_message("m3", T + 3))
+    await seed(delivered_message("m3", THREAD_BASE_EPOCH + 3))
     assert await _handed("m3") == [("assistant", "sent o1"), ("user", "text m2")]
-    await seed(delivered_message("m4", T + 4))
+    await seed(delivered_message("m4", THREAD_BASE_EPOCH + 4))
     assert await _handed("m4") == []
 
 
 async def test_the_last_turn_s_take_back_leaves_the_turn_before_it_in_force(route):
     await seed(
-        started_message("m0", T),
-        delivered_message("m1", T + 1),
-        operator_send("o1", T + 2),
-        delivered_message("m2", T + 3),
+        started_message("m0", THREAD_BASE_EPOCH),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1),
+        operator_send("o1", THREAD_BASE_EPOCH + 2),
+        delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
     assert await _handed("m2", queued=["m1"]) == [("assistant", "sent o1")]
-    await seed(operator_send("o2", T + 4), delivered_message("m3", T + 5))
+    await seed(operator_send("o2", THREAD_BASE_EPOCH + 4), delivered_message("m3", THREAD_BASE_EPOCH + 5))
     assert await _handed("m3", queued=["m1"]) == [("assistant", "sent o2")]
 
     await RouteTurns().take_back("m3")
-    await seed(delivered_message("m4", T + 6))
+    await seed(delivered_message("m4", THREAD_BASE_EPOCH + 6))
 
     assert await _handed("m4", queued=["m1"]) == [("assistant", "sent o2"), ("user", "text m3")]
     assert (await stored_record("m4")).unseen_pending == ["m1"]
 
 
 async def test_a_handing_outlives_the_route_turn_s_completion(route):
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
     await _handed("m1")
 
-    assert await _store().complete_record(delivered_message("m1", T)) == 1
+    assert await _store().complete_record(delivered_message("m1", THREAD_BASE_EPOCH)) == 1
 
     completed = await stored_record("m1")
     assert (completed.target_action, completed.target_kind, completed.target_name) == ("started", "session", SESSION)
@@ -417,7 +433,7 @@ async def test_taking_back_a_gone_record_is_logged(route, caplog):
 
 
 async def test_handing_a_gone_record_raises(route):
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
     opened = await opened_route_turn(turn_opening("m1"))
     await _store().delete_record(await stored_record("m1"))
 
@@ -427,7 +443,7 @@ async def test_handing_a_gone_record_raises(route):
 
 @pytest.mark.parametrize("failing", ["read_session_unseen", "read_queued"])
 async def test_an_unseen_read_that_fails_fails_the_opening_and_leaves_no_scope(route, monkeypatch, failing):
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
 
     async def fails(*args: Any, **kwargs: Any) -> frozenset[str]:
         raise ConnectionError("the store went away")
@@ -446,7 +462,7 @@ async def test_an_unseen_read_that_fails_fails_the_opening_and_leaves_no_scope(r
 
 @pytest.mark.parametrize("gone", ["route", "record"])
 async def test_an_opening_on_a_gone_route_or_record_raises(route, conversations_env, gone):
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
     opening = replace(turn_opening("m1"), route_name="gone") if gone == "route" else turn_opening("missing")
 
     with pytest.raises(LookupError, match="no longer exists"):
@@ -463,7 +479,7 @@ async def test_an_injection_writes_the_session_s_input(conversations_env, monkey
     conversations_env.seed_route("line")
     binding = state_binding(input_injections=[StateInjection(jq=TemplatedText(content=".note"), into="text")])
     states = wire_session_route(monkeypatch, session_route(target_kind), binding=binding)
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
@@ -485,7 +501,11 @@ async def test_the_lines_are_read_before_the_binding_whose_injections_read_and_w
         session_route(target_kind),
         binding=state_binding(input_injections=[StateInjection(jq=TemplatedText(content=injection), into="text")]),
     )
-    await seed(started_message("m0", T), operator_send("o1", T + 1), delivered_message("m1", T + 2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m1", THREAD_BASE_EPOCH + 2),
+    )
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
@@ -495,7 +515,7 @@ async def test_the_lines_are_read_before_the_binding_whose_injections_read_and_w
 
 
 async def test_a_route_with_no_binding_shapes_nothing_the_record_stores(route):
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
@@ -512,7 +532,9 @@ async def test_a_binding_naming_no_subject_keeps_one_record_per_address_s_thread
         binding=state_binding(input_injections=[StateInjection(jq=TemplatedText(content=".note"), into="text")]),
     )
     await seed(
-        delivered_message("a1", T), delivered_message("a2", T + 1), delivered_message("b1", T + 2, thread=OTHER_THREAD)
+        delivered_message("a1", THREAD_BASE_EPOCH),
+        delivered_message("a2", THREAD_BASE_EPOCH + 1),
+        delivered_message("b1", THREAD_BASE_EPOCH + 2, thread=OTHER_THREAD),
     )
 
     for message_id, session in (("a1", SESSION), ("a2", "s-2"), ("b1", SESSION)):
@@ -543,7 +565,7 @@ async def test_an_injection_that_leaves_an_input_of_another_shape_fails_the_open
         binding=state_binding(input_injections=[StateInjection(jq=TemplatedText(content=".note"), into=into)]),
         states=TurnStates(record=record),
     )
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
 
     with pytest.raises(InputBindingError, match="left an input of another shape"):
         await opened_route_turn(turn_opening("m1", "hi"))
@@ -560,7 +582,7 @@ async def test_a_failed_injection_fails_the_opening(conversations_env, monkeypat
             input_injections=[StateInjection(jq=TemplatedText(content=".note | error"), into="text")]
         ),
     )
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
 
     with pytest.raises(InputBindingError, match="injection failed"):
         await opened_route_turn(turn_opening("m1", "hi"))
@@ -572,7 +594,7 @@ async def test_the_binding_runs_under_the_route_s_conversation_context_stored_wi
 ):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=[_LAST]))
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
 
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
@@ -602,7 +624,7 @@ class _ContextStates(TurnStates):
 async def test_updates_apply_over_the_turn_s_value_on_the_address_s_thread(conversations_env, monkeypatch, target_kind):
     conversations_env.seed_route("line")
     states = wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=[_LAST]))
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
     await bound_input(opened).apply_updates(fake_app(states), {"status": "open"}, input_id="in-1")
@@ -618,7 +640,7 @@ async def test_an_update_with_no_op_id_is_keyed_by_the_input_and_its_place_in_th
 ):
     conversations_env.seed_route("line")
     states = wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=[_LAST, _LAST]))
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
     bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
@@ -635,7 +657,7 @@ async def test_a_failed_update_is_the_binding_s_failure(conversations_env, monke
         session_route(target_kind),
         binding=state_binding(updates=[StateUpdate(jq=TemplatedText(content="error"))]),
     )
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
     bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
     with pytest.raises(InputBindingError, match="update failed"):
@@ -656,7 +678,7 @@ async def test_a_turn_taken_up_applies_the_stored_binding_and_input_under_the_st
     manager = FakeManager(session_route(target_kind))
     _wire(monkeypatch, serve_stores(manager, target_configs=configs))
     monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
-    await seed(client_message("m1", T, status="pending", target=None))
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
     opened = await opened_route_turn(turn_opening("m1", "hi"))
     await opened.hand()
     assert opened.binding is not None
@@ -684,7 +706,7 @@ async def test_an_input_bound_holds_an_update_for_its_reply_only_where_one_is_on
 ):
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=updates))
-    await seed(delivered_message("m1", T))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
 
     bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
@@ -692,7 +714,7 @@ async def test_an_input_bound_holds_an_update_for_its_reply_only_where_one_is_on
 
 
 async def test_a_settle_reads_the_turn_s_replies(route, monkeypatch):
-    await seed(delivered_message("m1", T), session_reply("r1", T + 1, turn="m1"))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH), session_reply("r1", THREAD_BASE_EPOCH + 1, turn="m1"))
     settled = recorded_settles(monkeypatch)
 
     await RouteTurns().settle("m1", ["r1"])
@@ -705,7 +727,7 @@ async def _failing_load(self: ConversationRecordStore, message_ids: Any) -> list
 
 
 async def test_a_settle_whose_replies_cannot_be_read_is_logged(route, monkeypatch, caplog):
-    await seed(delivered_message("m1", T), session_reply("r1", T + 1, turn="m1"))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH), session_reply("r1", THREAD_BASE_EPOCH + 1, turn="m1"))
     monkeypatch.setattr(ConversationRecordStore, "load_records", _failing_load)
 
     with caplog.at_level(logging.ERROR):
@@ -715,7 +737,7 @@ async def test_a_settle_whose_replies_cannot_be_read_is_logged(route, monkeypatc
 
 
 def test_the_lines_of_a_record_read_as_the_participant_saw_them():
-    record = client_message("m1", T, status="error", target=("tool", "echo"), target_action="started")
+    record = client_message("m1", THREAD_BASE_EPOCH, status="error", target=("tool", "echo"), target_action="started")
     unseen = unseen_module.ThreadUnseen(records=[record], truncated=False, target=("session", SESSION))
 
     assert unseen.memory_lines() == [
@@ -775,7 +797,11 @@ class _Costs:
 
 
 async def test_a_handed_turn_writes_its_record_once_and_queries_the_queue_once(route, monkeypatch):
-    await seed(started_message("m0", T), operator_send("o1", T + 1), delivered_message("m1", T + 2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m1", THREAD_BASE_EPOCH + 2),
+    )
     costs = _Costs(monkeypatch)
 
     opened = await opened_route_turn(costs.opening("m1"))
@@ -785,7 +811,11 @@ async def test_a_handed_turn_writes_its_record_once_and_queries_the_queue_once(r
 
 
 async def test_a_turn_ending_before_its_kind_writes_nothing_and_a_take_back_writes_once_more(route, monkeypatch):
-    await seed(started_message("m0", T), delivered_message("m1", T + 1), delivered_message("m2", T + 2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2),
+    )
     costs = _Costs(monkeypatch)
 
     await opened_route_turn(costs.opening("m1"))
@@ -799,8 +829,14 @@ async def test_a_turn_ending_before_its_kind_writes_nothing_and_a_take_back_writ
 
 async def test_the_read_walks_to_the_started_turn_and_without_one_to_its_budget(route, monkeypatch):
     monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 50)
-    await seed(*(operator_send(f"o{n}", T + n) for n in range(60)), started_message("m0", T + 60))
-    await seed(*(operator_send(f"p{n}", T + 61 + n) for n in range(5)), delivered_message("m1", T + 70))
+    await seed(
+        *(operator_send(f"o{n}", THREAD_BASE_EPOCH + n) for n in range(60)),
+        started_message("m0", THREAD_BASE_EPOCH + 60),
+    )
+    await seed(
+        *(operator_send(f"p{n}", THREAD_BASE_EPOCH + 61 + n) for n in range(5)),
+        delivered_message("m1", THREAD_BASE_EPOCH + 70),
+    )
     costs = _Costs(monkeypatch)
     await opened_route_turn(costs.opening("m1"))
     walked_to_the_turn = costs.walked
@@ -814,8 +850,11 @@ async def test_the_read_walks_to_the_started_turn_and_without_one_to_its_budget(
 
 async def test_the_stamp_after_a_long_backlog_names_each_line_handed(route):
     backlog = 200
-    await seed(started_message("m0", T), *(operator_send(f"o{n}", T + 1 + n) for n in range(backlog)))
-    await seed(delivered_message("m1", T + 1 + backlog))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        *(operator_send(f"o{n}", THREAD_BASE_EPOCH + 1 + n) for n in range(backlog)),
+    )
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH + 1 + backlog))
 
     assert len(await _handed("m1")) == backlog
 
@@ -839,7 +878,11 @@ async def test_a_binding_costs_a_turn_a_state_read_per_injection_and_update_one_
     states = wire_session_route(
         monkeypatch, session_route(target_kind), binding=_injecting_binding() if bound else None
     )
-    await seed(started_message("m0", T), operator_send("o1", T + 1), delivered_message("m1", T + 2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        operator_send("o1", THREAD_BASE_EPOCH + 1),
+        delivered_message("m1", THREAD_BASE_EPOCH + 2),
+    )
     costs = _Costs(monkeypatch)
 
     opened = await opened_route_turn(costs.opening("m1"))
@@ -856,8 +899,11 @@ async def test_the_shaped_input_after_a_long_backlog_holds_each_line_once(conver
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, session_route(target_kind), binding=_injecting_binding())
     backlog = 200
-    await seed(started_message("m0", T), *(operator_send(f"o{n}", T + 1 + n) for n in range(backlog)))
-    await seed(delivered_message("m1", T + 1 + backlog))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        *(operator_send(f"o{n}", THREAD_BASE_EPOCH + 1 + n) for n in range(backlog)),
+    )
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH + 1 + backlog))
 
     opened = await opened_route_turn(turn_opening("m1"))
 

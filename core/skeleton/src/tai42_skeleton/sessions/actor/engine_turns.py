@@ -39,7 +39,7 @@ from tai42_skeleton.sessions.actor.failure import (
     failed_refusal,
     write_error,
 )
-from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
+from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind, turn_principal
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, session_identity
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
@@ -248,7 +248,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
                 command_id=command.id,
                 input_id=None,
                 door=ENGINE_DOOR.name,
-                principal=getattr(identity, "principal", None) or held.record.owner,
+                principal=turn_principal(held.record, identity),
                 key=held.record.key,
                 run_id=turn_run_id(held.session_id, number),
                 started_at=_now(),
@@ -287,7 +287,7 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
         command_id=taken[0].id,
         input_id=None,
         door=ENGINE_DOOR.name,
-        principal=getattr(identity, "principal", None) or held.record.owner,
+        principal=turn_principal(held.record, identity),
         key=held.record.key,
         run_id=turn_run_id(held.session_id, number),
         started_at=_now(),

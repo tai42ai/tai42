@@ -250,7 +250,8 @@ https://<your deployment>/api/channels/web/chat/assistant?topic=news&ref=abc
 ```
 
 The platform never splices them into prompt text; with no `start_expr`, an agent or
-session turn reads the message alone.
+session turn reads the default input — the turn's messages and the thread's missed lines as
+`unseen` — and never sees them.
 
 Bounds are enforced at the door — **at most 16** parameters, each key matching
 `^[A-Za-z0-9_-]{1,64}$`, each value at most **512** characters, the whole set at
