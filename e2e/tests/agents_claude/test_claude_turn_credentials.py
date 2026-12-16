@@ -31,9 +31,9 @@ _WAY_FILES = {
 }
 
 
-def _placed(home: Path) -> dict[str, str]:
-    """The files of the engine's credentials folder under the session's ``home``, by their path there."""
-    folder = home / ".tai42" / credentials.CREDENTIALS_DIRECTORY
+def _placed(engine: Path) -> dict[str, str]:
+    """The files of the credentials folder under the engine's home ``engine``, by their path there."""
+    folder = engine / credentials.CREDENTIALS_DIRECTORY
     return {
         str(path.relative_to(folder)): path.read_text(encoding="utf-8") for path in folder.rglob("*") if path.is_file()
     }
@@ -71,15 +71,15 @@ async def test_the_files_of_a_way_the_connection_left_are_swept_at_the_next_turn
 ) -> None:
     llm_stub.script([{"content": "done"}, {"content": "done"}])
     api, connection, _, session_id = await _connected_session(claude_agent_stack, uniq, "api_key")
-    home = session_home(claude_agent_stack, session_id)
+    engine = engine_home(claude_agent_stack, session_id)
     await _ran(api, session_id)
-    first = _placed(home)
+    first = _placed(engine)
     moved = {"way": "auth_token", "fields": WAY_FIELDS["auth_token"]}
     await api.post(f"/api/connections/{connection}/reconnect", json=moved)
     await _ran(api, session_id)
 
     assert first == _WAY_FILES["api_key"]
-    assert _placed(home) == _WAY_FILES["auth_token"]
+    assert _placed(engine) == _WAY_FILES["auth_token"]
     await close(api, session_id)
 
 
@@ -88,13 +88,13 @@ async def test_a_changed_value_reaches_the_engine_with_the_next_turn_in_the_same
 ) -> None:
     llm_stub.script([{"content": "done"}, {"content": "done"}])
     api, connection, _, session_id = await _connected_session(claude_agent_stack, uniq, "api_key")
-    home = session_home(claude_agent_stack, session_id)
+    engine = engine_home(claude_agent_stack, session_id)
     await _ran(api, session_id)
-    first = _placed(home)
+    first = _placed(engine)
     await api.post(f"/api/connections/{connection}/reconnect", json={"fields": {"anthropic_api_key": "acme-new"}})
     await _ran(api, session_id)
 
-    assert (first, _placed(home)) == ({"ANTHROPIC_API_KEY": "acme"}, {"ANTHROPIC_API_KEY": "acme-new"})
+    assert (first, _placed(engine)) == ({"ANTHROPIC_API_KEY": "acme"}, {"ANTHROPIC_API_KEY": "acme-new"})
     first_life, second_life = await _lives(api, session_id)
     assert first_life == second_life
     await close(api, session_id)
