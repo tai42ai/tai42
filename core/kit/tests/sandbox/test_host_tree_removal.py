@@ -13,7 +13,7 @@ import pytest
 from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 
-from ..compute.descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
+from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
 
 
 def _closed_to_its_owner(tree: Path) -> None:
@@ -93,7 +93,7 @@ def test_a_link_in_the_tree_is_removed_and_what_it_names_left_as_it_was(tmp_path
     assert (outside / "kept" / "f").read_text() == "x"
 
 
-def test_a_directory_moved_out_of_the_tree_during_the_removal_stops_it_before_anything_outside_changes(
+def test_a_directory_moved_out_of_the_tree_during_the_removal_stops_it_before_it_climbs_out_of_the_moved_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "tree" / "a" / "b").mkdir(parents=True)
@@ -113,6 +113,29 @@ def test_a_directory_moved_out_of_the_tree_during_the_removal_stops_it_before_an
 
     assert sorted(path.name for path in tmp_path.iterdir()) == ["c", "moved", "tree"]
     assert list((tmp_path / "moved").iterdir()) == []
+
+
+def test_a_subdirectory_gone_after_the_walk_emptied_it_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tree" / "sub").mkdir(parents=True)
+    (tmp_path / "tree" / "sub" / "f").write_text("x")
+    (tmp_path / "tree" / "g").write_text("y")
+    open_ = os.open
+    removed: list[Path] = []
+
+    def remove_sub_then_open(path: str, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        if path == ".." and not removed:
+            removed.append(tmp_path / "tree" / "sub")
+            os.rmdir(removed[0])
+        return open_(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", remove_sub_then_open)
+    remove_host_tree(tmp_path / "tree")
+    monkeypatch.undo()
+
+    assert removed
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_tree_that_is_gone_raises_file_not_found(tmp_path: Path) -> None:

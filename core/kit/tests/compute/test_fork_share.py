@@ -42,8 +42,8 @@ from tai42_kit.compute.testing import report_to
 from tai42_kit.compute.wire_sockets import wire_sockets
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
+from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
 from ..fifo_release import hold_the_reader  # noqa: TID252 shared across the suite's packages
-from .descriptor_limit import at_descriptor_limit
 from .forked import fork_child, fork_daemonic_child, in_forked_process, report_and_exit
 from .held_job import a_job_holding_its_worker
 

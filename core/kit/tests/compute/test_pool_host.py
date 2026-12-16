@@ -30,12 +30,12 @@ from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with th
 PRELUDES = [*RESHAPING_PRELUDES, "prelude_without_poll:remove_poll"]
 
 # The owner script's opening: argv[1] names its prelude, argv[2] the directory of the tests' own
-# prelude. A process ended (reaped, or a zombie) reads as ``ended``.
+# prelude, argv[3] that of the suite's shared helpers. A process ended (reaped, or a zombie) reads as ``ended``.
 _OWNER_OPENING = """
 import importlib
 import sys
 
-sys.path.insert(0, sys.argv[2])
+sys.path[:0] = [sys.argv[2], sys.argv[3]]
 module_name, _, callable_name = sys.argv[1].partition(":")
 getattr(importlib.import_module(module_name), callable_name)()
 
@@ -109,7 +109,14 @@ def owner() -> Iterator[Callable[[str, str], Owner]]:
 
     def run(prelude: str, body: str) -> Owner:
         process = subprocess.Popen(
-            [sys.executable, "-c", _OWNER_OPENING + textwrap.dedent(body), prelude, str(Path(__file__).parent)],
+            [
+                sys.executable,
+                "-c",
+                _OWNER_OPENING + textwrap.dedent(body),
+                prelude,
+                str(Path(__file__).parent),
+                str(Path(__file__).parent.parent),
+            ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,

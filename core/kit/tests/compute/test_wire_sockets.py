@@ -25,7 +25,7 @@ from tai42_kit.process_testing import kill_process_group
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
-from .descriptor_limit import at_descriptor_limit
+from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
 from .forked import fork_child, in_forked_process
 
 
@@ -389,7 +389,7 @@ print(json.dumps({"child": child, "peer_read_it_closed_at_once": peer_read_it_cl
 def test_a_child_forked_while_the_process_has_no_descriptor_free_lets_go_of_its_ends_and_its_wire_calls_return(
     fresh_interpreter: Callable[..., subprocess.CompletedProcess[str]], prelude: str
 ) -> None:
-    done = fresh_interpreter(_FORK_AT_THE_LIMIT_SCRIPT, prelude, str(Path(__file__).parent))
+    done = fresh_interpreter(_FORK_AT_THE_LIMIT_SCRIPT, prelude, str(Path(__file__).parent.parent))
 
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {
@@ -524,7 +524,7 @@ print(json.dumps(seen), flush=True)
 def test_the_record_opens_one_null_device_when_it_first_holds_an_end_and_a_pair_it_cannot_make_leaves_nothing(
     fresh_interpreter: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    done = fresh_interpreter(_PLACEHOLDER_SCRIPT, str(Path(__file__).parent))
+    done = fresh_interpreter(_PLACEHOLDER_SCRIPT, str(Path(__file__).parent.parent))
 
     assert done.returncode == 0, done.stderr
     nothing_left = {"raised": "EMFILE", "opened": 0, "recorded": 0}

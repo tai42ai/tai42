@@ -20,7 +20,7 @@ from tai42_kit.compute.pool_wire import PoolServer
 from tai42_kit.compute.wire_sockets import wire_sockets
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-from .descriptor_limit import at_descriptor_limit
+from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
 from .held_job import a_job_holding_its_worker
 
 

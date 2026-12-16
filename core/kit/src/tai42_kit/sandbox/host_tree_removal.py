@@ -1,9 +1,10 @@
 """The removal of a host directory tree a sandbox's processes wrote.
 
 A session's process may leave a directory its owner cannot write, read or search (a module cache's read-only
-directories, a ``chmod a-w``), or a tree deeper than the provider's free file descriptors. The provider owns what its
-sessions made, so such a directory is given back to its owner and the removal goes on. No link is followed, so nothing
-outside the tree changes.
+directories, a ``chmod a-w``). The provider owns what its sessions made, so such a directory is given back to its owner
+and the removal goes on. A session's process may also leave a tree deeper than the provider's free file descriptors, so
+the removal holds no more descriptors open for a deeper tree. No link is followed, so nothing outside the tree
+changes.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ class _Level:
 def remove_host_tree(path: str | Path, *, dir_fd: int | None = None) -> None:
     """Remove the directory tree ``path``, relative to ``dir_fd`` where one is given, whatever its directories' modes.
 
-    The walk holds one directory open whatever the tree's depth: it climbs back through ``..``, checked to be the
+    The walk holds at most two descriptors open whatever the tree's depth: a directory and its parent or child as it
+    steps between them, or a directory and its listing's own. It climbs back through ``..``, checked to be the
     directory it came down from. An entry gone meanwhile is passed over.
 
     Raises :class:`FileNotFoundError` where ``path`` is gone, :class:`NotADirectoryError` where it is no directory
@@ -58,7 +60,10 @@ def remove_host_tree(path: str | Path, *, dir_fd: int | None = None) -> None:
                 break
             emptied_fd, directory_fd = directory_fd, _parent(directory_fd, levels[-1].identity)
             os.close(emptied_fd)
-            os.rmdir(level.name, dir_fd=directory_fd)
+            try:
+                os.rmdir(level.name, dir_fd=directory_fd)
+            except FileNotFoundError:
+                continue
     finally:
         os.close(directory_fd)
     os.rmdir(top, dir_fd=dir_fd)
