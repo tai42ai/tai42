@@ -343,6 +343,37 @@ def test_the_process_finds_its_own_store_again(
     assert os.environ.get("CLAUDE_CONFIG_DIR") == earlier
 
 
+@pytest.mark.parametrize(("turn", "lacked"), [(None, []), (3, []), (None, ["a row the file lacks"])])
+def test_a_compactions_kept_rows_are_named_by_the_copys_own_ids(
+    session: Session, turn: int | None, lacked: list[str]
+) -> None:
+    session.opening_turn()
+    kept = session.turn(2, TURN_2)
+    summary = session.script.compaction("what was said", kept=[*kept, *lacked])
+    session.turn(3, TURN_3)
+
+    entries = read_entries(session.copy_of(session.fork(turn)))
+
+    copied = {entry["forkedFrom"]["messageUuid"]: entry["uuid"] for entry in entries if "forkedFrom" in entry}
+    (boundary,) = (entry for entry in entries if entry.get("subtype") == "compact_boundary")
+    in_copy = [copied[kept[0]], copied[kept[1]], *lacked]
+    assert boundary["compactMetadata"] == {
+        "trigger": "manual",
+        "preservedSegment": {"headUuid": in_copy[0], "anchorUuid": copied[summary], "tailUuid": in_copy[-1]},
+        "preservedMessages": {"anchorUuid": copied[summary], "uuids": in_copy, "allUuids": in_copy},
+    }
+
+
+def test_a_copy_with_no_boundary_is_left_as_the_sdk_wrote_it(tmp_path: Path) -> None:
+    copy = tmp_path / "copy.jsonl"
+    copy.write_bytes(b'{"type":"user","uuid":"b","forkedFrom":{"messageUuid":"a"},"text":"\\u00e9"}\n')
+    before = copy.read_bytes(), copy.stat().st_mtime_ns
+
+    fork_module._follow_kept_rows(copy)
+
+    assert (copy.read_bytes(), copy.stat().st_mtime_ns) == before
+
+
 def test_a_message_with_a_line_separator_is_copied_whole(session: Session) -> None:
     text = "a\x85b\N{LINE SEPARATOR}c\N{PARAGRAPH SEPARATOR}d"
     kept = [session.script.user("one"), session.script.user(text), session.script.assistant("reply")]

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from enum import Enum, auto
 from pathlib import Path
@@ -22,11 +22,14 @@ from .conversation_files import transcript_name
 from .copy_store import projects_path, store_path
 from .cut_point import read_conversation_end
 from .redaction import read_placed_values, redact_file
-from .transcript import Transcript, read_transcript, transcript_path
+from .transcript import Transcript, is_compact_boundary, read_transcript, transcript_path
 from .turn_point import find_turn_point
 from .turns_ledger import RecordedTurns, TurnsLedger
 
 _STORE_VARIABLE: Final = "CLAUDE_CONFIG_DIR"
+
+# The members of a compaction boundary's ``compactMetadata`` that name the rows it kept.
+_KEPT_ROW_NAMES: Final = frozenset({"preservedSegment", "preservedMessages"})
 
 # The line ends of ``str.splitlines`` that JSON leaves as they are inside a string, each with its JSON escape.
 _RAW_LINE_ENDS: Final = tuple((end.encode(), json.dumps(end)[1:-1].encode()) for end in "\x85\u2028\u2029")
@@ -74,7 +77,9 @@ def copy_conversation(*, engine_home: Path, workspace: Path, conversation_id: st
     if copy_id is None:
         shutil.rmtree(store)
         return ""
-    size = (project / transcript_name(copy_id)).stat().st_size
+    copy = project / transcript_name(copy_id)
+    _follow_kept_rows(copy)
+    size = copy.stat().st_size
     return f"{copy_id} {size} {project.name}"
 
 
@@ -113,6 +118,33 @@ def _copy_in_store(store: Path, workspace: Path, conversation_id: str, last_entr
         if str(error) != f"Session {conversation_id} has no messages to fork":
             raise
         return None
+
+
+def _follow_kept_rows(copy: Path) -> None:
+    """Name the copy's own rows where a compaction's boundary names the rows it kept.
+
+    The SDK gives each copied row a uuid of its own and keeps the source's beside it, but leaves a boundary
+    naming the source's; an id no copied row came from stays as it is.
+    """
+    lines = copy.read_bytes().split(b"\n")
+    rows = {at: json.loads(line) for at, line in enumerate(lines) if line}
+    boundaries = [at for at, row in rows.items() if is_compact_boundary(row)]
+    if not boundaries:
+        return
+    copied = {row["forkedFrom"]["messageUuid"]: row["uuid"] for row in rows.values() if "forkedFrom" in row}
+    for at in boundaries:
+        metadata = rows[at]["compactMetadata"]
+        for name in _KEPT_ROW_NAMES.intersection(metadata):
+            metadata[name] = {key: _followed(value, copied) for key, value in metadata[name].items()}
+        # The SDK's own form of a copied row.
+        lines[at] = json.dumps(rows[at], separators=(",", ":")).encode()
+    copy.write_bytes(b"\n".join(lines))
+
+
+def _followed(ids: str | list[str], copied: Mapping[str, str]) -> str | list[str]:
+    if isinstance(ids, list):
+        return [copied.get(uuid, uuid) for uuid in ids]
+    return copied.get(ids, ids)
 
 
 @contextmanager
