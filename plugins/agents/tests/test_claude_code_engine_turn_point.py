@@ -125,11 +125,11 @@ def test_a_point_before_a_compaction_it_did_not_keep_is_refused(
 def test_at_the_acts_record_with_a_null_leaf_every_point_that_is_an_entry_is_refused(
     workspace: Path, script: ScriptedTranscript
 ) -> None:
-    script.user("one")
+    first_turn = script.user("one")
     script.assistant("reply")
     script.user("three", uuid=MESSAGE)
-    script.record(None, explicit=True, rewound=True)
-    assert refusal_of(workspace, script) == BY_A_COMPACTION
+    script.record(None, explicit=True, rewound=True, cutUuid=first_turn)
+    assert refusal_of(workspace, script) == BY_A_CUT
 
 
 @pytest.mark.parametrize("logical_parent", [None, "a message never stored"], ids=["null", "no row"])
