@@ -1,5 +1,4 @@
-"""The process-based fake provider built in-process, for the cases that need its host processes and directories, and
-a home of the scripted engine's own.
+"""The process-based fake provider built in-process, for the cases that need its host processes and directories.
 
 The fixture module registers its provider at import, so it is imported against a stub app that
 takes the registration. Each provider gets a logical DB of the shared Redis for its ledger, as a
@@ -20,8 +19,6 @@ from tai42_contract.app import tai42_app
 from tai42_kit.sandbox import permissive_policy
 
 from tai42_e2e.topology import Infra
-
-from ._engine_home import EngineHome
 
 
 class _StubSandboxes:
@@ -59,15 +56,3 @@ async def fake_sandbox(infra: Infra, tmp_path: Path) -> AsyncIterator[Any]:
     finally:
         await client.aclose()
         infra.redis.release_db(idx)
-
-
-@pytest.fixture
-async def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[EngineHome]:
-    """A home deeper than the 107 bytes a socket's path may have, as a fake sandbox's home disk is."""
-    root = tmp_path / ("deep" * 27)
-    root.mkdir()
-    engine_home = EngineHome(root, monkeypatch)
-    try:
-        yield engine_home
-    finally:
-        await engine_home.end()

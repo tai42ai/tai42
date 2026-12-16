@@ -18,14 +18,28 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
 from tai42_kit.sandbox import LABEL_SESSION, ComputeHolder, permissive_policy, write_compute_record
 
-from tai42_e2e.engine_code import commands
+from tai42_e2e.engine_code import codec, commands, protocol
 from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e_fixtures import sandbox_compute_processes
 
-from ._engine_home import start_input
 from .conftest import fixture_module
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
+
+#: What the engine's start reads on its stdin.
+_START_INPUT = codec.write_down_frame(
+    protocol.StartFrame(
+        options={"model": "acme"},
+        frame_max_bytes=4096,
+        scrub_transcript=False,
+        log_tail_lines=20,
+        lock_wait_interval_seconds=0.02,
+        event_result_max_bytes=1024,
+        turn_timeout_seconds=60,
+        exec_timeout_seconds=60,
+        remote_control=None,
+    )
+)
 
 # Prints the pid of a process it leaves running in a session, and so a process group, of its own.
 _LEAVE_A_DAEMON = ["sh", "-c", "setsid sleep 600 </dev/null >/dev/null 2>&1 & echo $!"]
@@ -156,7 +170,7 @@ async def test_the_engine_s_daemon_goes_with_its_compute(sandbox: Any) -> None:
         [*commands.ENGINE_COMMAND, commands.Command.START],
         cwd=str(engine_home),
         env={"HOME": SecretStr(str(home)), commands.WORKSPACE_VARIABLE: SecretStr(runtime.workspace_path)},
-        stdin=start_input(),
+        stdin=_START_INPUT,
         timeout_seconds=30,
         output_max_bytes=65536,
     )

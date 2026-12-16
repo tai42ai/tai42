@@ -28,9 +28,8 @@ spec is taken, its process left on the host network (a session's tier the e2e se
 confined), and the provider declares no tier. An image's name may order a prepare, a create, a session's sleep
 to be refused or to fail, a create to find its workspace lost or to be held until the test releases it, or a session's
 read of one file to be held open, for a time or until the test releases it, a read whose compute ended meanwhile failing
-(``sandbox_switches``). An exec whose argv ``SANDBOX_FAKE_EXEC_ROUTES`` routes runs the script named there in the
-argv's place (``sandbox_runner``). Every command runs with the proxy the provider's own setting names, where it
-names one (``sandbox_proxy``).
+(``sandbox_switches``). Every command runs with the proxy the provider's own setting names, where it names one
+(``sandbox_proxy``).
 
 REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton binds the
 operator-resolved policy onto the instance), so a manifest activates it by naming this module in

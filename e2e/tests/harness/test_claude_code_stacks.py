@@ -23,7 +23,6 @@ from tai42_e2e.manifests import build_claude_agent_stack, build_sandbox_local_cl
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import Variants, resolve_variants
 from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
-from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -123,7 +122,6 @@ def test_the_host_provider_s_stack_runs_the_engine_itself_under_the_policy_the_p
 ) -> None:
     config = build_sandbox_local_claude_stack(_res(tmp_path), _VARIANTS)
     assert config.manifest["sandbox_module"] == "tai42_sandbox_local.provider"
-    assert EXEC_ROUTES_SETTING not in config.env
     assert config.env["SANDBOX_LOCAL_ROOT"] == str(tmp_path / "sandbox-local")
     assert config.env["TAI_MCP_SANDBOX_ISOLATION"] == "none"
     assert config.env["TAI_MCP_SANDBOX_EGRESS"] == "egress"

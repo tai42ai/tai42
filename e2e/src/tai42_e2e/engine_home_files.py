@@ -7,9 +7,7 @@ Each way a step is kept from its end is the home's own state, so it meets whatev
 from __future__ import annotations
 
 import fcntl
-import json
 import os
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
@@ -59,17 +57,6 @@ def kept_transcript(home: Path) -> Path:
         / "kept.jsonl"
     )
     transcript.parent.mkdir(parents=True, exist_ok=True)
-    return transcript
-
-
-def keep_values(home: Path, values: Mapping[str, str], *, redaction_owed: bool) -> Path:
-    """Add ``values`` to the kept transcript as one JSON line and, where ``redaction_owed``, to the record of the
-    values placed; the transcript."""
-    if redaction_owed:
-        redaction.record_placed_values(home, values)
-    transcript = kept_transcript(home)
-    with transcript.open("a", encoding="utf-8") as kept:
-        print(json.dumps(dict(values)), file=kept)
     return transcript
 
 

@@ -13,7 +13,7 @@ import contextlib
 import json
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -36,8 +36,6 @@ from tai42_e2e.session_driving import (
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
-from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot, put_case
-from tai42_e2e_fixtures.scripted_engine.written_down import written_down as scripted_written_down
 
 #: The kind's name, and its sign-in connector's id.
 CLAUDE_CODE = "claude_code"
@@ -374,54 +372,3 @@ def assert_engine_code_written(home: Path) -> None:
     assert {module.name: module.read_bytes() for module in (home / "engine").glob("*.py")} == {
         module.name: module.read_bytes() for module in shipped.glob("*.py")
     }
-
-
-# --- The scripted engine, for the cases no act on the real engine reaches -------------------------
-
-#: The scripts the sets' engines play.
-ENGINE_SCRIPTS = Path(__file__).with_name("engine_scripts")
-
-#: The script that plays in each turn the steps its input names; its docstring says which.
-PLAYS_EACH_INPUT = ENGINE_SCRIPTS / "plays_each_input.py"
-
-
-def play(stack: TaiStack, case_script: Path) -> None:
-    """Have every engine ``stack`` starts from now on play ``case_script``."""
-    put_case(case_slot(Path(stack.resources.storage_root)), case_script)
-
-
-async def playing(stack: TaiStack, uniq: Callable[[str], str], **fields: Any) -> tuple[ApiClient, str]:
-    """A person signed in, and an opened session of theirs whose engine plays each input; ``fields`` its template's."""
-    api = await signed_in(stack, uniq)
-    play(stack, PLAYS_EACH_INPUT)
-    return api, await claude_session(api, uniq, **fields)
-
-
-def steps(turn: Sequence[dict[str, Any]] = (), after: Sequence[dict[str, Any]] = ()) -> str:
-    """The input text that has ``plays_each_input.py`` play ``turn`` in the input's turn and ``after`` past its end."""
-    return json.dumps({"turn": list(turn), "after": list(after)})
-
-
-def engine_tool_results(count: int, size: int) -> list[dict[str, Any]]:
-    """The steps of ``count`` results of the engine's own tool calls, each ``size`` characters long."""
-    return [
-        {
-            "event": "tool.result",
-            "data": {"call_id": f"toolu_{n}", "name": "Read", "ok": True, "result": str(n) * size, "error": None},
-        }
-        for n in range(count)
-    ]
-
-
-async def played(
-    api: ApiClient, session_id: str, turn: Sequence[dict[str, Any]] = (), after: Sequence[dict[str, Any]] = ()
-) -> int:
-    """Run an input's turn whose engine plays ``turn``, then ``after``, to its ``turn.ended``; the turn's number."""
-    number = await sent_turn(api, session_id, steps(turn, after))
-    await turn_ended(api, session_id, number)
-    return number
-
-
-async def written_down(home: Path, record: str, count: int) -> list[dict[str, Any]]:
-    """The lines of ``record`` a script wrote on the engine's ``home``, in order, once ``count`` are written."""
-    return await scripted_written_down(home, record, count, deadline=SESSION_DEADLINE)
