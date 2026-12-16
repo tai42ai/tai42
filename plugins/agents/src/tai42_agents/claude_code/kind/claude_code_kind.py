@@ -122,12 +122,12 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def fork(self, rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
         """Carry the source session's conversation before ``turn`` into this session."""
-        await fork_conversation(rt, self._hold_of(rt).home, source, turn)
+        await fork_conversation(rt, self._hold_of(rt).session_home, source, turn)
 
     async def rewind(self, rt: SessionRuntime, turn: int) -> RewindResult:
         """Take the conversation back to before ``turn``."""
         hold = self._hold_of(rt)
-        return await rewind_conversation(rt, hold.delivery, hold.home, turn)
+        return await rewind_conversation(rt, hold.delivery, hold.session_home, turn)
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
         """Bring the engine down, or settle what the last one left."""
