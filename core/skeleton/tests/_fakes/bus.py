@@ -32,6 +32,8 @@ explicit list — empty included — models a configured bus with those siblings
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -49,6 +51,7 @@ from tai42_skeleton.app.bus import (
     WorkerState,
     presence_fresh,
 )
+from tai42_skeleton.app.bus.exclusive import process_exclusive
 from tai42_skeleton.app.bus.exit_latch import ExitLatch
 from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.bus_settings import BusSettings
@@ -216,6 +219,12 @@ class FakeBus(GracefulExit):
     @property
     def identity(self) -> WorkerIdentity:
         return self._identity
+
+    @asynccontextmanager
+    async def exclusive(self, name: str) -> AsyncIterator[None]:
+        """The fleet lock ``name`` as one process holds it: the bus's in-process twin."""
+        async with process_exclusive(name, wait_seconds=self.settings.lock_wait_seconds):
+            yield
 
     @property
     def member_identity(self) -> WorkerIdentity:

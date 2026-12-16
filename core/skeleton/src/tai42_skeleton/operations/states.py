@@ -1,9 +1,10 @@
-"""Operations for the subject-keyed state store and its sibling template and retention doors.
+"""Operations for the subject-keyed state store and its sibling retention door.
 
-Covers ``/api/states*``, ``/api/state-templates*`` and ``/api/state-retention/prune``.
+Covers ``/api/states*`` and ``/api/state-retention/prune``; the template collection's operations are in
+:mod:`tai42_skeleton.operations.state_templates`.
 Thin, request-free operations over the ``tai42_app.states`` facet (the HTTP routes in
 :mod:`tai42_skeleton.routers.states` are their adapters). Every operation runs its facet
-call inside :func:`_states_door`, which maps the store's typed errors
+call inside :func:`~tai42_skeleton.operations.states_door.states_door`, which maps the store's typed errors
 (:mod:`tai42_contract.states.errors`) to the operation error the adapter answers with —
 501 not-configured, 404 not-found, 409 exists/in-use/conflict, 422 schema/subject/regime/
 path/value, 412 narrowing-needs-confirmation — so one mapping governs every door.
@@ -16,8 +17,6 @@ API without the door forging provenance.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any
 
 from pydantic import ValidationError
@@ -30,35 +29,12 @@ from tai42_contract.states import (
     StateDeclaration,
     StateRecord,
     StateSubject,
-    StateTemplateDocument,
     TemplateJqApplyResult,
     TemplateJqResult,
     WriteOrigin,
     WritesPage,
 )
-from tai42_contract.states.errors import (
-    AttachConflictError,
-    DeclarationInUseError,
-    DeferredCallRefusedError,
-    InvalidPathError,
-    NonAdditiveRedeclareError,
-    RegimeViolationError,
-    SchemaValidationError,
-    StateExistsError,
-    StateNotFoundError,
-    StatePendingSaveFailedError,
-    StatePendingSaveTimeoutError,
-    StatesError,
-    StatesNotConfiguredError,
-    SubjectFoldError,
-    SubjectRefusedError,
-    TemplateExistsError,
-    TemplateInUseError,
-    TemplateValidationError,
-    ValueValidationError,
-)
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.operations import (
     ConflictError,
     NotFoundError,
@@ -86,59 +62,9 @@ from tai42_skeleton.operations.response_models.states import (
     StateSearchPage,
     StateStats,
     StateSubjectsPage,
-    StateTemplateCatalog,
 )
+from tai42_skeleton.operations.states_door import states_door, states_facet
 from tai42_skeleton.states.service.records import FoldMode
-
-# The machine-readable code the states OFF refusal carries; the message is the store's own.
-_NOT_CONFIGURED_CODE = "states-not-configured"
-
-# The store's typed errors → the operation error (hence HTTP status) the door answers.
-# StatesNotConfiguredError is handled first (it carries the stable OFF code); every other
-# class maps by exact type, so a new error class added upstream fails LOUDLY as a 500
-# rather than being silently mis-mapped.
-_ERROR_MAP: dict[type[StatesError], type] = {
-    StateNotFoundError: NotFoundError,
-    StateExistsError: ConflictError,
-    NonAdditiveRedeclareError: ConflictError,
-    DeclarationInUseError: ConflictError,
-    SubjectFoldError: ConflictError,
-    TemplateExistsError: ConflictError,
-    TemplateInUseError: ConflictError,
-    AttachConflictError: ConflictError,
-    SubjectRefusedError: ValidationRejectedError,
-    SchemaValidationError: ValidationRejectedError,
-    InvalidPathError: ValidationRejectedError,
-    ValueValidationError: ValidationRejectedError,
-    RegimeViolationError: ValidationRejectedError,
-    TemplateValidationError: ValidationRejectedError,
-    StatePendingSaveFailedError: ConflictError,
-    StatePendingSaveTimeoutError: UnavailableError,
-    DeferredCallRefusedError: ValidationRejectedError,
-}
-
-
-@contextmanager
-def _states_door() -> Iterator[None]:
-    """Translate the store's typed errors into the operation error the adapter maps to a status.
-
-    The one seam every states operation runs its facet call through.
-    """
-    try:
-        yield
-    except StatesNotConfiguredError as exc:
-        raise NotSupportedError(str(exc), extra={"code": _NOT_CONFIGURED_CODE}) from exc
-    except StatesError as exc:
-        mapped = _ERROR_MAP.get(type(exc))
-        if mapped is None:
-            raise
-        # A structured payload the raiser attached (e.g. a reconcile refusal's orphan list)
-        # rides onto the operation error body so a UI keys its follow-up on the data.
-        raise mapped(str(exc), extra=exc.extra) from exc
-
-
-def _states():
-    return instance.app.states
 
 
 def _subject(target_kind: str, target_name: str, kind: str, key: str) -> StateSubject:
@@ -168,10 +94,10 @@ async def list_states() -> list[dict[str, Any]]:
 
     The ``updated_at`` timestamp is the Updated column.
     """
-    with _states_door():
+    with states_door():
         # ``mode="json"`` so the served ``updated_at`` datetime encodes as an ISO string;
         # a python-mode dump leaves a raw datetime the JSON response cannot serialize.
-        return [decl.model_dump(mode="json") for decl in await _states().list_declarations()]
+        return [decl.model_dump(mode="json") for decl in await states_facet().list_declarations()]
 
 
 @operation(
@@ -187,8 +113,8 @@ async def get_state(name: str) -> dict[str, Any]:
     ``attachments``, computed ``regimes`` and ``updated_at`` (the ISO timestamp of its last
     write).
     """
-    with _states_door():
-        return await _states().served_declaration(name)
+    with states_door():
+        return await states_facet().served_declaration(name)
 
 
 @operation(
@@ -210,9 +136,9 @@ async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
         decl = StateDeclaration.model_validate(body)
     except ValidationError as exc:
         raise ValidationRejectedError(f"invalid declaration: {exc.errors(include_url=False)}") from exc
-    with _states_door():
+    with states_door():
         try:
-            saved = await _states().put_declaration(decl)
+            saved = await states_facet().put_declaration(decl)
         except ValueError as exc:
             # ``effective_schema`` supplied by a client (computed by the platform) is a
             # rejected input, not a store fault.
@@ -229,8 +155,8 @@ async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
 )
 async def delete_state(name: str) -> dict[str, Any]:
     """Delete a state with its records, attachments and aliases; refused while a consumer binds it."""
-    with _states_door():
-        await _states().delete_declaration(name)
+    with states_door():
+        await states_facet().delete_declaration(name)
     return {"deleted": True, "name": name}
 
 
@@ -242,8 +168,8 @@ async def delete_state(name: str) -> dict[str, Any]:
 )
 async def state_stats(name: str) -> dict[str, Any]:
     """Record counts for a state — the total and the per-subject-kind breakdown."""
-    with _states_door():
-        return await _states().stats(name)
+    with states_door():
+        return await states_facet().stats(name)
 
 
 # --------------------------------------------------------------------------- #
@@ -257,8 +183,8 @@ async def state_stats(name: str) -> dict[str, Any]:
 )
 async def list_state_attachments(name: str) -> list[dict[str, Any]]:
     """Every template attached on the state — its path, resolved parameters and declarations."""
-    with _states_door():
-        return await _states().list_attachments(name)
+    with states_door():
+        return await states_facet().list_attachments(name)
 
 
 @operation(
@@ -272,8 +198,8 @@ async def get_state_attachment(name: str, template: str) -> dict[str, Any]:
 
     The same row the list serves. A template not attached on the state is a 404.
     """
-    with _states_door():
-        rows = await _states().list_attachments(name, template=template)
+    with states_door():
+        rows = await states_facet().list_attachments(name, template=template)
     if not rows:
         raise NotFoundError(f"template {template!r} is not attached on state {name!r}")
     return rows[0]
@@ -295,8 +221,8 @@ async def attach_state_template(name: str, template: str, body: dict[str, Any]) 
         attach_body = AttachBody.model_validate(body)
     except ValidationError as exc:
         raise ValidationRejectedError(f"invalid attach body: {exc.errors(include_url=False)}") from exc
-    with _states_door():
-        held = await _states().attach(name, template, attach_body)
+    with states_door():
+        held = await states_facet().attach(name, template, attach_body)
     return {"attached": True, "state": name, "template": template, "held": [h.model_dump(mode="json") for h in held]}
 
 
@@ -314,15 +240,15 @@ async def update_state_attachment(
 
     Re-runs the attach validators and reconcilers and recomposes the effective schema.
     """
-    with _states_door():
-        held = await _states().update_attachment_declarations(name, template, declarations, options=options)
+    with states_door():
+        held = await states_facet().update_attachment_declarations(name, template, declarations, options=options)
     return {"updated": True, "state": name, "template": template, "held": [h.model_dump(mode="json") for h in held]}
 
 
 async def _require_attachment(name: str, template: str) -> None:
     """Raise the 404 for a template not attached on ``name`` (an unknown state attaches none)."""
-    with _states_door():
-        attached = await _states().list_attachments(name, template=template)
+    with states_door():
+        attached = await states_facet().list_attachments(name, template=template)
     if not attached:
         raise NotFoundError(f"template {template!r} is not attached on state {name!r}")
 
@@ -364,8 +290,8 @@ async def detach_state_template(name: str, template: str) -> dict[str, Any]:
         raise await holders_refusal(
             f"template {template!r} on state {name!r} cannot be detached", holders, "change those bindings first"
         )
-    with _states_door():
-        await _states().detach(name, template)
+    with states_door():
+        await states_facet().detach(name, template)
     return {"detached": True, "state": name, "template": template}
 
 
@@ -382,8 +308,8 @@ async def list_state_subjects(
     name: str, kind: str | None = None, limit: int | None = None, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the subjects holding a record for the state, optionally one ``kind``."""
-    with _states_door():
-        return await _states().list_subjects(name, kind=kind, limit=limit, cursor=cursor)
+    with states_door():
+        return await states_facet().list_subjects(name, kind=kind, limit=limit, cursor=cursor)
 
 
 @operation(
@@ -396,8 +322,8 @@ async def search_state_records(
     name: str, filters: dict[str, Any], limit: int | None = None, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of records whose document contains ``filters`` (a JSON containment match)."""
-    with _states_door():
-        return await _states().search(name, filters, limit=limit, cursor=cursor)
+    with states_door():
+        return await states_facet().search(name, filters, limit=limit, cursor=cursor)
 
 
 @operation(
@@ -413,8 +339,8 @@ async def validate_state_record(name: str, data: Any) -> dict[str, Any]:
     ``200`` body ``{fits: false, reasons: [...]}`` naming every misfit; a non-object body or an
     effective schema with a broken ``$ref`` is a ``422``, and an undeclared state a ``404``.
     """
-    with _states_door():
-        result = await _states().validate_record(name, data)
+    with states_door():
+        result = await states_facet().validate_record(name, data)
     return result.model_dump()
 
 
@@ -433,8 +359,8 @@ async def check_state_records(
     every reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the
     saves held by a failed save or by a reply's outcome that the page skipped.
     """
-    with _states_door():
-        page = await _states().check_records(name, kind=kind, limit=limit, cursor=cursor)
+    with states_door():
+        page = await states_facet().check_records(name, kind=kind, limit=limit, cursor=cursor)
     return page.model_dump(mode="json")
 
 
@@ -454,8 +380,8 @@ async def read_state_record(
     this holds for every single-record door.
     """
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        view = await _states().read(name, subject)
+    with states_door():
+        view = await states_facet().read(name, subject)
     return None if view is None else view.model_dump()
 
 
@@ -482,8 +408,8 @@ async def eval_state_template_jq(
     or a program that fails to evaluate is a 422. Read-only.
     """
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        result = await _states().eval_template_jq(name, subject, program, params or {})
+    with states_door():
+        result = await states_facet().eval_template_jq(name, subject, program, params or {})
     return result.model_dump()
 
 
@@ -513,8 +439,8 @@ async def apply_state_template_jq(
     evaluate or returns the wrong shape is a 422.
     """
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        result = await _states().apply_template_jq(
+    with states_door():
+        result = await states_facet().apply_template_jq(
             name, subject, program, input_, op_id=op_id, origin=WriteOrigin(meta={"template_jq": program})
         )
     return result.model_dump()
@@ -532,8 +458,8 @@ async def replace_state_record(
 ) -> dict[str, Any]:
     """Replace a subject's whole document with ``data`` (validated against the effective schema)."""
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        view = await _states().replace(name, subject, data, origin=WriteOrigin())
+    with states_door():
+        view = await states_facet().replace(name, subject, data, origin=WriteOrigin())
     return view.model_dump()
 
 
@@ -549,8 +475,8 @@ async def merge_state_record(
 ) -> dict[str, Any]:
     """Shallow top-level merge of ``patch`` into a subject's document."""
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        view = await _states().merge(name, subject, patch, origin=WriteOrigin())
+    with states_door():
+        view = await states_facet().merge(name, subject, patch, origin=WriteOrigin())
     return view.model_dump()
 
 
@@ -576,8 +502,8 @@ async def apply_state_record(
     replayed ``op_id``.
     """
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        result = await _states().apply(name, subject, ops, op_id=op_id, origin=WriteOrigin())
+    with states_door():
+        result = await states_facet().apply(name, subject, ops, op_id=op_id, origin=WriteOrigin())
     return result.model_dump()
 
 
@@ -591,8 +517,8 @@ async def apply_state_record(
 async def erase_state_record(name: str, target_kind: str, target_name: str, kind: str, key: str) -> dict[str, Any]:
     """Erase a subject's record; a fresh read then returns ``null``."""
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        await _states().erase(name, subject, origin=WriteOrigin())
+    with states_door():
+        await states_facet().erase(name, subject, origin=WriteOrigin())
     return {"erased": True}
 
 
@@ -621,8 +547,8 @@ async def fold_state_record(
         into_subject = StateSubject.model_validate(into)
     except ValidationError as exc:
         raise ValidationRejectedError(f"invalid fold target: {exc.errors(include_url=False)}") from exc
-    with _states_door():
-        return await _states().fold(name, subject, into_subject, mode, origin=WriteOrigin())
+    with states_door():
+        return await states_facet().fold(name, subject, into_subject, mode, origin=WriteOrigin())
 
 
 @operation(
@@ -647,8 +573,8 @@ async def list_state_writes(
     the last page).
     """
     subject = _subject(target_kind, target_name, kind, key)
-    with _states_door():
-        page = await _states().writes(name, subject, limit=limit, cursor=cursor)
+    with states_door():
+        page = await states_facet().writes(name, subject, limit=limit, cursor=cursor)
     return page.model_dump(mode="json")
 
 
@@ -663,83 +589,13 @@ async def state_consumers(name: str) -> list[dict[str, Any]]:
 
     A consumer family the deployment cannot list is a labelled, muted row.
     """
-    with _states_door():
-        return [row.model_dump() for row in await _states().consumers(name)]
+    with states_door():
+        return [row.model_dump() for row in await states_facet().consumers(name)]
 
 
 # --------------------------------------------------------------------------- #
-# Templates (the sibling collection) + retention                              #
+# Retention                                                                   #
 # --------------------------------------------------------------------------- #
-@operation(
-    summary="List state templates",
-    tags=["states"],
-    errors=[NotSupportedError],
-    response_model=StateTemplateCatalog,
-)
-async def list_state_templates() -> list[dict[str, Any]]:
-    """Every platform state-template document (the reusable schema fragments), each with the catalog columns.
-
-    ``attached_to`` (the number of states it is attached on) and ``shipped_default``
-    (whether it is an unedited shipped default).
-    """
-    with _states_door():
-        return await _states().list_templates_catalog()
-
-
-@operation(
-    summary="Get a state template",
-    tags=["states"],
-    errors=[NotSupportedError, NotFoundError],
-    response_model=StateTemplateDocument,
-)
-async def get_state_template(name: str) -> dict[str, Any]:
-    """One state-template document by name."""
-    with _states_door():
-        doc = await _states().get_template(name)
-    if doc is None:
-        raise NotFoundError(f"no state template named {name!r}")
-    return doc.model_dump()
-
-
-@operation(
-    summary="Create or replace a state template",
-    tags=["states"],
-    destructive=True,
-    errors=[NotSupportedError, ValidationRejectedError, ConflictError],
-    response_model=StateTemplateDocument,
-)
-async def put_state_template(name: str, document: dict[str, Any], replace: bool = False) -> dict[str, Any]:
-    """Upload a state-template document; the ``name`` is taken from the path.
-
-    An existing name without ``replace`` is refused so an overwrite is deliberate.
-    """
-    body = {**document, "name": name}
-    try:
-        doc = StateTemplateDocument.model_validate(body)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid template document: {exc.errors(include_url=False)}") from exc
-    with _states_door():
-        saved = await _states().put_template(doc, replace=replace)
-    return saved.model_dump()
-
-
-@operation(
-    summary="Delete a state template",
-    tags=["states"],
-    destructive=True,
-    errors=[NotSupportedError, NotFoundError, ConflictError],
-    response_model=StateDeleteResult,
-)
-async def delete_state_template(name: str) -> dict[str, Any]:
-    """Delete a state-template document; refused while it is still attached."""
-    with _states_door():
-        existing = await _states().get_template(name)
-        if existing is None:
-            raise NotFoundError(f"no state template named {name!r}")
-        await _states().delete_template(name)
-    return {"deleted": True, "name": name}
-
-
 @operation(
     summary="Prune expired state records",
     tags=["states"],
@@ -753,5 +609,5 @@ async def prune_state_retention() -> dict[str, Any]:
     Returns the per-state deleted counts and the saves held by a failed save or by a
     reply's outcome whose records it kept.
     """
-    with _states_door():
-        return (await _states().prune_expired()).model_dump(mode="json")
+    with states_door():
+        return (await states_facet().prune_expired()).model_dump(mode="json")

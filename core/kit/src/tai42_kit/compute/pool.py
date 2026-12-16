@@ -35,6 +35,10 @@ from tai42_kit.compute.errors import ComputePoolUnavailableError, ComputeWorkerL
 from tai42_kit.compute.job import JobOutcome, job_name, outcome_value, pack, run_job
 
 _STOPPED_BEFORE_THE_JOB_FINISHED = "the compute pool stopped before the job finished"
+_BROKE_BEFORE_THE_JOB_FINISHED = "the compute pool broke before the job finished"
+
+# How often a running pool asks the library whether its pool failed.
+_BREAK_CHECK_SECONDS = 0.1
 
 
 class ComputePool:
@@ -44,7 +48,9 @@ class ComputePool:
     nothing a long-lived worker accumulates outlives that many jobs; a job in flight is never
     interrupted by it. ``start`` launches the workers and ``stop`` ends them; a pool runs once. ``run`` on a pool
     that is not running raises :class:`~tai42_kit.compute.errors.ComputePoolUnavailableError`:
-    a job never runs anywhere but in a worker. A running pool is stopped when its process exits
+    a job never runs anywhere but in a worker. A running pool the library reports failed (:attr:`broken`) is ended
+    within a tenth of a second: its workers end and every job it still holds, sent to a worker or not, raises that
+    error; it stays broken and refuses later jobs. A running pool is stopped when its process exits
     through the interpreter or through ``multiprocessing``'s child exit. The pool's process must
     run OS threads (:meth:`runs_in_this_process`).
     """
@@ -63,9 +69,14 @@ class ComputePool:
         self._lock = threading.Lock()
         self._pool: ProcessPool | None = None
         self._stopped = False
+        self._broke = False
         self._in_flight: set[Future[Any]] = set()
-        self._in_flight_at_stop: frozenset[Future[Any]] = frozenset()
+        # The jobs held when the library pool was ended, and why it ended.
+        self._in_flight_at_end: frozenset[Future[Any]] = frozenset()
+        self._end_reason = _STOPPED_BEFORE_THE_JOB_FINISHED
         self._exit_stop: multiprocessing.util.Finalize | None = None
+        self._ended = threading.Event()
+        self._break_watch: threading.Thread | None = None
 
     @property
     def workers(self) -> int:
@@ -74,14 +85,15 @@ class ComputePool:
 
     @property
     def broken(self) -> bool:
-        """Whether the library reports the running pool failed, as it does once an idle worker died.
+        """Whether the library reported the running pool failed, as it does once an idle worker died.
 
-        A broken pool refuses every job until it is stopped. A pool not started or stopped is not broken.
+        A broken pool refuses every job. A pool not started, or stopped before it broke, is not broken.
         """
         with self._lock:
             pool = self._pool
+            broke = self._broke
         # ``active`` is false once the library put a running pool into its error state.
-        return pool is not None and not pool.active
+        return broke or (pool is not None and not pool.active)
 
     @staticmethod
     def runs_in_this_process() -> bool:
@@ -122,6 +134,10 @@ class ComputePool:
             # Priority 0 runs at the top of the stdlib's exit function, before it joins a
             # process's children, which include this pool's workers.
             self._exit_stop = multiprocessing.util.Finalize(self, self.stop, exitpriority=0)
+            self._break_watch = threading.Thread(
+                target=self._watch_for_break, args=(pool,), name="compute-pool-break-watch", daemon=True
+            )
+            self._break_watch.start()
 
     def stop(self) -> None:
         """End the worker processes; a job still pending or running raises in its caller.
@@ -129,20 +145,44 @@ class ComputePool:
         Stopping a pool that never started only marks it stopped.
         """
         with self._lock:
-            pool, self._pool = self._pool, None
             exit_stop, self._exit_stop = self._exit_stop, None
             self._stopped = True
-            self._in_flight_at_stop = frozenset(self._in_flight)
         if exit_stop is not None:
             exit_stop.cancel()
-        if pool is None:
-            return
+        self._ended.set()
+        self._end(None, broke=False)
+        # A watch ending a broken pool has its workers ended once it returns.
+        watch = self._break_watch
+        if watch is not None and watch is not threading.current_thread():
+            watch.join()
+
+    def _watch_for_break(self, pool: ProcessPool) -> None:
+        """End ``pool`` once the library reports it failed: the library fails only the jobs it took from its queue."""
+        while not self._ended.wait(_BREAK_CHECK_SECONDS):
+            if not pool.active:
+                self._end(pool, broke=True)
+                return
+
+    def _end(self, only: ProcessPool | None, *, broke: bool) -> None:
+        """End the library pool (only when it is ``only``, if given) and fail every job it holds.
+
+        ``broke`` says why it ends: it failed, or it was stopped.
+        """
+        reason = _BROKE_BEFORE_THE_JOB_FINISHED if broke else _STOPPED_BEFORE_THE_JOB_FINISHED
+        with self._lock:
+            pool = self._pool
+            if pool is None or (only is not None and pool is not only):
+                return
+            self._pool = None
+            self._broke = broke
+            self._end_reason = reason
+            self._in_flight_at_end = frozenset(self._in_flight)
         pool.stop()
         pool.join()
         # Joined: no pool thread settles a future any more.
-        for future in self._in_flight_at_stop:
+        for future in self._in_flight_at_end:
             if not future.done():
-                future.set_exception(ComputePoolUnavailableError(_STOPPED_BEFORE_THE_JOB_FINISHED))
+                future.set_exception(ComputePoolUnavailableError(reason))
 
     async def run[T, *Ts](self, fn: Callable[[*Ts], T], /, *args: *Ts, timeout: float | None = None) -> T:
         """Run ``fn(*args)`` in a worker process and return its result.
@@ -183,10 +223,10 @@ class ComputePool:
                     f"the worker running compute job {name} ended with exit code {exc.exitcode}"
                 ) from exc
             if isinstance(exc, BrokenProcessPool):
-                if future in self._in_flight_at_stop:
+                if future in self._in_flight_at_end:
                     # The library's own shutdown closes the channel a job's result travels on, and a
                     # manager thread that reads it then reports the pool broken.
-                    raise ComputePoolUnavailableError(_STOPPED_BEFORE_THE_JOB_FINISHED) from exc
+                    raise ComputePoolUnavailableError(self._end_reason) from exc
                 raise ComputePoolUnavailableError(f"the compute pool broke while running {name}") from exc
             raise
 
@@ -194,7 +234,7 @@ class ComputePool:
         with self._lock:
             pool = self._pool
             if pool is None:
-                state = "was stopped" if self._stopped else "is not started"
+                state = "was stopped" if self._stopped else "broke" if self._broke else "is not started"
                 raise ComputePoolUnavailableError(f"the compute pool {state}; {name} cannot run")
             try:
                 future = pool.schedule(run_job, args=(payload,), timeout=timeout)

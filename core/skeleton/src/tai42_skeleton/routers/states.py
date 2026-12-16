@@ -2,13 +2,16 @@
 
 Covers ``/api/states*``, the siblings ``/api/state-templates*`` and ``/api/state-pending-saves*``,
 and ``/api/state-retention/prune``.
-Thin adapters over the operations in :mod:`tai42_skeleton.operations.states`; each door's
+Thin adapters over the operations in :mod:`tai42_skeleton.operations.states` (the template collection's in
+:mod:`tai42_skeleton.operations.state_templates`); each door's
 body/query is parsed at the HTTP edge into the operation's flat kwargs. The sibling
 ``/api/state-templates`` collection keeps the templates OFF the ``/api/states/{name}``
 position, so a state literally named ``templates`` stays reachable at ``GET
 /api/states/templates`` while ``GET /api/state-templates`` lists templates; the
 literal-prefix sibling + retention routes register BEFORE the ``/api/states`` template
-routes so the most-specific match is unambiguous.
+routes so the most-specific match is unambiguous. A state template is uploaded and read back as
+``{"document": {...}, "jq": "<its jq file>"}``: ``jq`` is optional on upload and ``null`` on read when the
+template has none.
 
 Success bodies are ``{"data": ...}``; failures are ``{"error": "<message>"}`` (the states
 OFF refusal also carries a stable ``code``).
@@ -24,6 +27,18 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, read_json_object
+from tai42_skeleton.operations.state_templates import (
+    delete_state_template as _delete_state_template_op,
+)
+from tai42_skeleton.operations.state_templates import (
+    get_state_template as _get_state_template_op,
+)
+from tai42_skeleton.operations.state_templates import (
+    list_state_templates as _list_state_templates_op,
+)
+from tai42_skeleton.operations.state_templates import (
+    put_state_template as _put_state_template_op,
+)
 from tai42_skeleton.operations.states import (
     apply_state_record as _apply_state_record_op,
 )
@@ -38,9 +53,6 @@ from tai42_skeleton.operations.states import (
 )
 from tai42_skeleton.operations.states import (
     delete_state as _delete_state_op,
-)
-from tai42_skeleton.operations.states import (
-    delete_state_template as _delete_state_template_op,
 )
 from tai42_skeleton.operations.states import (
     detach_state_template as _detach_state_template_op,
@@ -61,16 +73,10 @@ from tai42_skeleton.operations.states import (
     get_state_attachment as _get_state_attachment_op,
 )
 from tai42_skeleton.operations.states import (
-    get_state_template as _get_state_template_op,
-)
-from tai42_skeleton.operations.states import (
     list_state_attachments as _list_state_attachments_op,
 )
 from tai42_skeleton.operations.states import (
     list_state_subjects as _list_state_subjects_op,
-)
-from tai42_skeleton.operations.states import (
-    list_state_templates as _list_state_templates_op,
 )
 from tai42_skeleton.operations.states import (
     list_state_writes as _list_state_writes_op,
@@ -86,9 +92,6 @@ from tai42_skeleton.operations.states import (
 )
 from tai42_skeleton.operations.states import (
     put_state as _put_state_op,
-)
-from tai42_skeleton.operations.states import (
-    put_state_template as _put_state_template_op,
 )
 from tai42_skeleton.operations.states import (
     read_state_record as _read_state_record_op,
@@ -269,8 +272,12 @@ async def _extract_writes_query(request: Request) -> dict[str, Any]:
     return {"limit": _optional_int(request, "limit"), "cursor": request.query_params.get("cursor")}
 
 
-async def _extract_template_document(request: Request) -> dict[str, Any]:
-    return {"document": await read_json_object(request), "replace": _query_bool(request, "replace")}
+async def _extract_template_install(request: Request) -> dict[str, Any]:
+    body = await read_json_object(request)
+    jq = body.get("jq")
+    if jq is not None and not isinstance(jq, str):
+        raise BadRequestError("body field 'jq' must be a string or null")
+    return {"document": _require_object(body, "document"), "jq": jq, "replace": _query_bool(request, "replace")}
 
 
 async def _extract_pending_saves_query(request: Request) -> dict[str, Any]:
@@ -307,7 +314,7 @@ put_state_template = register_operation_route(
     operation_metadata_of(_put_state_template_op),
     path="/api/state-templates/{name}",
     method="PUT",
-    context_extractor=_extract_template_document,
+    context_extractor=_extract_template_install,
     action="write",
 )
 delete_state_template = register_operation_route(

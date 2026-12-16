@@ -253,11 +253,13 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     sections = _json(resp)["data"]
     by_name = {s["name"]: s["secret"] for s in sections}
     # Exactly the registered core sections, in their replay order: ``storage`` restores right
-    # after ``env``, and ``states`` before every section that restores a binding.
+    # after ``env``, ``jq_library`` before ``states``, and ``states`` before every section that
+    # restores a binding.
     assert [s["name"] for s in sections] == [
         "manifest",
         "env",
         "storage",
+        "jq_library",
         "access_control",
         "sub_mcp",
         "states",

@@ -91,7 +91,7 @@ async def test_restore_email_collision_is_a_per_user_error(monkeypatch):
 
 
 async def test_import_refuses_a_newer_version():
-    with pytest.raises(BackupPayloadVersionError, match="newer than this build supports"):
+    with pytest.raises(BackupPayloadVersionError, match="version 99 is not read by this build, which reads 2"):
         await import_accounts({"version": 99, "users": []})
     # A missing version is its own refusal.
     with pytest.raises(BackupPayloadVersionError, match="no valid version"):
@@ -99,15 +99,14 @@ async def test_import_refuses_a_newer_version():
 
 
 async def test_import_refuses_a_version_1_archive_before_any_write(monkeypatch):
-    # A version-1 archive carries a per-user role the current format does not: refused
-    # loudly, naming the version, before the store is even reached.
+    # Only the current archive format is read: a version-1 archive is refused before the store
+    # is reached.
     pg = ScriptedPg()
     _pg(monkeypatch, pg)
     monkeypatch.setattr(backup, "accounts_store_configured", lambda: True)
     monkeypatch.setattr(backup, "component_store_settings", lambda _c: _settings())
-    with pytest.raises(BackupPayloadVersionError, match="version 1 predates") as raised:
+    with pytest.raises(BackupPayloadVersionError, match="version 1 is not read by this build, which reads 2"):
         await import_accounts({"version": 1, "users": [_payload_user("usr-a", "a@x.io") | {"role": "admin"}]})
-    assert "recreate the archive from a deployment on the current baseline" in str(raised.value)
     assert pg.executed == []
 
 

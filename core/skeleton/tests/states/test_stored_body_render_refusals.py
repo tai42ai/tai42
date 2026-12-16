@@ -8,6 +8,7 @@ program and the id (or the inline body), never an unmapped error.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,13 +17,15 @@ from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import ValidationRejectedError
-from tai42_skeleton.operations import states as ops
+from tai42_skeleton.operations import state_templates as ops
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
+from .._fakes.bus import FakeBus
 from .._fakes.template_holders import app_held_by
 from ..template.test_resource_manager import _InMemoryStorage
 from .fake_service_store import _STATE, FakeStatesStore, _subject
@@ -69,7 +72,8 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
 def svc(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager):
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
-    monkeypatch.setattr(ops, "_states", lambda: service)
+    monkeypatch.setattr(ops, "states_facet", lambda: StatesFacet(SimpleNamespace(_states_service=service)))  # type: ignore[arg-type]
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         yield service
 

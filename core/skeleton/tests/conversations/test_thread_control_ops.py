@@ -19,7 +19,6 @@ from tests.agent._memoryless import MemorylessTestAgent
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -28,6 +27,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import FakeManager, create_record, serve_stores
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -85,7 +85,7 @@ def wired(monkeypatch):
     fake = FakeRecordRedis()
     monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(thread_lease_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(persons_module, "client_ctx", make_record_client_ctx(fake))
     manager = FakeManager(_channel_route())
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)

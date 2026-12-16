@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import copy
 import time
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from pydantic import ValidationError
@@ -279,73 +281,170 @@ class _TemplateMixin(_StatesServiceBase):
         await self._compile_by_id_reconcile(template)
         return template, {**template.to_document(), "schema": body["schema"]}
 
-    async def put_template(self, doc: StateTemplateDocument, *, replace: bool) -> StateTemplateDocument:
-        """Store a template document, validating every live attach before the write.
+    async def jq_library_referee(self, changes: Mapping[str, str | None]) -> list[str]:
+        """The state store's jq library referee: one line per stored template a library write breaks.
 
-        Runs every registered attach validator over each live attach before the write (a
-        raise leaves the stored document untouched), under the attachments lock so what the
-        validators judge cannot change before the write; overwriting an existing name without
-        ``replace`` raises :class:`TemplateExistsError`.
+        Called with the written library pinned as the current one, every stored template's programs compile again
+        as its save compiled them, except the templates whose own jq file the write names: the door that names a
+        template's file installs or removes that template's document in the same write. A template whose program
+        does not compile is one line naming it and its first failing program; any other failure raises. ``[]`` when
+        the states feature is off.
+        """
+        from tai42_skeleton.jq_library import template_name
+        from tai42_skeleton.states import service as _pkg
+
+        if not _pkg.states_store_configured():
+            return []
+        own = {template_name(file_id) for file_id in changes}
+        broken: list[str] = []
+        for row in await self._store.list_templates():
+            name, body = row["name"], row["body"]
+            if name in own:
+                continue
+            try:
+                resolved_body, _by_id = await self._resolve_template_body(name, body)
+                template = await validate_template(resolved_body)
+                await self._compile_by_id_declarations_check(template)
+                await self._compile_by_id_template_jq(template)
+                await self._compile_by_id_reconcile(template)
+            except TemplateValidationError as exc:
+                if not isinstance(exc.__cause__, JqProgramError):
+                    raise
+                broken.append(f"state template {name!r}: {exc}")
+        return broken
+
+    async def put_template(
+        self,
+        doc: StateTemplateDocument,
+        *,
+        replace: bool,
+        before_write: Callable[[], Awaitable[object]] | None = None,
+    ) -> StateTemplateDocument:
+        """Store one template document: :meth:`put_templates` of the set holding ``doc`` alone."""
+        return (await self.put_templates([doc], replace=replace, before_write=before_write))[0]
+
+    async def put_templates(
+        self,
+        docs: Sequence[StateTemplateDocument],
+        *,
+        replace: bool,
+        before_write: Callable[[], Awaitable[object]] | None = None,
+    ) -> list[StateTemplateDocument]:
+        """Store a set of template documents as one write, validating every live attach before it.
+
+        Every document is validated first; a set where any refuses raises one
+        :class:`TemplateValidationError` naming each refused document (a set of one raises its own), and nothing
+        is written. Then, under the attachments lock so what the validators judge cannot change before the write,
+        every registered attach validator runs over each live attach of each template, the state's effective schema
+        composed with every template of the set at its new body (a raise leaves every stored document untouched);
+        overwriting an existing name without ``replace`` raises :class:`TemplateExistsError`. ``before_write`` runs
+        once under the same lock after every check has passed, before the documents are written in one transaction.
         """
         self._ensure_available()
-        template, stored_body = await self._validated_template_write(doc)
+        validated = await self._validated_template_set(docs)
+        written = {template.name: template for template, _body in validated}
+        template_docs = [StateTemplateDocument.model_validate(stored_body) for _template, stored_body in validated]
         async with self.attachments_lock():
-            existing = await self._store.get_template(template.name)
-            if existing is not None and not replace:
-                raise TemplateExistsError(
-                    f"template {template.name!r} already exists — upload with replace=true to overwrite it"
-                )
-            template_doc = StateTemplateDocument.model_validate(stored_body)
-            attachment_rows = await self._store.list_attachments_of_template(template.name)
-            rewrites: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
-            for row in attachment_rows:
-                attachment_declarations = dict(row["declarations"] or {})
-                resolved = self._effective_parameters(template, dict(row["parameters"] or {}))
-                try:
-                    await self._validate_attach_values(template, resolved, attachment_declarations)
-                    effective = compose_effective_schema(
-                        await _resolve_state_schema(
-                            f"state {row['state']!r} schema", (await self._require_declaration(row["state"]))["schema"]
-                        ),
-                        [
-                            (m, p, pa)
-                            for m, p, pa, _d in await self._load_state_attachments(
-                                row["state"], override={template.name: template}
-                            )
-                        ],
-                    )
-                    await self._run_attach_validators(
-                        row["state"], list(row["path"]), template_doc, attachment_declarations, effective
-                    )
-                except (TemplateValidationError, SchemaValidationError) as exc:
-                    raise TemplateInUseError(
-                        f"template {template.name!r} cannot be replaced: its attach on state {row['state']!r} "
-                        f"no longer validates: {exc}"
-                    ) from exc
-                rewrites.append((row["state"], resolved, effective))
-            rewrites.sort(key=lambda item: item[0])
-            # One transaction: every attached declaration is locked (sorted order) before the template
+            for template, _body in validated:
+                await self.refuse_existing_template(template.name, replace=replace)
+            rewrites: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+            for (template, _body), template_doc in zip(validated, template_docs, strict=True):
+                rewrites.extend(await self._attachment_rewrites(template, template_doc, written))
+            rewrites.sort(key=lambda item: (item[0], item[1]))
+            if before_write is not None:
+                await before_write()
+            # One transaction: every attached declaration is locked (sorted order) before a template
             # row changes, and each attachment rewrite bumps its declaration's version, so no reader
-            # sees the new template with an attached declaration's old version.
+            # sees a new template with an attached declaration's old version.
             async with self._store.begin() as conn:
-                await self._store.lock_declarations([state for state, _r, _e in rewrites], conn=conn)
-                await self._store.upsert_template(template.name, stored_body, None, conn=conn)
-                for state, resolved, effective in rewrites:
+                await self._store.lock_declarations(sorted({state for state, *_rest in rewrites}), conn=conn)
+                for template, stored_body in validated:
+                    await self._store.upsert_template(template.name, stored_body, None, conn=conn)
+                for state, name, resolved, effective in rewrites:
                     await self._store.update_attachment_parameters(
-                        state, template.name, resolved, effective_schema=effective, conn=conn
+                        state, name, resolved, effective_schema=effective, conn=conn
                     )
-            return template_doc
+            return template_docs
 
-    async def delete_template(self, name: str) -> None:
-        """Delete a template document; refused while it is attached."""
+    async def _validated_template_set(
+        self, docs: Sequence[StateTemplateDocument]
+    ) -> list[tuple[StateTemplate, dict[str, Any]]]:
+        """Every document of one write validated, or one :class:`TemplateValidationError` naming each refused one.
+
+        A name given twice refuses the set; a set of one raises its document's own error.
+        """
+        repeated = sorted(name for name, count in Counter(doc.name for doc in docs).items() if count > 1)
+        if repeated:
+            raise TemplateValidationError(f"template(s) {repeated} appear more than once in one write")
+        validated: list[tuple[StateTemplate, dict[str, Any]]] = []
+        refused: list[tuple[str, TemplateValidationError]] = []
+        for doc in docs:
+            try:
+                validated.append(await self._validated_template_write(doc))
+            except TemplateValidationError as exc:
+                refused.append((doc.name, exc))
+        if not refused:
+            return validated
+        if len(docs) == 1:
+            raise refused[0][1]
+        first = refused[0][1]
+        raise TemplateValidationError("; ".join(f"template {name!r}: {exc}" for name, exc in refused)) from first
+
+    async def _attachment_rewrites(
+        self, template: StateTemplate, template_doc: StateTemplateDocument, written: dict[str, StateTemplate]
+    ) -> list[tuple[str, str, dict[str, Any], dict[str, Any]]]:
+        """``(state, template, parameters, effective schema)`` per live attach of ``template`` at its new body.
+
+        Each attach's state composes its effective schema with every template of the write, ``written``, at its new
+        body. An attach that no longer validates raises :class:`TemplateInUseError` naming it.
+        """
+        rewrites: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+        for row in await self._store.list_attachments_of_template(template.name):
+            attachment_declarations = dict(row["declarations"] or {})
+            resolved = self._effective_parameters(template, dict(row["parameters"] or {}))
+            try:
+                await self._validate_attach_values(template, resolved, attachment_declarations)
+                effective = compose_effective_schema(
+                    await _resolve_state_schema(
+                        f"state {row['state']!r} schema", (await self._require_declaration(row["state"]))["schema"]
+                    ),
+                    [(m, p, pa) for m, p, pa, _d in await self._load_state_attachments(row["state"], override=written)],
+                )
+                await self._run_attach_validators(
+                    row["state"], list(row["path"]), template_doc, attachment_declarations, effective
+                )
+            except (TemplateValidationError, SchemaValidationError) as exc:
+                raise TemplateInUseError(
+                    f"template {template.name!r} cannot be replaced: its attach on state {row['state']!r} "
+                    f"no longer validates: {exc}"
+                ) from exc
+            rewrites.append((row["state"], template.name, resolved, effective))
+        return rewrites
+
+    async def refuse_existing_template(self, name: str, *, replace: bool) -> None:
+        """Raise :class:`TemplateExistsError` when a template ``name`` is stored and ``replace`` is not set."""
         self._ensure_available()
-        if await self._store.get_template(name) is None:
-            raise StateNotFoundError(f"no template {name!r}")
-        attachments = await self._store.list_attachments_of_template(name)
-        if attachments:
-            states = ", ".join(sorted(m["state"] for m in attachments))
-            raise TemplateInUseError(f"template {name!r} is attached on state(s) {states} — detach it first")
-        await self._store.delete_template(name)
+        if not replace and await self._store.get_template(name) is not None:
+            raise TemplateExistsError(f"template {name!r} already exists — upload with replace=true to overwrite it")
+
+    async def delete_template(self, name: str, *, before_delete: Callable[[], Awaitable[object]] | None = None) -> None:
+        """Delete a template document; refused while it is attached.
+
+        Runs under the attachments lock, so no attach or template write lands between the checks and the
+        delete. ``before_delete`` runs under the same lock once the document is found and not attached, before
+        it is deleted; a raise from it leaves the document stored.
+        """
+        self._ensure_available()
+        async with self.attachments_lock():
+            if await self._store.get_template(name) is None:
+                raise StateNotFoundError(f"no template {name!r}")
+            attachments = await self._store.list_attachments_of_template(name)
+            if attachments:
+                states = ", ".join(sorted(m["state"] for m in attachments))
+                raise TemplateInUseError(f"template {name!r} is attached on state(s) {states} — detach it first")
+            if before_delete is not None:
+                await before_delete()
+            await self._store.delete_template(name)
 
     # -- rendered templates ----------------------------------------------------
     async def _render_body(self, template: StateTemplate, where: str, text: TemplatedText) -> str:

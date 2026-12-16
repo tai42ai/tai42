@@ -35,7 +35,6 @@ from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -43,6 +42,7 @@ from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.registry import operation_registry
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
 from .conftest import FakeManager
@@ -162,7 +162,7 @@ def store(monkeypatch) -> ConversationRecordStore:
     monkeypatch.setattr(ledger_module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(target_config_module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(thread_lease_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", make_record_client_ctx(fake))
     return ConversationRecordStore(ConversationsSettings())
 
 

@@ -131,7 +131,7 @@ async def _write(kind: str) -> None:
     elif kind == "fold_into":
         await svc.fold(_STATE, _subject(_OTHER), _subject(_PERSON), "switch", origin=_ORIGIN)
     else:
-        await svc.restore_records(_STATE, [_restore_row(_PERSON)], origin=_ORIGIN)
+        await svc.restore_records(_STATE, [_restore_row(_PERSON)], origin=_ORIGIN, overwrite=True)
 
 
 @pytest.mark.parametrize("kind", ["replace", "apply", "apply_batch", "fold_subject", "fold_into", "restore"])
@@ -186,13 +186,13 @@ async def test_an_alias_restore_naming_a_marked_person_writes_no_alias(lua_env, 
 
     for row in (_alias_row(_PERSON, "someone"), _alias_row("someone", _PERSON)):
         with pytest.raises(PersonErasingError):
-            await _service().restore_aliases(_STATE, [row], origin=_ORIGIN)
+            await _service().restore_aliases(_STATE, [row], origin=_ORIGIN, overwrite=True)
 
     assert states_pg.aliases == {}
 
 
 async def test_an_alias_restore_naming_a_person_with_no_row_restores(lua_env, states_pg):
-    await _service().restore_aliases(_STATE, [_alias_row("ghost", "someone")], origin=_ORIGIN)
+    await _service().restore_aliases(_STATE, [_alias_row("ghost", "someone")], origin=_ORIGIN, overwrite=True)
 
     assert list(states_pg.aliases) == [(_STATE, "agent", "echo", "person", "ghost")]
 

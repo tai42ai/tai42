@@ -80,6 +80,12 @@ The row's ``state`` is
 the process announced, from its departure decision or the start of its stop until the
 life ends.
 
+Fleet lock
+----------
+:meth:`WorkerBus.exclusive` holds a named lock one holder at a time across the fleet: a
+heartbeat-refreshed Redis lease under ``{ns}:v{major}:bus:lock:{name}``, or a process-wide
+lock on :meth:`WorkerBus.local` (:mod:`~tai42_skeleton.app.bus.exclusive`).
+
 Fork safety
 -----------
 A forked child (an rq work-horse per job, a celery prefork pool child per task)
@@ -99,6 +105,7 @@ from __future__ import annotations
 # pooled connection every mixin opens.
 from tai42_kit.clients import client_ctx
 
+from tai42_skeleton.app.bus.exclusive import FleetLockLostError
 from tai42_skeleton.app.bus.exit_latch import ExitHold, ExitRefusal
 from tai42_skeleton.app.bus.models import (
     TRANSPORT_ERRORS,
@@ -127,6 +134,7 @@ __all__ = [
     "TRANSPORT_ERRORS",
     "ExitHold",
     "ExitRefusal",
+    "FleetLockLostError",
     "FleetResult",
     "LastOp",
     "LocalApplyResult",

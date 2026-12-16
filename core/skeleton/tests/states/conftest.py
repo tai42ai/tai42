@@ -23,8 +23,8 @@ store leans on:
   (xmax = 0) AS inserted``) reports ``inserted`` true only on a fresh row and leaves an
   existing row's ``updated_at`` untouched, exactly as the no-op update does;
 * ``data @> %s::jsonb`` containment, keyset tuple comparison over the four subject columns,
-  ``jsonb_object_keys`` field counts, ``ON CONFLICT DO NOTHING`` on the op ledger, and the
-  ``make_interval`` retention predicates are all modeled.
+  ``jsonb_object_keys`` field counts, ``ON CONFLICT DO NOTHING`` on the op ledger and on the
+  record and alias restores, and the ``make_interval`` retention predicates are all modeled.
 
 The primary keys are enforced (a re-insert without ``ON CONFLICT`` raises a real
 ``UniqueViolation``), so the store's upsert clauses are exercised as written.
@@ -825,10 +825,14 @@ def _insert_write(cur, pg, norm, params):
     r"VALUES \(%s, %s, %s, %s, %s, %s, clock_timestamp\(\)\) ON CONFLICT"
 )
 def _upsert_record_data(cur, pg, norm, params):
-    # replace / restore / fold-merge: always writes data + a fresh updated_at.
+    # replace / restore / fold-merge: writes data + a fresh updated_at; ``DO NOTHING`` leaves a
+    # stored row as it is and returns no row.
     state, tk, tn, kind, key, data = params
     rkey = (state, tk, tn, kind, key)
     row = pg.records.get(rkey)
+    if row is not None and "DO NOTHING" in norm:
+        cur._one = None
+        return
     stamp = pg.now()
     if row is None:
         pg.records[rkey] = {
@@ -1035,6 +1039,10 @@ def _insert_alias(cur, pg, norm, params):
         "canonical_key": ckey,
         "mode": mode,
     }
+    if "DO NOTHING" in norm and key in pg.aliases:
+        cur.rowcount = 0
+        return
+    cur.rowcount = 1
     if "ON CONFLICT" in norm:
         pg.aliases[key] = values
         return

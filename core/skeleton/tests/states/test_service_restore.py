@@ -64,7 +64,7 @@ async def test_restore_records_refuses_a_bad_person_row_and_writes_nothing(
     rows = [_person_row("known", 1), _person_row("ghost", 2)]
     # the offending row's index AND its subject ride the refusal, and nothing is written
     with pytest.raises(SubjectRefusedError, match="restore row 1"):
-        await svc.restore_records("alerts", rows, origin=WriteOrigin(consumer="backup-restore"))
+        await svc.restore_records("alerts", rows, origin=WriteOrigin(consumer="backup-restore"), overwrite=True)
     assert store.records == {}
 
 
@@ -78,6 +78,8 @@ async def test_restore_records_lands_a_clean_batch(svc: StatesService, monkeypat
         actor="operator-1",
     )
     with state_context(ctx):
-        await svc.restore_records("alerts", [_person_row("known", 7)], origin=WriteOrigin(consumer="backup-restore"))
+        await svc.restore_records(
+            "alerts", [_person_row("known", 7)], origin=WriteOrigin(consumer="backup-restore"), overwrite=True
+        )
     assert store.records[("alerts", "agent", "a", "person", "known")] == {"n": 7}
     assert store.applied_origins[-1].door == "operator"

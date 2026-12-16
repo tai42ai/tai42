@@ -9,7 +9,8 @@ fabricated default (except ``storage_info``, which answers ``present: false``).
 
 Every id or path input is a canonical store key, checked by the shared key guard
 (``checked_store_key``) INSIDE the operation, so the MCP tool edge and the CLI get the
-same ``400`` as the HTTP route. Every operation that passes a path to the provider also
+same ``400`` as the HTTP route; a write or delete key is also refused under the jq library's
+place (``writable_store_key``). Every operation that passes a path to the provider also
 maps the provider's boundary ``ValueError`` to a ``400``, never a ``500``.
 
 ``list_resources`` is the op behind ``GET /api/storage/resources``; it leaves out every
@@ -57,7 +58,7 @@ from tai42_skeleton.operations.response_models.storage import (
     StoredEntry,
 )
 from tai42_skeleton.operations.storage_provider import require_storage_provider, storage_provider
-from tai42_skeleton.operations.store_keys import checked_store_key
+from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.listing import listed_keys
@@ -230,7 +231,7 @@ async def upload_resource(
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
-    checked_store_key(resource_id)
+    writable_store_key(resource_id)
 
     if (content_text is None) == (content_base64 is None):
         raise BadRequestError("exactly one of 'content_text' or 'content_base64' is required")
@@ -266,7 +267,7 @@ async def delete_resource(resource_id: str) -> dict:
 
     An object a stored object still names is refused with a ``409`` naming its holders.
     """
-    checked_store_key(resource_id)
+    writable_store_key(resource_id)
     require_storage_provider()
     manager = instance.app.storage.resource_manager
     try:
@@ -296,7 +297,7 @@ async def delete_dir(dir_path: str) -> dict:
     leaves the store partially changed, so the eviction still fans out before the error
     propagates (a ``FleetBroadcastError`` carrying the fleet report).
     """
-    checked_store_key(dir_path)
+    writable_store_key(dir_path)
     require_storage_provider()
     manager = instance.app.storage.resource_manager
 

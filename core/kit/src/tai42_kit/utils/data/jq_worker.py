@@ -16,6 +16,7 @@ that raises while it runs, :class:`~tai42_kit.utils.data.jq_errors.JqEvaluationE
 
 import re
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -110,17 +111,44 @@ def envelope(payload: Any, variables: dict[str, Any] | None, count: int) -> dict
 
 
 @dataclass(frozen=True, slots=True)
+class ComposedDef:
+    """A jq library def composed into a prelude: where its text sits there, and which def it is."""
+
+    first_line: int
+    """The prelude line its text starts on, ``1`` for the prelude's first."""
+    lines: int
+    """How many lines its text spans."""
+    file: str
+    """The id of the library file that defines it."""
+    key: str
+    """Its ``name/arity``."""
+
+
+@dataclass(frozen=True, slots=True)
 class JqSource:
     """What a program is built from.
 
     ``prelude`` is a run of ``def`` declarations the expression may call; ``variables`` the
     tuple of variable NAMES the expression may read as ``$name`` (their values arrive per
-    evaluation through the envelope).
+    evaluation through the envelope). ``library`` holds the jq library defs the prelude opens
+    with, in prelude order, each line after the last of the one before; a compile error on one of
+    their lines names that def's file and the def.
     """
 
     expression: str
     prelude: str
     variables: tuple[str, ...]
+    library: tuple[ComposedDef, ...] = ()
+
+    @property
+    def library_lines(self) -> int:
+        """How many of the prelude's first lines are library defs."""
+        return library_lines(self.library)
+
+
+def library_lines(library: Sequence[ComposedDef]) -> int:
+    """How many lines the composed defs ``library`` span from the prelude's first."""
+    return library[-1].first_line + library[-1].lines - 1 if library else 0
 
 
 def _binding_preamble(variable_names: tuple[str, ...]) -> str:
@@ -136,19 +164,29 @@ def _binding_preamble(variable_names: tuple[str, ...]) -> str:
     return f". as $__in | {bindings}$__in.{_ENVELOPE_DATA} | "
 
 
-def _author_message(message: str, prelude_lines: int) -> str:
+def _author_message(message: str, prelude_lines: int, source: JqSource) -> str:
     """Locate jq's compile error ``message`` for the compiled text in the author's own lines.
 
     The compiled text is one generated line followed by the author's text, so jq's snippet and
     caret already show the author's line and only the line number of each header moves: line
-    ``L`` of the compiled text is the author's line ``L - 1``, ``at <prelude>`` on one of the
-    prelude's ``prelude_lines`` lines, else ``at <top-level>`` on the expression's own line.
+    ``L`` of the compiled text is the author's line ``L - 1``. On a line of a library def the
+    header names its file and def and the line within the def's text (``at jq library file
+    'lib/a.jq', def name/0, line 1``); on one of the caller's own prelude lines after the library
+    it is ``at <prelude>`` (numbered from the caller's first), else ``at <top-level>`` on the
+    expression's own line.
     """
+    library, library_lines = source.library, source.library_lines
 
     def _locate(match: re.Match[str]) -> str:
         head, line, column = match.group(1), int(match.group(2)) - 1, match.group(3)
+        if 1 <= line <= library_lines:
+            definition = next(definition for definition in reversed(library) if definition.first_line <= line)
+            within = line - definition.first_line + 1
+            return (
+                f"{head} at jq library file {definition.file!r}, def {definition.key}, line {within}, column {column}:"
+            )
         if line <= prelude_lines:
-            return f"{head} at <prelude>, line {line}, column {column}:"
+            return f"{head} at <prelude>, line {line - library_lines}, column {column}:"
         return f"{head} at <top-level>, line {line - prelude_lines}, column {column}:"
 
     return _ERROR_HEADER_RE.sub(_locate, message)
@@ -192,6 +230,15 @@ def _author_text(source: JqSource) -> tuple[str, int]:
     return author_text, prelude.count("\n")
 
 
+def screen_source(source: JqSource) -> None:
+    """Raise the :class:`JqCompileError` :func:`compile_jq` raises for ``source`` before jq reads its text.
+
+    Those refusals name no line: ``$ENV`` or ``$__in`` in the text, a reserved or non-identifier
+    variable name, a NUL character, text that is not valid Unicode, an empty expression.
+    """
+    _author_text(source)
+
+
 def compile_jq(source: JqSource):
     """Compile ``source`` over the envelope with the process environment sealed out.
 
@@ -199,8 +246,11 @@ def compile_jq(source: JqSource):
     directive among them), a reference to an undeclared ``$name``, a reserved variable name, a
     variable name that is not a jq identifier, a reference to ``$ENV`` / ``$__in``, a NUL
     character, text that is not valid Unicode, or an empty expression; jq's message names the
-    author's own line and column, ``at <prelude>`` for an error inside the prelude. Inside the
-    program ``$__loc__`` reports the compiled text's line, the author's line plus one.
+    author's own line and column, ``at <prelude>`` for an error inside the caller's prelude and
+    the library file and def for an error inside a library def of ``source.library``. Inside the
+    program ``$__loc__`` reports the compiled text's line: one generated line, then the prelude
+    (its library defs first), then the expression, so an author's line reports itself plus one
+    plus ``source.library_lines``.
 
     The author's text is compiled bare first, and that compile alone accepts or refuses it. The
     program returned wraps the accepted text in the bound (``limit`` over the envelope's ``n``),
@@ -209,6 +259,21 @@ def compile_jq(source: JqSource):
 
     The compiled program implements ``halt`` as the end of its stream and ``halt_error`` as a
     runtime error carrying its input, so a halt is never read as an empty result.
+    """
+    import jq
+
+    generated, author_text = _compile_bare(source)
+    bounded = f"{generated}{_BOUND_OPEN}\n{author_text}{_BOUND_CLOSE}"
+    try:
+        return jq.compile(bounded)
+    except ValueError as exc:
+        raise RuntimeError(f"jq: the bounded form of a program that compiles bare does not compile: {exc}") from exc
+
+
+def _compile_bare(source: JqSource) -> tuple[str, str]:
+    """Compile ``source`` bare, the compile that accepts or refuses it.
+
+    Returns the generated line and the author's text. Raises the :class:`JqCompileError` :func:`compile_jq` documents.
     """
     # Opt-in dependency (the "jq" extra) — imported at call time so the module
     # (and the utils.data namespace) stays importable without it.
@@ -220,12 +285,8 @@ def compile_jq(source: JqSource):
     try:
         jq.compile(f"{generated}\n{author_text}")
     except ValueError as exc:
-        raise JqCompileError(_author_message(str(exc), prelude_lines)) from exc
-    bounded = f"{generated}{_BOUND_OPEN}\n{author_text}{_BOUND_CLOSE}"
-    try:
-        return jq.compile(bounded)
-    except ValueError as exc:
-        raise RuntimeError(f"jq: the bounded form of a program that compiles bare does not compile: {exc}") from exc
+        raise JqCompileError(_author_message(str(exc), prelude_lines, source)) from exc
+    return generated, author_text
 
 
 # This worker's compiled programs, keyed by the caller's digest of their source, least recently
@@ -255,6 +316,14 @@ def _run(program: Any, input_text: str) -> list[Any]:
         return list(program.input_text(input_text))
     except ValueError as exc:
         raise JqEvaluationError(str(exc)) from exc
+
+
+def check_compile_job(source: JqSource) -> None:
+    """Accept or refuse ``source`` as :func:`compile_jq` does, by its bare compile alone, and keep nothing.
+
+    Raises the compile's :class:`JqCompileError`.
+    """
+    _compile_bare(source)
 
 
 def compile_job(key: str, source: JqSource) -> None:

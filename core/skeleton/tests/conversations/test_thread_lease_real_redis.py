@@ -57,7 +57,7 @@ async def test_a_waiter_outlasting_the_read_timeout_takes_the_lease_at_the_relea
     await asyncio.wait_for(held.wait(), 5)
     taking = asyncio.create_task(_take())
     await asyncio.wait_for(waiting.wait(), 5)
-    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.thread_lease"):
+    with caplog.at_level(logging.ERROR, logger="tai42_skeleton.utils.redis_lease"):
         await asyncio.sleep(_READ_TIMEOUT_SECONDS * 3)
         assert not taking.done()
         release.set()

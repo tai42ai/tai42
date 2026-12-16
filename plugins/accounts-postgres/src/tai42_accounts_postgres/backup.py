@@ -37,7 +37,7 @@ import psycopg
 from psycopg.rows import dict_row
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
-from tai42_kit.backup.payload import BackupPayloadVersionError, payload_timestamp, read_payload_version
+from tai42_kit.backup.payload import payload_timestamp, read_payload_version
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
@@ -165,17 +165,10 @@ async def export_accounts() -> dict[str, Any]:
 async def import_accounts(payload: dict[str, Any]) -> BackupSectionReport:
     """The section importer: restore absent users from ``payload`` (skip-only), returning the typed report.
 
-    Only an archive of exactly :data:`_VERSION` is read: an older one carries a per-user role
-    this format has not, so any other version raises :class:`BackupPayloadVersionError`
-    before any write.
+    Only an archive of exactly :data:`_VERSION` is read: any other version raises
+    :class:`~tai42_kit.backup.payload.BackupPayloadVersionError` before any write.
     """
-    version = read_payload_version(payload, supported=_VERSION, section=_SECTION)
-    if version < _VERSION:
-        raise BackupPayloadVersionError(
-            f"the {_SECTION} backup payload version {version} predates this plugin's archive format "
-            f"(version {_VERSION}, which carries no role); recreate the archive from a deployment on the "
-            "current baseline"
-        )
+    read_payload_version(payload, supported=_VERSION, section=_SECTION)
     if not accounts_store_configured():
         raise RuntimeError(
             "cannot import the accounts section: the accounts store is not configured on this deployment"

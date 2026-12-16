@@ -44,6 +44,7 @@ from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import StatesError
 from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG, SCHEDULE_STATE_BINDING_ARG
 
+from tai42_skeleton.backup.jq_library_section import register_jq_library_backup_section
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
 from tai42_skeleton.operations.errors import translate_orphan_env_write
@@ -612,6 +613,9 @@ def register_core_sections(registry: Any) -> None:
     # states, webhooks, conversations, schedules): they are checked against the objects
     # this section restores.
     registry.register_section("storage", _export_storage, _import_storage)
+    # The library and the state templates it is checked against, one checked write: after ``storage`` (a library
+    # file or a document may name a stored resource), before ``states``, whose attachments name the templates.
+    register_jq_library_backup_section(registry)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
     registry.register_section("sub_mcp", _export_sub_mcp, _import_sub_mcp)
     # States before every section that restores a binding: a restored binding attaches templates

@@ -241,6 +241,16 @@ class StateConsumerList(RootModel[list[ConsumerRow]]):
     """
 
 
+class StateTemplateInstall(BaseModel):
+    """A state template with the jq file its programs call: the shape a template is uploaded in and read back as.
+
+    ``jq`` is the stored text of the template's jq file, ``None`` when it has none.
+    """
+
+    document: StateTemplateDocument
+    jq: str | None
+
+
 class StateTemplateCatalogEntry(StateTemplateDocument):
     """One state-template document in the catalog listing.
 

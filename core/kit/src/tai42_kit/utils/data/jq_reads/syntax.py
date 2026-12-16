@@ -57,12 +57,14 @@ class JqParser:
 
     A call is resolved as jq resolves it, by name and arity in the scope it stands in: a ``local_call`` of a def or
     a def's parameter, a ``recursive_call`` of a def inside its own body, else a ``call`` of a builtin. A builtin jq
-    defines in jq by a body of the subset is parsed into that body (:data:`_DEFINED_BUILTINS`).
+    defines in jq by a body of the subset is parsed into that body (:data:`_DEFINED_BUILTINS`), unless
+    ``inline_builtins`` is false, which keeps it a ``call``.
     """
 
-    def __init__(self, tokens: Sequence[Token]) -> None:
+    def __init__(self, tokens: Sequence[Token], *, inline_builtins: bool = True) -> None:
         """Parse ``tokens`` (ending in ``eof``)."""
         self._toks = tokens
+        self._inline_builtins = inline_builtins
         self._i = 0
         # each bound ``name/arity`` and its call kind, at the point the parser stands
         self._functions: dict[str, str] = {}
@@ -490,7 +492,8 @@ class JqParser:
                 args.append(self.parse_pipe())
             self._expect_op(")")
         kind = self._functions.get(f"{tok.text}/{len(args)}", "call")
-        definition = _DEFINED_BUILTINS.get(f"{tok.text}/{len(args)}") if kind == "call" else None
+        inline = kind == "call" and self._inline_builtins
+        definition = _DEFINED_BUILTINS.get(f"{tok.text}/{len(args)}") if inline else None
         if definition is not None:
             return definition(args)
         return SyntaxNode(kind, tuple(args), name=tok.text)

@@ -22,6 +22,13 @@ class JqCompileError(JqProgramError):
     """The program does not compile: jq's compile error located in the author's lines, or the seam's refusal."""
 
 
+class JqLibraryError(JqCompileError):
+    """The jq library does not build: a library file or def is refused, named in the message.
+
+    Every program that composes the library raises it until the library changes.
+    """
+
+
 class JqEvaluationError(JqProgramError):
     """The compiled program raised while it ran; the message is jq's runtime message verbatim."""
 
@@ -37,4 +44,11 @@ class JqNoOutputError(JqProgramError):
     """The program emitted nothing where one value is required."""
 
 
-__all__ = ["JqBudgetExceededError", "JqCompileError", "JqEvaluationError", "JqNoOutputError", "JqProgramError"]
+__all__ = [
+    "JqBudgetExceededError",
+    "JqCompileError",
+    "JqEvaluationError",
+    "JqLibraryError",
+    "JqNoOutputError",
+    "JqProgramError",
+]

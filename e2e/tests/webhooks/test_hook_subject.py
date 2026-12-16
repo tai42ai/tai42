@@ -138,18 +138,20 @@ async def test_hook_keyed_write_under_a_traced_mount_stamps_trace(
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "items": {
-                        "type": "array",
-                        "items": {"type": "object", "properties": {"id": {"type": "string"}}},
-                    }
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "object", "properties": {"id": {"type": "string"}}},
+                        }
+                    },
                 },
-            },
-            "trace": {"enabled": True},
+                "trace": {"enabled": True},
+            }
         },
     )
     await api.put(

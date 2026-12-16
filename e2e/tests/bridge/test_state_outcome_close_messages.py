@@ -78,17 +78,19 @@ async def _declare_mark(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tu
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "template_jq": {
-                "mark": {
-                    "purpose": "update",
-                    "params": ["label", "status"],
-                    "writes": [["note"]],
-                    "jq": {"content": _MARK_JQ},
-                }
-            },
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "template_jq": {
+                    "mark": {
+                        "purpose": "update",
+                        "params": ["label", "status"],
+                        "writes": [["note"]],
+                        "jq": {"content": _MARK_JQ},
+                    }
+                },
+            }
         },
     )
     await api.put(f"/api/states/{state}/attachments/{template}", json={"path": ["m"], "parameters": {}})

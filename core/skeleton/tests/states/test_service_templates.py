@@ -221,3 +221,55 @@ async def test_put_template_by_id_invalid_json_fails_loudly(svc: StatesService) 
     )
     with pytest.raises(SchemaBodyError, match="did not render to valid JSON"):
         await svc.put_template(doc, replace=True)
+
+
+# --------------------------------------------------------------------------- #
+# put_templates: one write of a set of templates                               #
+# --------------------------------------------------------------------------- #
+_OLD = {"type": "object", "properties": {"y": {"type": "integer"}}}
+_NEW = {"type": "object", "properties": {"y": {"type": "integer"}, "z": {"type": "string"}}}
+
+
+async def test_put_templates_composes_each_attach_with_every_template_of_the_write(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_templates([_template_doc("a", schema=_OLD), _template_doc("b", schema=_OLD)], replace=False)
+    await svc.attach("alerts", "a", AttachBody(path=["box_a"]))
+    await svc.attach("alerts", "b", AttachBody(path=["box_b"]))
+
+    async def both_or_neither(state, path, doc, declarations, effective) -> None:
+        fields = {name: "z" in effective["properties"][name]["properties"] for name in ("box_a", "box_b")}
+        if len(set(fields.values())) != 1:
+            raise TemplateValidationError(f"the boxes disagree: {fields}")
+
+    svc.register_attach_validator(both_or_neither)
+
+    await svc.put_templates([_template_doc("a", schema=_NEW), _template_doc("b", schema=_NEW)], replace=True)
+
+    effective = await svc.effective_schema_for("alerts")
+    assert "z" in effective["properties"]["box_a"]["properties"]
+    assert "z" in effective["properties"]["box_b"]["properties"]
+    with pytest.raises(TemplateInUseError, match="the boxes disagree"):
+        await svc.put_template(_template_doc("a", schema=_OLD), replace=True)
+
+
+async def test_put_templates_with_one_refused_document_names_it_and_stores_nothing(svc: StatesService) -> None:
+    with pytest.raises(TemplateValidationError, match=r"^template 'bad': ") as excinfo:
+        await svc.put_templates([_template_doc("good"), _template_doc("bad", schema={"type": "string"})], replace=False)
+
+    assert "template 'good'" not in str(excinfo.value)
+    assert await svc.get_template("good") is None
+    assert await svc.get_template("bad") is None
+
+
+async def test_put_templates_refuses_a_name_given_twice(svc: StatesService) -> None:
+    with pytest.raises(TemplateValidationError, match="more than once"):
+        await svc.put_templates([_template_doc("m"), _template_doc("m")], replace=False)
+
+    assert await svc.get_template("m") is None
+
+
+async def test_put_template_is_the_write_of_a_set_of_one(svc: StatesService) -> None:
+    written = await svc.put_template(_template_doc("m"), replace=False)
+
+    assert written.name == "m"
+    assert [template.name for template in await svc.list_templates()] == ["m"]

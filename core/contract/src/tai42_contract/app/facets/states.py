@@ -105,20 +105,28 @@ class AppStates(Protocol):
         """
         ...
 
-    async def put_template(self, doc: StateTemplateDocument, *, replace: bool) -> StateTemplateDocument:
-        """Store a template document and return it (``replace`` required to overwrite an existing name).
+    async def put_template(
+        self, doc: StateTemplateDocument, *, replace: bool, jq: str | None = None
+    ) -> StateTemplateDocument:
+        """Store a template document with its jq file and return it (``replace`` to overwrite an existing name).
 
-        Runs every registered attach validator over each live attachment before the write,
-        so a consumer's data-dependent check still fires here; a raise leaves the stored
-        document untouched. Overwriting an existing name without ``replace`` raises
-        :class:`~tai42_contract.states.TemplateExistsError`.
+        ``jq`` is the text of the template's jq library file, whose defs the document's programs
+        call; ``None`` stores no file, and a replace removes the one the template had. The jq
+        library that file makes is verified, and the document's programs and every other stored
+        template's compile against it, before anything is written; a refusal names the file and
+        def or the programs it breaks, and writes nothing. Runs every registered attach
+        validator over each live attachment before the write, so a consumer's data-dependent
+        check still fires here; a raise leaves the stored document untouched. Overwriting an
+        existing name without ``replace`` raises :class:`~tai42_contract.states.TemplateExistsError`.
         """
         ...
 
     async def delete_template(self, name: str) -> None:
-        """Delete a template document.
+        """Delete a template document and its jq file.
 
-        Raises :class:`~tai42_contract.states.TemplateInUseError` while it is still attached.
+        Raises :class:`~tai42_contract.states.TemplateInUseError` while it is still attached; a
+        removal of the jq file that breaks a stored program, or that a stored object names, is
+        refused with nothing deleted.
         """
         ...
 

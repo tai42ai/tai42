@@ -83,8 +83,16 @@ class StoreWrites:
         nothing; a holder that cannot be read raises :class:`HolderUnreadableError`; a missing
         object raises ``FileNotFoundError``.
         """
-        await self._refuse_held(frozenset({path}), head=f"stored template '{path}' cannot be deleted")
+        await self.refuse_held_object(path)
         await self._storage().delete(path)
+
+    async def refuse_held_object(self, path: str) -> None:
+        """Raise what :meth:`delete_object` raises for ``path`` while a stored object names it; delete nothing.
+
+        The holder check a delete of ``path`` runs, for a caller that must know every delete of a set
+        may proceed before it writes any of the set.
+        """
+        await self._refuse_held(frozenset({path}), head=f"stored template '{path}' cannot be deleted")
 
     async def delete_template(self, path: str) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.

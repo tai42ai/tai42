@@ -33,7 +33,6 @@ from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import redeem_throttle as throttle_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.persons import ConversationPersonStore, PairingTarget
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -48,6 +47,7 @@ from tai42_skeleton.conversations.turn import record as turn_record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.agent_reply import EMPTY_ANSWER_ERROR
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import NO_REPLY_WINDOW, NO_UNSEEN, FakeManager, _connected, _settle, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -151,7 +151,7 @@ def env(monkeypatch):
         pair_codes_module,
         target_config_module,
         throttle_module,
-        thread_lease_module,
+        redis_lease_module,
     ):
         monkeypatch.setattr(module, "client_ctx", ctx)
 

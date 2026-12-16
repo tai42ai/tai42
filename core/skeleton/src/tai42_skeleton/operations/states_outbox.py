@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import Any, NoReturn
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.operations import (
     ConflictError,
     NotFoundError,
@@ -26,14 +25,10 @@ from tai42_skeleton.operations.response_models.states_outbox import (
     StatePendingSavesPage,
     StatePendingSaveSubject,
 )
-from tai42_skeleton.operations.states import _states_door
+from tai42_skeleton.operations.states_door import states_door, states_facet
 from tai42_skeleton.states.outbox.models import PENDING_SAVES_FILTERS, OutboxRow, PendingSavesFilter
 
 _MAX_LIMIT = 200
-
-
-def _states() -> Any:
-    return instance.app.states
 
 
 def _row_id(value: str) -> int:
@@ -77,8 +72,8 @@ def pending_save_view(row: OutboxRow) -> dict[str, Any]:
 
 async def _failed_or_raise(row_id: int) -> NoReturn:
     """Raise the door's refusal for a save the action does not take: 404 when gone, 409 otherwise."""
-    with _states_door():
-        current = await _states().get_pending_save(row_id)
+    with states_door():
+        current = await states_facet().get_pending_save(row_id)
     if current is None:
         raise NotFoundError(f"no pending save {row_id}")
     if current.status == "awaiting_outcome":
@@ -113,8 +108,8 @@ async def list_state_pending_saves(
     if not 1 <= limit <= _MAX_LIMIT:
         raise ValidationRejectedError(f"limit is between 1 and {_MAX_LIMIT}, got {limit}")
     before = None if cursor is None else _row_id(cursor)
-    with _states_door():
-        rows, counts = await _states().list_pending_saves(status=status, limit=limit, before=before)
+    with states_door():
+        rows, counts = await states_facet().list_pending_saves(status=status, limit=limit, before=before)
     return {
         "items": [pending_save_view(row) for row in rows],
         "next_cursor": str(rows[-1].id) if len(rows) == limit else None,
@@ -139,8 +134,8 @@ async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - t
     are queued or running; ``failed`` (with ``last_error``) when it failed again.
     """
     row_id = _row_id(id)
-    with _states_door():
-        outcome = await _states().retry_pending_save(row_id)
+    with states_door():
+        outcome = await states_facet().retry_pending_save(row_id)
     if not outcome.requeued:
         await _failed_or_raise(row_id)
     if outcome.row is None:
@@ -164,8 +159,8 @@ async def discard_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 -
 
     row_id = _row_id(id)
     principal, _restricted = request_identity()
-    with _states_door():
-        discarded = await _states().discard_pending_save(row_id, principal=principal)
+    with states_door():
+        discarded = await states_facet().discard_pending_save(row_id, principal=principal)
     if discarded is None:
         await _failed_or_raise(row_id)
     return {"discarded": str(row_id)}

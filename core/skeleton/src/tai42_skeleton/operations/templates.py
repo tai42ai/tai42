@@ -18,7 +18,8 @@ fleet report and an unconfirmed worker is logged loudly.
 
 **Keys:** every template key is a canonical store key, checked by the shared key guard
 (``checked_store_key``) INSIDE the operation, so the MCP tool and CLI edges get the same
-``400`` as the HTTP route.
+``400`` as the HTTP route; a write or delete key is also refused under the jq library's place
+(``writable_store_key``).
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from tai42_skeleton.operations.response_models.templates import (
     TemplateEntry,
     TemplateUploadResult,
 )
-from tai42_skeleton.operations.store_keys import checked_store_key
+from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.listing import listed_keys
@@ -154,7 +155,7 @@ async def upload_template(path: str, content: str) -> dict:
     caller has deterministic proof the eviction propagated; an unconfirmed worker is
     logged loudly, matching the reload broadcast.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     if not isinstance(content, str):
         raise BadRequestError("content must be a string")
     manager = tai42_app.storage.resource_manager
@@ -194,7 +195,7 @@ async def delete_template(path: str) -> dict:
     worker drops the stale compilation, not only the one that served this call; the
     response embeds the per-worker fleet report.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     manager = tai42_app.storage.resource_manager
     async with template_door():
         fleet = FleetResult.model_validate(
@@ -224,7 +225,7 @@ async def delete_template_dir(path: str) -> dict:
     ``ValueError`` maps to ``400`` too. A directory holding a template a stored object
     names is refused with a ``409`` naming every holder, deleting nothing.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     manager = tai42_app.storage.resource_manager
     # The store delete is this worker's local apply; the fleet ``evict_template`` op
     # carries the directory key (``prefix`` marks the prefix semantics) so every sibling

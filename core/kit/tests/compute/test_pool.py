@@ -246,6 +246,21 @@ async def test_a_pool_broken_by_an_idle_worker_dying_refuses_jobs(pool: ComputeP
     assert pool.broken
 
 
+async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to_a_worker(pool: ComputePool) -> None:
+    worker = await pool.run(os.getpid)
+    os.kill(worker, signal.SIGSTOP)
+    # Payloads larger than a pipe's buffer: the library's sending thread blocks on the first one and the rest wait
+    # in its queue, never registered with it, when the worker dies holding no job.
+    jobs = [asyncio.ensure_future(pool.run(len, "x" * 1_000_000)) for _ in range(4)]
+    await asyncio.sleep(0.3)
+    os.kill(worker, signal.SIGKILL)
+
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+
+    assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
+    assert pool.broken
+
+
 async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
     pool: ComputePool, monkeypatch: pytest.MonkeyPatch
 ) -> None:

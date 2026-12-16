@@ -122,10 +122,12 @@ async def test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_ever
     await api_a.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
-            "template_jq": {"probe": {"purpose": "input", "jq": {"id": path}}},
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+                "template_jq": {"probe": {"purpose": "input", "jq": {"id": path}}},
+            }
         },
     )
     await api_a.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})

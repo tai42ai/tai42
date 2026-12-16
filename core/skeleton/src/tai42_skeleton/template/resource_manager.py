@@ -143,6 +143,11 @@ class ResourceManager:
         return self._render_cache.enabled
 
     @property
+    def has_provider(self) -> bool:
+        """Whether a Storage provider is registered, so stored resources exist to read."""
+        return self._provider is not None
+
+    @property
     def provider(self) -> Storage:
         """The active Storage provider, or a loud failure when none is registered.
 
@@ -500,6 +505,14 @@ class ResourceManager:
         ``FileNotFoundError``.
         """
         await self._store_writes.delete_object(path)
+
+    async def refuse_held_object(self, path: str) -> None:
+        """Raise what :meth:`delete_object` raises for ``path`` while a stored object names it; delete nothing.
+
+        :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` naming the holders, or
+        :class:`~tai42_skeleton.template.errors.HolderUnreadableError` when a holder cannot be read.
+        """
+        await self._store_writes.refuse_held_object(path)
 
     async def delete_template(self, path: str) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.
