@@ -31,6 +31,7 @@ def _spec(workspace_key: str, *, durability: str = "ephemeral") -> SandboxSessio
         durability=durability,  # pyright: ignore[reportArgumentType]
         network="egress",
         ttl_seconds=300,
+        home_path="/home/sandbox",
     )
 
 
