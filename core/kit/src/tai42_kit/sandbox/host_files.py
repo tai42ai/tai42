@@ -223,7 +223,12 @@ async def unpack_into_host_directory(
 
 def _unpack(path: str, tar_stream: bytes, landings: _SessionLandings) -> None:
     try:
-        with asyncio.Runner() as walks, tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
+        # errorlevel 2: a member tarfile lays only in part (a link it cannot make, a mode or time it cannot set)
+        # raises, where the default logs it and goes on.
+        with (
+            asyncio.Runner() as walks,
+            tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:", errorlevel=2) as archive,
+        ):
             os.makedirs(path, exist_ok=True)
             laid = functools.partial(landings.laid, walks)
             archive.extractall(path, filter=laid)  # noqa: S202 - every member's landing was judged

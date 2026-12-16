@@ -485,3 +485,35 @@ async def test_a_stream_that_is_no_tar_is_the_base_error_naming_the_directory(tm
 async def test_a_directory_that_cannot_be_read_is_the_base_error_naming_it(tmp_path: Path) -> None:
     with pytest.raises(SandboxError, match=r"sandbox get_file\(directory=True\) failed for .*gone"):
         await pack_host_directory(str(tmp_path / "gone"))
+
+
+async def test_a_link_member_the_host_cannot_make_fails_the_put(tmp_path: Path) -> None:
+    (tmp_path / "ro").mkdir(mode=0o555)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        member = tarfile.TarInfo("./ro/new")
+        member.type, member.linkname = tarfile.SYMTYPE, "target"
+        archive.addfile(member)
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for"):
+        await _unpack_where_the_host_is_the_session(tmp_path, str(tmp_path), buffer.getvalue())
+    assert os.listdir(tmp_path / "ro") == []
+
+
+@pytest.mark.parametrize("step", ["chmod", "utime"])
+async def test_a_member_whose_mode_or_time_the_host_refuses_fails_the_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    source, landing = tmp_path / "source", tmp_path / "landing"
+    source.mkdir()
+    (source / "entry").write_bytes(b"laid")
+    stream = await pack_host_directory(str(source))
+    refused = getattr(os, step)
+
+    def refuse_at_the_entry(path: str, *args: object, **kwargs: object) -> None:
+        if os.fspath(path) == str(landing / "entry"):
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+        refused(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, step, refuse_at_the_entry)
+    with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for .*landing"):
+        await _unpack_where_the_host_is_the_session(tmp_path, str(landing), stream)
