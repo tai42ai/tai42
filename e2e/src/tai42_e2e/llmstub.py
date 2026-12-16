@@ -26,6 +26,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.ports import allocate_port
 
+#: The message of the service's authentication error :meth:`LlmStub.refuse_authentication` answers with.
+AUTHENTICATION_REFUSAL = "invalid authentication credentials"
+
 
 class LlmStub:
     """A threaded scripted LLM. Script a list of turns, each either
@@ -41,7 +44,8 @@ class LlmStub:
     turn of the queue. There a turn may add ``"usage": {"input_tokens",
     "output_tokens"}``, the figures its reply reports, each ``0`` where unset, and a
     turn ``{"refusal": {"status", "type", "message"}}`` is the service's error answer:
-    that HTTP status, with an error body of that type and message.
+    that HTTP status, with an error body of that type and message. :meth:`refuse_authentication` answers every
+    Messages call as the service refuses a credential it does not accept, until reset.
     :meth:`hold` keeps each Messages reply unsent until :meth:`release`. :meth:`script_agent`
     keeps a queue of its own for the Messages calls of one subagent, told apart by the prompt it
     was given, so its calls and the main thread's, in flight at once, each take their own turns.
@@ -80,6 +84,8 @@ class LlmStub:
         # vendor's 400 instead of a scripted turn — the refusing-model leg that proves the
         # native structured-output plan sends no forced choice.
         self._refuse_forced_tool_choice = False
+        # When set, every Messages call is answered with the service's authentication error and takes no turn.
+        self._refuse_authentication = False
         # Per-completion delay and in-flight high-water mark for observing turn concurrency.
         # Mutated only on the stub's single-threaded serving loop, so no lock is needed.
         self._response_delay_seconds = 0.0
@@ -131,6 +137,7 @@ class LlmStub:
         self._in_flight_completions = 0
         self._max_in_flight_completions = 0
         self._refuse_forced_tool_choice = False
+        self._refuse_authentication = False
         self._classifier_overrides.clear()
 
     def hold(self) -> None:
@@ -159,6 +166,11 @@ class LlmStub:
         reached the wire (the native plan), reproducing a refusing model's behaviour.
         """
         self._refuse_forced_tool_choice = True
+
+    def refuse_authentication(self) -> None:
+        """Answer every Messages call, a retry and the session's naming among them, with the service's ``401``
+        ``authentication_error``, as for a credential it does not accept; no call takes a turn."""
+        self._refuse_authentication = True
 
     @property
     def requests(self) -> list[dict[str, Any]]:
@@ -232,6 +244,10 @@ class LlmStub:
     async def _serve_messages(self, body: dict[str, Any]) -> Any:
         """Serve one scripted turn on the Messages wire, once a hold is released."""
         self._requests.append(body)
+        if self._refuse_authentication:
+            return JSONResponse(
+                status_code=401, content=_messages_error(AUTHENTICATION_REFUSAL, kind="authentication_error")
+            )
         if not body.get("stream"):
             return JSONResponse(
                 status_code=400,

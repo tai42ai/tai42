@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.llmstub import AUTHENTICATION_REFUSAL, LlmStub
 from tai42_e2e.waiting import wait_for
 
 pytestmark = pytest.mark.needs("no-stack")
@@ -137,6 +137,24 @@ def test_a_scripted_refusal_is_the_service_s_error_answer_and_takes_its_turn(stu
     assert refused.status_code == 403
     assert refused.json() == {"type": "error", "error": {"type": "permission_error", "message": "not this key"}}
     assert _events(_call(stub, stream=True))[2][1]["delta"]["text"] == "next"
+
+
+def test_an_authentication_refusal_answers_every_call_until_the_reset_and_takes_no_turn(stub: LlmStub) -> None:
+    stub.script([{"content": "after the reset"}])
+    stub.refuse_authentication()
+    refusal = {"type": "error", "error": {"type": "authentication_error", "message": AUTHENTICATION_REFUSAL}}
+    schema = {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}
+    for call in (
+        _call(stub, stream=True),
+        _call(stub, stream=True),
+        _call(stub, stream=True, tools=[], output_config={"format": {"type": "json_schema", "schema": schema}}),
+    ):
+        assert (call.status_code, call.json()) == (401, refusal)
+    assert stub.message_turns == []
+    assert len(stub.requests) == 3
+    stub.reset()
+    stub.script([{"content": "after the reset"}])
+    assert _events(_call(stub, stream=True))[2][1]["delta"]["text"] == "after the reset"
 
 
 def test_the_calls_that_took_a_turn_are_kept_apart_from_the_session_s_naming(stub: LlmStub) -> None:
