@@ -25,11 +25,12 @@ from tai42_kit.doors import lookup_door
 
 from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations.errors import BadRequestError, ConflictError
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.session_views import caller, reached_session
 from tai42_skeleton.sessions.actor.started_turns import expect_started, forget_started
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail
+from tai42_skeleton.sessions.input_admission import refuse_empty_input
 from tai42_skeleton.sessions.inputs import find_input, insert_input, unbind_input_media
 from tai42_skeleton.sessions.media_binding import bind_input_media
 from tai42_skeleton.sessions.writes import session_write
@@ -128,8 +129,7 @@ async def deliver_input(
     ``input_id`` is the input's id where the caller names it, else a new one.
     """
     door = _input_door(session_id)
-    if body.is_empty:
-        raise BadRequestError("empty input")
+    refuse_empty_input(body)
     record = await reached_session(session_id, delivering=True)
     detail = ended_detail(record, datetime.now(UTC))
     if detail is not None:

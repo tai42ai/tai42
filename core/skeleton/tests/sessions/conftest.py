@@ -36,7 +36,7 @@ from tai42_contract.sandbox import (
     SandboxError,
 )
 from tai42_contract.sandbox.models import SandboxDirEntry
-from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
+from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership, SessionInput
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -234,7 +234,8 @@ class RecordedRouteTurns:
         self.opening_reached.set()
         await park_until(self.hold_open)
         if self.admits:
-            await opening.admit_media(self.admits)
+            built = SessionInput(text=opening.body.text, attachments=[*opening.body.attachments, *self.admits])
+            await opening.admit_input(built, opening.body.attachments)
         if self.open_raises is not None:
             raise self.open_raises
         if self.builds_none:

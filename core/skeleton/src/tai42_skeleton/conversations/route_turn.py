@@ -144,16 +144,12 @@ def _built_input(built: dict[str, object]) -> ShapedInput:
 
 
 async def _admit_input(opening: RouteTurnOpening, shaped: ShapedInput, admitted: Sequence[str]) -> None:
-    """Admit ``shaped`` as the input act admits an input; a refusal raises the act's ``BadRequestError``.
+    """Admit ``shaped`` through the input act's admission; a refusal raises the act's ``BadRequestError``.
 
-    It holds a text or an attachment, and each media it carries that neither the written input nor ``admitted`` holds
-    is admitted to the input.
+    A media the written input or ``admitted`` holds was admitted before.
     """
-    if SessionInput(text=shaped.text, attachments=shaped.attachments).is_empty:
-        raise BadRequestError("empty input")
-    added = [media_id for media_id in shaped.attachments if media_id not in (*opening.body.attachments, *admitted)]
-    if added:
-        await opening.admit_media(added)
+    body = SessionInput(text=shaped.text, attachments=shaped.attachments)
+    await opening.admit_input(body, (*opening.body.attachments, *admitted))
 
 
 async def _start_program_input(

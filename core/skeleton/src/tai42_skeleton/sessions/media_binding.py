@@ -1,4 +1,4 @@
-"""An input's attachments admitted as the input act takes them, then bound to it; an image the kind reads not refused.
+"""An input's attachments admitted as the input act takes them, then bound; an image refused for a kind reading none.
 
 An HTTP input's attachment is a pending media of the media door the caller owns, bound to the input:
 its life is then the input's record's, and an input whose bind or write fails returns what it bound to
@@ -38,7 +38,7 @@ async def _usable(media_id: str, principal: str, *, route_delivered: bool) -> In
 async def admit_input_media(
     record: SessionRecord, media_ids: Sequence[str], *, principal: str, route_delivered: bool
 ) -> list[InboundMediaMeta]:
-    """Each attachment as the input act takes it; refuse one not ``principal``'s and an image the kind reads not."""
+    """Each attachment as the input act takes it; refuse one not ``principal``'s and an image for an imageless kind."""
     metas = [await _usable(media_id, principal, route_delivered=route_delivered) for media_id in media_ids]
     if not kind_reads_images(record.kind) and any(meta.kind is MediaKind.IMAGE for meta in metas):
         raise BadRequestError(f"kind {record.kind} accepts no images")

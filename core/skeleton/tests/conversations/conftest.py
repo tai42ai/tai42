@@ -12,7 +12,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,6 +39,7 @@ from tai42_contract.conversations import (
     conversation_door_kind,
 )
 from tai42_contract.interactions.models import MediaKind
+from tai42_contract.sessions import SessionInput
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolRunKind
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -85,6 +86,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.sessions.input_admission import admit_input
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 
@@ -684,9 +686,20 @@ async def opened_route_turn(opening: RouteTurnOpening) -> OpenedRouteTurn:
     return opened
 
 
-async def admits_no_media(media_ids: Sequence[str]) -> None:
-    """The media admission of a session's turn whose route builds no input: never called."""
-    raise AssertionError(f"a route that builds no input admits no media, asked to admit {list(media_ids)}")
+# A session the input act's admission reads nothing of while it admits no media.
+_UNREAD_SESSION: Any = None
+
+
+async def admitted_by_the_act(body: SessionInput) -> None:
+    """The input act's own admission of ``body``, every attachment of it taken as admitted before."""
+    await admit_input(_UNREAD_SESSION, body, principal="alice", route_delivered=True, admitted=body.attachments)
+
+
+async def admits_no_media(body: SessionInput, admitted: Collection[str]) -> None:
+    """The input act's admission of a session's turn whose route adds no media to its input."""
+    added = [media_id for media_id in body.attachments if media_id not in admitted]
+    assert not added, f"a route that adds no media admits none, asked to admit {added}"
+    await admitted_by_the_act(body)
 
 
 class DeclaresNoRunKind:

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations.errors import BadRequestError
@@ -35,7 +36,7 @@ class _AddingRoute:
     async def open(self, opening: RouteTurnOpening) -> object | None:
         if self.builds_none:
             return None
-        await opening.admit_media(self.added)
+        await opening.admit_input(SessionInput(text="hi", attachments=self.added), ())
         return SimpleNamespace(input=ShapedInput(text="hi", attachments=self.added), binding=None)
 
 
@@ -134,7 +135,7 @@ class _CancelledRoute:
     """The route's side of the turn, its holder's task cancelled once its start program's media were admitted."""
 
     async def open(self, opening: RouteTurnOpening) -> object | None:
-        await opening.admit_media(["own-1"])
+        await opening.admit_input(SessionInput(text="hi", attachments=["own-1"]), ())
         raise asyncio.CancelledError
 
 

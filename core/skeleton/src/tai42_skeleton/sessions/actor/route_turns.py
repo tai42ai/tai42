@@ -16,7 +16,7 @@ lines stay owed.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -27,10 +27,11 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.sessions.actor.address_replies import input_address, reply_ids_of
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, turn_principal
+from tai42_skeleton.sessions.input_admission import admit_input
 from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.log import LoggedEvent, turn_finals
-from tai42_skeleton.sessions.media_binding import admit_input_media, bind_input_media
+from tai42_skeleton.sessions.media_binding import bind_input_media
 from tai42_skeleton.sessions.queue import queued_input_messages
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, route_turn_hooks
 
@@ -84,8 +85,8 @@ async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -
         return TurnShaping(row.input_id, principal, written)
     session_id = held.session_id
 
-    async def admit_media(media_ids: Sequence[str]) -> None:
-        await admit_input_media(held.record, media_ids, principal=principal, route_delivered=True)
+    async def admit(body: SessionInput, admitted: Collection[str]) -> None:
+        await admit_input(held.record, body, principal=principal, route_delivered=True, admitted=admitted)
 
     opening = RouteTurnOpening(
         session_id=session_id,
@@ -93,7 +94,7 @@ async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -
         message_id=address.message_id,
         body=written,
         read_queued=lambda: queued_input_messages(session_id),
-        admit_media=admit_media,
+        admit_input=admit,
     )
     try:
         with execution_identity_scope(identity):

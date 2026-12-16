@@ -1,4 +1,4 @@
-"""An input's attachments: the principal's pending media bound, any other refused, an image the kind reads not."""
+"""An input's attachments: the principal's pending media bound, any other refused, an image for a kind reading none."""
 
 from __future__ import annotations
 

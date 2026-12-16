@@ -9,7 +9,7 @@ so a route turn opened before it is set is an error.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -28,8 +28,9 @@ class RouteTurnOpening:
     """A route-delivered input's turn: its session, the route and its record of the message, the input as written.
 
     ``read_queued`` reads the ids of the route's records of the messages whose inputs wait untaken on the session's
-    queue. ``admit_media`` admits the media the turn's input carries that the written input did not, as the input act
-    admits an input's, binding none; a media it refuses raises the act's ``BadRequestError``.
+    queue. ``admit_input`` admits an input the turn's input shapes as the input act admits one, binding no media and
+    admitting again none of its attachments the collection it is given holds; a refusal raises the act's
+    ``BadRequestError``.
     """
 
     session_id: str
@@ -37,7 +38,7 @@ class RouteTurnOpening:
     message_id: str
     body: SessionInput
     read_queued: Callable[[], Awaitable[frozenset[str]]]
-    admit_media: Callable[[Sequence[str]], Awaitable[None]]
+    admit_input: Callable[[SessionInput, Collection[str]], Awaitable[None]]
 
 
 class OpenedRouteTurn(Protocol):

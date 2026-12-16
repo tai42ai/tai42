@@ -7,7 +7,7 @@ thread meets on a channel thread, each address's own.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import replace
 from typing import Any
 
@@ -33,6 +33,7 @@ from .conftest import (
     _store,
     _wire,
     admits_no_media,
+    admitted_by_the_act,
     serve_stores,
 )
 from .thread_records import THREAD, client_record, operator_record, session_reply_record, started_record
@@ -188,26 +189,30 @@ def turn_opening(
         message_id=message_id,
         body=SessionInput(text=text),
         read_queued=read_queued,
-        admit_media=admits_no_media,
+        admit_input=admits_no_media,
     )
 
 
 class MediaAdmission:
-    """The input act's admission of the media a route's turn adds to its input: each call's media, or its refusal."""
+    """The input act's admission of a route's turn's input, the media it adds recorded per call, or refused."""
 
     def __init__(self, refusal: str | None = None) -> None:
         self.calls: list[list[str]] = []
         self.refusal = refusal
 
-    async def __call__(self, media_ids: Sequence[str]) -> None:
-        self.calls.append(list(media_ids))
+    async def __call__(self, body: SessionInput, admitted: Collection[str]) -> None:
+        await admitted_by_the_act(body)
+        added = [media_id for media_id in body.attachments if media_id not in admitted]
+        if not added:
+            return
+        self.calls.append(added)
         if self.refusal is not None:
             raise BadRequestError(self.refusal)
 
 
 def admitting(opening: RouteTurnOpening, admission: MediaAdmission) -> RouteTurnOpening:
-    """``opening`` with ``admission`` admitting the media its turn adds."""
-    return replace(opening, admit_media=admission)
+    """``opening`` with ``admission`` admitting the input its turn shapes."""
+    return replace(opening, admit_input=admission)
 
 
 def bound_input(opened: OpenedRouteTurn) -> BoundInput:
