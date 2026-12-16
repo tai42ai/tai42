@@ -32,14 +32,18 @@ from tai42_skeleton.conversations.record_scripts import (
     _F_DATA,
     _F_SENDS,
     _F_STATUS,
+    _F_TURN_HANDED,
     _F_UPDATED,
     _INDEXED_STATUSES,
     _MERGE_RECORD_LUA,
     _NO_EXPIRY_SCORE,
     _SUPERSEDE_RECORD_LUA,
+    _TURN_HANDED_LUA,
+    _TURN_TAKEN_BACK_LUA,
 )
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase, decode_landing
 from tai42_skeleton.conversations.thread_ids import person_id_of
+from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.utils.finite_json import finite_model_json
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
@@ -48,6 +52,9 @@ logger = logging.getLogger(__name__)
 _DELIVERY_CONTROL = frozenset(
     {"delivery_status", "sends", "ask_reply", "attempts", "updated_at", "route_missing", "pending_receipt"}
 )
+
+# The fields the content blob leaves to their own hash fields: the delivery control and the turn's handing.
+_HASH_OWNED = _DELIVERY_CONTROL | {"memory_appended"}
 
 
 class RecordWriteMixin(RecordStoreBase):
@@ -97,12 +104,12 @@ class RecordWriteMixin(RecordStoreBase):
     # -- answer record (keyspace 2) ------------------------------------------
 
     def _content_blob(self, record: ConversationRecord) -> str:
-        """The record's content JSON — every field except the delivery-control ones.
+        """The record's content JSON — every field except those kept in their own hash fields.
 
-        The delivery-control fields live in their own hash fields. A non-finite float in the record
-        raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`, nothing written.
+        The delivery-control fields and the turn's handing live in their own hash fields. A non-finite float in the
+        record raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`, nothing written.
         """
-        return finite_model_json(record, f"conversation record {record.message_id!r}", exclude=_DELIVERY_CONTROL)
+        return finite_model_json(record, f"conversation record {record.message_id!r}", exclude=_HASH_OWNED)
 
     def _person_thread_keys(self, thread_id: str) -> list[str]:
         """A person thread's person row, erase-mark and recorded-routes keys; empty for any other thread."""
@@ -387,6 +394,33 @@ class RecordWriteMixin(RecordStoreBase):
                 )
             )
 
+    async def mark_turn_handed(self, message_id: str, handing: TurnHanding) -> None:
+        """Record ``handing`` of ``message_id``'s message, the session's turn on it to run.
+
+        The record reads ``target_action`` ``"started"`` and the handing's target, ``unseen_pending`` and
+        ``memory_appended`` from then on, whatever later writes of the record carry. A record that is gone raises.
+        """
+        key = self.settings.keyspace.record_key(message_id)
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            written = int(await eval_script(r, _TURN_HANDED_LUA, 1, key, handing.model_dump_json()))
+        if written != 1:
+            raise RuntimeError(f"conversations: record {message_id!r} is gone; its turn's handing cannot be recorded")
+
+    async def turn_handing(self, message_id: str) -> TurnHanding | None:
+        """The handing of ``message_id``'s message, ``None`` where none is recorded or the record is gone."""
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            handed = await awaited(r.hget(self.settings.keyspace.record_key(message_id), _F_TURN_HANDED))
+        return TurnHanding.model_validate_json(handed) if handed else None
+
+    async def take_back_turn_handed(self, message_id: str) -> bool:
+        """Take back the handing of ``message_id``'s message; ``False`` where the record is gone.
+
+        The record reads the facts its turn's completion wrote again, and the session is handed its lines again.
+        """
+        key = self.settings.keyspace.record_key(message_id)
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            return int(await eval_script(r, _TURN_TAKEN_BACK_LUA, 1, key)) == 1
+
     async def delete_record(self, record: ConversationRecord) -> bool:
         """Delete a record and its index membership outright, returning whether one was removed.
 
@@ -424,6 +458,13 @@ class RecordWriteMixin(RecordStoreBase):
         data[_F_ATTEMPTS] = int(hashed[_F_ATTEMPTS])
         data[_F_UPDATED] = float(hashed[_F_UPDATED])
         data["route_missing"] = hashed.get("route_missing") == "1"
+        handed = hashed.get(_F_TURN_HANDED)
+        if handed:
+            handing = TurnHanding.model_validate_json(handed)
+            data["target_action"] = "started"
+            data["target_kind"], data["target_name"] = handing.target
+            data["unseen_pending"] = handing.unseen_pending
+            data["memory_appended"] = handing.memory_appended
 
         parked = hashed.get("pending_receipt")
         data["pending_receipt"] = DeliveryStatus(parked) if parked else None

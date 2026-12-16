@@ -113,13 +113,19 @@ async def test_an_agent_route_s_message_goes_to_its_address_s_session_as_an_inpu
         )
     ]
     assert sessions.inputs == [
-        ("s-1", SessionInput(text="hi"), {"route": "line", "address": _SENDER}, "channel:twilio")
+        (
+            "s-1",
+            SessionInput(text="hi"),
+            {"route": "line", "address": _SENDER, "message_id": message_id},
+            "channel:twilio",
+        )
     ]
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
     assert record.error == "delivered to session s-1 as input in-1"
-    assert record.target_action == "started"
+    assert (record.target_action, record.target_kind, record.target_name) == ("none", "session", "s-1")
+    assert (record.reply_pending, record.unseen_pending) == (True, None)
     assert channel.sends == []
 
 
@@ -128,11 +134,11 @@ async def test_a_session_route_s_messages_go_to_the_session_it_names(monkeypatch
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     sessions = _serve(monkeypatch, _Sessions())
 
-    await _accept()
+    message_id = await _accept()
 
     assert sessions.claims == []
     assert [(session_id, reply_to) for session_id, _, reply_to, _ in sessions.inputs] == [
-        ("s-9", {"route": "line", "address": _SENDER})
+        ("s-9", {"route": "line", "address": _SENDER, "message_id": message_id})
     ]
 
 
@@ -347,6 +353,8 @@ async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_ses
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
     assert record.error == f"delivered to session s-9 as input {session_turn_module._input_id(record)}"
+    assert (record.target_action, record.target_kind, record.target_name) == ("none", "session", "s-9")
+    assert record.reply_pending is True
     assert channel.sends == []
     failures = [entry.exc_info[1] for entry in caplog.records if entry.exc_info]
     assert not any(isinstance(failure, _RouteStoreDownError) for failure in failures)

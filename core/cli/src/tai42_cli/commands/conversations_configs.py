@@ -85,7 +85,7 @@ def set_config(
     (``created`` is ``true``), the rest at their defaults. The target must EXIST.
     ``--greeting-template`` may reference at most the ``{pairing_code}`` placeholder.
     ``--state-binding`` (or ``--state-binding-file``) is the binding the route applies
-    around each turn of a tool target (no other target kind takes one).
+    around each turn of its target, whatever the target's kind.
 
     Example: ``tai conversations config-set agent assistant --multichannel \\
     --greeting-template 'Hi! Pair another channel with {pairing_code}'``

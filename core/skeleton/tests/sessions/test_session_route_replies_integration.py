@@ -52,9 +52,11 @@ from .conftest import (
 
 pytestmark = pytest.mark.integration
 
-_REPLY_TO = {"route": "line", "address": "alice"}
+_MESSAGE = "m-1"
 
-_ORIGIN = json.dumps(_REPLY_TO)
+_REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE}
+
+_ORIGIN = json.dumps({"route": "line", "address": "alice"})
 
 
 async def _origin_set(session_id: str) -> None:
@@ -69,7 +71,13 @@ async def _delivered(session_id: str, text: str) -> dict[str, Any]:
 
 def _final(session_id: str, seq: int | None, text: str, *, engine: bool = False) -> SessionReply:
     return SessionReply(
-        reply_id=f"session-{session_id}-{seq}", route_name="line", address="alice", text=text, engine_originated=engine
+        reply_id=f"session-{session_id}-{seq}",
+        route_name="line",
+        address="alice",
+        text=text,
+        engine_originated=engine,
+        session_id=session_id,
+        turn_message_id=None if engine else _MESSAGE,
     )
 
 

@@ -1,7 +1,7 @@
 """Unit tests for scripts/release_bookkeeping_diff.py — the classifier ci.yml uses to
-gate the heavy e2e / browser lanes off a diff that carries only release bookkeeping,
-and the consumer boot gate uses to tell a range-only release from one with its own
-changes. Hermetic: every case is a synthetic unified diff, so no git runs."""
+gate the heavy lanes (e2e, browser, module isolation) off a diff that carries only
+release bookkeeping, and the consumer boot gate uses to tell a range-only release
+from one with its own changes. Hermetic: every case is a synthetic unified diff, so no git runs."""
 
 from __future__ import annotations
 

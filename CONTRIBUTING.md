@@ -62,6 +62,15 @@ docker run --init --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   "$REPO/.venv/bin/python" -m pytest -m process_namespace -p no:cacheprovider --basetemp=/tmp/pt
 ```
 
+The test marked `module_isolation` (in `core/skeleton`) imports every skeleton
+module first in a fresh process of its own, which takes minutes of CPU, so it
+skips unless `TAI42_SKELETON_MODULE_ISOLATION=1` is set, and CI runs it in a job
+of its own. From `core/skeleton`, this runs it alone:
+
+```bash
+TAI42_SKELETON_MODULE_ISOLATION=1 uv run --package tai42-skeleton pytest -m module_isolation
+```
+
 ## Dependency resolution
 
 The single root `uv.lock` is the workspace resolution: `[tool.uv.sources]` in

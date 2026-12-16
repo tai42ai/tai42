@@ -74,6 +74,7 @@ class ScriptedKind:
         self.name = name
         self.credential_settings: list[str] = []
         self.calls: list[str] = []
+        self.inputs: list[ResolvedInput] = []
         self.hold_turn = asyncio.Event()
         self.hold_turn.set()
         self.hold_shutdown = asyncio.Event()
@@ -176,6 +177,7 @@ class ScriptedKind:
 
     async def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         self.calls.append(f"turn {turn_input.text}")
+        self.inputs.append(turn_input)
         self.listed.append([tool.name for tool in await rt.bridge.list()])
         yield MessageDeltaEvent(frame_id=self._frame(), data=MessageText(text="echo"))
         if self.ask_in_turn is not None:

@@ -13,13 +13,17 @@ announced status. The record decides what the turn held:
   by a later turn — finishes them unmade: the participant never read that reply;
 - every other landing is the reply itself (taken by the medium, confirmed, refused by it, or a designed
   silence) and releases them with its delivery status; the first status announced is the one applied.
+
+A session's turn holds its writes after its replies went out: :func:`settle_replied_turn_writes` settles them
+on those replies as they stand.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
-from tai42_skeleton.conversations.delivery_events import turn_id_of
+from tai42_skeleton.conversations.delivery_events import ANNOUNCED_STATUSES, turn_id_of
 from tai42_skeleton.conversations.models import (
     OVERLAP_DELIVERY_STATUSES,
     SUCCESSOR_ANSWER_STATUSES,
@@ -33,7 +37,7 @@ from tai42_skeleton.states.outbox.outcome import (
     release_outcome_writes,
 )
 
-__all__ = ["arm_outcome_writes", "settle_outcome_writes"]
+__all__ = ["arm_outcome_writes", "settle_outcome_writes", "settle_replied_turn_writes"]
 
 logger = logging.getLogger(__name__)
 
@@ -106,5 +110,38 @@ async def settle_outcome_writes(record: ConversationRecord) -> None:
             "conversations: the state writes turn %s held for its reply's outcome were not settled on status %r",
             turn_id,
             status,
+            exc_info=True,
+        )
+
+
+async def settle_replied_turn_writes(
+    turn_id: str, read_replies: Callable[[], Awaitable[list[ConversationRecord]]]
+) -> None:
+    """Settle what ``turn_id`` held after its replies were sent, as ``read_replies`` reads them (oldest first).
+
+    Released with the first status the oldest reply that has one landed on; left to the first landing where none has
+    one yet; finished unmade where the turn sent no reply: the participant never read one. A failure, the read's
+    included, is logged and never raised: the rows stay listed as awaiting, as :func:`settle_outcome_writes` leaves
+    them.
+    """
+    try:
+        replies = await read_replies()
+        if not replies:
+            unmade = await finish_outcome_writes_unmade(turn_id)
+            if unmade:
+                logger.info(
+                    "conversations: turn %s sent no reply; the %d set(s) of state writes it held for the reply's "
+                    "outcome are finished unmade",
+                    turn_id,
+                    unmade,
+                )
+            return
+        landed = next((reply for reply in replies if reply.delivery_status in ANNOUNCED_STATUSES), None)
+        if landed is not None:
+            await release_outcome_writes(turn_id, landed.delivery_status.value)
+    except Exception:
+        logger.error(
+            "conversations: the state writes turn %s held after its replies were sent were not settled",
+            turn_id,
             exc_info=True,
         )

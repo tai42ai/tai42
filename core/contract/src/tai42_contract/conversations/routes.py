@@ -334,7 +334,7 @@ RouteReplyExpr = Annotated[
                                     {
                                         "id": "m-0",
                                         "origin": "client",
-                                        "target_action": "started",
+                                        "target_action": "none",
                                         "target_kind": "agent",
                                         "target_name": "assistant",
                                         "inbound": {
@@ -345,9 +345,7 @@ RouteReplyExpr = Annotated[
                                         },
                                         "outcome": {
                                             "status": "error",
-                                            "answer": (
-                                                "Sorry, something went wrong handling your message. Please try again."
-                                            ),
+                                            "answer": "This line is not available right now.",
                                             "parts": None,
                                         },
                                     }

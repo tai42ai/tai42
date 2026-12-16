@@ -671,7 +671,7 @@ NO_REPLY_WINDOW = ReplyWindow(state="none", closes_at=None)
 
 # The unseen block a turn carries when nothing on its thread is unseen: what a test driving a turn
 # seam directly hands it.
-NO_UNSEEN = ThreadUnseen(records=[], truncated=False)
+NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("tool", "echo"))
 
 
 class EchoTool:

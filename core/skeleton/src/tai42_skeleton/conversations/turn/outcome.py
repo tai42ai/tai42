@@ -52,14 +52,15 @@ _OWED_LINE_DEFAULTS: dict[OwedLine, str] = {
 
 @dataclass(frozen=True)
 class _SilentOutcome:
-    """A tool turn that produced no reply — a designed no-reply, never an error.
+    """A turn that produced no reply — a designed no-reply, never an error.
 
     On the channel door nothing is ever sent (terminal ``silent``); on the api door an explicit
     silent marker is delivered through the durable machine.
 
-    ``reply_pending`` is ``True`` for a turn that went silent because its visit left the target
-    parked: the turn's reply is the record of the run's later answer, not this one. ``note`` is the
-    internal detail recorded, never delivered, of a message a session took as its input.
+    ``reply_pending`` is ``True`` for a turn whose reply is a later record, not this one: a tool turn
+    that went silent because its visit left the target parked (the run's later answer), and a message
+    a session took as its input (the session's replies in its turn on it). ``note`` is the internal
+    detail recorded, never delivered, of a message a session took as its input.
     """
 
     reply_pending: bool = False

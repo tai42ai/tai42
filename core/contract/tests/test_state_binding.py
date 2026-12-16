@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from tai42_contract.conversations import TargetConversationConfig
+from tai42_contract.conversations import ConversationTargetKind, TargetConversationConfig
 from tai42_contract.hooks import HookRegister
 from tai42_contract.presets.models import PresetBody, PresetSeed
 from tai42_contract.states import (
@@ -135,13 +135,11 @@ def test_attach_with_no_subject_expr_validates() -> None:
     assert attach.subject_expr is None
 
 
-@pytest.mark.parametrize("target_kind", ["agent", "session"])
-def test_only_a_tool_target_config_carries_a_state_binding(target_kind: str) -> None:
+@pytest.mark.parametrize("target_kind", ["tool", "agent", "session"])
+def test_every_target_kind_config_carries_a_state_binding(target_kind: ConversationTargetKind) -> None:
     binding = StateBinding(states=[StateAttach(state="status")])
-    config = TargetConversationConfig(target_kind="tool", target_name="assistant", state_binding=binding)
+    config = TargetConversationConfig(target_kind=target_kind, target_name="assistant", state_binding=binding)
     assert config.state_binding == binding
-    with pytest.raises(ValidationError, match="state_binding is valid only for a tool target"):
-        TargetConversationConfig.model_validate({**config.model_dump(), "target_kind": target_kind})
 
 
 def test_binding_requires_at_least_one_state() -> None:

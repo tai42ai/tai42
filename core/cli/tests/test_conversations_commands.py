@@ -903,3 +903,37 @@ def test_config_set_surfaces_a_read_failure_other_than_not_found(monkeypatch: py
     result = run_cli(monkeypatch, handler, ["conversations", "config-set", "tool", "relay", "--multichannel"])
     assert result.exit_code != 0
     assert "the config read failed" in visible(result.output)
+
+
+@pytest.mark.parametrize(("target_kind", "target_name"), [("agent", "assistant"), ("session", "s-1")])
+def test_config_set_sends_a_state_binding_for_an_agent_or_a_session_target(
+    monkeypatch: pytest.MonkeyPatch, target_kind: str, target_name: str
+) -> None:
+    path = f"/api/conversation-configs/{target_kind}/{target_name}"
+    puts: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == path
+        if request.method == "GET":
+            return error_response(f"conversation config not found: {target_kind}/{target_name}", 404)
+        puts.append(json.loads(request.content))
+        return data_response({"created": True, "target_kind": target_kind, "target_name": target_name})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        ["conversations", "config-set", target_kind, target_name, "--state-binding", json.dumps(_BINDING)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [put["state_binding"] for put in puts] == [_BINDING]
+
+
+def test_config_set_help_says_the_binding_applies_whatever_the_target_s_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "config-set", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "around each turn of its target, whatever the target's kind" in " ".join(visible(result.output).split())

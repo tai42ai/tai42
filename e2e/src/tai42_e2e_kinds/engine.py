@@ -229,6 +229,7 @@ class ScriptSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reply_prefix: str = "echo: "
+    show_unseen: bool = False
     replies: int = Field(default=1, ge=1)
     answer_named_file: bool = False
     deltas: bool = False
@@ -707,6 +708,8 @@ class ScriptedKind:
         frames = self._work_started_frames(rt, script)
         text = await self._answer_text(rt, script, turn_input.text or "")
         attached = "".join(f" [{item.path} {item.media_type}]" for item in turn_input.attachments)
+        if script.show_unseen:
+            attached += "".join(f" [{line.role}: {line.text}]" for line in turn_input.unseen)
         if script.engine_tool:
             call_id = self._frame(rt)
             frames.append(EngineFrame(event="tool.call", frame_id=self._frame(rt), call_id=call_id))

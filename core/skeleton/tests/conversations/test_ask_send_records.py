@@ -40,8 +40,15 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.ask import delivery as ask_delivery
 from tai42_skeleton.interactions.ask import wait as wait_module
+from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
+from tai42_skeleton.interactions.session_ask import (
+    AnsweredAddress,
+    SessionAskPlace,
+    deliver_session_ask,
+    draft_session_ask,
+)
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as interaction_ops
@@ -50,6 +57,7 @@ from .._ask_delivery import delivery_window
 from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.mcp_surface import remove_every_surface_tool
+from .._fakes.principal_rows import principal_rows
 from .._interactions_store import configure_interactions_store
 from ._working_signal_support import CountingChannel, actives, install_app, settle, stop_all
 from .conftest import LuaEnv, _channel_route, create_record, keys_naming
@@ -989,3 +997,43 @@ async def test_an_asks_send_record_is_found_gone_or_unknown(lua_env, interaction
 
     await lua_env.redis.delete(lua_env.store.settings.keyspace.record_key(record.message_id))
     assert await lua_env.store.ask_send_record(_INTERACTION) == (record.message_id, None)
+
+
+async def test_a_session_s_ask_names_the_session_as_its_own_output_and_no_turn(lua_env, interactions, monkeypatch):
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app.instance import app as skeleton_app
+
+    principal_rows(monkeypatch, {"alice": "human"})
+    await lua_env.manager.put_route(_channel_route())
+    place = SessionAskPlace(
+        session_id="s-1",
+        owner="alice",
+        identity="svc-key",
+        fingerprint="",
+        state_context=None,
+        address=AnsweredAddress("twilio", _ADDRESS, _IDENTITY),
+    )
+    skeleton_app._channel_registry.reset()
+    try:
+        with tai42_app.bound(skeleton_app):
+            tai42_app.channels.register("twilio", _AskChannel("ok"))
+            draft = await draft_session_ask(
+                place,
+                AskShape(question="proceed?"),
+                answer_format="text",
+                schema=None,
+                verifier=None,
+                expiry_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+            with bound_caller_identity("svc-key"):
+                prepared = await draft.persist()
+            await deliver_session_ask(prepared, "s-1")
+    finally:
+        skeleton_app._channel_registry.reset()
+
+    message_id = await lua_env.redis.get(lua_env.store.settings.keyspace.ask_send_key(draft.interaction_id))
+    record = await lua_env.store.get_record(message_id)
+    assert record is not None
+    assert (record.sent_by, record.answer) == ("ask", "proceed?")
+    assert (record.target_kind, record.target_name, record.turn_message_id) == ("session", "s-1", None)

@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from tai42_contract.agent_kinds import MemoryRole
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     AnswerPart,
@@ -116,6 +117,20 @@ TargetAction = Literal["started", "resumed", "taken", "none"]
 
 #: The target a turn ran against: ``(target_kind, target_name)``.
 TurnTarget = tuple[ConversationTargetKind, str]
+
+
+class MemoryAppended(BaseModel):
+    """The thread lines one turn handed to a session, and that session.
+
+    ``target_kind``/``target_name`` name the session that took them; ``lines`` maps each record's ``message_id`` to
+    the roles handed for it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    target_kind: ConversationTargetKind
+    target_name: str
+    lines: dict[str, list[MemoryRole]]
 
 
 class SentMessage(BaseModel):
@@ -277,8 +292,8 @@ class ConversationRecord(BaseModel):
     # refusal of it earns no could-not-deliver notice.
     engine_originated: bool = False
     # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
-    # start (the target received the turn's text as its run input, whether or not it completed) or a
-    # session took the turn's message as its input,
+    # start (the target received the turn's text as its run input, whether or not it completed) or the
+    # session that took the turn's message as its input ran its turn on it,
     # ``"resumed"`` when it committed a resume claim (the parked run received the turn's inbound as
     # its answer), ``"taken"`` when it committed a take (the turn delivered an outcome the target had
     # already settled; the target received nothing of this turn), ``"none"`` when the turn ran and
@@ -289,16 +304,18 @@ class ConversationRecord(BaseModel):
     # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
     # left pending. Admin read door only; the caller read door withholds it.
     target_action: TargetAction | None = None
-    # ``True`` on the intake record of a turn whose visit left the target parked: the turn's reply is
-    # the record of the run's later answer (the resuming turn's, or the park's completion record),
-    # never this one. Admin read door only.
+    # ``True`` on the intake record of a turn whose reply is a later record, never this one: a turn
+    # whose visit left the target parked (the resuming turn's answer, or the park's completion
+    # record), and a message a session took (the session's replies in its turn on it). Admin read
+    # door only.
     reply_pending: bool = False
     # The target the record's turn belongs to: the route's target on every turn that set
     # ``target_action``, the parked turn's target on a late completion record, which makes that
     # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
     # every record no turn ran for (a message no turn has run yet, a re-driven stranded intake, an
-    # operator send, a send record, a lead the cancel watcher superseded) and on a session's reply.
-    # Admin read door only.
+    # operator send, a send no session made, a lead the cancel watcher superseded). A message a session took names
+    # ``("session", <id>)``, and so does every record of that session's own words, its own line at its
+    # next turn: each reply, an engine-originated turn's among them, and each ask. Admin read door only.
     target_kind: ConversationTargetKind | None = None
     target_name: str | None = None
     # The ids of the participant records this turn's ``turn.unseen`` read listed still pending; the
@@ -386,6 +403,12 @@ class ConversationRecord(BaseModel):
     # the create step's route-gone branch and read back from that hash field; the operator sees
     # the honest marker on the record, not only a log line.
     route_missing: bool = False
+    # The thread lines this turn handed to the session that took its message, with that session. Written once, with
+    # ``target_action`` ``"started"``, the session as the target and ``unseen_pending``, right before the session's
+    # turn runs, onto its own hash field, so every later write of the record keeps it; a later turn of that session
+    # is handed none of these lines again. ``None`` when the turn handed none. Admin read door only; the caller read
+    # door withholds it.
+    memory_appended: MemoryAppended | None = None
 
     # This record's sent messages, each with its part and the provider ids out-of-band
     # receipts correlate.
@@ -718,6 +741,7 @@ __all__ = [
     "AskSendView",
     "ConversationRecord",
     "DeliveryStatus",
+    "MemoryAppended",
     "SentBy",
     "SentMessage",
 ]

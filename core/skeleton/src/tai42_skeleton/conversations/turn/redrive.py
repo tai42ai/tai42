@@ -16,7 +16,7 @@ from tai42_contract.conversations import ConversationRoute, door_channel
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TargetAction, TurnTarget
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ToolOutcome
@@ -153,8 +153,8 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
 
     The one resolution both the in-process watcher and the periodic re-drive apply; the turn is
     never re-run. Losing the guarded transition leaves the existing outcome standing. A record whose
-    message a session holds as an input takes the session's outcome (:func:`session_took`), whatever its
-    route is now; any other takes the error outcome.
+    message a session holds as an input takes the session's outcome (:func:`session_took`) and names that
+    session, whatever its route is now; any other takes the error outcome.
 
     The outcome goes through the same seam a live turn takes (:func:`_outcome_record`), so
     a failed turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
@@ -165,12 +165,16 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
     """
     taken = await session_took(record)
     outcome: _ToolOutcome
+    target_action: TargetAction | None
+    target: TurnTarget | None
     if taken is not None:
-        outcome, route = taken, None
+        outcome, route = taken.outcome, None
+        target_action, target = "none", ("session", taken.session_id)
     else:
         outcome = _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
         route = await _route_of(record)
-    completed = _outcome_record(record, outcome, route, target_action=None, target=None, unseen_pending=None)
+        target_action, target = None, None
+    completed = _outcome_record(record, outcome, route, target_action=target_action, target=target, unseen_pending=None)
     landed = await store.complete_record(completed)
     if landed != 1:
         logger.warning(
@@ -187,7 +191,7 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
             record.inbound_kind,
             record.message_id,
             record.route_name,
-            taken.note,
+            taken.outcome.note,
         )
     else:
         await announce_failed_turn(completed)

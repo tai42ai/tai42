@@ -254,7 +254,7 @@ Each `(target_kind, target_name)` may carry a `TargetConversationConfig`:
 |---|---|
 | `multichannel` | `bool`, default `false`. Opts the target into person linking. With it off, `/link`, `/unlink` and any pair code reach the target as ordinary text — no behavior change. |
 | `greeting_template` | `str \| None`, default `None`. A first-contact greeting. `None` means no greeting; a blank string is refused — `null` is the spelling for "no greeting". |
-| `state_binding` | `StateBinding \| None`, default `None`. The state binding the route applies around each turn of its tool target (refused on an `agent` or `session` target): its injections land in the run input before the run, and its updates evaluate over the run's value after a successful run. A `subject_expr` may be omitted: the subject is then the turn's own conversation (the ambient door context's candidate of the state's declared subject kind). |
+| `state_binding` | `StateBinding \| None`, default `None`. The state binding the route applies around each turn of its target, whatever its kind: its injections land in the turn's input before the turn (a tool's run input; a session's input `{text, attachments}`, which must stay one), and its updates evaluate over the turn's value after a clean end (a tool run's value; a session turn's last answer, its structured value where it gave one). A `subject_expr` may be omitted: the subject is then the turn's own conversation (the ambient door context's candidate of the state's declared subject kind). |
 
 `greeting_template` may reference **only** the `{pairing_code}` placeholder; any
 other `{...}` field is refused at write time so a typo cannot render literally.

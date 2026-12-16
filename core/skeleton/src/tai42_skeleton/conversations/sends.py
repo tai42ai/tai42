@@ -8,8 +8,10 @@ out, the send runs, and the record is completed from the send's :class:`SendOutc
 A send is attributed to the thread an inbound from its participant would use: the route bound to
 the send's channel and identity, then the participant's thread on it (the linked person's
 thread for a linked address). A send inside a turn to that turn's own participant is placed in
-the turn's thread and names the turn in ``turn_message_id``. A send with no route, or on a
-deployment with no conversations store, is outside any conversation and goes out unrecorded.
+the turn's thread and names the turn in ``turn_message_id``. A session's own send (its ask)
+names the session as its target, so the thread reads it as the session's own output. A send
+with no route, or on a deployment with no conversations store, is outside any conversation and
+goes out unrecorded.
 """
 
 from __future__ import annotations
@@ -166,7 +168,13 @@ def _answer_fields(parts: list[AnswerPart]) -> tuple[str, list[AnswerPart] | Non
 
 
 def _begin_record(
-    placement: _Placement, *, channel: str, parts: list[AnswerPart], sent_by: SentBy, ask: AskSend | None
+    placement: _Placement,
+    *,
+    channel: str,
+    parts: list[AnswerPart],
+    sent_by: SentBy,
+    ask: AskSend | None,
+    session_id: str | None,
 ) -> ConversationRecord:
     answer, answer_parts = _answer_fields(parts)
     now = time.time()
@@ -186,6 +194,8 @@ def _begin_record(
         answer_parts=answer_parts,
         delivery_status=DeliveryStatus.SENDING,
         ask=ask,
+        target_kind=None if session_id is None else "session",
+        target_name=session_id,
         created_at=now,
         updated_at=now,
     )
@@ -307,6 +317,7 @@ async def recorded_send(
     bound: float,
     ask: AskSend | None = None,
     attempts: SendAttempts | None = None,
+    session_id: str | None = None,
 ) -> SendOutcome | None:
     """Record ``send`` as a send record, record first, and return what it returned.
 
@@ -322,6 +333,8 @@ async def recorded_send(
     An ask passes its :class:`AskSend` and the :class:`SendAttempts` its retry loop reports to;
     ``send`` is that whole loop, which bounds each attempt itself and returns ``None`` when the
     question was answered or gone before an attempt succeeded. Its record ends by its attempts.
+    ``session_id`` names the session whose own words the send carries; its record names that
+    session as its target.
 
     A send with no route, or with no conversations store, goes out unrecorded and unbounded.
     With a store, a send on a channel that confirms delivery by receipt first holds for the
@@ -352,6 +365,7 @@ async def recorded_send(
             bound=bound,
             ask=ask,
             attempts=attempts,
+            session_id=session_id,
         ),
     )
 
@@ -367,6 +381,7 @@ async def _record_and_send(
     bound: float,
     ask: AskSend | None,
     attempts: SendAttempts | None,
+    session_id: str | None,
 ) -> SendOutcome | None:
     """Write the send record, run ``send`` under it and complete the record; with no route, send unrecorded."""
     route = await _route_for(channel, address.our_identity)
@@ -379,7 +394,7 @@ async def _record_and_send(
         )
         return await send()
     placement = await _attribute(store, route, address.address)
-    begun = _begin_record(placement, channel=channel, parts=parts, sent_by=sent_by, ask=ask)
+    begun = _begin_record(placement, channel=channel, parts=parts, sent_by=sent_by, ask=ask, session_id=session_id)
     settle_deadline = begun.created_at + bound + store.settings.delivery_claim_lease_seconds
     await store.begin_send_record(begun, route=route, settle_deadline=settle_deadline)
     if ask is not None and attempts is not None:

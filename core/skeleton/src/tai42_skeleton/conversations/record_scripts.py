@@ -19,6 +19,12 @@ _F_GRACE = "grace_deadline"
 _F_UPDATED = "updated_at"
 _F_INTAKE = "intake_claim"
 _F_ASK_REPLY = "ask_reply"
+# The handing of a record's message to the session that took it — ``{target, unseen_pending, memory_appended,
+# binding}`` — present from the write right before that session's turn runs; taken back where that turn ends with its
+# kind not known to have run on it: a lost holder's turn ended ``worker lost``, or one stopped before its kind ran.
+# While present the record reads ``target_action`` ``"started"`` and the handing's target, ``unseen_pending`` and
+# ``memory_appended`` over the ``data`` blob's.
+_F_TURN_HANDED = "turn_handed"
 
 # Every record-mutating script takes the same key layout: KEYS[1]=record key, then one
 # key per DeliveryStatus (the per-status indexes), then the index the transition moves the
@@ -378,6 +384,24 @@ redis.call('HSET', KEYS[1], 'intake_claim', ARGV[3] .. ':' .. tostring(now + ton
 return 1
 """
 
+
+# Record the handing of the record's message to the session that took it: its own hash field, outside the ``data``
+# blob, so every later write of the record keeps it. 1 written, -1 gone. KEYS[1]=record key; ARGV[1]=the JSON facts.
+_TURN_HANDED_LUA = f"""
+-- conversations:record:turn_handed
+if redis.call('HEXISTS', KEYS[1], '{_F_DATA}') == 0 then return -1 end
+redis.call('HSET', KEYS[1], '{_F_TURN_HANDED}', ARGV[1])
+return 1
+"""
+
+# Take back the handing of a turn whose kind is not known to have run on it: 1 taken back, -1 gone.
+# KEYS[1]=record key.
+_TURN_TAKEN_BACK_LUA = f"""
+-- conversations:record:turn_taken_back
+if redis.call('HEXISTS', KEYS[1], '{_F_DATA}') == 0 then return -1 end
+redis.call('HDEL', KEYS[1], '{_F_TURN_HANDED}')
+return 1
+"""
 
 # Take (or refresh) the exactly-once delivery lease under a worker token: 1 won, 0 the
 # record is already sent (provisional) or terminal or a DIFFERENT worker holds a live lease,

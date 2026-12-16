@@ -92,8 +92,8 @@ class PreparedAsk:
             sensitive=self.sensitive,
         )
 
-    async def deliver_frames(self, frames: DeliveryFrames) -> None:
-        """Send ``frames`` over the ask's channel within its one deadline."""
+    async def deliver_frames(self, frames: DeliveryFrames, *, session_id: str | None = None) -> None:
+        """Send ``frames`` over the ask's channel within its one deadline; ``session_id`` names the asking session."""
         if self.channel is None or self.channel_obj is None:
             raise AssertionError("only an ask with a channel is delivered")
         await delivery.deliver_with_retry(
@@ -107,6 +107,7 @@ class PreparedAsk:
             group=self.group,
             question=self.question,
             sensitive=self.sensitive,
+            session_id=session_id,
         )
 
     async def leave_undelivered(self) -> None:

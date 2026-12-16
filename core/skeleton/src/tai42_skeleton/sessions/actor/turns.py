@@ -4,15 +4,17 @@ An input runs only on a session that has not ended when its turn would start: th
 the engine's start and the credentials' placement it needs come first, each of them dropping the
 input where it fails, or ``engine gone`` in the write of the kind's report of its engine's end during them, and the
 input is taken in the write of its ``turn.started``, where a kind's ``fail`` pending then is executed instead and
-drops it. Every event the kind yields is checked against the vocabulary; a ``message.delta`` reaches the live stream
-alone.
+drops it. An input its route delivered runs inside the route's turn (:mod:`.route_turns`), opened before its files
+are placed and closed at its end; a step of the opening that fails writes its ``error`` and ends the turn failed
+before the kind runs, and a turn stopped by then ends as its stop ends it, the kind never called. Every event the kind
+yields is checked against the vocabulary; a ``message.delta`` reaches the live stream alone.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -61,20 +63,30 @@ from tai42_skeleton.sessions.actor.failure import (
 )
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnBind
 from tai42_skeleton.sessions.actor.inbox import resolve_attachments
+from tai42_skeleton.sessions.actor.route_turns import (
+    close_route_turn,
+    discard_route_turn,
+    hand_route_turn,
+    open_route_turn,
+    resume_route_turn,
+    take_back_route_turn,
+)
 from tai42_skeleton.sessions.actor.started_turns import answer_started
 from tai42_skeleton.sessions.actor.turn_binds import turn_bind
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, reported_usage, write_turn_end
 from tai42_skeleton.sessions.actor.turn_stop import (
     ENGINE_GONE_CAUSE,
-    stop_due_at_engine_end,
+    engine_end_reported,
     stop_turn,
     stopped_at_engine_end,
+    stopped_or_due_at_engine_end,
 )
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import has_ended, state_read
 from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input, read_input_in
 from tai42_skeleton.sessions.log import LoggedEvent, bridge_result_of
 from tai42_skeleton.sessions.queue import Command
+from tai42_skeleton.sessions.route_turn import RouteBindingError
 from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
 from tai42_skeleton.sessions.streams import publish_delta
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
@@ -120,15 +132,46 @@ async def execute_input(holder: Holder, command: Command) -> None:
         answer_started(command.id, None)
         return
     answer_started(command.id, turn.number)
+    await _launch(holder, turn, lambda: _opened_input(holder, turn, row))
+
+
+async def _opened_input(holder: Holder, turn: RunningTurn, row: InputRecord) -> ResolvedInput | None:
+    """The input the kind's turn runs on: the route's turn opened, the files placed, then the route's handing.
+
+    A step that fails ends the turn failed before the kind runs (:func:`_end_failed_before_kind`), and a turn stopped
+    by then ends as its stop ends it, its handing taken back (:func:`_end_stopped_before_kind`): ``None``.
+    """
+    held = holder.held
     try:
-        resolved = await resolve_attachments(
-            held, turn.number, SessionInput(text=row.text, attachments=row.attachments)
-        )
+        written = SessionInput(text=row.text, attachments=row.attachments)
+        opened = await open_route_turn(held, turn, written)
+        resolved = await resolve_attachments(held, turn.number, opened.input if opened is not None else written)
+        resolved = await hand_route_turn(opened, resolved)
     except Exception as exc:
-        await write_error(held, turn.number, "turn_failed", str(exc) or type(exc).__name__)
-        await end_turn(holder, turn, usage=None, failed=True)
-        return
-    await launch_turn(holder, turn, resolved)
+        await _end_failed_before_kind(holder, turn, exc)
+        return None
+    if stopped_or_due_at_engine_end(turn):
+        await take_back_route_turn(turn)
+        await _end_stopped_before_kind(holder, turn)
+        return None
+    return resolved
+
+
+async def _end_failed_before_kind(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
+    """Write ``failure`` as the turn's ``error`` (:func:`_write_failure`) and end it failed."""
+    await _write_failure(holder, turn, failure)
+    await end_turn(holder, turn, usage=None, failed=True)
+
+
+async def _write_failure(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
+    """Write ``failure`` as the turn's ``error``, ``state_binding_failed`` for the route's binding."""
+    code = "state_binding_failed" if isinstance(failure, RouteBindingError) else "turn_failed"
+    await write_error(holder.held, turn.number, code, str(failure) or type(failure).__name__)
+
+
+async def _end_stopped_before_kind(holder: Holder, turn: RunningTurn) -> None:
+    """End a turn its stop, or the engine's end the kind reported, reached before ``kind.turn``, as the stop ends it."""
+    await end_turn(holder, turn, usage=await logged_usage(holder.held.session_id, turn.number), failed=False)
 
 
 async def _step_to_turn(holder: Holder, command: Command, row: InputRecord, step: EngineStep) -> RunningTurn | None:
@@ -258,16 +301,31 @@ async def _start_turn(
 
 
 async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput) -> None:
-    """Run the input's turn on the kind in the turn's own task.
+    """Go on with the input's turn another holder left open, on the kind in the turn's own task, on ``resolved``.
 
-    A turn the kind reported its engine's end during before its launch is ended at once as the stop ends it, with its
-    usage as the log holds it, and ``kind.turn`` is never called.
+    The route's turn it answers to is resumed for its end. The kind already runs the input, so a resume that fails
+    writes its ``error`` and the turn goes on with no route's turn, its answer read, and ends failed. A turn the kind
+    reported its engine's end during by then ends as the stop ends it, and ``kind.turn`` is never called; a turn a
+    door stopped by then has its events read on to their end, as every stopped turn's.
     """
-    if stop_due_at_engine_end(turn):
-        usage = await logged_usage(holder.held.session_id, turn.number)
-        await end_turn(holder, turn, usage=usage, failed=False)
-        return
-    turn.task = asyncio.create_task(_run_turn(holder, turn, holder.held.kind.turn(holder.runtime, resolved)))
+
+    async def resumed() -> ResolvedInput | None:
+        try:
+            await resume_route_turn(holder.held, turn)
+        except Exception as exc:
+            await _write_failure(holder, turn, exc)
+            turn.route_turn_failed = True
+        if engine_end_reported(turn):
+            await _end_stopped_before_kind(holder, turn)
+            return None
+        return resolved
+
+    await _launch(holder, turn, resumed)
+
+
+async def _launch(holder: Holder, turn: RunningTurn, opened: Callable[[], Awaitable[ResolvedInput | None]]) -> None:
+    """Run the turn on the kind in the turn's own task, on the input ``opened`` gives there; ``None`` runs none."""
+    turn.task = asyncio.create_task(_run_turn(holder, turn, opened))
 
 
 async def next_turn_number(write: SessionWrite, session_id: str) -> int:
@@ -305,12 +363,20 @@ async def open_turn_row(write: SessionWrite, session_id: str, turn: RunningTurn)
     )
 
 
-async def _run_turn(holder: Holder, turn: RunningTurn, events: Any) -> None:
-    """Read the turn's events on to their end, then end the turn; what either raises fails the turn (``fail_turn``)."""
+async def _run_turn(holder: Holder, turn: RunningTurn, opened: Callable[[], Awaitable[ResolvedInput | None]]) -> None:
+    """Open the turn's input, read its events on to their end, then end the turn; a raise fails it (``fail_turn``).
+
+    ``opened`` gives ``None`` where it ended the turn before the kind runs. The route's turn still open when the task
+    ends any other way — a raise, the hold's end cancelling it — is closed here, applying nothing.
+    """
     held = holder.held
     usage: TokenUsage | None = None
     failed = False
     try:
+        resolved = await opened()
+        if resolved is None:
+            return
+        events = held.kind.turn(holder.runtime, resolved)
         try:
             async for event in events:
                 refusal = kind_event_refusal(held.kind.name, event)
@@ -329,6 +395,8 @@ async def _run_turn(holder: Holder, turn: RunningTurn, events: Any) -> None:
         await end_turn(holder, turn, usage=usage, failed=failed)
     except Exception as exc:
         fail_turn(holder, turn, exc)
+    finally:
+        await discard_route_turn(turn)
 
 
 def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
@@ -396,18 +464,28 @@ def turn_ended_data(turn: RunningTurn, duration_ms: int) -> dict[str, Any]:
 async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | None, failed: bool) -> None:
     """End the turn the holder runs (``write_turn_end``) and settle it, then wake the holder.
 
-    From here the turn's events have ended: no stop step runs on it. A turn that answers to an address has its command
-    done once what it owes the address is sent (``finish_answered``). The turn is settled whether its end succeeds or
-    raises; what it raised fails the turn (``fail_turn``) and is raised.
+    From here the turn's events have ended: no stop step runs on it. Its route's turn is closed first, over its value
+    where it ended clean; a failed update writes its ``state_binding_failed`` error and the turn ends failed, as does a
+    turn whose route's turn could not be resumed (``route_turn_failed``). A turn that answers to an address has its
+    command done once what it owes the address is sent (``finish_answered``). The turn is settled whether its end
+    succeeds or raises; what it raised fails the turn (``fail_turn``) and is raised.
     """
     held = holder.held
     turn.events_ended = True
+    failed = failed or turn.route_turn_failed
     duration_ms = int((_now() - turn.started_at).total_seconds() * 1000)
 
     def read_end() -> TurnEnd:
         return _turn_end(held, turn, duration_ms, usage=usage, failed=failed)
 
     try:
+        try:
+            await close_route_turn(
+                held, turn, clean=not failed and not turn.stopped and turn.engine_gone_message is None
+            )
+        except RouteBindingError as exc:
+            await write_error(held, turn.number, "state_binding_failed", str(exc))
+            failed = True
         await write_turn_end(held, turn, read_end)
         if turn.address is not None:
             await finish_answered(holder, turn.command_id, finals_sent=turn.answered)

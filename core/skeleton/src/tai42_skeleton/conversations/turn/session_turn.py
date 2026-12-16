@@ -6,7 +6,8 @@ session every address goes to. The input is written through the one input seam u
 its ``reply_to`` the route and the sender's address: the session answers there. A message the turn cannot deliver is
 the route's failed turn of the address with its cause, its sender answered from the route's catalogue —
 ``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal. A message is delivered as the
-input its record's id names, so once a session holds that input the turn is the session's, whatever fails after.
+input its record's id names, so once a session holds that input the turn is the session's, whatever fails after:
+the record names the session, and its reply is the session's later replies, each naming the record.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import logging
 import uuid
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import Final
 
 from tai42_contract.conversations import ConversationRoute
@@ -45,16 +47,26 @@ def _input_id(record: ConversationRecord) -> str:
     return str(uuid.uuid5(_MESSAGE_INPUTS, record.message_id))
 
 
-def _taken_by_session(session_id: str, input_id: str) -> _SilentOutcome:
-    """The turn a session took as its input: the session answers the sender."""
-    return _SilentOutcome(note=f"delivered to session {session_id} as input {input_id}")
+@dataclass(frozen=True, slots=True)
+class SessionTaken:
+    """A message ``session_id`` took as its input ``input_id``: the session answers the sender."""
+
+    session_id: str
+    input_id: str
+
+    @property
+    def outcome(self) -> _SilentOutcome:
+        """The route turn's outcome: silent, its reply the session's later replies."""
+        return _SilentOutcome(
+            reply_pending=True, note=f"delivered to session {self.session_id} as input {self.input_id}"
+        )
 
 
-async def session_took(record: ConversationRecord) -> _SilentOutcome | None:
-    """The session's turn where a session holds the input ``record``'s message was delivered as, else ``None``."""
+async def session_took(record: ConversationRecord) -> SessionTaken | None:
+    """The session holding the input ``record``'s message was delivered as, else ``None``."""
     input_id = _input_id(record)
     session_id = await input_session(input_id)
-    return None if session_id is None else _taken_by_session(session_id, input_id)
+    return None if session_id is None else SessionTaken(session_id, input_id)
 
 
 def _unavailable(cause: str) -> _FailedOutcome:
@@ -90,7 +102,7 @@ async def _session_of(route: ConversationRoute, record: ConversationRecord) -> s
 
 async def _delivered_once(
     route: ConversationRoute, record: ConversationRecord, body: SessionInput
-) -> _ToolOutcome | ConflictError:
+) -> SessionTaken | _ToolOutcome | ConflictError:
     """Deliver ``body`` to its session; the ended session's refusal returned, every other refusal its failed turn."""
     try:
         session_id = await _session_of(route, record)
@@ -102,7 +114,7 @@ async def _delivered_once(
         answer = await deliver_input(
             session_id,
             body,
-            reply_to={"route": route.route_name, "address": record.client_address},
+            reply_to={"route": route.route_name, "address": record.client_address, "message_id": record.message_id},
             input_id=_input_id(record),
         )
     except ConflictError as exc:
@@ -111,10 +123,12 @@ async def _delivered_once(
         if exc.status == _INTERNAL:
             raise
         return _refusal(exc)
-    return _taken_by_session(session_id, answer["input_id"])
+    return SessionTaken(session_id, answer["input_id"])
 
 
-async def _delivered(route: ConversationRoute, record: ConversationRecord, body: SessionInput) -> _ToolOutcome:
+async def _delivered(
+    route: ConversationRoute, record: ConversationRecord, body: SessionInput
+) -> SessionTaken | _ToolOutcome:
     """Deliver ``body``; an ``agent`` target's address whose session ended meanwhile opens a new one, once."""
     delivered = await _delivered_once(route, record, body)
     if isinstance(delivered, ConflictError) and route.target_kind == "agent":
@@ -126,8 +140,11 @@ async def _delivered(route: ConversationRoute, record: ConversationRecord, body:
 
 async def _run_session_turn(
     route: ConversationRoute, text: str, *, record: ConversationRecord, attachments: list[MediaItem] | None
-) -> _ToolOutcome:
-    """Deliver the message as an input of its session, as the route's ``runs_as`` key."""
+) -> SessionTaken | _ToolOutcome:
+    """Deliver the message as an input of its session, as the route's ``runs_as`` key.
+
+    The session that took it, or the failed turn of a refusal.
+    """
     body = _session_input(text, attachments)
     if body is None:
         return _FailedOutcome(
@@ -146,4 +163,4 @@ async def _run_session_turn(
             return _FailedOutcome(error=f"turn error: {exc}", reply=None)
 
 
-__all__ = ["_run_session_turn", "session_took"]
+__all__ = ["SessionTaken", "_run_session_turn", "session_took"]
