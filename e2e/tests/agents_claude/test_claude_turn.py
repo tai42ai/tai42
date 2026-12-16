@@ -18,7 +18,6 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, event_names, events, file_put, media_upload, state, turn_row
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 
 from ._claude_support import (
     DONE,
@@ -27,11 +26,13 @@ from ._claude_support import (
     claude_session,
     error_codes,
     kind_events,
+    model_held,
     ran_turn,
     sent_turn,
     session_home,
     session_workspace,
     signed_in,
+    tool_call,
     turn_ended,
 )
 
@@ -39,11 +40,6 @@ pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_cod
 
 #: The platform tool the sets' templates reach.
 _TOOL = "e2e_echo"
-
-
-def _read(path: str) -> dict[str, Any]:
-    """The model's reply that has Claude Code read ``path``."""
-    return {"tool_call": {"name": "Read", "arguments": {"file_path": path}}}
 
 
 def _life_and_seq(frame_id: str) -> tuple[str, int]:
@@ -127,7 +123,9 @@ async def test_a_document_and_an_image_reach_the_model_as_the_image_and_the_inbo
 async def test_the_engine_s_own_tool_calls_are_logged_with_their_results_in_their_order(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    llm_stub.script([_read("notes.txt"), _read("missing.txt"), {"content": "read it"}])
+    llm_stub.script(
+        [tool_call("Read", file_path="notes.txt"), tool_call("Read", file_path="missing.txt"), {"content": "read it"}]
+    )
     api = await signed_in(claude_agent_stack, uniq)
     session_id = await claude_session(api, uniq)
     await file_put(api, session_id, "notes.txt", b"plain notes")
@@ -158,7 +156,7 @@ async def test_a_structured_reply_is_logged_on_its_final_and_the_output_format_r
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     schema = {"type": "object", "properties": {"status": {"type": "string"}}, "required": ["status"]}
-    llm_stub.script([{"tool_call": {"name": "StructuredOutput", "arguments": {"status": "green"}}}])
+    llm_stub.script([tool_call("StructuredOutput", status="green")])
     output_format = {"type": "json_schema", "schema": schema}
     api, session_id, number = await ran_turn(claude_agent_stack, uniq, kind_settings={"output_format": output_format})
 
@@ -172,7 +170,7 @@ async def test_a_structured_reply_is_logged_on_its_final_and_the_output_format_r
 @pytest.mark.parametrize(
     ("bound", "replies", "subtype"),
     [
-        ({"max_turns": 2}, [_read("missing.txt")] * 3, "error_max_turns"),
+        ({"max_turns": 2}, [tool_call("Read", file_path="missing.txt")] * 3, "error_max_turns"),
         (
             {"max_budget_usd": 0.5},
             [{"content": "half way", "usage": {"input_tokens": 1_000_000, "output_tokens": 10}}],
@@ -308,11 +306,7 @@ async def test_a_turn_past_its_deadline_is_stopped_and_logged_with_the_deadline_
         api = await signed_in(claude_agent_stack, uniq)
         session_id = await claude_session(api, uniq)
         number = await sent_turn(api, session_id, "hello")
-
-        async def asked() -> bool:
-            return llm_stub.held_replies == 1
-
-        await wait_for_async(asked, deadline=30, message="the model was never asked")
+        await model_held(llm_stub)
         ended = await turn_ended(api, session_id, number)
         llm_stub.release()
 
