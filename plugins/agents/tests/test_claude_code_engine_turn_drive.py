@@ -464,6 +464,64 @@ async def test_a_stopped_turn_ends_at_the_result_that_lists_its_message(tmp_path
 
 
 @asynchronous
+async def test_a_stopped_turns_aborted_result_makes_no_error(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {"cancelled": []})
+        uuid = await engine.sent_turn(1)
+        await engine.interrupt(1)
+        await engine.read(frames.interrupted_result(uuid))
+        assert engine.errors() == []
+        assert engine.log()[-1] == "1 done"
+
+
+@asynchronous
+async def test_a_stopped_turns_mid_turn_result_makes_no_error(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {"cancelled": []})
+        uuid = await engine.sent_turn(1)
+        await engine.interrupt(1)
+        await engine.read(frames.interrupted_result("the engine's"))
+        assert engine.log() == ["1 figures 0 0 0.0"]
+        await engine.read(frames.interrupted_result(uuid))
+        assert engine.errors() == []
+        assert engine.log()[-1] == "1 done"
+
+
+@asynchronous
+async def test_a_stop_that_met_a_bound_is_named_by_it(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {"cancelled": []})
+        uuid = await engine.sent_turn(1)
+        await engine.interrupt(1)
+        bound = frames.error_result(uuid, subtype="error_max_turns", errors=["Reached"], terminal_reason="max_turns")
+        await engine.read(bound)
+        assert engine.errors() == [(1, ErrorCode.TURN_BOUND.value)]
+
+
+@pytest.mark.parametrize("terminal_reason", ["api_error", None])
+@asynchronous
+async def test_a_stop_that_landed_on_a_failure_writes_its_error(tmp_path: Path, terminal_reason: str | None) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.answer("interrupt", {"cancelled": []})
+        uuid = await engine.sent_turn(1)
+        await engine.interrupt(1)
+        failed = frames.error_result(
+            uuid, subtype="error_during_execution", errors=["API Error: 500"], terminal_reason=terminal_reason
+        )
+        await engine.read(failed)
+        assert engine.errors() == [(1, ErrorCode.ENGINE_RESULT_ERROR.value)]
+
+
+@asynchronous
+async def test_an_aborted_result_of_a_turn_no_stop_was_sent_for_is_an_error(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        uuid = await engine.sent_turn(1)
+        await engine.read(frames.interrupted_result(uuid))
+        assert engine.errors() == [(1, ErrorCode.ENGINE_RESULT_ERROR.value)]
+        assert engine.claude.requests == []
+
+
+@asynchronous
 async def test_a_turn_whose_message_was_cancelled_ends_at_once(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
         uuid = await engine.sent_turn(1)
@@ -594,6 +652,18 @@ async def test_a_turn_past_its_time_is_stopped_with_its_error_first(tmp_path: Pa
         await engine.until(lambda: engine.claude.requests == [STOP])
         await engine.read(frames.interrupted_result(uuid))
         assert engine.log()[0] == f"1 error {TIMED_OUT.format(60.5)}"
+        assert engine.log()[-1] == "1 done"
+
+
+@asynchronous
+async def test_a_timed_out_turns_aborted_result_adds_no_error_to_its_timeout(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path, turn_timeout_seconds=60).running() as engine:
+        engine.claude.answer("interrupt", {"cancelled": []})
+        uuid = await engine.sent_turn(1)
+        let_pass(60)
+        await engine.until(lambda: engine.interrupts_answered == 1)
+        await engine.read(frames.interrupted_result("the engine's"), frames.interrupted_result(uuid))
+        assert engine.errors() == [(1, ErrorCode.TURN_TIMEOUT.value)]
         assert engine.log()[-1] == "1 done"
 
 

@@ -257,6 +257,14 @@ class TurnEngine:
         """Each frame sent, in order, as one line."""
         return [_line(frame) for frame in self.delivery.sent]
 
+    def errors(self) -> list[tuple[int, str]]:
+        """Each ``error`` event sent, in order, as its turn and its code."""
+        return [
+            (frame.turn, frame.event.data["code"])
+            for frame in self.delivery.sent
+            if isinstance(frame, EventFrame) and frame.event.name == "error"
+        ]
+
 
 def turn_frame(number: int, text: str | None = "hello", *attachments: Attachment) -> TurnFrame:
     turn_input = TurnInput(text=text, attachments=list(attachments))

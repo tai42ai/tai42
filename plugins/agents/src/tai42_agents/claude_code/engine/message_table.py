@@ -45,6 +45,7 @@ TurnMessage = StreamEvent | AssistantMessage | UserMessage
 TaskMessage = TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage
 
 _BOUND_SUBTYPES: Final = frozenset({"error_max_turns", "error_max_budget_usd"})
+_ABORTED_REASONS: Final = frozenset({"aborted_streaming", "aborted_tools"})
 
 
 class Owner(Enum):
@@ -113,18 +114,26 @@ class MessageTable:
         return EngineEvent(name="tool.result", data=data)
 
 
-def result_events(result: ResultMessage, *, with_log_tail: Callable[[str], str]) -> list[EngineEvent]:
+def result_events(
+    result: ResultMessage, *, is_interrupted: bool, with_log_tail: Callable[[str], str]
+) -> list[EngineEvent]:
     """The events of a result, in their order: its answer, then its error.
 
-    An error that is no bound the template set has the engine's log behind its text, by ``with_log_tail``.
+    ``is_interrupted`` says the daemon sent the interrupt for the result's turn: its abort is then no error, the stop or
+    the timeout naming that end. An error that is no bound the template set has the engine's log behind its text, by
+    ``with_log_tail``.
     """
     events: list[EngineEvent] = []
     if result.result or result.structured_output is not None:
         data = {"text": result.result or "", "structured": result.structured_output}
         events.append(EngineEvent(name="message.final", data=data))
-    if result.is_error:
+    if result.is_error and not (is_interrupted and _is_aborted(result)):
         events.append(_result_error(result, with_log_tail))
     return events
+
+
+def _is_aborted(result: ResultMessage) -> bool:
+    return result.terminal_reason in _ABORTED_REASONS and result.subtype not in _BOUND_SUBTYPES
 
 
 def _result_error(result: ResultMessage, with_log_tail: Callable[[str], str]) -> EngineEvent:

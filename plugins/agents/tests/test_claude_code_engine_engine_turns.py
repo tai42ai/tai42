@@ -249,6 +249,21 @@ async def test_a_stopped_engines_turn_ends_at_the_next_result(tmp_path: Path) ->
 
 
 @asynchronous
+async def test_an_engines_turn_that_opens_after_a_stopped_one_writes_its_aborted_results_error(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        uuid = await engine.sent_turn(1)
+        engine.claude.answer("interrupt", {"cancelled": [uuid]})
+        await engine.interrupt(1)
+        assert engine.log() == ["1 done"]
+        await engine.read(frames.text_delta("cut"))
+        engine.open_engine_turn(2)
+        await engine.drive.turn_in_flight()
+        await engine.read(frames.interrupted_result())
+        assert engine.errors() == [(2, ErrorCode.ENGINE_RESULT_ERROR.value)]
+        assert engine.log()[-1] == "2 done None"
+
+
+@asynchronous
 async def test_an_engines_turn_has_the_same_time(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path, turn_timeout_seconds=60).running() as engine:
         engine.claude.answer("interrupt", {"cancelled": []})

@@ -114,6 +114,11 @@ class _Turn:
     is_stopped: bool = False
     sending: asyncio.Task[None] | None = None
 
+    @property
+    def is_interrupted(self) -> bool:
+        """Whether the daemon stopped it once its message was given, so sends Claude Code the interrupt for it."""
+        return self.is_stopped and self.is_sent
+
 
 class TurnDrive:
     """The turns of one engine life, over each subprocess it connects.
@@ -592,7 +597,7 @@ class TurnDrive:
 
     async def _write_result(self, read: ReadResult) -> None:
         turn = self._running()
-        for event in result_events(read.message, with_log_tail=self._with_log_tail):
+        for event in result_events(read.message, is_interrupted=turn.is_interrupted, with_log_tail=self._with_log_tail):
             self._send_event(event, turn.number)
         is_end = self._ends_turn(read)
         try:
