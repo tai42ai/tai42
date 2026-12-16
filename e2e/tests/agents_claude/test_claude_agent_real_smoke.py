@@ -55,7 +55,7 @@ from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 from ._claude_conversation import claude_code_projects, copied_entries, first_message, kept_entries, ledger
-from ._claude_support import SANDBOX_HOME, claude_session, engine_home
+from ._claude_support import claude_session, engine_home, session_home
 
 pytestmark = REAL_LEG
 
@@ -97,11 +97,6 @@ _PUBLIC_MCP_SERVER = {"public": {"type": "http", "url": "https://example.com/mcp
 
 #: The origin of the turn Claude Code opens on a background task's end.
 _NOTIFICATION = "task-notification"
-
-
-def _home(stack: TaiStack, session_id: str) -> Path:
-    """The session's home on the fake provider's host."""
-    return engine_home(stack, session_id).parent
 
 
 #: The types of the transcript rows a fork copies: the SDK's transcript types less ``progress``.
@@ -304,7 +299,7 @@ async def test_the_binary_refuses_a_write_to_the_home_with_its_own_text(
     api = person(claude_agent_stack, uniq)
     session_id = await anthropic_session(api, uniq, kind_settings={"permission_mode": "acceptEdits"})
     name = f"{uniq('outside')}.txt"
-    target = f"{SANDBOX_HOME}/{name}"
+    target = str(session_home(claude_agent_stack, session_id) / name)
     await input_reply(
         api,
         session_id,
@@ -322,7 +317,7 @@ async def test_the_binary_refuses_a_write_to_the_home_with_its_own_text(
     ]
     assert result["data"]["ok"] is False
     assert _WRITE_REFUSAL in result["data"]["error"]
-    assert not (_home(claude_agent_stack, session_id) / name).exists()
+    assert not Path(target).exists()
     await close(api, session_id)
 
 
