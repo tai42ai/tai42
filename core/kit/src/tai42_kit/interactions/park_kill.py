@@ -10,10 +10,12 @@ and delivers the run's single terminal afterward.
 
 A handler is fired with ``(key, reason)`` and returns whether its driver OWNS the key: ``True``
 when it ended the live step the key belongs to, or a resolved or detached tombstone stands
-for it; ``False`` when it never indexed the key. A handler that cannot finish yet (a lease a live
-drive holds, a barrier gone while its entry is live, a nested child's link still pending) raises
-:class:`ParkKillNotReadyError`; the platform keeps the kill's durable record and redelivers it, so
-every handler must be idempotent.
+for it; ``False`` when it never indexed the key. A handler that cannot finish yet raises; the
+platform keeps the kill's durable record and redelivers it to its bound, so every handler must be
+idempotent. A handler whose step a live drive holds lets the lease's
+:class:`~tai42_kit.interactions.park_index.DriveInProgressError` propagate as it is: it is the one
+signal that a drive is alive, read by its type. Every other not-yet (a barrier gone while its entry
+is live, a nested child's link still pending, no owner) raises :class:`ParkKillNotReadyError`.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ __all__ = [
 
 
 class ParkKillNotReadyError(RuntimeError):
-    """A kill step cannot finish yet; the platform keeps the kill's durable record and redelivers it."""
+    """A kill step cannot finish yet, a live drive aside; the platform keeps the kill's record and redelivers it."""
 
     def __init__(self, key: str, detail: str) -> None:
         """Name the ``key`` whose kill step cannot finish and ``detail``, why."""
@@ -63,8 +65,9 @@ async def fire_park_killed(key: str, reason: str, *, continuation_tool: str | No
     """Fire every registered handler for ``key`` of a killed run, in registration order.
 
     ``key`` is a park id (``continuation_tool`` its continuation) or a chained-call key
-    (``continuation_tool`` None). A handler that raises propagates at once (a later handler is not
-    fired this pass) and the platform redelivers. When no handler owned the key this raises
+    (``continuation_tool`` None). A handler that raises propagates at once, as it is (a later
+    handler is not fired this pass): a live drive's ``DriveInProgressError`` reaches the platform
+    unwrapped, and the platform redelivers. When no handler owned the key this raises
     :class:`ParkKillOwnerMissingError` iff the key must be owned: a chained-call key (a parking
     driver minted it and parks on it or detaches it), or a park whose continuation tool a
     registered driver binds (that driver has not recorded its park yet). A park whose continuation
