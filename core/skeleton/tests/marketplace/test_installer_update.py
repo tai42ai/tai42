@@ -20,7 +20,9 @@ from tai42_skeleton.marketplace.errors import (
     PluginDependencyConflictError,
     RegistryResponseError,
 )
+from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.template.errors import StoredObjectHeldError
 
 from ._installer_fakes import (
     GH_ARTIFACT,
@@ -33,7 +35,16 @@ from ._installer_fakes import (
     server_inputs,
     tool_provides,
 )
-from ._specs import make_resolved, make_spec, mcp_server_item
+from ._skill_files_world import (
+    INSTALLED_SKILL_RECORD,
+    NOTES_FILES,
+    SKILL_FOLDER,
+    SkillWorld,
+    skill_spec,
+    skill_world,
+    version_folder,
+)
+from ._specs import make_resolved, make_spec, mcp_server_item, skill_item, tool_item
 
 # -- update ------------------------------------------------------------------
 
@@ -591,3 +602,98 @@ async def test_upgrade_all_failed_unwind_row_carries_both_writes_release_errors(
     assert report[0]["outcome"] == "failed"
     assert "the unwind then also failed" in report[0]["detail"]
     assert report[0]["span_release_error"] == "OSError: forward; OSError: restore"
+
+
+# -- update: a skill item's folders -------------------------------------------
+
+
+def _notes_entry(version: str) -> dict[str, str]:
+    return {"name": "notes", "version": version, "description": "Take notes"}
+
+
+def _laid(text_by_path: dict[str, str]) -> dict[str, bytes]:
+    return {path: text.encode("utf-8") for path, text in text_by_path.items()}
+
+
+def _skill_installed_at(world: SkillWorld, version: str, *, provides: list[dict[str, Any]] | None = None) -> None:
+    """Stage ``notes`` installed at ``version``: its folder, its entry and its row."""
+    world.stage_installed(version)
+    world.h.cm._manifest = {"skills": [_notes_entry(version)]}
+    world.h.store.preload(skill_spec(version=version, provides=provides), version=version)
+
+
+async def test_an_update_writes_the_new_version_s_folder_and_keeps_the_old_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    with skill_world(monkeypatch) as world:
+        _skill_installed_at(world, "1.0.0")
+        new = skill_spec(version="2.0.0")
+        new_files = {"SKILL.md": "# Notes, second release\n", "scripts/helper.py": "print('notes 2')\n"}
+        world.lay(new, {SKILL_FOLDER: new_files})
+        world.h.registry.resolved = make_resolved(new)
+
+        await world.h.installer().update("tai42/toolbox")
+
+    assert world.stored(version_folder("2.0.0")) == _laid(new_files)
+    assert world.stored_records(version_folder("2.0.0")) == dict.fromkeys(new_files, INSTALLED_SKILL_RECORD)
+    assert world.stored(version_folder("1.0.0")) == _laid(NOTES_FILES)
+    assert world.h.cm._manifest["skills"] == [_notes_entry("2.0.0")]
+
+
+async def test_an_update_failing_after_a_dropped_item_s_delete_keeps_its_entry_and_row_and_lands_when_run_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        _skill_installed_at(world, "1.0.0", provides=[skill_item(), tool_item(module="skillpack.tools.x")])
+        world.h.cm._manifest["tools"] = [{"title": "skillpack.tools.x", "module": "skillpack.tools.x"}]
+        new = skill_spec(version="2.0.0", provides=[tool_item(module="skillpack.tools.x")])
+        world.lay(new, {})
+        world.h.registry.resolved = make_resolved(new)
+        world.h.svc.fail_persist_on = {0}
+
+        with pytest.raises(RuntimeError, match="manifest persist failed"):
+            await world.h.installer().update("tai42/toolbox")
+        assert world.stored(f"{INSTALLED_SKILLS_DIR_ID}/notes") == {}
+        assert world.h.cm._manifest["skills"] == [_notes_entry("1.0.0")]
+        assert world.h.store.rows["tai42/toolbox"].version == "1.0.0"
+        assert layer_inputs(world.h) is None
+
+        await world.h.installer().update("tai42/toolbox")
+
+    assert world.records.records == {}
+    assert world.h.cm._manifest.get("skills", []) == []
+    assert world.h.store.rows["tai42/toolbox"].version == "2.0.0"
+
+
+async def test_an_update_a_holder_refuses_the_dropped_item_s_delete_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        _skill_installed_at(world, "1.0.0", provides=[skill_item(), tool_item(module="skillpack.tools.x")])
+        held = f"{version_folder('1.0.0')}/scripts/helper.py"
+        head = world.hold(monkeypatch, held)
+        new = skill_spec(version="2.0.0", provides=[tool_item(module="skillpack.tools.x")])
+        world.h.registry.resolved = make_resolved(new)
+
+        with pytest.raises(StoredObjectHeldError) as refused:
+            await world.h.installer().update("tai42/toolbox")
+
+    assert refused.value.head == head
+    assert [holder.name for holder in refused.value.holders] == ["h"]
+    assert world.stored(version_folder("1.0.0")) == _laid(NOTES_FILES)
+    assert world.h.svc.writes == []
+    assert world.h.store.rows["tai42/toolbox"].version == "1.0.0"
+    assert_no_pip(world.h)
+
+
+async def test_a_rollback_writes_its_version_s_folder_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    with skill_world(monkeypatch) as world:
+        world.stage_installed("1.0.0", {"SKILL.md": "# Notes, edited since\n"})
+        _skill_installed_at(world, "2.0.0")
+        old = skill_spec(version="1.0.0")
+        world.lay(old)
+        world.h.registry.resolved = make_resolved(old)
+
+        await world.h.installer().update("tai42/toolbox", "1.0.0")
+
+    assert world.stored(version_folder("1.0.0")) == _laid(NOTES_FILES)
+    assert world.stored(version_folder("2.0.0")) == _laid(NOTES_FILES)
+    assert world.h.cm._manifest["skills"] == [_notes_entry("1.0.0")]

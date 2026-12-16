@@ -92,6 +92,25 @@ class StoreWrites:
             await self._refuse_held_template(path)
             await self._storage().delete(path)
 
+    async def delete_objects(self, paths: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
+        """Delete the stored objects at ``paths`` unless a stored object still names one of them.
+
+        ``standing`` is entered first and every path's held check runs inside it, as
+        :meth:`delete_object` runs it, before anything is deleted: the first held path raises
+        :class:`StoredObjectHeldError` naming its holders, deleting and evicting nothing. The set
+        is deleted in one provider call (``Storage.delete_objects``), an object already absent
+        being deleted already; each path's compiled entry is evicted on every exit past the held
+        checks, before ``standing`` exits.
+        """
+        async with standing:
+            for path in paths:
+                await self._refuse_held_template(path)
+            try:
+                await self._storage().delete_objects(paths)
+            finally:
+                for path in paths:
+                    self._evict_id(path)
+
     async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.
 

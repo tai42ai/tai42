@@ -37,6 +37,12 @@ from tai42_skeleton.marketplace.installer_base import _InstallerBase
 from tai42_skeleton.marketplace.manifest_patch import ProvidesUndo, collisions, remove_provides, update_provides
 from tai42_skeleton.marketplace.operation_roll import guarded_operation
 from tai42_skeleton.marketplace.pip import ensure_pip_available
+from tai42_skeleton.marketplace.skill_files import (
+    WrittenSkillFolders,
+    delete_skill_items,
+    skill_names,
+    write_skill_folders,
+)
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -92,10 +98,13 @@ class _UpdateFlow(_InstallerBase):
         resolve the target (target == installed → state error, a delivery-form switch
         refused); collision pre-flight for the NEW spec against the manifest with the
         OLD entries removed in memory (a rename must not self-collide); ``route_mounts``
-        remap keeping surviving items' stored bases; build the plugin's environment with the
-        new pin (the layer rebuilt whole, or a fresh server environment) beside the one in
-        use and swap it in — nothing is uninstalled; plugin migrations; one pipeline apply
-        removing the old entries and applying the new; upsert the row; delete the unused
+        remap keeping surviving items' stored bases; delete every installed version's folder of
+        each ``skill`` item the new version no longer provides, all or none under the store's
+        hold; build the plugin's environment with the new pin (the layer rebuilt whole, or a
+        fresh server environment) beside the one in use and swap it in — nothing is
+        uninstalled; plugin migrations; write each ``skill`` item's new version folder, keeping
+        every folder already there; one pipeline apply removing the old entries and applying
+        the new; upsert the row; delete the unused
         builds; then, with the fleet key downgraded to shared, roll the fleet recycle the change
         owes (:func:`guarded_operation`), so a worker it restarts verifies the finished update.
         A cancellation while the migrations run swaps the environment back; one that
@@ -104,7 +113,9 @@ class _UpdateFlow(_InstallerBase):
 
         A failure after the swap unwinds in order — swap the environment back to the build
         that served the OLD pin (BEFORE the reversal's reload), then reverse the provides
-        swap — and a failed sub-step escalates to :class:`InstallUnwindError`.
+        swap, then delete the skill folders the update created — and a failed sub-step escalates
+        to :class:`InstallUnwindError`. A dropped skill item's deleted folders are not restored:
+        its entry stands naming no folder, and re-running the update forward is the recovery.
         """
         async with guarded_operation(self._fleet_lock, self._svc, change=f"the update of {ref}") as operation:
             # A failed update answers non-2xx, so the release errors its landed writes collect
@@ -129,9 +140,10 @@ class _UpdateFlow(_InstallerBase):
         """Order the update steps under the held lock.
 
         Guards, resolve, delivery-form guard, package prep, env pre-check, collision + route
-        pre-flight, then the package steps and the commit. When the commit fails after config
-        writes landed, ``landed_release_errors`` receives their span release errors in write
-        order (see :meth:`_commit_update`); a success returns them on ``reload``.
+        pre-flight, the dropped skill items' delete, then the package steps and the commit. When
+        the commit fails after config writes landed, ``landed_release_errors`` receives their span
+        release errors in write order (see :meth:`_commit_update`); a success returns them on
+        ``reload``.
         """
         ns, name = resolve.parse_ref(ref)
         row = await self._store.get(ref)
@@ -178,6 +190,9 @@ class _UpdateFlow(_InstallerBase):
             owned_routes=self._owned_routes,
             reserved_prefixes=self._reserved_prefixes,
         )
+
+        kept = set(skill_names(new_spec))
+        await delete_skill_items([name for name in skill_names(old_spec) if name not in kept])
 
         change = await self._update_package_steps(row, new_spec, source, resolved, pinned_version)
         # A cancellation landing while the change is written waits for the commit to end whole.
@@ -237,7 +252,9 @@ class _UpdateFlow(_InstallerBase):
         try:
             await self._run_plugin_migrations(new_spec)
         except (Exception, asyncio.CancelledError) as migration_error:
-            await self._unwind(migration_error, change=change, provides_undo=None, env_written=None)
+            await self._unwind(
+                migration_error, change=change, provides_undo=None, env_written=None, written_folders=None
+            )
             raise
         return change
 
@@ -257,10 +274,11 @@ class _UpdateFlow(_InstallerBase):
         *,
         landed_release_errors: list[str | None],
     ) -> tuple[ApplyResult, list[str]]:
-        """Commit the swap transactionally, then finish ``change``.
+        """Write the new version's skill folders, commit the swap transactionally, then finish ``change``.
 
-        One combined remove-old+apply-new manifest/env apply, upsert the row, remount reload;
-        unwind on failure. Once the row is written the unused builds are deleted
+        Write each ``skill`` item's version folder, one combined remove-old+apply-new manifest/env
+        apply, upsert the row, remount reload; unwind on failure, the skill folders the update
+        created among it. Once the row is written the unused builds are deleted
         (:meth:`OperationChange.finish`); returns the change's result and the environment notes
         of that finish. A failure appends to ``landed_release_errors`` the span release error of
         the forward write (from its result, or from the :class:`FleetBroadcastError` it raised after
@@ -270,8 +288,10 @@ class _UpdateFlow(_InstallerBase):
         manifest_persisted = False
         forward_release_error: str | None = None
         env_written = env_apply.EnvWrite()
+        written_folders = WrittenSkillFolders()
         provides_undo: list[ProvidesUndo] = []
         try:
+            await write_skill_folders(new_spec, written_folders)
 
             def mutator(document: dict[str, Any]) -> None:
                 # The last run is the one that persists, so its undo is the one kept.
@@ -317,6 +337,7 @@ class _UpdateFlow(_InstallerBase):
                     change=change,
                     provides_undo=provides_undo[0] if persisted else None,
                     env_written=env_written,
+                    written_folders=written_folders,
                 )
             except InstallUnwindError as unwind_failure:
                 landed_release_errors.append(unwind_failure.span_release_error)

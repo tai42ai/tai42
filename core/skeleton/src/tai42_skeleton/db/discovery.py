@@ -27,7 +27,6 @@ each chain boot verifies.
 
 from __future__ import annotations
 
-import importlib.metadata
 import importlib.resources
 import importlib.util
 import logging
@@ -289,7 +288,7 @@ def _top_level_spec(top_level: str, installed: InstalledPackages) -> LocatedSpec
     The top-level import name is mapped to its distribution(s) through ``installed`` (an
     :class:`~tai42_skeleton.marketplace.installed_packages.InstalledPackages` snapshot, never
     an import), and each mapped distribution is read from that same snapshot; the first one
-    that packages ``<top_level>/tai-plugin.yml`` (:func:`_packaged_spec_root`) has that file
+    that packages ``<top_level>/tai-plugin.yml`` (:func:`packaged_spec_root`) has that file
     parsed, and the directory holding it is the root its ``migrations`` path resolves
     against — the same root and parse the installed-spec walk
     (:mod:`~tai42_skeleton.marketplace.installed_specs`) gives ``tai db migrate``.
@@ -489,26 +488,20 @@ def installed_plugin_entry(distribution: str) -> MigrationEntry | None:
 
     The marketplace installer's resolution, after ``pip`` lands a plugin: the distribution is
     read from the environment that runs it — a server package from its own ``current``
-    environment, anything else from the process search path (both read by
-    :mod:`~tai42_skeleton.marketplace.environments.current_builds`) — and its packaged spec located
-    and parsed (:func:`~tai42_skeleton.marketplace.installed_specs.distribution_spec`), exactly as
+    environment, anything else from the process search path
+    (:func:`~tai42_skeleton.marketplace.environments.current_builds.installed_distribution`) — and
+    its packaged spec located and parsed
+    (:func:`~tai42_skeleton.marketplace.installed_specs.distribution_spec`), exactly as
     ``tai db migrate`` finds it, so the folder the installer applies is the folder migrate applies
     and boot checks. ``None`` when the packaged spec declares no chain, or declares an override
     whose binding is unset (a skip logged as a visible warning). A distribution that is not
     installed, packages no spec, or is an editable install whose packages no metadata records, is a loud
     :class:`~tai42_kit.db.MigrationDiscoveryError` naming why.
     """
-    from packaging.utils import canonicalize_name
-
-    from tai42_skeleton.marketplace.environments.current_builds import (
-        current_server_distributions,
-        process_search_path,
-    )
+    from tai42_skeleton.marketplace.environments.current_builds import installed_distribution
 
     with _installed_metadata_read():
-        dist = current_server_distributions([distribution]).get(canonicalize_name(distribution))
-    if dist is None:
-        dist = next(iter(importlib.metadata.distributions(name=distribution, path=process_search_path())), None)
+        dist = installed_distribution(distribution)
     if dist is None:
         raise MigrationDiscoveryError(
             f"distribution {distribution!r} is not installed; its migrations cannot be located"

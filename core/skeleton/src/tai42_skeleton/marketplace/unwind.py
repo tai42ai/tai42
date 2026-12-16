@@ -7,8 +7,9 @@ manifest reversal's reload imports against the environment the restored manifest
 written for. The manifest patch is then reversed through the pipeline from the stored
 manifest the write exclusion holds
 (:func:`~tai42_skeleton.marketplace.manifest_patch.revert_provides`), so every edit another
-config door landed meanwhile stands, and the env write is reverted last so no restored
-marker references a key being dropped. Any failed sub-step escalates to
+config door landed meanwhile stands, and the env write is reverted after it so no restored
+marker references a key being dropped. The skill folders the operation created go last, once
+no restored manifest entry can name a folder that is not there. Any failed sub-step escalates to
 :class:`InstallUnwindError`.
 """
 
@@ -21,6 +22,7 @@ from tai42_skeleton.marketplace import env_apply
 from tai42_skeleton.marketplace.environments.change import OperationChange
 from tai42_skeleton.marketplace.errors import InstallUnwindError
 from tai42_skeleton.marketplace.manifest_patch import ProvidesUndo, revert_provides
+from tai42_skeleton.marketplace.skill_files import WrittenSkillFolders, remove_created_folders
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 ENVIRONMENT_RESTORED = "the previous plugin environment was restored"
@@ -32,6 +34,7 @@ async def unwind_operation(
     change: OperationChange | None,
     provides_undo: ProvidesUndo | None,
     env_written: env_apply.EnvWrite | None,
+    written_folders: WrittenSkillFolders | None,
     svc: ConfigService,
     cm: Any,
 ) -> str | None:
@@ -41,7 +44,9 @@ async def unwind_operation(
     environment), reverses the provides patch when it had persisted (``provides_undo`` is
     that patch's :class:`ProvidesUndo`, ``None`` when nothing persisted), then reverts the
     operation's env write ``env_written`` against the stored env
-    (:func:`~tai42_skeleton.marketplace.env_apply.revert_env_write`). A restored environment
+    (:func:`~tai42_skeleton.marketplace.env_apply.revert_env_write`), then deletes the skill
+    folders ``written_folders`` names as created (``None`` when the operation wrote none;
+    :func:`~tai42_skeleton.marketplace.skill_files.remove_created_folders`). A restored environment
     adds :data:`ENVIRONMENT_RESTORED` as a note on ``step_error``, which the caller re-raises.
 
     Returns the failed span releases of the config writes the unwind landed (the manifest
@@ -57,6 +62,8 @@ async def unwind_operation(
         if provides_undo is not None:
             released.append((await _revert_manifest(svc, provides_undo)).span_release_error)
         released.append(await env_apply.revert_env_write(svc, cm, env_written))
+        if written_folders is not None:
+            await remove_created_folders(written_folders)
     except Exception as unwind_error:
         if isinstance(unwind_error, FleetBroadcastError):
             released.append(unwind_error.span_release_error)

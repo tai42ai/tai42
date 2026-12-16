@@ -12,11 +12,12 @@ marketplace surface proxies the registry, so an upstream failure is never a this
 (503, retriable); an unknown listing or a not-installed ref is a :class:`NotFoundError`
 (404); a version/collision/contract, already-installed, or plugin-dependency conflict,
 an ``mcp-server`` command its package does not declare as a console script, or a console
-script another installed server package already exposes, is a :class:`ConflictError`
-(409); a pip failure, a github artifact-integrity mismatch, a failed unwind, a plugin
-migration the runner refused, a manifest-compose fault, an unknown-item-kind binding
-drift, corrupt local state, or landed config changes whose fleet recycle roll did not
-complete is an :class:`OperationFailedError` (500). A failed operation whose landed changes
+script another installed server package already exposes, or a ``skill`` item whose folder
+holds no file in the installed package, is a :class:`ConflictError` (409); a pip failure, a
+github artifact-integrity mismatch, a failed unwind, a plugin migration the runner refused, a
+manifest-compose fault, an unknown-item-kind binding drift, corrupt local state, or landed
+config changes whose fleet recycle roll did not complete is an :class:`OperationFailedError`
+(500). A failed operation whose landed changes
 still ran their fleet recycle roll carries that roll in its error body; the writer's own
 restart that roll owes runs after the error reply as after a success reply
 (:mod:`~tai42_skeleton.app.writer_exit`). A malformed
@@ -64,6 +65,7 @@ from tai42_skeleton.marketplace.errors import (
     RouteCollisionError,
     RouteMountError,
     ServerCommandCollisionError,
+    SkillPathEmptyError,
     UndeclaredServerCommandError,
     VersionRefusedError,
 )
@@ -186,9 +188,9 @@ _ERROR_RULES: tuple[tuple[Callable[[MarketplaceError], bool], Callable[[Marketpl
     (lambda e: isinstance(e, InstallStateError), _install_state_error),
     # State conflicts the operator resolves, not by retrying as-is (a plugin whose
     # dependencies conflict with the installed plugins or the image, whose mcp-server
-    # command its package does not declare, or whose server package declares a console
-    # script another installed server package exposes, is re-pinned, the other plugin
-    # uninstalled, or the image rebuilt).
+    # command its package does not declare, whose server package declares a console
+    # script another installed server package exposes, or whose skill folder holds no file
+    # in its package, is re-pinned, the other plugin uninstalled, or the image rebuilt).
     (
         lambda e: isinstance(
             e,
@@ -197,7 +199,8 @@ _ERROR_RULES: tuple[tuple[Callable[[MarketplaceError], bool], Callable[[Marketpl
             | ContractIncompatibleError
             | UndeclaredServerCommandError
             | ServerCommandCollisionError
-            | PluginDependencyConflictError,
+            | PluginDependencyConflictError
+            | SkillPathEmptyError,
         ),
         lambda e: ConflictError(operator_message(e)),
     ),

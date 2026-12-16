@@ -248,8 +248,10 @@ class PluginsDirError(MarketplaceError):
     It is unset when a packaged plugin needs it, not writable when an operation builds an
     environment in it, it resolves onto the running environment itself, a build record in it
     cannot be read, a distribution an environment build reads reports no version, a server
-    package's current build holds no distribution of that package, or two server packages
-    declare the same console script. A deployment/local fault, never the caller's request.
+    package's current build holds no distribution of that package, two server packages
+    declare the same console script, or the current environment holds no distribution of a
+    package whose skill items' files are read, or one packaging no spec. A deployment/local
+    fault, never the caller's request.
     """
 
 
@@ -287,6 +289,14 @@ class PluginMigrationError(MarketplaceError):
     out-of-order migration, a malformed migrations directory); the runner's error is the
     ``__cause__``. Raised after the new environment was current, so the operation's unwind
     swaps it back and notes that on this error.
+    """
+
+
+class SkillPathEmptyError(MarketplaceError):
+    """A ``skill`` item's folder holds no file in the plugin's installed package.
+
+    Raised after pip, so the operation's unwind swaps the environment back. A state conflict
+    the plugin's author resolves by shipping the folder's files in the package.
     """
 
 

@@ -21,7 +21,7 @@ import pytest
 from pyaml_env import parse_config
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.utils.data import dump_manifest
-from tests._fakes.plugin_environment_dists import lay_server_requirement
+from tests._fakes.plugin_environment_dists import lay_layer_requirements, lay_server_requirement
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
@@ -105,7 +105,9 @@ class FakePip:
     A server build's call lays the package it pins into the venv, declaring the scripts
     ``console_scripts`` names for it: by default the server package :func:`make_spec` and
     :func:`mcp_server_item` describe, declaring ``srv-mcp``. ``server_files`` maps a server
-    package to further files it installs. Nothing else is installed.
+    package to further files it installs. A layer build's call lays each pin ``layer_files``
+    names: a distribution's name, then its version, then its site-relative files' text. Nothing
+    else is installed.
     """
 
     def __init__(self, events: list[str]) -> None:
@@ -115,6 +117,7 @@ class FakePip:
         self.fail_on: set[int] = set()
         self.console_scripts: dict[str, list[str]] = {"tai42-toolbox": ["srv-mcp"]}
         self.server_files: dict[str, dict[str, str]] = {}
+        self.layer_files: dict[str, dict[str, dict[str, str]]] = {}
 
     async def __call__(self, args: list[str], /, *, env: Mapping[str, str] | None = None) -> str:
         idx = len(self.calls)
@@ -124,6 +127,7 @@ class FakePip:
         if idx in self.fail_on:
             raise PipFailedError(args, 1, "pip boom")
         lay_server_requirement(args, self.console_scripts, self.server_files)
+        lay_layer_requirements(args, self.layer_files)
         return "pip ok"
 
 

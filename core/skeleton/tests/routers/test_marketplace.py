@@ -48,6 +48,7 @@ from tai42_skeleton.marketplace.errors import (
     RouteCollisionError,
     RouteMountError,
     ServerCommandCollisionError,
+    SkillPathEmptyError,
     UndeclaredServerCommandError,
     VersionRefusedError,
 )
@@ -686,6 +687,7 @@ async def test_install_operation_in_progress_is_retriable_503(monkeypatch: pytes
         (PluginDependencyConflictError("cannot install tai42/toolbox 1.0.0: its dependencies conflict"), 409),
         (UndeclaredServerCommandError("tai42/srv: mcp-server item srv names command 'python'"), 409),
         (ServerCommandCollisionError("cannot install tai42/b 1.0.0: its package tai42-b declares 'x'"), 409),
+        (SkillPathEmptyError("plugin item notes: skill path skills/notes holds no file in the installed package"), 409),
         (RouteCollisionError([{"item": "relay", "full_path": "/api/x", "methods": ["GET"]}]), 409),
         (ReservedRoutePrefixError(["/api/auth/x"], ["/api/auth"]), 409),
         (RouteMountError("unknown item"), 400),

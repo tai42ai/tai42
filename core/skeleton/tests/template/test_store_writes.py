@@ -1,6 +1,6 @@
 """Store writes, through their resource manager: an upload evicts the stale compiled entry it
-replaced; ``delete_template`` and ``delete_template_dir`` delegate to storage and evict exactly the
-compiled entries they remove, even when a directory delete fails part-way; a delete of an object a
+replaced; ``delete_template``, ``delete_objects`` and ``delete_template_dir`` delegate to storage
+and evict exactly the compiled entries they remove, even when a set delete fails part-way; a delete of an object a
 stored object names raises the template layer's typed refusal and deletes nothing. All storage is an
 in-memory ``Storage`` double."""
 
@@ -130,6 +130,21 @@ async def test_delete_template_dir_deletes_the_set_in_one_provider_call() -> Non
     assert store.items == {}
 
 
+async def test_delete_objects_deletes_the_set_in_one_provider_call_and_evicts_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
+    manager, store = _manager({"dir/a.j2": "{{ x }}", "dir/b.j2": "B", "other.j2": "{{ y }}"})
+    await manager.render_by_id("dir/a.j2", {"x": 1})
+    await manager.render_by_id("other.j2", {"y": 2})
+
+    await manager.delete_objects(["dir/a.j2", "dir/b.j2", "dir/gone.j2"], standing=nullcontext())
+
+    assert store.set_deletes == [["dir/a.j2", "dir/b.j2", "dir/gone.j2"]]
+    assert store.items == {"other.j2": "{{ y }}"}
+    assert compiled_cache_size(manager) == 1
+
+
 async def test_delete_template_dir_with_caching_disabled_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
     """With caching off there is no compiled-template cache to invalidate; the
     dir delete still delegates and must not raise."""
@@ -184,6 +199,17 @@ async def test_a_held_directory_raises_the_held_error_and_deletes_nothing() -> N
     assert set(store.items) == {"dir/a.j2", "dir/b.j2"}
 
 
+async def test_a_held_object_of_a_set_raises_the_held_error_naming_it_and_deletes_nothing() -> None:
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_by=_holds_dir_a)
+    with pytest.raises(StoredObjectHeldError) as caught:
+        await manager.delete_objects(["dir/b.j2", "dir/a.j2"], standing=nullcontext())
+    assert caught.value.head == "file dir/a.j2 cannot be deleted"
+    assert caught.value.holders == [_HOLDER]
+    assert store.deleted == []
+    assert store.set_deletes == []
+    assert set(store.items) == {"dir/a.j2", "dir/b.j2"}
+
+
 async def test_an_unreadable_holder_raises_the_unreadable_error_chained_to_its_fault() -> None:
     manager, store = _manager({"dir/a.j2": "A"}, held_by=_unreadable)
     with pytest.raises(HolderUnreadableError) as caught:
@@ -235,6 +261,7 @@ _DELETES_UNDER_STANDING = [
     pytest.param(lambda m, s: m.delete_object("dir/a.j2", standing=s), id="object"),
     pytest.param(lambda m, s: m.delete_template("dir/a.j2", standing=s), id="template"),
     pytest.param(lambda m, s: m.delete_template_dir("dir", ["dir/a.j2"], standing=s), id="directory"),
+    pytest.param(lambda m, s: m.delete_objects(["dir/a.j2"], standing=s), id="objects"),
 ]
 
 
@@ -299,7 +326,7 @@ async def test_a_template_delete_of_an_absent_object_completes_the_standing_s_bo
     assert events == ["standing entered", "holders", "standing exited"]
 
 
-_EVICTING_DELETES = [delete for delete in _DELETES_UNDER_STANDING if delete.id in {"template", "directory"}]
+_EVICTING_DELETES = [delete for delete in _DELETES_UNDER_STANDING if delete.id in {"template", "directory", "objects"}]
 
 
 @asynccontextmanager

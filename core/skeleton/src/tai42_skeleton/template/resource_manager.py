@@ -553,6 +553,16 @@ class ResourceManager:
         """
         await self._store_writes.delete_object(path, standing=standing)
 
+    async def delete_objects(self, paths: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
+        """Delete the stored objects at ``paths`` unless a stored object still names one of them.
+
+        Every path is held-checked inside ``standing`` before any is deleted, each refused as
+        :meth:`delete_object` refuses it, deleting and evicting nothing; the set is deleted in one
+        provider call, an object already absent being deleted already, and each path's compiled
+        entry evicted on every exit past the held checks.
+        """
+        await self._store_writes.delete_objects(paths, standing=standing)
+
     async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.
 
