@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tai42_kit.process_testing import process_exists
 
 from tai42_e2e import Infra, spawning, wait_for_async
 from tai42_e2e.binaries import venv_console_script
@@ -273,7 +274,7 @@ async def test_a_worker_reads_alive_only_while_its_embedded_beat_does(liveness_s
     beat_file = _beat_file(stack, worker)
     beat_pid = int(beat_file.read_text().splitlines()[0])
     assert beat_pid != stack.process(worker).pid
-    os.kill(beat_pid, 0)
+    assert process_exists(beat_pid)
 
     beat_horizon = float(beat_file.read_text().splitlines()[1])
     os.kill(beat_pid, signal.SIGSTOP)
@@ -474,7 +475,7 @@ async def test_after_a_fleet_reload_every_process_runs_whole_and_the_stop_reaps_
     if _EMBEDDED_BEAT in stack.infra.variants.backend.liveness_processes(stack.resources):
         worker = f"backend-{_EMBEDDED_BEAT}"
         beat_pid = int(_beat_file(stack, worker).read_text().splitlines()[0])
-        os.kill(beat_pid, 0)
+        assert process_exists(beat_pid)
     files = _files(stack)
     assert all(file.exists() for file in files), [file for file in files if not file.exists()]
 
@@ -482,5 +483,4 @@ async def test_after_a_fleet_reload_every_process_runs_whole_and_the_stop_reaps_
 
     assert [file for file in files if file.exists()] == []
     if beat_pid is not None:
-        with pytest.raises(ProcessLookupError):
-            os.kill(beat_pid, 0)
+        assert not process_exists(beat_pid)

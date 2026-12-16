@@ -24,21 +24,13 @@ from tai42_kit.compute import (
     ComputeWorkerLostError,
     WorkerTraceback,
 )
-from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
+from tai42_kit.process_testing import loop_serves_while_a_descendant_computes, process_exists
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from .gil_holding import BRIEF_SUBJECT, ENDLESS_SUBJECT, GIL_HOLDING_PATTERN
 from .held_job import a_job_holding_its_worker
 
 _WORKER_MODULES = Path(__file__).parent / "worker_modules"
-
-
-def _gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return False
 
 
 @pytest.fixture
@@ -142,7 +134,7 @@ async def test_a_timeout_terminates_the_worker_and_the_pool_answers_the_next_job
     with pytest.raises(TimeoutError, match=r"exceeded its 0\.3s timeout; its worker was terminated"):
         await pool.run(time.sleep, 30, timeout=0.3)
 
-    assert _gone(first_worker)
+    assert not process_exists(first_worker)
     next_worker = await pool.run(os.getpid)
     assert next_worker != first_worker
     assert await pool.run(operator.add, 1, 1) == 2
@@ -155,7 +147,7 @@ async def test_a_timeout_ends_a_job_running_in_c_code_at_once(pool: ComputePool)
     with pytest.raises(TimeoutError, match=r"exceeded its 0\.2s timeout; its worker was terminated"):
         await pool.run(sum, range(1 << 40), timeout=0.2)
 
-    assert _gone(first_worker)
+    assert not process_exists(first_worker)
 
 
 async def test_cancelling_the_caller_terminates_the_worker(pool: ComputePool, tmp_path: Path) -> None:
@@ -165,7 +157,7 @@ async def test_cancelling_the_caller_terminates_the_worker(pool: ComputePool, tm
         with pytest.raises(asyncio.CancelledError):
             await job
         # The job holds its worker until the block ends: a worker that outlived the cancel would finish it.
-        await poll_until(lambda: _gone(first_worker))
+        await poll_until(lambda: not process_exists(first_worker))
 
     assert await pool.run(os.getpid) != first_worker
 

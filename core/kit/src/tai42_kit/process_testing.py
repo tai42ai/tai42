@@ -24,6 +24,7 @@ __all__ = [
     "kill_process_group",
     "loop_serves_while_a_descendant_computes",
     "posix_lock_pids",
+    "process_exists",
     "process_group_alive",
     "process_has_ended",
     "process_is_gone",
@@ -38,7 +39,8 @@ _SERVING_PASSES = 3
 _ENDED_STATES = frozenset({"Z", "X"})
 
 
-def _process_exists(pid: int) -> bool:
+def process_exists(pid: int) -> bool:
+    """Whether the host process ``pid`` exists; one exited but not yet reaped still does."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -52,7 +54,7 @@ async def process_is_gone(pid: int) -> bool:
     A process that exited but is not yet reaped still exists, so ``pid`` is one its parent reaps
     (an orphan, reaped by init).
     """
-    return await condition_holds_within_bound(lambda: not _process_exists(pid))
+    return await condition_holds_within_bound(lambda: not process_exists(pid))
 
 
 def process_stat_fields(pid: int) -> list[str]:

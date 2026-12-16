@@ -19,7 +19,13 @@ from pathlib import Path
 
 import pytest
 
-from tai42_kit.process_testing import kill_process, kill_process_group, process_has_ended, process_stat_fields
+from tai42_kit.process_testing import (
+    kill_process,
+    kill_process_group,
+    process_exists,
+    process_has_ended,
+    process_stat_fields,
+)
 from tai42_kit.sandbox.exec_group_scripts import (
     KILL_NOTHING_RUNNING,
     KILL_NOTHING_RUNNING_OUTPUT_HELD,
@@ -97,9 +103,7 @@ async def _until_exists(path: Path) -> None:
 
 def _is_dead(pid: int) -> bool:
     """Whether ``pid`` is gone, or has exited and awaits its reaper (seen where ``/proc`` is)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if not process_exists(pid):
         return True
     if not Path("/proc/self/stat").exists():
         return False

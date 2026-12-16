@@ -29,11 +29,11 @@ weakened assertion:
 
 from __future__ import annotations
 
-import os
 import signal
 from collections.abc import Callable
 
 import pytest
+from tai42_kit.process_testing import process_exists
 
 from tai42_e2e import Infra, wait_for_async
 from tai42_e2e.probe_records import first_record
@@ -49,15 +49,6 @@ pytestmark = pytest.mark.needs(
     "setting:TASK_TIMEOUT=12",
     "setting:same-host-pids",
 )
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether a process still exists (signal 0 probes without delivering)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 # The job sleeps this long; the dispatch job budget (the worker limit and the
@@ -113,7 +104,7 @@ async def test_worker_crash_mid_job_reaches_bounded_terminal_then_recovers(
     expected = infra.variants.backend.crashed_run_terminal
     if expected == "succeeded":
         # rq's work-horse is OUTSIDE the killed group and is still running the job.
-        assert _pid_alive(executor_pid), (
+        assert process_exists(executor_pid), (
             "rq's work-horse should have survived the master's process-group SIGKILL, but it is gone"
         )
     else:
@@ -121,7 +112,7 @@ async def test_worker_crash_mid_job_reaches_bounded_terminal_then_recovers(
         # zombie until its (now-dead) parent's reaper collects it, so wait for it to
         # actually disappear rather than racing that async reap.
         async def executor_gone() -> bool:
-            return not _pid_alive(executor_pid)
+            return not process_exists(executor_pid)
 
         await wait_for_async(
             executor_gone, deadline=15.0, message=f"the executing process {executor_pid} outlived the worker's crash"

@@ -30,6 +30,7 @@ from tai42_kit.process_testing import (
     kill_process_group,
     loop_serves_while_a_descendant_computes,
     posix_lock_pids,
+    process_exists,
     process_group_alive,
     process_has_ended,
     process_is_gone,
@@ -79,6 +80,16 @@ def test_a_process_group_is_alive_until_its_last_process_is_killed() -> None:
     os.waitpid(pid, 0)
     kill_process(pid)
     assert process_group_alive(pid) is False
+
+
+def test_a_process_exists_until_it_is_reaped() -> None:
+    pid = _fork_sleeper()
+    assert process_exists(pid) is True
+    kill_process(pid)
+    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)  # exited, left unreaped
+    assert process_exists(pid) is True
+    _reaped_exit_code(pid)
+    assert process_exists(pid) is False
 
 
 async def test_a_process_that_exited_and_was_reaped_is_gone() -> None:

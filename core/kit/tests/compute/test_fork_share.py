@@ -40,6 +40,7 @@ from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.job import job_name
 from tai42_kit.compute.testing import report_to
 from tai42_kit.compute.wire_sockets import wire_sockets
+from tai42_kit.process_testing import process_exists
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
@@ -67,14 +68,6 @@ def _worker_pid() -> int:
     return asyncio.run(compute_pool().run(os.getpid, timeout=30))
 
 
-def _is_gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return False
-
-
 def _live_until_let_go(lives: int, let_go: int) -> None:
     """Live until the write end ``let_go`` is closed by the parent; this process's own copy is closed first."""
     os.close(let_go)
@@ -83,7 +76,7 @@ def _live_until_let_go(lives: int, let_go: int) -> None:
 
 def _gone_at_last(pid: int) -> bool:
     """Wait for ``pid`` to be gone: true once it is, an ``AssertionError`` at the bound."""
-    poll_until_blocking(lambda: _is_gone(pid))
+    poll_until_blocking(lambda: not process_exists(pid))
     return True
 
 
@@ -184,7 +177,7 @@ def test_cancelling_a_childs_job_terminates_its_worker_in_the_parent() -> None:
                             cancelled = True
                         else:
                             cancelled = False
-                        await poll_until(lambda: _is_gone(first_worker))
+                        await poll_until(lambda: not process_exists(first_worker))
                         return {"cancelled": cancelled, "first_worker_gone": True}
 
             return {**asyncio.run(cancelled()), "next": _worker_pid()}
@@ -213,7 +206,7 @@ def test_cancelling_a_childs_job_terminates_its_worker_while_a_grandchild_forked
                         os.close(lives)
                         job.cancel()
                         await asyncio.gather(job, return_exceptions=True)
-                        await poll_until(lambda: _is_gone(first_worker))
+                        await poll_until(lambda: not process_exists(first_worker))
                         os.close(let_go)
                 grandchild.result()
                 return True
