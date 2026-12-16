@@ -1,7 +1,8 @@
 """The credentials of each ``claude_code`` turn on the holder's side, its engine and Claude Code real and its model
-scripted: each way's files and nothing else, the files of a way the connection left swept at the next turn, a
+scripted: a turn's way's files and nothing else, those of a way the connection left swept at the next turn, a
 changed value and a changed option reaching Claude Code with the next turn, and a credential that no longer resolves
-refusing the turn before it starts."""
+refusing the turn before it starts. A turn runs under a way the scripted model serves alone; what a provider or a
+gateway way places and Claude Code is started with under it are the plugin's unit tests'."""
 
 from __future__ import annotations
 
@@ -23,45 +24,11 @@ from ._claude_support import CLAUDE_CODE, WAY_FIELDS, engine_home, sent_turn, se
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
-#: The service account's key file, by its path in the engine's credentials folder.
-_KEY_FILE = f"{credentials.KEY_FILES_FOLDER}/GOOGLE_APPLICATION_CREDENTIALS"
-
-#: The ways a case connects by, each the fields beside its gateway's address, which is the scripted model's.
-_GATEWAY_FIELDS = {
-    "bedrock_gateway": "anthropic_bedrock_base_url",
-    "foundry_gateway": "anthropic_foundry_base_url",
+#: The files each way a case connects by places, by their path in the engine's credentials folder.
+_WAY_FILES = {
+    "api_key": {"ANTHROPIC_API_KEY": "acme"},
+    "auth_token": {"ANTHROPIC_AUTH_TOKEN": "acme"},
 }
-
-
-def _fields(way: str, stub: LlmStub) -> dict[str, str]:
-    """The fields of a connection by ``way``, a gateway's address the scripted model's."""
-    address = {_GATEWAY_FIELDS[way]: stub.root_url} if way in _GATEWAY_FIELDS else {}
-    return {**WAY_FIELDS[way], **address}
-
-
-def _way_files(way: str, stub: LlmStub, home: Path) -> dict[str, str]:
-    """The files ``way`` places, by their path in the engine's credentials folder, under the session's ``home``."""
-    key_file = home / ".tai42" / credentials.CREDENTIALS_DIRECTORY / _KEY_FILE
-    return {
-        "api_key": {"ANTHROPIC_API_KEY": "acme"},
-        "bedrock_gateway": {
-            "ANTHROPIC_BEDROCK_BASE_URL": stub.root_url,
-            "CLAUDE_CODE_SKIP_BEDROCK_AUTH": "1",
-            "CLAUDE_CODE_USE_BEDROCK": "1",
-        },
-        "vertex_service_account": {
-            "GOOGLE_APPLICATION_CREDENTIALS": str(key_file),
-            _KEY_FILE: '{"type": "service_account"}',
-            "ANTHROPIC_VERTEX_PROJECT_ID": "acme-project",
-            "CLOUD_ML_REGION": "global",
-            "CLAUDE_CODE_USE_VERTEX": "1",
-        },
-        "foundry_gateway": {
-            "ANTHROPIC_FOUNDRY_BASE_URL": stub.root_url,
-            "CLAUDE_CODE_SKIP_FOUNDRY_AUTH": "1",
-            "CLAUDE_CODE_USE_FOUNDRY": "1",
-        },
-    }[way]
 
 
 def _placed(home: Path) -> dict[str, str]:
@@ -73,12 +40,12 @@ def _placed(home: Path) -> dict[str, str]:
 
 
 async def _connected_session(
-    stack: TaiStack, stub: LlmStub, uniq: Callable[[str], str], way: str, **fields: Any
+    stack: TaiStack, uniq: Callable[[str], str], way: str, **fields: Any
 ) -> tuple[ApiClient, str, str, str]:
     """A person connected by ``way``, and their session of a template of ``fields`` that keeps its engine running:
     the person's client, the connection's id, the template's and the session's."""
     api = person(stack, uniq)
-    connection = await start_connect(api, CLAUDE_CODE, way=way, fields=_fields(way, stub))
+    connection = await start_connect(api, CLAUDE_CODE, way=way, fields=WAY_FIELDS[way])
     agent = await template(api, uniq, kind=CLAUDE_CODE, keep_running=True, **fields)
     return api, str(connection["connection_id"]), agent, await opened(api, agent)
 
@@ -99,33 +66,20 @@ async def _lives(api: ApiClient, session_id: str) -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("way", ["api_key", "bedrock_gateway", "vertex_service_account", "foundry_gateway"])
-async def test_a_turn_places_its_way_s_files_and_nothing_else(
-    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], way: str
-) -> None:
-    llm_stub.script([{"content": "done"}])
-    api, _, _, session_id = await _connected_session(claude_agent_stack, llm_stub, uniq, way)
-    await _ran(api, session_id)
-
-    home = session_home(claude_agent_stack, session_id)
-    assert _placed(home) == _way_files(way, llm_stub, home)
-    await close(api, session_id)
-
-
 async def test_the_files_of_a_way_the_connection_left_are_swept_at_the_next_turn(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     llm_stub.script([{"content": "done"}, {"content": "done"}])
-    api, connection, _, session_id = await _connected_session(claude_agent_stack, llm_stub, uniq, "api_key")
+    api, connection, _, session_id = await _connected_session(claude_agent_stack, uniq, "api_key")
     home = session_home(claude_agent_stack, session_id)
     await _ran(api, session_id)
     first = _placed(home)
-    moved = {"way": "bedrock_gateway", "fields": _fields("bedrock_gateway", llm_stub)}
+    moved = {"way": "auth_token", "fields": WAY_FIELDS["auth_token"]}
     await api.post(f"/api/connections/{connection}/reconnect", json=moved)
     await _ran(api, session_id)
 
-    assert first == _way_files("api_key", llm_stub, home)
-    assert _placed(home) == _way_files("bedrock_gateway", llm_stub, home)
+    assert first == _WAY_FILES["api_key"]
+    assert _placed(home) == _WAY_FILES["auth_token"]
     await close(api, session_id)
 
 
@@ -133,7 +87,7 @@ async def test_a_changed_value_reaches_the_engine_with_the_next_turn_in_the_same
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     llm_stub.script([{"content": "done"}, {"content": "done"}])
-    api, connection, _, session_id = await _connected_session(claude_agent_stack, llm_stub, uniq, "api_key")
+    api, connection, _, session_id = await _connected_session(claude_agent_stack, uniq, "api_key")
     home = session_home(claude_agent_stack, session_id)
     await _ran(api, session_id)
     first = _placed(home)
@@ -151,9 +105,7 @@ async def test_a_changed_option_reaches_claude_code_with_the_next_turn(
 ) -> None:
     llm_stub.script([{"content": "done"}, {"content": "done"}])
     settings = {"permission_mode": "default"}
-    api, _, agent, session_id = await _connected_session(
-        claude_agent_stack, llm_stub, uniq, "api_key", kind_settings=settings
-    )
+    api, _, agent, session_id = await _connected_session(claude_agent_stack, uniq, "api_key", kind_settings=settings)
     await _ran(api, session_id)
     moved = {"kind": CLAUDE_CODE, "instructions": "Answer in one line.", "kind_settings": {"permission_mode": "plan"}}
     await api.post(f"/api/agents/{agent}/versions", json=moved)
@@ -170,7 +122,7 @@ async def test_a_changed_option_reaches_claude_code_with_the_next_turn(
 async def test_a_credential_that_no_longer_resolves_refuses_the_turn_before_it_starts(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    api, connection, _, session_id = await _connected_session(claude_agent_stack, llm_stub, uniq, "api_key")
+    api, connection, _, session_id = await _connected_session(claude_agent_stack, uniq, "api_key")
     await api.delete(f"/api/connections/{connection}")
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "hello"})
 

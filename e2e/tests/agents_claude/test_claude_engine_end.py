@@ -2,8 +2,9 @@
 model scripted: an engine killed while its model answers ends the turn ``engine gone`` with no figures, one killed
 between turns is the session's error and the next turn starts the next engine, a question and a stop in flight end
 with the engine, and a relay the sandbox killed inside a turn is the turn's error. Figures held at a kill (a turn's
-``figures`` frame comes with its result), a ``fatal`` of the engine's, a frame the vocabulary refuses, a relay
-killed between turns and the engine's own failure between turns are states only the scripted engine reaches."""
+``figures`` frame comes with its result), a ``fatal`` of the engine's, a relay killed between turns and the engine's
+own failure between turns are states only the scripted engine reaches; a frame the vocabulary refuses is the plugin's
+unit tests'."""
 
 from __future__ import annotations
 
@@ -220,37 +221,6 @@ async def test_an_engine_s_fatal_inside_a_turn_is_the_text_of_its_end(
     assert gone["code"] == "engine_gone"
     assert gone["message"].startswith("RuntimeError: the vendor's process failed")
     await state(api, session_id, "idle")
-    await close(api, session_id)
-
-
-async def test_a_frame_the_vocabulary_refuses_inside_a_turn_ends_it_with_the_protocol_s_error(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    number = await sent_turn(api, session_id, steps([{"event": "acme.unknown", "data": {}}]))
-
-    await turn_ended(api, session_id, number)
-    (error, usage) = await kind_events(api, session_id, number)
-    assert error[0] == "error"
-    assert error[1]["code"] == "engine_protocol"
-    assert error[1]["message"].startswith("an event the vocabulary refuses: ")
-    assert "acme.unknown" in error[1]["message"]
-    assert usage == ("usage", _NO_FIGURES)
-    assert "session.failed" not in await event_names(api, session_id)
-    await close(api, session_id)
-
-
-async def test_a_frame_the_vocabulary_refuses_between_turns_fails_the_session_with_the_protocol_s_text(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq, keep_running=True)
-    number = await played(api, session_id, after=[{"event": "acme.unknown", "data": {}}])
-
-    failed = await event(api, session_id, "session.failed")
-    assert failed["data"]["code"] == "engine_protocol"
-    assert failed["data"]["message"].startswith("an event the vocabulary refuses: ")
-    assert [name for name, _ in await kind_events(api, session_id, number)] == ["usage"]
-    await state(api, session_id, "failed", compute="none")
     await close(api, session_id)
 
 
