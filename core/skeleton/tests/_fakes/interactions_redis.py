@@ -311,16 +311,18 @@ class FakeRedis:
         self._bump(key)
         return True
 
-    def _zadd(self, key, mapping, gt=False, nx=False) -> int:
+    def _zadd(self, key, mapping, gt=False, nx=False, xx=False) -> int:
         self._expired(key)
-        z = self._zsets.setdefault(key, {})
+        z = self._zsets.get(key, {}) if xx else self._zsets.setdefault(key, {})
         added = 0
         for member, score in mapping.items():
             member = str(member)
             score = float(score)
             if member not in z:
-                z[member] = score
-                added += 1
+                # ``XX`` never adds a member.
+                if not xx:
+                    z[member] = score
+                    added += 1
             elif not nx and (not gt or score > z[member]):
                 # ``NX`` never updates an existing member; ``GT`` updates one only when the
                 # new score is greater; with neither, every write updates unconditionally.
@@ -492,8 +494,8 @@ class FakeRedis:
     async def set(self, key, value, ex=None, nx=False, px=None, pxat=None) -> bool | None:
         return self._set(key, value, ex=ex, nx=nx, px=px, pxat=pxat)
 
-    async def zadd(self, key, mapping, gt=False) -> int:
-        return self._zadd(key, mapping, gt=gt)
+    async def zadd(self, key, mapping, gt=False, xx=False) -> int:
+        return self._zadd(key, mapping, gt=gt, xx=xx)
 
     async def zrem(self, key, *members) -> int:
         return self._zrem(key, *members)

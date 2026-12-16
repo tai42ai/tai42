@@ -320,22 +320,24 @@ async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: Continu
 
     A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
     moves and nothing else happens this pass. Then ``interactions_resume_abandoned`` is emitted, an
-    error line is logged and the record is cleared. A raise at or after the delivery propagates, the
-    record standing for the next pass to repeat the close.
+    error line is logged and the record is cleared. A raise at or after the delivery makes the record
+    due at once, so the next pass repeats the close, and propagates.
     """
     try:
         await close_abandoned_resume(store, due)
+        await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
+        logger.error(
+            "resume for interaction %s (run %s) abandoned at its bound: it was never driven and its give-up never "
+            "completed; the platform closed it",
+            due.interaction_id,
+            due.run_delivery_id,
+        )
+        await store.clear_continuation_due(r, due.interaction_id)
     except DriveInProgressError:
         await _move_record_deadline(r, store, due)
-        return
-    await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
-    logger.error(
-        "resume for interaction %s (run %s) abandoned at its bound: it was never driven and its give-up never "
-        "completed; the platform closed it",
-        due.interaction_id,
-        due.run_delivery_id,
-    )
-    await store.clear_continuation_due(r, due.interaction_id)
+    except Exception:
+        await store.make_owed_record_due_now(r, due)
+        raise
 
 
 async def _emit_resume_abandoned(interaction_id: str, run_delivery_id: str | None) -> None:
@@ -431,23 +433,25 @@ async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) 
 
     A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
     moves and nothing else happens this pass. Then ``interactions_kill_abandoned`` is emitted, an
-    error line is logged and the record is cleared. A raise at or after the delivery propagates, the
-    record standing for the next pass to repeat the close.
+    error line is logged and the record is cleared. A raise at or after the delivery makes the record
+    due at once, so the next pass repeats the close, and propagates.
     """
     try:
         await close_kill_at_bound(store, due)
+        await _emit_kill_abandoned(due.interaction_id, due.run_delivery_id)
+        logger.error(
+            "whole-run kill for interaction %s (run %s) closed at its bound: its attempts never completed; the "
+            "platform fired its lineage and delivered its %s terminal",
+            due.interaction_id,
+            due.run_delivery_id,
+            due.terminal,
+        )
+        await store.clear_kill_due(r, due.interaction_id)
     except DriveInProgressError:
         await _move_record_deadline(r, store, due)
-        return
-    await _emit_kill_abandoned(due.interaction_id, due.run_delivery_id)
-    logger.error(
-        "whole-run kill for interaction %s (run %s) closed at its bound: its attempts never completed; the "
-        "platform fired its lineage and delivered its %s terminal",
-        due.interaction_id,
-        due.run_delivery_id,
-        due.terminal,
-    )
-    await store.clear_kill_due(r, due.interaction_id)
+    except Exception:
+        await store.make_owed_record_due_now(r, due)
+        raise
 
 
 async def redeliver_due_settles_once() -> int:

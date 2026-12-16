@@ -693,6 +693,104 @@ async def test_an_attempt_just_before_a_moved_deadline_never_schedules_the_kill_
     assert not await _kill_due_present(wired, "gap")
 
 
+def _one_second_horizon(monkeypatch, wired) -> None:
+    """A one-second horizon and backoff, so a record's deadline and TTL pass in real time."""
+    monkeypatch.setattr(wired.settings, "idle_ttl_seconds", 1)
+    monkeypatch.setattr(wired.settings, "redelivery_delay_seconds", 1.0)
+
+
+async def _elapse(wired, seconds: float) -> None:
+    """Let ``seconds`` pass on the wall clock the deadlines read and on the fake's TTL clock alike."""
+    await asyncio.sleep(seconds)
+    wired.fake.advance(seconds)
+
+
+def _deliver_raising_once(monkeypatch, before_raise=None) -> None:
+    """The kill's terminal delivery raises once (after ``before_raise``, where given), then delivers."""
+    deliver_terminal = kill_module.deliver_terminal
+    raised = {"once": False}
+
+    async def _deliver(*args: Any, **kwargs: Any) -> None:
+        if not raised["once"]:
+            raised["once"] = True
+            if before_raise is not None:
+                await before_raise()
+            raise RuntimeError("the store is unreachable")
+        await deliver_terminal(*args, **kwargs)
+
+    monkeypatch.setattr(kill_module, "deliver_terminal", _deliver)
+
+
+async def test_a_kill_dead_letter_raising_at_its_delivery_after_a_deadline_move_is_repeated_at_the_next_pass(
+    wired, monkeypatch, kill_handlers, events, caplog
+):
+    import logging
+
+    _one_second_horizon(monkeypatch, wired)
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    holding = {"on": True}
+
+    async def _handler(key: str, reason: str) -> bool:
+        if holding["on"]:
+            raise DriveInProgressError("thread-1", key)
+        raise ParkKillNotReadyError(key, "a nested link still pending")
+
+    _register(_handler)
+    _deliver_raising_once(monkeypatch)
+    await _add_park(wired, iid="dl", delivery=_ADDRESS, run_delivery_id="rd-dl")
+    caplog.set_level(logging.ERROR)
+    await kill_park(wired.fake, wired.store, "dl", "kg", reason="cancelled")
+
+    # Past the first deadline a live drive turns the attempt away: the deadline moves one horizon on.
+    await _elapse(wired, 1.05)
+    first_deadline = (await wired.store.read_kill_due(wired.fake, "dl")).deadline_ms
+    assert await reaper_module.redeliver_due_kills_once() == 1
+    assert (await wired.store.read_kill_due(wired.fake, "dl")).deadline_ms > first_deadline
+
+    # Past the moved deadline the dead letter runs and its delivery raises: the record stands.
+    holding["on"] = False
+    await _elapse(wired, 1.05)
+    assert await reaper_module.redeliver_due_kills_once() == 0
+    assert _deliver_statuses(tools) == []
+    assert await _kill_due_present(wired, "dl")
+
+    # The next pass repeats the dead letter and delivers the terminal.
+    await _elapse(wired, 0.05)
+    assert await reaper_module.redeliver_due_kills_once() == 1
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert [(e.topic, e.payload) for e in events.events] == [
+        (reaper_module.KILL_ABANDONED_EVENT_TOPIC, {"interaction_id": "dl", "run_delivery_id": "rd-dl"})
+    ]
+    assert not await _kill_due_present(wired, "dl")
+
+    await _elapse(wired, 1.1)
+    assert await reaper_module.redeliver_due_kills_once() == 0
+    assert not any("aged out" in r.getMessage() for r in caplog.records)
+    assert len(events.events) == 1
+
+
+async def test_a_kill_dead_letter_raising_after_its_record_was_cleared_adds_no_index_member(
+    wired, monkeypatch, kill_handlers, events
+):
+    _one_second_horizon(monkeypatch, wired)
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_owning_handler(set(), [], not_ready={"cl"}))
+
+    async def _cleared_meanwhile() -> None:
+        await wired.store.clear_kill_due(wired.fake, "cl")
+
+    _deliver_raising_once(monkeypatch, before_raise=_cleared_meanwhile)
+    await _add_park(wired, iid="cl", delivery=_ADDRESS, run_delivery_id="rd-cl")
+    await kill_park(wired.fake, wired.store, "cl", "kg", reason="cancelled")
+
+    await _elapse(wired, 1.05)
+    assert await reaper_module.redeliver_due_kills_once() == 0
+
+    assert await wired.fake.zscore(wired.store.kill_due_index_key, "cl") is None
+    assert not await _kill_due_present(wired, "cl")
+    assert events.events == []
+
+
 async def test_a_second_revoke_of_a_park_whose_kill_is_owed_writes_nothing(wired, monkeypatch, kill_handlers):
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_owning_handler(set(), [], not_ready={"rv"}))

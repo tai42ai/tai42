@@ -1,9 +1,10 @@
-"""What the machinery owes a park, after its record is written: the deadline's moves and the clears.
+"""What the machinery owes a park, after its record is written: the deadline's moves, the retries and the clears.
 
 A park's continuation-due record (its resume, then its give-up) or its kill-due record stands, with the
 park in its run's index, until the park's end is delivered. The record's deadline moves only where an
-attempt met a live drive; the give-up stage opens once past the resume's deadline; the clear deletes the
-record and takes the park out of its run's index in one MULTI.
+attempt met a live drive; the give-up stage opens once past the resume's deadline; a dead letter that
+raised makes its record due at once; the clear deletes the record and takes the park out of its run's
+index in one MULTI.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from .writes_base import _StoreWritesBase
 
 
 class _StoreParkDues(_StoreWritesBase):
-    """The continuation-due and kill-due records' deadline moves, give-up opening and clears."""
+    """The continuation-due and kill-due records' deadline moves, give-up opening, immediate retries and clears."""
 
     async def clear_continuation_due(self, r: Redis, interaction_id: str) -> None:
         """Delete the continuation-due record and its due-index and run-index members once the park's end is delivered.
@@ -121,3 +122,8 @@ class _StoreParkDues(_StoreWritesBase):
                     continue
                 else:
                     return True
+
+    async def make_owed_record_due_now(self, r: Redis, due: ContinuationDue | KillDue) -> None:
+        """Make ``due``'s record due at once in its due index; a member already cleared is never re-added."""
+        index_key = self.kill_due_index_key if isinstance(due, KillDue) else self.continuation_due_index_key
+        await r.zadd(index_key, {due.interaction_id: ttl._now_ms()}, xx=True)

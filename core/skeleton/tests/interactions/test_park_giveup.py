@@ -10,6 +10,7 @@ real driver's code takes part. At the give-up's bound the platform closes the pa
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -36,6 +37,7 @@ from tai42_contract.tools import get_run_delivery, get_run_delivery_id
 from tai42_kit.interactions import park_giveup, park_kill
 from tai42_kit.interactions.park_adoption import terminal_chain_notice
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, register_park_giveup_handler
+from tai42_kit.interactions.park_index import DriveInProgressError
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.execution_identity import (
@@ -511,6 +513,77 @@ async def test_a_park_with_no_run_stands_through_every_give_up_and_closes_at_its
     assert any("abandoned at its bound" in r.getMessage() for r in caplog.records)
     assert not any("skipping it this pass" in r.getMessage() for r in caplog.records)
     assert not await _owed_still(wired, "iid-g")
+
+
+async def _elapse(wired: SimpleNamespace, seconds: float) -> None:
+    """Let ``seconds`` pass on the wall clock the deadlines read and on the fake's TTL clock alike."""
+    await asyncio.sleep(seconds)
+    wired.fake.advance(seconds)
+
+
+async def _resume_deadline(wired: SimpleNamespace) -> int:
+    return int(await wired.fake.hget(wired.store.continuation_due_key("iid-g"), "deadline_ms"))
+
+
+async def test_a_resume_dead_letter_raising_at_its_delivery_after_a_deadline_move_is_repeated_at_the_next_pass(
+    wired, monkeypatch, binds, kill_seam, events, caplog
+) -> None:
+    # A one-second horizon and backoff, so the record's deadline, bound and TTL pass in real time.
+    monkeypatch.setattr(wired.settings, "idle_ttl_seconds", 1)
+    monkeypatch.setattr(wired.settings, "redelivery_delay_seconds", 1.0)
+    tools = _wire_tools(monkeypatch, {})
+    holding = {"on": True}
+
+    async def _held_then_failing(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
+        if holding["on"]:
+            raise DriveInProgressError("thread-1", interaction_id)
+        raise RuntimeError("the give-up never completes")
+
+    register_park_giveup_handler(_held_then_failing)
+    deliver_terminal = giveup_delivery.deliver_terminal
+    raised = {"once": False}
+
+    async def _deliver_raising_once(*args: Any, **kwargs: Any) -> None:
+        if not raised["once"]:
+            raised["once"] = True
+            raise RuntimeError("the store is unreachable")
+        await deliver_terminal(*args, **kwargs)
+
+    monkeypatch.setattr(giveup_delivery, "deliver_terminal", _deliver_raising_once)
+    _serve_reaper(monkeypatch, wired)
+    await owe_continuation(wired, _request())
+    caplog.set_level(logging.ERROR)
+
+    # Past the resume's deadline a live drive turns the give-up away: the deadline moves one horizon on.
+    await _elapse(wired, 1.05)
+    first_deadline = await _resume_deadline(wired)
+    await reaper_module.redeliver_due_continuations_once()
+    assert await _resume_deadline(wired) > first_deadline
+
+    # The give-up opens again past the moved deadline and fails; past the bound the dead letter's delivery raises.
+    holding["on"] = False
+    await _elapse(wired, 1.05)
+    await reaper_module.redeliver_due_continuations_once()
+    await _elapse(wired, 1.05)
+    await reaper_module.redeliver_due_continuations_once()
+    assert raised["once"]
+    assert _door_fires(tools) == []
+    assert await _owed_still(wired, "iid-g")
+
+    # The next pass repeats the dead letter and delivers the run's FAILED.
+    await _elapse(wired, 0.05)
+    await reaper_module.redeliver_due_continuations_once()
+    (fire,) = _door_fires(tools)
+    assert (fire["status"], fire["result"]) == (PARK_COMPLETION_FAILED, ABANDONED)
+    assert [(e.topic, e.payload) for e in events.events] == [
+        (reaper_module.RESUME_ABANDONED_EVENT_TOPIC, {"interaction_id": "iid-g", "run_delivery_id": "rd-g"})
+    ]
+    assert not await _owed_still(wired, "iid-g")
+
+    await _elapse(wired, 1.1)
+    await reaper_module.redeliver_due_continuations_once()
+    assert not any("aged out" in r.getMessage() for r in caplog.records)
+    assert len(events.events) == 1
 
 
 async def test_the_identity_refusal_at_the_give_up_clears_the_record_and_the_member(wired, monkeypatch) -> None:
