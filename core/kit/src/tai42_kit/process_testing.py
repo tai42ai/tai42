@@ -159,7 +159,7 @@ def _descendants_cpu_ticks() -> int:
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
             pending.extend(_children(pid))
-        except FileNotFoundError:  # the process ended while it was read
+        except (FileNotFoundError, ProcessLookupError):  # the process ended while it was read
             continue
         user, system = stat.rsplit(")", 1)[1].split()[11:13]
         ticks += int(user) + int(system)

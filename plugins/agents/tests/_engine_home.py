@@ -241,5 +241,5 @@ def runs(pid: int) -> bool:
     """Whether the process runs: one that ended does not, whether or not it is reaped yet."""
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
