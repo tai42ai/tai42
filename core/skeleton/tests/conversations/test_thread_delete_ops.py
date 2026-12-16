@@ -5,16 +5,19 @@ the in-flight-turn guard, the interrupted-retry finish, and the parked-ask casca
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.conversations import target_reference as target_reference_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
@@ -663,7 +666,7 @@ async def test_an_agent_route_s_thread_with_no_session_is_forgotten_with_no_clos
     assert checkpoint_saver.deleted == []
 
 
-def _person_on_two_agent_routes():
+def _person_on_two_routes():
     from datetime import UTC, datetime
 
     from tai42_contract.conversations import Person, PersonAddress
@@ -700,7 +703,7 @@ async def test_a_person_thread_delete_closes_the_person_s_session_on_every_route
 ):
     await _agent_route("chat-a")
     await _agent_route("chat-b")
-    record_redis.seed_person(_person_on_two_agent_routes())
+    record_redis.seed_person(_person_on_two_routes())
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     await seed_delivered_record(message_id="pb", route_name="chat-b", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS)
@@ -716,7 +719,7 @@ async def test_a_person_erase_closes_the_person_s_session_on_every_route_it_wrot
 ):
     await _agent_route("chat-a")
     await _agent_route("chat-b")
-    record_redis.seed_person(_person_on_two_agent_routes())
+    record_redis.seed_person(_person_on_two_routes())
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     await seed_delivered_record(message_id="pb", route_name="chat-b", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS)
@@ -732,7 +735,7 @@ async def test_a_person_erase_whose_close_is_refused_forgets_nothing(
 ):
     await _agent_route("chat-a")
     await _agent_route("chat-b")
-    record_redis.seed_person(_person_on_two_agent_routes())
+    record_redis.seed_person(_person_on_two_routes())
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-a"}))
 
@@ -753,7 +756,7 @@ async def test_a_person_thread_delete_whose_second_route_s_close_is_refused_clos
 ):
     await _agent_route("chat-a")
     await _agent_route("chat-b")
-    record_redis.seed_person(_person_on_two_agent_routes())
+    record_redis.seed_person(_person_on_two_routes())
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
 
@@ -770,7 +773,7 @@ async def test_a_person_erase_whose_second_route_s_close_is_refused_closes_and_f
 ):
     await _agent_route("chat-a")
     await _agent_route("chat-b")
-    record_redis.seed_person(_person_on_two_agent_routes())
+    record_redis.seed_person(_person_on_two_routes())
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
 
@@ -787,7 +790,7 @@ async def test_a_person_erase_of_a_session_the_caller_does_not_own_is_its_404_an
 ):
     await _agent_route("chat-a")
     await _agent_route("chat-b")
-    record_redis.seed_person(_person_on_two_agent_routes())
+    record_redis.seed_person(_person_on_two_routes())
     await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
     closed = _closes(monkeypatch, _PERSON_SESSIONS, not_owned=frozenset({"s-b"}))
 
@@ -796,6 +799,70 @@ async def test_a_person_erase_of_a_session_the_caller_does_not_own_is_its_404_an
 
     assert closed == []
     assert ConversationsSettings().keyspace.record_key("pa") in record_redis._hashes
+
+
+async def _session_route(monkeypatch: pytest.MonkeyPatch, route_name: str = "chat") -> None:
+    """A route whose target is the session ``s-t`` of the route's owner."""
+
+    async def read_record(session_id: str) -> SimpleNamespace:
+        return SimpleNamespace(id=session_id, owner=DEPLOYMENT_PRINCIPAL)
+
+    monkeypatch.setattr(target_reference_module, "read_record", read_record)
+    await ops.create_conversation_route(
+        route_name=route_name,
+        door="api:conversations-messages",
+        target_kind="session",
+        target_name="s-t",
+        runs_as="svc",
+        callback_url="https://example.com/cb",
+    )
+
+
+@pytest.mark.parametrize("force", [False, True])
+async def test_a_session_route_s_thread_delete_closes_nothing_and_forgets_the_thread(
+    wired, record_redis, checkpoint_saver, monkeypatch, force
+):
+    await _session_route(monkeypatch)
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
+    closed = _closes(monkeypatch, "s-t", running=frozenset({"s-t"}))
+
+    result = await ops.delete_conversation_thread("chat", THREAD, force=force)
+
+    assert closed == []
+    assert result == {"removed": 1, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
+    assert ConversationsSettings().keyspace.record_key("m0") not in record_redis._hashes
+    assert checkpoint_saver.deleted == []
+
+
+@pytest.mark.parametrize("force", [False, True])
+async def test_a_person_thread_delete_closes_only_the_agent_route_s_session(
+    wired, record_redis, checkpoint_saver, monkeypatch, force
+):
+    await _agent_route("chat-a")
+    await _session_route(monkeypatch, "chat-b")
+    record_redis.seed_person(_person_on_two_routes())
+    await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
+    await seed_delivered_record(message_id="pb", route_name="chat-b", thread_id=PERSON_THREAD)
+    closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
+
+    result = await ops.delete_conversation_thread("chat-b", PERSON_THREAD, force=force)
+
+    assert closed == [("s-a", force)]
+    assert result["removed"] == 2
+
+
+async def test_a_person_erase_closes_only_the_agent_route_s_session(wired, record_redis, checkpoint_saver, monkeypatch):
+    await _agent_route("chat-a")
+    await _session_route(monkeypatch, "chat-b")
+    record_redis.seed_person(_person_on_two_routes())
+    await seed_delivered_record(message_id="pa", route_name="chat-a", thread_id=PERSON_THREAD)
+    await seed_delivered_record(message_id="pb", route_name="chat-b", thread_id=PERSON_THREAD)
+    closed = _closes(monkeypatch, _PERSON_SESSIONS, running=frozenset({"s-b"}))
+
+    result = await ops.delete_conversation_person("p1")
+
+    assert closed == [("s-a", False)]
+    assert (result["removed"], result["erased"]) == (2, True)
 
 
 @in_virtual_time
