@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from itertools import count
@@ -115,6 +116,8 @@ from tai42_e2e_kinds.host_signals import (
     write_after_hold,
     write_opened,
 )
+
+logger = logging.getLogger(__name__)
 
 #: The file the agent file is written to, at the workspace's root.
 AGENT_FILE = "AGENTS.md"
@@ -1005,14 +1008,20 @@ def _call_result(result: BridgeCallResult) -> dict[str, Any]:
 async def _failing_the_session(rt: SessionRuntime, work: Awaitable[None]) -> None:
     """Await ``work``; where it raises, fail ``rt``'s session with what it raised, the kind's own failure.
 
-    A ``HoldEnded`` ends the task with nothing answered: its act is left to the next holder.
+    A ``HoldEnded`` ends the task with nothing answered: its act is left to the next holder. A failure the hold's
+    end refuses leaves no session to fail through, so what the work raised is logged as an error.
     """
     try:
         await work
     except HoldEnded:
         return
     except Exception as error:
-        await rt.fail(ENGINE_TASK_FAILED_CODE, str(error))
+        try:
+            await rt.fail(ENGINE_TASK_FAILED_CODE, str(error))
+        except HoldEnded:
+            logger.error(
+                "session %s: the hold ended before its engine's task failure was written", rt.session.id, exc_info=error
+            )
 
 
 async def _until_state(rt: SessionRuntime, wanted: str, seconds: float) -> None:

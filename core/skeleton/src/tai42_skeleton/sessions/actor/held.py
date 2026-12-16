@@ -203,9 +203,9 @@ class HeldSession:
     ``bridge_calls`` holds every bridge call of this hold from its presentation to its task's end, by its ``call_id``.
     ``partner_ids`` names the session a fork of this one opens while the fork runs; ``held_under``
     names, on that fork-opened session, the source whose hold this one is a part of. ``engine_epoch``
-    moves at every start or end of the engine and every wake of the compute by this holder. ``hold`` is
-    the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end`` is set
-    by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
+    moves at every change of ``engine_up``: a start or end of the engine, or a wake of the compute with it up.
+    ``hold`` is the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end``
+    is set by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
     drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
     waited on through, until the ask's end is handed to it. ``engine_found_gone`` is set by the kind's report of its
     engine's end, inside or between turns, and by a take-over that wrote a ``worker lost`` end or an engine's loss, and
