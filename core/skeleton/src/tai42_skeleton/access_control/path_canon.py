@@ -1,20 +1,22 @@
-"""One canonical request-path form for every access-control path decision.
+"""The request path's forms — as sent, as decoded, and canonical — each read in one place.
 
-Every path check — the ``/api``/``/mcp`` exclusion, the reserved-set membership
-test, and the route-table match — runs on ONE canonical string, so two checks can
-never disagree on the shape of a path (the bypass class this closes), and that form
-is the SAME one the router matches. The prefix helper is SEGMENT-aware: ``/api``
-guards ``/api`` and ``/api/...`` but never ``/apiary``.
+The router, the route table and access control all take the request path from here, so
+every path decision sees the same string the router matches.
+
+Every access-control path check — the ``/api``/``/mcp`` exclusion, the reserved-set
+membership test, and the route-table match — runs on the ONE canonical form, so two
+checks can never disagree on the shape of a path. The prefix helper is SEGMENT-aware:
+``/api`` guards ``/api`` and ``/api/...`` but never ``/apiary``.
 
 The canonical form is the RAW request path split on ``/``, each segment
 percent-decoded exactly ONCE — the single decode the ASGI router applies to an ordinary
-segment and :class:`~tai42_skeleton.app.raw_path_route.RawPathRoute` applies to a
-record ``{key}`` — then re-encoded for only two bytes: ``/`` → ``%2F`` and ``%`` →
-``%25``. The re-encode is reversible, so a data slash inside a segment stays inside ONE
-segment (never a separator) and ``%252F`` (a double-encoded slash — a thread key whose
-principal itself carries ``/``) stays distinguishable from ``%2F`` (a single encoded
-slash). The result is idempotent: canonicalizing a canonical path returns it unchanged,
-so a layer may re-canonicalize freely.
+segment and a raw-path-matched route applies to a record ``{key}`` — then re-encoded
+for only two bytes: ``/`` → ``%2F`` and ``%`` → ``%25``. The re-encode is reversible,
+so a data slash inside a segment stays inside ONE segment (never a separator) and
+``%252F`` (a double-encoded slash — a thread key whose principal itself carries ``/``)
+stays distinguishable from ``%2F`` (a single encoded slash). The result is idempotent:
+canonicalizing a canonical path returns it unchanged, so a layer may re-canonicalize
+freely.
 """
 
 from __future__ import annotations
