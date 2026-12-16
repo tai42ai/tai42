@@ -71,6 +71,7 @@ from tai42_skeleton.operations.response_models.marketplace import (
     UpgradeAllResult,
 )
 from tai42_skeleton.operations.response_models.shared import StringList
+from tai42_skeleton.operations.template_door import template_door
 
 # The machine-readable code every marketplace mutation OFF refusal carries when the
 # install-attribution store is unconfigured; the message is rendered from the live
@@ -601,14 +602,16 @@ async def marketplace_uninstall(ref: str) -> Any:
     """Swap in the plugin environment without the plugin, unpatch the manifest and reload, then drop its record.
 
     Convergent and registry-free (see :meth:`Installer.uninstall`). Refused with a 409 while a connection of a
-    connector the plugin ships is in use.
+    connector the plugin ships is in use, and with the store's 409 naming the holders while a record names a file
+    of one of its skill items.
     """
     # OFF gate — BEFORE the fleet PG advisory lock: with no attribution store there
     # is nothing recorded to uninstall, so it refuses with a named reason.
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
     try:
-        receipt = await Installer().uninstall(ref)
+        async with template_door():
+            receipt = await Installer().uninstall(ref)
     except MarketplaceError as exc:
         raise to_operation_error(exc) from exc
     return render_receipt(receipt)
@@ -658,14 +661,15 @@ async def marketplace_update(
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
     with translate_orphan_env_write():
         try:
-            receipt = await Installer().update(
-                ref,
-                version,
-                env=env,
-                secret_keys=secret_keys,
-                route_mounts=route_mounts,
-                accept_public_routes=accept_public_routes,
-            )
+            async with template_door():
+                receipt = await Installer().update(
+                    ref,
+                    version,
+                    env=env,
+                    secret_keys=secret_keys,
+                    route_mounts=route_mounts,
+                    accept_public_routes=accept_public_routes,
+                )
         except MarketplaceError as exc:
             raise to_operation_error(exc) from exc
     return render_receipt(receipt)

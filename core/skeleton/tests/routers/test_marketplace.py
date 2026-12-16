@@ -54,8 +54,16 @@ from tai42_skeleton.marketplace.errors import (
 )
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import NotSupportedError
+from tai42_skeleton.template import HolderUnreadableError, StoredObjectHeldError
 
 from .._fakes.projected_tools import projected_operation_tools
+from .._fakes.template_holders import (
+    HELD_HOLDERS,
+    HELD_TEMPLATE_REFUSAL,
+    HOOK_HOLDER,
+    PRESET_HOLDER,
+    held_records_shared_with_everyone,
+)
 from .._http_requests import http_request
 from .._http_responses import response_data, response_error, response_json
 from ..marketplace._specs import make_spec, mcp_server_item, tool_item
@@ -834,6 +842,45 @@ async def test_uninstall_refused_while_a_connection_is_in_use_answers_409(monkey
     resp = await router.marketplace_uninstall(json_body_stand_in({"ref": "acme/acme"}))
     assert resp.status_code == 409
     assert "connector acme has 1 connection(s) in use" in response_error(resp)
+
+
+_HELD_HEAD = "file jq/gate cannot be deleted"
+_SKILL_FILE_DOORS = pytest.mark.parametrize(
+    ("handler", "body"),
+    [
+        (router.marketplace_uninstall, {"ref": "acme/notes"}),
+        (router.marketplace_update, {"ref": "acme/notes", "version": "2.0.0"}),
+    ],
+    ids=["uninstall", "update"],
+)
+
+
+@_SKILL_FILE_DOORS
+@pytest.mark.usefixtures("admin_caller")
+async def test_a_held_skill_file_refuses_with_the_stores_409_naming_its_holders(
+    monkeypatch: pytest.MonkeyPatch, handler: Any, body: dict[str, Any]
+) -> None:
+    async def _held(ref, version):
+        raise StoredObjectHeldError(_HELD_HEAD, [HOOK_HOLDER, PRESET_HOLDER])
+
+    held_records_shared_with_everyone(monkeypatch)
+    _use_installer(monkeypatch, install=_held)
+    resp = await handler(json_body_stand_in(body))
+    assert resp.status_code == 409
+    assert response_json(resp) == {"error": HELD_TEMPLATE_REFUSAL, "holders": HELD_HOLDERS}
+
+
+@_SKILL_FILE_DOORS
+async def test_an_unreadable_holder_of_a_skill_file_is_the_500_with_its_text(
+    monkeypatch: pytest.MonkeyPatch, handler: Any, body: dict[str, Any]
+) -> None:
+    async def _unreadable(ref, version):
+        raise HolderUnreadableError(_HELD_HEAD, "ValueError")
+
+    _use_installer(monkeypatch, install=_unreadable)
+    resp = await handler(json_body_stand_in(body))
+    assert resp.status_code == 500
+    assert response_error(resp) == f"{_HELD_HEAD}: a holder could not be read (ValueError)"
 
 
 async def test_install_preview_wraps_data(monkeypatch: pytest.MonkeyPatch) -> None:

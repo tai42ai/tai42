@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 
+from tai42_contract.template import TemplateEviction
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
@@ -82,12 +83,14 @@ async def _no_holders(ids: frozenset[str]) -> list[ReferenceHolder]:
 def _manager(
     items: dict[str, str] | None = None,
     held_by: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]] = _no_holders,
+    *,
+    on_evicted: Callable[[TemplateEviction], None] = lambda _eviction: None,
 ) -> tuple[ResourceManager, _InMemoryStorage]:
     registry = StorageRegistry()
     store = _InMemoryStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
     return ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=held_by, stored_uses=EveryStoredIdUsable
+        registry.provider, on_evicted=on_evicted, held_by=held_by, stored_uses=EveryStoredIdUsable
     ), store
 
 

@@ -42,12 +42,13 @@ from ._installer_fakes import (
 from ._skill_files_world import (
     INSTALLED_SKILL_RECORD,
     NOTES_FILES,
+    SKILL_FOLDER,
     SkillWorld,
     skill_spec,
     skill_world,
     version_folder,
 )
-from ._specs import make_resolved, make_spec, mcp_server_item
+from ._specs import make_resolved, make_spec, mcp_server_item, skill_item
 
 # -- install: happy ----------------------------------------------------------
 
@@ -789,6 +790,45 @@ async def test_a_failed_install_step_after_the_write_keeps_a_folder_the_install_
     expected = {path: text.encode("utf-8") for path, text in NOTES_FILES.items()}
     assert world.stored(version_folder("1.0.0")) == expected
     assert world.stored_records(version_folder("1.0.0")) == dict.fromkeys(NOTES_FILES, INSTALLED_SKILL_RECORD)
+
+
+def _fail_the_upload(world: SkillWorld, monkeypatch: pytest.MonkeyPatch, *, under: str, nth: int) -> None:
+    """Make the provider's ``nth`` upload (from 1) of a file under the folder ``under`` raise, as a full disk does."""
+    upload_bytes = world.provider.upload_bytes
+    seen: list[str] = []
+
+    async def failing(path: str, data: bytes, content_type: str | None = None) -> None:
+        if path.startswith(f"{under}/"):
+            seen.append(path)
+            if len(seen) == nth:
+                raise OSError("disk full")
+        await upload_bytes(path, data, content_type)
+
+    monkeypatch.setattr(world.provider, "upload_bytes", failing)
+
+
+@pytest.mark.parametrize(
+    ("under", "nth"),
+    [(version_folder("1.0.0"), 2), (version_folder("1.0.0", "extra"), 1)],
+    ids=["second-file-of-a-folder", "second-item"],
+)
+async def test_an_install_whose_skill_write_fails_part_way_leaves_no_folder_behind(
+    monkeypatch: pytest.MonkeyPatch, under: str, nth: int
+) -> None:
+    with skill_world(monkeypatch) as world:
+        spec = skill_spec(provides=[skill_item(), skill_item("extra", "skills/extra")])
+        world.lay(spec, {SKILL_FOLDER: NOTES_FILES, "skills/extra": NOTES_FILES})
+        world.h.registry.resolved = make_resolved(spec)
+        _fail_the_upload(world, monkeypatch, under=under, nth=nth)
+
+        with pytest.raises(OSError, match="disk full"):
+            await world.h.installer().install("tai42/toolbox")
+
+    assert world.provider.objects == {}
+    assert world.records.records == {}
+    assert world.h.cm._manifest.get("skills", []) == []
+    assert world.h.store.record_calls == []
+    assert layer_inputs(world.h) is None
 
 
 async def test_an_install_whose_skill_folder_holds_no_file_is_refused_and_unwinds(

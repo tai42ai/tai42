@@ -19,13 +19,10 @@ from tai42_contract.app import tai42_app
 from tai42_contract.ownership import EVERYONE
 from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec
 from tai42_contract.storage import directory_prefix
-from tai42_kit.plugins import PLUGIN_SPEC_FILENAME
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.marketplace.environments.current_builds import installed_distribution
-from tai42_skeleton.marketplace.errors import PluginsDirError, SkillPathEmptyError
-from tai42_skeleton.marketplace.installed_packages import read_distribution
-from tai42_skeleton.marketplace.installed_specs import distribution_spec
+from tai42_skeleton.marketplace.errors import SkillPathEmptyError
+from tai42_skeleton.marketplace.installed_specs import installed_plugin
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import delete_stored_files, put_stored_file
@@ -120,31 +117,19 @@ def _installed_item_files(
     """Each of ``items`` with its files' paths under its folder and their bytes, read off the installed distribution.
 
     The folder is ``<top_level>/<path>/`` of the distribution's ``RECORD``, ``<top_level>`` the
-    import package holding the packaged spec. An item with no file there raises
-    :class:`SkillPathEmptyError`.
+    import package holding the packaged spec (:func:`installed_plugin`, whose refusals propagate). An
+    item with no file there raises :class:`SkillPathEmptyError`.
     """
-    package = spec.package
-    dist = None if package is None else installed_distribution(package)
-    if dist is None:
-        raise PluginsDirError(
-            f"distribution {package!r} is not installed in the current environment; its skill items' files "
-            "cannot be read"
-        )
-    read = read_distribution(dist)
-    located = distribution_spec(read)
-    if not isinstance(located, tuple):
-        raise PluginsDirError(
-            f"distribution {package!r} records no packaged {PLUGIN_SPEC_FILENAME}; its skill items' files cannot "
-            "be read"
-        )
-    top_level = located[1].name
+    assert spec.package is not None  # noqa: S101 a spec with a skill item names its package
+    plugin = installed_plugin(spec.package)
+    top_level = plugin.root.name
     found: list[tuple[PluginItem, list[tuple[str, bytes]]]] = []
     for item in items:
         assert item.skill is not None  # noqa: S101 a skill item carries its block
         folder = (top_level, *item.skill.path.split("/"))
         files = [
-            ("/".join(row.parts[len(folder) :]), Path(str(dist.locate_file(row))).read_bytes())
-            for row in read.recorded
+            ("/".join(row.parts[len(folder) :]), Path(str(plugin.read.dist.locate_file(row))).read_bytes())
+            for row in plugin.read.recorded
             if row.parts[: len(folder)] == folder
             and len(row.parts) > len(folder)
             and _BYTE_CODE_DIR not in row.parts[len(folder) : -1]

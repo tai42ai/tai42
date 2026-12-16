@@ -34,6 +34,23 @@ class InstalledSpecError(MarketplaceError):
     """A packaged plugin spec that is unreadable, malformed, written for another contract, or doubled."""
 
 
+class UnlocatedPluginError(MarketplaceError):
+    """An installed plugin's packaged spec cannot be located; the message names why.
+
+    Its distribution is installed nowhere it runs, is an editable install whose packages no
+    installed metadata records, packages no spec, or has metadata that does not read.
+    """
+
+
+@dataclass(frozen=True)
+class InstalledPlugin:
+    """An installed plugin's distribution, read import-free, with the spec it packages and the directory holding it."""
+
+    read: InstalledDistribution
+    spec: PluginSpec
+    root: Traversable
+
+
 @dataclass(frozen=True)
 class UnlocatablePackages:
     """An installed distribution whose packages no installed metadata records, so its spec cannot be read.
@@ -161,6 +178,34 @@ def distribution_spec(read: InstalledDistribution) -> LocatedSpec | UnlocatableP
             f"{sorted(str(root.joinpath(PLUGIN_SPEC_FILENAME)) for root in roots)}"
         )
     return parse_packaged_spec(roots[0], read), roots[0]
+
+
+def installed_plugin(package: str) -> InstalledPlugin:
+    """The installed distribution ``package`` where it runs and the spec it packages, read import-free.
+
+    The distribution is read from the environment that runs it
+    (:func:`~tai42_skeleton.marketplace.environments.current_builds.installed_distribution`) and
+    its packaged spec located (:func:`distribution_spec`). One that cannot be located raises
+    :class:`UnlocatedPluginError` naming why; a malformed or doubled spec raises
+    :class:`InstalledSpecError`.
+    """
+    from tai42_skeleton.marketplace.environments.current_builds import installed_distribution
+    from tai42_skeleton.marketplace.installed_packages import InstalledMetadataError, read_distribution
+
+    try:
+        dist = installed_distribution(package)
+        if dist is None:
+            raise UnlocatedPluginError(f"distribution {package!r} is not installed")
+        read = read_distribution(dist)
+        located = distribution_spec(read)
+    except InstalledMetadataError as exc:
+        raise UnlocatedPluginError(str(exc)) from exc
+    if isinstance(located, UnlocatablePackages):
+        raise UnlocatedPluginError(unlocatable_fact(located))
+    if located is None:
+        raise UnlocatedPluginError(f"distribution {package!r} packages no {PLUGIN_SPEC_FILENAME}")
+    spec, root = located
+    return InstalledPlugin(read=read, spec=spec, root=root)
 
 
 def installed_plugin_specs(

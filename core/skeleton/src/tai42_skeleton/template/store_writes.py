@@ -111,15 +111,22 @@ class StoreWrites:
         :class:`StoredObjectHeldError` naming its holders, deleting and evicting nothing. The set
         is deleted in one provider call (``Storage.delete_objects``), an object already absent
         being deleted already; each path's compiled entry is evicted on every exit of that call,
-        before ``standing`` exits.
+        before ``standing`` exits. Every path is evicted though an eviction raises; the evictions'
+        failures are raised together as one :class:`ExceptionGroup`.
         """
         async with standing:
             for path in paths:
                 await self._refuse_held_template(path)
 
             def evict_each() -> None:
+                failures: list[Exception] = []
                 for path in paths:
-                    self._evict_id(path)
+                    try:
+                        self._evict_id(path)
+                    except Exception as exc:
+                        failures.append(exc)
+                if failures:
+                    raise ExceptionGroup("evicting the deleted objects' compiled entries failed", failures)
 
             await self._delete_set(self._storage(), paths, evict=evict_each)
 

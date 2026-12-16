@@ -45,13 +45,13 @@ from tai42_kit.db import (
     component_binding_declared,
     component_migrator_settings,
 )
-from tai42_kit.plugins import PLUGIN_SPEC_FILENAME
 
 from tai42_skeleton.marketplace.installed_specs import (
     InstalledSpecError,
     LocatedSpec,
     UnlocatablePackages,
-    distribution_spec,
+    UnlocatedPluginError,
+    installed_plugin,
     installed_plugin_specs,
     packaged_spec_root,
     parse_packaged_spec,
@@ -489,34 +489,20 @@ def installed_plugin_entry(distribution: str) -> MigrationEntry | None:
     The marketplace installer's resolution, after ``pip`` lands a plugin: the distribution is
     read from the environment that runs it — a server package from its own ``current``
     environment, anything else from the process search path
-    (:func:`~tai42_skeleton.marketplace.environments.current_builds.installed_distribution`) — and
-    its packaged spec located and parsed
-    (:func:`~tai42_skeleton.marketplace.installed_specs.distribution_spec`), exactly as
+    (:func:`~tai42_skeleton.marketplace.installed_specs.installed_plugin`) — and
+    its packaged spec located and parsed, exactly as
     ``tai db migrate`` finds it, so the folder the installer applies is the folder migrate applies
     and boot checks. ``None`` when the packaged spec declares no chain, or declares an override
-    whose binding is unset (a skip logged as a visible warning). A distribution that is not
-    installed, packages no spec, or is an editable install whose packages no metadata records, is a loud
+    whose binding is unset (a skip logged as a visible warning). A distribution whose spec cannot be
+    located (:class:`~tai42_skeleton.marketplace.installed_specs.UnlocatedPluginError`) is a loud
     :class:`~tai42_kit.db.MigrationDiscoveryError` naming why.
     """
-    from tai42_skeleton.marketplace.environments.current_builds import installed_distribution
-
     with _installed_metadata_read():
-        dist = installed_distribution(distribution)
-    if dist is None:
-        raise MigrationDiscoveryError(
-            f"distribution {distribution!r} is not installed; its migrations cannot be located"
-        )
-    from tai42_skeleton.marketplace.installed_packages import read_distribution
-
-    with _installed_metadata_read():
-        located = distribution_spec(read_distribution(dist))
-    if isinstance(located, UnlocatablePackages):
-        raise MigrationDiscoveryError(unlocatable_message(located))
-    if located is None:
-        raise MigrationDiscoveryError(
-            f"distribution {distribution!r} packages no {PLUGIN_SPEC_FILENAME}; its migrations cannot be located"
-        )
-    entries = _resolve_chain_discovery([located]).entries
+        try:
+            plugin = installed_plugin(distribution)
+        except UnlocatedPluginError as exc:
+            raise MigrationDiscoveryError(f"{exc}; its migrations cannot be located") from exc
+    entries = _resolve_chain_discovery([(plugin.spec, plugin.root)]).entries
     return entries[0] if entries else None
 
 

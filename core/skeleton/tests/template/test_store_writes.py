@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.errors import OperationError
+from tai42_contract.template import TemplateEviction
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.template import (
@@ -143,6 +144,48 @@ async def test_delete_objects_deletes_the_set_in_one_provider_call_and_evicts_ea
     assert store.set_deletes == [["dir/a.j2", "dir/b.j2", "dir/gone.j2"]]
     assert store.items == {"other.j2": "{{ y }}"}
     assert compiled_cache_size(manager) == 1
+
+
+async def test_delete_objects_evicts_each_path_when_the_provider_s_set_delete_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
+    manager, store = _manager({"dir/a.j2": "{{ x }}", "dir/b.j2": "B", "other.j2": "{{ y }}"})
+    for template_id in store.items:
+        await manager.render_by_id(template_id, {"x": 1, "y": 2})
+
+    async def boom(paths: object) -> None:
+        raise RuntimeError("partial delete")
+
+    monkeypatch.setattr(store, "delete_objects", boom)
+    with pytest.raises(RuntimeError, match="partial delete"):
+        await manager.delete_objects(["dir/a.j2", "dir/b.j2"], standing=nullcontext())
+
+    assert compiled_cache_size(manager) == 1
+
+
+async def test_delete_objects_evicts_every_path_when_an_eviction_raises_and_propagates_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
+    notified: list[str | None] = []
+
+    def on_evicted(eviction: TemplateEviction) -> None:
+        notified.append(eviction.path)
+        if eviction.path == "dir/a.j2":
+            raise RuntimeError("eviction handler failed")
+
+    manager, store = _manager({"dir/a.j2": "{{ x }}", "dir/b.j2": "B", "other.j2": "{{ y }}"}, on_evicted=on_evicted)
+    for template_id in store.items:
+        await manager.render_by_id(template_id, {"x": 1, "y": 2})
+
+    with pytest.raises(ExceptionGroup) as caught:
+        await manager.delete_objects(["dir/a.j2", "dir/b.j2"], standing=nullcontext())
+
+    assert [str(failure) for failure in caught.value.exceptions] == ["eviction handler failed"]
+    assert notified == ["dir/a.j2", "dir/b.j2"]
+    assert compiled_cache_size(manager) == 1
+    assert store.items == {"other.j2": "{{ y }}"}
 
 
 async def test_delete_template_dir_with_caching_disabled_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:

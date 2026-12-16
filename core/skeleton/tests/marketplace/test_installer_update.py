@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 from tai42_contract.plugins import PluginSpec
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.marketplace import installer_update as installer_update_module
 from tai42_skeleton.marketplace.errors import (
     InstallStateError,
@@ -21,7 +22,9 @@ from tai42_skeleton.marketplace.errors import (
     RegistryResponseError,
 )
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
+from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.storage import ownership as ownership_module
 from tai42_skeleton.template.errors import StoredObjectHeldError
 
 from ._installer_fakes import (
@@ -682,6 +685,42 @@ async def test_an_update_a_holder_refuses_the_dropped_item_s_delete_changes_noth
     assert world.h.svc.writes == []
     assert world.h.store.rows["tai42/toolbox"].version == "1.0.0"
     assert_no_pip(world.h)
+
+
+def _no_storage_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+
+
+def _no_stored_file_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ownership_module, "_choice", ownership_module._Choice(None))
+
+
+@pytest.mark.parametrize(
+    ("unset", "refusal"),
+    [
+        (_no_storage_provider, r"^storage needs a storage-provider plugin$"),
+        (_no_stored_file_store, r"^the stored file store is not configured: set TAI_DATABASE_"),
+    ],
+    ids=["no-storage-provider", "no-stored-file-store"],
+)
+async def test_an_update_adding_a_skill_item_where_no_stored_files_are_kept_refuses_before_pip(
+    monkeypatch: pytest.MonkeyPatch, unset: Any, refusal: str
+) -> None:
+    with skill_world(monkeypatch) as world:
+        tools_only = [tool_item(module="skillpack.tools.x")]
+        world.h.cm._manifest = {"tools": [{"title": "skillpack.tools.x", "module": "skillpack.tools.x"}]}
+        world.h.store.preload(skill_spec(version="1.0.0", provides=tools_only), version="1.0.0")
+        world.h.registry.resolved = make_resolved(skill_spec(version="2.0.0", provides=[skill_item(), *tools_only]))
+        unset(monkeypatch)
+
+        with pytest.raises(NotSupportedError, match=refusal):
+            await world.h.installer().update("tai42/toolbox")
+        with pytest.raises(NotSupportedError, match=refusal):
+            await world.h.installer().preview("tai42/toolbox")
+
+    assert_no_pip(world.h)
+    assert world.h.svc.writes == []
+    assert world.h.store.rows["tai42/toolbox"].version == "1.0.0"
 
 
 async def test_a_rollback_writes_its_version_s_folder_again(monkeypatch: pytest.MonkeyPatch) -> None:

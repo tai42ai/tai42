@@ -40,6 +40,7 @@ from tai42_skeleton.marketplace.pip import ensure_pip_available
 from tai42_skeleton.marketplace.skill_files import (
     WrittenSkillFolders,
     delete_skill_items,
+    require_skill_store,
     skill_names,
     write_skill_folders,
 )
@@ -95,9 +96,10 @@ class _UpdateFlow(_InstallerBase):
 
         Order: parse the ref (before the store read, so an unparseable ref is never a
         phantom 404); pip pre-flight; read the stored record for the old spec and pin;
-        resolve the target (target == installed → state error, a delivery-form switch
-        refused); collision pre-flight for the NEW spec against the manifest with the
-        OLD entries removed in memory (a rename must not self-collide); ``route_mounts``
+        resolve the target (target == installed → state error, a ``skill`` item on a deployment
+        that keeps no stored files refused, a delivery-form switch refused); collision pre-flight
+        for the NEW spec against the manifest with the OLD entries removed in memory (a rename
+        must not self-collide); ``route_mounts``
         remap keeping surviving items' stored bases; delete every installed version's folder of
         each ``skill`` item the new version no longer provides, all or none under the store's
         hold; build the plugin's environment with the new pin (the layer rebuilt whole, or a
@@ -139,8 +141,9 @@ class _UpdateFlow(_InstallerBase):
     ) -> dict[str, Any]:
         """Order the update steps under the held lock.
 
-        Guards, resolve, delivery-form guard, package prep, env pre-check, collision + route
-        pre-flight, the dropped skill items' delete, then the package steps and the commit. When
+        Guards, resolve, the stored-file store a ``skill`` item needs, delivery-form guard, package
+        prep, env pre-check, collision + route pre-flight, the dropped skill items' delete, then the
+        package steps and the commit. When
         the commit fails after config writes landed, ``landed_release_errors`` receives their span
         release errors in write order (see :meth:`_commit_update`); a success returns them on
         ``reload``.
@@ -156,6 +159,7 @@ class _UpdateFlow(_InstallerBase):
         pinned_version = resolve.require(resolved, "version")
         if pinned_version == row.version:
             raise InstallStateError(f"{ref} is already at {pinned_version}")
+        require_skill_store(new_spec)
 
         # A version may not switch delivery form (packaged <-> descriptor-only) in
         # place: a packaged plugin and a descriptor-only one change different things.
