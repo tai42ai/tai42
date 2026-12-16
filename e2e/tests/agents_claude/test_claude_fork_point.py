@@ -157,7 +157,7 @@ async def test_a_fork_after_a_rewind_no_turn_followed_copies_up_to_the_cut(
 
 
 @pytest.mark.timeout(240)
-async def test_a_fork_after_a_rewind_and_a_turn_whose_claude_code_was_killed_copies_that_turn_and_not_the_dropped(
+async def test_a_fork_after_a_rewind_and_a_turn_whose_claude_code_was_killed_goes_on_with_that_turn_and_not_the_dropped(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack

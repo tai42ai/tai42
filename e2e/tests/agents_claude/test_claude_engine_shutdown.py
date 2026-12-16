@@ -19,6 +19,7 @@ from tai42_e2e.engine_home_files import (
     leave_irremovable_credentials,
     leave_placed_values,
     leave_unwritable_transcript,
+    left_transcript,
 )
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
@@ -54,7 +55,6 @@ from ._claude_support import (
     engine_home,
     model_held,
     sent_turn,
-    session_home,
     signal_engine_daemon,
     turn_ended,
     wake,
@@ -82,8 +82,8 @@ _IRREMOVABLE = (
 
 
 def _unwritable_cause(home: Path) -> str:
-    """Why the redaction of the transcript ``leave_unwritable_transcript`` leaves under the session's ``home`` fails."""
-    transcript = home / ".claude" / "projects" / "kept.jsonl"
+    """Why the redaction of the transcript ``leave_unwritable_transcript`` leaves beside the engine's ``home`` fails."""
+    transcript = left_transcript(home)
     return f"IsADirectoryError: [Errno 21] Is a directory: '{transcript}.redacting' at {transcript}"
 
 
@@ -209,7 +209,7 @@ async def test_a_step_the_engine_fails_at_the_close_is_told_to_the_owner_and_the
         leave_unwritable_transcript(home)
     else:
         leave_irremovable_credentials(home)
-    cause = _unwritable(session_home(stack, session_id)) if unwritable else _IRREMOVABLE
+    cause = _unwritable(home) if unwritable else _IRREMOVABLE
     assert await _closed_with_failure(api, agent, session_id) == cause
 
 
@@ -219,7 +219,7 @@ async def test_a_step_settle_fails_at_a_close_with_no_engine_up_is_told_with_its
 ) -> None:
     leave = _leave_unwritable_transcript_and_irremovable_credentials if unwritable else leave_irremovable_credentials
     api, agent, session_id, home = await _session_left(claude_agent_stack, uniq, leave)
-    cause = f"{_unwritable(home.parent)}; and {_IRREMOVABLE}" if unwritable else _IRREMOVABLE
+    cause = f"{_unwritable(home)}; and {_IRREMOVABLE}" if unwritable else _IRREMOVABLE
     assert await _closed_with_failure(api, agent, session_id) == cause
 
 
@@ -345,7 +345,7 @@ async def test_a_redaction_that_fails_at_a_sleep_fails_the_session_until_a_later
 
     for count in (1, 2):
         await file_put(api, session_id, "notes.txt", b"awake")
-        assert await _failed_at_the_sleep(api, session_id, count) == _unwritable(home.parent)
+        assert await _failed_at_the_sleep(api, session_id, count) == _unwritable(home)
     in_the_way.rmdir()
     await file_put(api, session_id, "notes.txt", b"awake")
     await event(api, session_id, "session.asleep", count=2)
@@ -376,7 +376,7 @@ async def test_a_life_that_ends_without_its_shutdown_is_redacted_by_the_next_sta
     assert refused["data"] == {
         "code": "engine_start_failed",
         "message": (
-            f"the engine cannot start until the kept transcript is redacted: {_unwritable_cause(home.parent)}; "
+            f"the engine cannot start until the kept transcript is redacted: {_unwritable_cause(home)}; "
             "closing the session removes its disks"
         ),
     }

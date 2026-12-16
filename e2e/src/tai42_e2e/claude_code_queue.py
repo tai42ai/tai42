@@ -8,15 +8,16 @@ tells its prompt queued by the count of those lines.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from tai42_e2e.claude_code_transcript import transcript_entries
 
 
-def queued_count(projects: Path) -> int:
-    """How many prompts the transcripts under ``projects``, Claude Code's projects folder, record queued."""
+def queued_count(transcripts: Iterable[Path]) -> int:
+    """How many prompts Claude Code's transcripts ``transcripts`` record queued."""
     return sum(
         entry.get("type") == "queue-operation" and entry.get("operation") == "enqueue"
-        for transcript in projects.glob("*/*.jsonl")
+        for transcript in transcripts
         for entry in transcript_entries(transcript)
     )

@@ -14,7 +14,7 @@ from typing import Any, Final
 from tai42_e2e.claude_code_queue import queued_count
 from tai42_e2e.claude_code_transcript import transcript_entries
 from tai42_e2e.engine_code import rewind_record, turns_ledger
-from tai42_e2e.engine_home_files import claude_code_projects, kept_conversation, transcript, transcripts
+from tai42_e2e.engine_home_files import conversation_transcript, kept_conversation, transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
@@ -143,16 +143,16 @@ async def folded(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id:
     whose first model call is held until Claude Code queued the turn of ``two``, sent meanwhile; that call's tool call
     ends the round ``two`` is folded at, and the turn answers ``reply to two``. The number of the turn of ``two``,
     ended. The session's template runs the shell unasked and keeps its engine running."""
-    projects = claude_code_projects(engine_home(stack, session_id))
+    home = engine_home(stack, session_id)
     go = await backgrounded(stack, api, llm_stub, session_id)
     llm_stub.script([tool_call("Bash", command="true", description="nothing"), reply("two")])
     llm_stub.hold()
     go.touch()
     await model_held(llm_stub)
-    before = queued_count(projects)
+    before = queued_count(transcripts(home))
     number = await sent_turn(api, session_id, "two")
     wait_for(
-        lambda: queued_count(projects) > before,
+        lambda: queued_count(transcripts(home)) > before,
         deadline=SESSION_DEADLINE,
         message=f"Claude Code of {session_id} never queued the turn of two",
     )
@@ -328,7 +328,7 @@ def kept_entries(home: Path) -> list[dict[str, Any]]:
     """The entries of the conversation the engine of ``home`` goes on with, in order."""
     conversation_id = kept_conversation(home)
     assert conversation_id is not None, f"the engine of {home} goes on with no conversation"
-    return transcript_entries(transcript(home, conversation_id))
+    return transcript_entries(conversation_transcript(home, conversation_id))
 
 
 def spoken(found: list[dict[str, Any]]) -> list[str]:

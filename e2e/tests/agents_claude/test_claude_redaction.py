@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 import pytest
 
 from tai42_e2e.engine_code import credentials
+from tai42_e2e.engine_home_files import transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
@@ -16,7 +17,7 @@ from tai42_e2e.session_driving import SESSION_DEADLINE, close
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_support import DONE, claude_session, engine_home, sent_turn, session_home, signed_in, turn_ended
+from ._claude_support import DONE, claude_session, engine_home, sent_turn, signed_in, turn_ended
 
 pytestmark = pytest.mark.needs(
     "kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"
@@ -55,7 +56,7 @@ async def _transcript_after_shutdown(stack: TaiStack, session_id: str) -> str:
         return not (home / credentials.CREDENTIALS_DIRECTORY).exists()
 
     await wait_for_async(shut_down, deadline=SESSION_DEADLINE, message=f"{home} kept its credential files")
-    (transcript,) = (session_home(stack, session_id) / ".claude" / "projects").glob("*/*.jsonl")
+    (transcript,) = transcripts(home)
     return transcript.read_text(encoding="utf-8")
 
 

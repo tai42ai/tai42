@@ -68,11 +68,21 @@ def transcripts(home: Path) -> list[Path]:
     return sorted(claude_code_projects(home).glob("*/*.jsonl"))
 
 
-def transcript(home: Path, conversation_id: str) -> Path:
-    """The one transcript of the conversation ``conversation_id`` on the home of the engine's ``home``."""
+def conversation_transcript(home: Path, conversation_id: str) -> Path:
+    """The one transcript of the conversation ``conversation_id`` on the home of the engine's ``home``.
+
+    Raises:
+        ValueError: Claude Code keeps no transcript of ``conversation_id`` there, or more than one.
+    """
+    kept = transcripts(home)
     name = conversation_files.transcript_name(conversation_id)
-    (found,) = [path for path in transcripts(home) if path.name == name]
-    return found
+    found = [path for path in kept if path.name == name]
+    if len(found) != 1:
+        raise ValueError(
+            f"Claude Code keeps {len(found)} transcripts of the conversation {conversation_id} of the engine of "
+            f"{home}, not one; its transcripts there: {[str(path) for path in kept]}"
+        )
+    return found[0]
 
 
 #: The value that was placed, as the kept transcript holds it.
@@ -96,18 +106,17 @@ def leave_placed_values(home: Path) -> None:
     redaction.record_placed_values(home, {"ANTHROPIC_API_KEY": PLACED_VALUE})
 
 
-def kept_transcript(home: Path) -> Path:
-    """The transcript Claude Code keeps beside the engine's ``home``, its folder made."""
+def left_transcript(home: Path) -> Path:
+    """Where a case leaves a transcript of its own in Claude Code's projects folder beside the engine's ``home``."""
     # The engine's own home is the working directory, whose parent a relative path does not name.
-    transcript = claude_code_projects(home.absolute()) / "kept.jsonl"
-    transcript.parent.mkdir(parents=True, exist_ok=True)
-    return transcript
+    return claude_code_projects(home.absolute()) / "kept.jsonl"
 
 
 def leave_owed_transcript(home: Path) -> Path:
-    """Leave a kept transcript that holds the placed value, its redaction owed; the transcript."""
+    """Leave at ``left_transcript`` a transcript that holds the placed value, its redaction owed; the transcript."""
     leave_placed_values(home)
-    transcript = kept_transcript(home)
+    transcript = left_transcript(home)
+    transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.write_text(PLACED_VALUE, encoding="utf-8")
     return transcript
 
@@ -136,14 +145,15 @@ def leave_half_cut(home: Path, turn: int) -> None:
 
     Raises:
         WaitTimeoutError: an engine still runs on ``home`` at the session's deadline.
-        ValueError: the engine of ``home`` goes on with no conversation.
+        ValueError: the engine of ``home`` goes on with no conversation, or Claude Code keeps no one transcript of
+            it.
         NoTurnPointError: the engine would refuse a rewind to before ``turn``.
     """
     engine_down(home)
     conversation_id = kept_conversation(home)
     if conversation_id is None:
         raise ValueError(f"the engine of {home} goes on with no conversation to cut")
-    kept = transcript(home, conversation_id)
+    kept = conversation_transcript(home, conversation_id)
     found = turn_point.find_turn_point(
         turn,
         turns_ledger.TurnsLedger(home).read().first_message(turn),

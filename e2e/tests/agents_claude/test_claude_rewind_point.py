@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.engine_home_files import engine_down, kept_conversation, leave_half_cut, transcript
+from tai42_e2e.engine_home_files import conversation_transcript, engine_down, kept_conversation, leave_half_cut
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close
 from tai42_e2e.stack import TaiStack
@@ -91,7 +91,7 @@ async def test_a_rewind_behind_a_last_line_cut_short_drops_the_turns_for_good(
     engine_down(home)
     conversation_id = kept_conversation(home)
     assert conversation_id is not None
-    _cut_last_line_short(transcript(home, conversation_id))
+    _cut_last_line_short(conversation_transcript(home, conversation_id))
 
     assert await rewound(api, session_id, 2) is False
     await said(api, llm_stub, session_id, "three", "four")

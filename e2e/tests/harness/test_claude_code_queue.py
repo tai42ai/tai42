@@ -20,14 +20,8 @@ def _line(operation: str, **fields: str) -> str:
 
 
 def test_it_counts_each_enqueue_line_of_every_transcript(tmp_path: Path) -> None:
-    (tmp_path / "a").mkdir()
-    (tmp_path / "b").mkdir()
-    (tmp_path / "a" / "one.jsonl").write_text(
-        _line("enqueue") + _line("dequeue") + _line("enqueue", content="café — 二") + "\n", encoding="utf-8"
-    )
-    (tmp_path / "b" / "two.jsonl").write_text(_line("enqueue") + _line("remove"), encoding="utf-8")
-    assert queued_count(tmp_path) == 3
-
-
-def test_it_counts_none_where_there_is_no_transcript(tmp_path: Path) -> None:
-    assert queued_count(tmp_path / "projects") == 0
+    one = tmp_path / "one.jsonl"
+    two = tmp_path / "two.jsonl"
+    one.write_text(_line("enqueue") + _line("dequeue") + _line("enqueue", content="café — 二") + "\n", encoding="utf-8")
+    two.write_text(_line("enqueue") + _line("remove"), encoding="utf-8")
+    assert queued_count([one, two]) == 3

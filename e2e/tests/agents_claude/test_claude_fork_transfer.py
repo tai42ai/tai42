@@ -13,7 +13,7 @@ from tai42_kit.sandbox.settings import SandboxSettings
 
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import conversation_files
-from tai42_e2e.engine_home_files import kept_conversation, transcript, transcripts
+from tai42_e2e.engine_home_files import conversation_transcript, kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, file_put, opened, person, template
@@ -53,7 +53,7 @@ async def test_a_copy_larger_than_the_sandbox_s_output_bound_is_carried_whole_in
     conversation_id = kept_conversation(home)
     assert conversation_id is not None
     bound = SandboxSettings.model_fields["exec_output_max_bytes"].default
-    assert transcript(home, conversation_id).stat().st_size > bound
+    assert conversation_transcript(home, conversation_id).stat().st_size > bound
     fork = await forked(api, source)
     assert copied(stack, fork) == conversation(home)
     await close(api, fork)

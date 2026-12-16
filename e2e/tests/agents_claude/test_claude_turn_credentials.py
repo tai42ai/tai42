@@ -15,6 +15,7 @@ import pytest
 from tai42_e2e.claude_code_transcript import transcript_entries
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import credentials
+from tai42_e2e.engine_home_files import transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close, event, event_names, events, opened, person, state, template
@@ -25,7 +26,6 @@ from ._claude_support import (
     WAY_FIELDS,
     engine_home,
     sent_turn,
-    session_home,
     turn_ended,
 )
 
@@ -120,7 +120,7 @@ async def test_a_changed_option_reaches_claude_code_with_the_next_turn(
     await event(api, session_id, "session.agent_version")
     await _ran(api, session_id)
 
-    (transcript,) = (session_home(claude_agent_stack, session_id) / ".claude" / "projects").glob("*/*.jsonl")
+    (transcript,) = transcripts(engine_home(claude_agent_stack, session_id))
     assert [entry["permissionMode"] for entry in transcript_entries(transcript) if entry["type"] == "user"] == [
         "default",
         "plan",
