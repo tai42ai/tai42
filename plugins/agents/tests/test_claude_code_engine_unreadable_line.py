@@ -15,6 +15,7 @@ from tai42_agents.claude_code.engine.bridge_names import BRIDGE_SERVER_NAME
 from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import (
     CallFrame,
+    DownFrame,
     EngineTurnFrame,
     EventFrame,
     FailFrame,
@@ -442,11 +443,7 @@ async def test_a_timeout_that_waits_ahead_of_it_stops_the_turn_it_fails(tmp_path
 async def test_a_refusal_that_waits_ahead_of_it_ends_with_the_turn_behind_it(tmp_path: Path) -> None:
     async with a_life() as (life, holder):
         life.claude.hold("interrupt")
-        holder.send(turn_frame(1))
-        uuid = await life.next_message()
-        life.claude.play(frames.agent_call("a"), frames.task_started("k", run_id="r", tool_use_id="a"))
-        life.claude.play(frames.result(uuid))
-        await holder.next(TurnDoneFrame)
+        await _a_first_turn_with_work(life, holder)
         await _in_an_unnumbered_turn(life, holder)
         await _hold_reading(life, tmp_path / "output")
         second = turn_frame(2)
@@ -634,18 +631,84 @@ async def test_with_work_open_the_turn_is_failed_and_the_engine_ends() -> None:
         assert [frame.turn for frame in sent(holder, TurnDoneFrame)] == [1]
 
 
+def _numbered(seq: int, turn: int) -> DownFrame:
+    return TurnOpenedFrame(seq=seq, turn=turn)
+
+
+def _refused(seq: int, turn: int) -> DownFrame:
+    return TurnOpenedFrame(seq=seq, error="no")
+
+
+def _crossed(seq: int, turn: int) -> DownFrame:
+    return turn_frame(turn)
+
+
+@pytest.mark.parametrize("leave", [_numbered, _refused, _crossed])
 @asynchronous
-async def test_with_work_open_and_a_turn_unnumbered_the_engine_ends() -> None:
+async def test_with_work_open_a_held_turn_is_told_before_the_engine_ends(
+    leave: Callable[[int, int], DownFrame],
+) -> None:
     async with a_life() as (life, holder):
-        holder.send(turn_frame(1))
-        uuid = await life.next_message()
-        life.claude.play(frames.agent_call("a"), frames.task_started("k", run_id="r", tool_use_id="a"))
-        life.claude.play(frames.result(uuid))
-        await holder.next(TurnDoneFrame)
+        await _a_first_turn_with_work(life, holder)
         await _in_an_unnumbered_turn(life, holder)
         life.claude.write_unreadable_line()
+        await until(lambda: life.disconnects() == 1)
+        await life.acted()
+        assert not life.running.done()
+        holder.send(leave(sent(holder, EngineTurnFrame)[0].seq, 2))
         await assert_fatal(life, holder)
-        assert codes(holder) == []
+        told = [] if leave is _refused else [(2, "message.delta", "by itself"), (2, "error", UNREADABLE_LINE)]
+        assert [event for event in holder.events() if event[0] == 2] == told
+
+
+async def _work_of_an_ended_turn(life: Life, holder: Holder) -> int:
+    """Have a turn of Claude Code's own held whole, the work ``k`` started in it: the ``seq`` it asked by."""
+    await a_first_turn(life, holder)
+    start = frames.task_started("k", run_id="r", tool_use_id="a")
+    life.claude.play(frames.agent_call("a"), start, frames.result(text="whole"))
+    return (await holder.next(EngineTurnFrame)).seq
+
+
+@pytest.mark.parametrize("leave", [_numbered, _refused, _crossed])
+@asynchronous
+async def test_the_work_of_a_turn_held_ahead_of_the_failed_one_ends_the_engine_behind_both(
+    leave: Callable[[int, int], DownFrame],
+) -> None:
+    async with a_life() as (life, holder):
+        seq = await _work_of_an_ended_turn(life, holder)
+        life.claude.play(frames.text_delta("half"))
+        life.claude.write_unreadable_line()
+        await until(lambda: life.disconnects() == 1)
+        holder.send(TurnOpenedFrame(seq=seq, turn=2))
+        second = await holder.next(EngineTurnFrame, 2)
+        await life.acted()
+        assert not life.running.done()
+        holder.send(leave(second.seq, 3))
+        await assert_fatal(life, holder)
+        started = [frame.turn for frame in sent(holder, EventFrame) if frame.event.name == "background.started"]
+        assert started == [2]
+        assert codes(holder) == ([] if leave is _refused else [(3, "engine_result_error")])
+
+
+@asynchronous
+async def test_a_work_whose_end_the_failed_turn_holds_is_told_finished_and_the_engine_lives_on() -> None:
+    async with a_life() as (life, holder):
+        seq = await _work_of_an_ended_turn(life, holder)
+        life.claude.play(frames.text_delta("half"), frames.task_notification("k", run_id="r", tool_use_id="a"))
+        life.claude.write_unreadable_line()
+        await until(lambda: life.disconnects() == 1)
+        holder.send(TurnOpenedFrame(seq=seq, turn=2))
+        second = await holder.next(EngineTurnFrame, 2)
+        await life.acted()
+        holder.send(TurnOpenedFrame(seq=second.seq, turn=3))
+        await holder.next(TurnDoneFrame, 3)
+        assert _finished(holder) == [2]
+        await runs_turn(life, holder, 4)
+
+
+def _finished(holder: Holder) -> list[int]:
+    """The turn of each work told as finished."""
+    return [frame.turn for frame in sent(holder, EventFrame) if frame.event.name == "background.finished"]
 
 
 @pytest.mark.parametrize("is_crossed", [False, True])
@@ -659,9 +722,7 @@ async def test_the_work_of_a_turn_failed_before_its_number_ends_the_engine_once_
         await until(lambda: life.disconnects() == 1)
         seq = sent(holder, EngineTurnFrame)[0].seq
         holder.send(turn_frame(2) if is_crossed else TurnOpenedFrame(seq=seq, turn=2))
-        assert await holder.to_the_end() == FatalFrame(
-            message="RuntimeError: Claude Code was let go with background work open"
-        )
+        await assert_fatal(life, holder)
         told = [frame.event.name for frame in sent(holder, EventFrame) if frame.turn == 2]
         assert told[-2:] == ["background.started", "error"]
         assert codes(holder) == [(2, "engine_result_error")]

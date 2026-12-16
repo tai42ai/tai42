@@ -234,7 +234,10 @@ class Engine:
 
     def _read_activity(self) -> EngineActivity:
         return EngineActivity(
-            is_idle=self._drive.is_idle, work_open=bool(self._tasks.open_works()), turn_open=self._drive.runs_turn
+            is_idle=self._drive.is_idle,
+            work_open=bool(self._tasks.open_works()),
+            turn_open=self._drive.runs_turn,
+            turn_held=self._drive.holds_engine_turn,
         )
 
     def _restart_where_due(self) -> None:
@@ -323,12 +326,12 @@ class Engine:
             await self._drive.read_messages()
         except CLIJSONDecodeError as error:
             # Claude Code wrote a line the SDK cannot take, and the SDK reads no more of it. That fails the turn; with
-            # none open it is the engine's failure, and with work open too: only the engine's end tells of its loss.
-            if not await self._drive.fail_turn(str(error)) or self._tasks.open_works():
+            # none open it is the engine's failure.
+            if not await self._drive.fail_turn(str(error)):
                 raise
-            self._subprocess.abandon()
-            # An end that fails is the engine's.
-            self._begin(self._subprocess.disconnect())
+            self._subprocess.lose(error)
+            # Waits for the subprocess's end: one that fails is the engine's.
+            self._restart_where_due()
             return
         # An exit with no error is the end of the messages alone.
         raise RuntimeError("Claude Code ended by itself")

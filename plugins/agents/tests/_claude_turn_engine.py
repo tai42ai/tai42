@@ -110,9 +110,6 @@ class ScriptedWork:
             raise self.refusal_failure
         self.refused.append(message.task_id)
 
-    def open_works(self) -> set[str]:
-        return set(self._open)
-
     def open_work_of(self, task_id: str | None) -> Bound | None:
         return self._open_from(self._current_run_of(task_id))
 

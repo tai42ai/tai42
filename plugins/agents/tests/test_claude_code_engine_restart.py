@@ -19,8 +19,9 @@ from tai42_agents.claude_code.engine.restart import ClaudeCodeSubprocess, Engine
 from ._claude_sdk_fake import Connected, ScriptedClaude
 from ._waits import let_run, until
 
+LOST = RuntimeError("its messages ended")
 CONVERSATION = "c0000000-0000-4000-8000-000000000001"
-IDLE = EngineActivity(is_idle=True, work_open=False, turn_open=False)
+IDLE = EngineActivity(is_idle=True, work_open=False, turn_open=False, turn_held=False)
 PLACEMENT = Placement(
     environment={"A_TOKEN": "one"},
     keys={},
@@ -304,7 +305,7 @@ def test_nothing_is_connected_between_turns_and_a_turn_connects_whatever_the_act
         await daemon.subprocess.restart_between_turns()
         await daemon.subprocess.disconnect()
         assert daemon.acts == []
-        daemon.activity = EngineActivity(is_idle=False, work_open=True, turn_open=True)
+        daemon.activity = EngineActivity(is_idle=False, work_open=True, turn_open=True, turn_held=False)
         assert await daemon.subprocess.connect_for_turn([])
         assert daemon.acts == STARTED
 
@@ -351,13 +352,13 @@ def test_the_subprocess_held_is_ended_by_its_holder_alone() -> None:
 # --- A subprocess nothing more is read of ---------------------------------------------------
 
 
-def test_an_abandoned_subprocess_ends_once_and_the_next_turn_waits_for_it_and_connects_another() -> None:
+def test_a_lost_subprocess_ends_once_and_the_next_turn_waits_for_it_and_connects_another() -> None:
     async def body(daemon: _Daemon) -> None:
-        daemon.subprocess.abandon()
+        daemon.subprocess.lose(LOST)
         await daemon.start()
         daemon.may_end = asyncio.Event()
-        daemon.subprocess.abandon()
-        daemon.subprocess.abandon()
+        daemon.subprocess.lose(LOST)
+        daemon.subprocess.lose(LOST)
         assert daemon.subprocess.started is None
         turn = asyncio.create_task(daemon.subprocess.connect_for_turn([]))
         assert await _is_waiting(turn)
@@ -369,12 +370,56 @@ def test_an_abandoned_subprocess_ends_once_and_the_next_turn_waits_for_it_and_co
     _run(body)
 
 
-def test_a_subprocess_abandoned_under_its_holder_has_ended_once_the_holder_ended_it() -> None:
+@pytest.mark.parametrize("busy", [{}, {"turn_open": True}, {"turn_held": True}, {"turn_open": True, "turn_held": True}])
+def test_the_work_a_lost_subprocess_left_open_raises_what_it_was_lost_by_with_no_turn_open_or_held(
+    busy: dict[str, bool],
+) -> None:
+    async def body(daemon: _Daemon) -> None:
+        await daemon.start()
+        daemon.subprocess.lose(LOST)
+        daemon.activity = replace(IDLE, work_open=True, **busy)
+        if busy:
+            await daemon.subprocess.restart_between_turns()
+        else:
+            with pytest.raises(RuntimeError, match=str(LOST)):
+                await daemon.subprocess.restart_between_turns()
+        assert daemon.acts == ["Connected", "Disconnected"]
+
+    _run(body)
+
+
+def test_the_work_a_lost_subprocess_left_open_raises_it_at_the_next_turns_connect() -> None:
+    async def body(daemon: _Daemon) -> None:
+        await daemon.start()
+        daemon.subprocess.lose(LOST)
+        daemon.activity = replace(IDLE, work_open=True, turn_open=True)
+        with pytest.raises(RuntimeError, match=str(LOST)):
+            await daemon.subprocess.connect_for_turn([])
+        assert daemon.acts == ["Connected", "Disconnected"]
+
+    _run(body)
+
+
+def test_a_lost_subprocess_with_no_work_open_raises_nothing_and_the_next_ones_work_is_its_own() -> None:
+    async def body(daemon: _Daemon) -> None:
+        await daemon.start()
+        daemon.subprocess.lose(LOST)
+        await daemon.subprocess.restart_between_turns()
+        assert await daemon.subprocess.connect_for_turn([])
+        daemon.activity = replace(IDLE, work_open=True)
+        await daemon.subprocess.restart_between_turns()
+        assert await daemon.subprocess.connect_for_turn([])
+        assert daemon.acts == RESTARTED
+
+    _run(body)
+
+
+def test_a_subprocess_lost_under_its_holder_has_ended_once_the_holder_ended_it() -> None:
     async def body(daemon: _Daemon) -> None:
         await daemon.start()
         daemon.may_end = asyncio.Event()
         async with daemon.subprocess.held() as end_subprocess:
-            daemon.subprocess.abandon()
+            daemon.subprocess.lose(LOST)
             ending = asyncio.ensure_future(end_subprocess())
             assert await _is_waiting(ending)
             daemon.may_end.set()

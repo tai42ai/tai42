@@ -13,7 +13,6 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
-    Collection,
     Coroutine,
     Hashable,
     Iterable,
@@ -102,10 +101,6 @@ class BackgroundWork(Protocol):
         """Take a task's message, and return its events; ``turn_in_flight`` is ``None`` between turns."""
         ...
 
-    def open_works(self) -> Collection[str]:
-        """The ids of the open works."""
-        ...
-
     def open_work_of(self, task_id: str | None) -> Binding | None:
         """The nearest open work from the task up, ``None`` where there is none."""
         ...
@@ -170,7 +165,7 @@ class TurnDrive:
             connect_for_turn: Has a subprocess connected for a turn of that reach, ``False`` where it could
                 not; cancelled where the turn is stopped first.
             on_interrupted: Called once Claude Code has answered an interrupt.
-            on_quieter: Called where the state turned idle, a work finished or a turn ended.
+            on_quieter: Called where the state turned idle, a work finished, or a turn ended or was refused.
             with_log_tail: Gives an error's text with the last lines of the engine's log behind it.
             turn_timeout_seconds: How long the engine itself may run in one turn.
             workspace: Where an attachment's relative path starts.
@@ -333,7 +328,7 @@ class TurnDrive:
             self.release_subprocess()
             if not (await self._end_open_turn(error) or self._engine_turns.fail(error)):
                 return False
-            # Every message was read: what is left are the waits for that, and the engine lives on.
+            # Every message was read: what is left are the waits for that.
             while unread is not None and not unread.empty():
                 if isinstance(left := unread.get_nowait(), asyncio.Event):
                     left.set()
@@ -451,6 +446,7 @@ class TurnDrive:
             for message in held.messages:
                 await self._refuse_start(message)
             self._engine_turns.ask_next()
+            self._on_quieter()
         if not held.has_ended and await self._interrupt({}) is not None:
             self._on_interrupted()
 
@@ -676,19 +672,12 @@ class TurnDrive:
                 self._end_turn(origin_kind(read.message.origin))
 
     def _write_failure(self, error: EngineEvent) -> None:
-        """Write the error a held turn ended with, which ends it, or leaves the platform turn that took it running.
-
-        Raises:
-            RuntimeError: the held turn left work open; its Claude Code is gone, and only the engine's end tells of
-                the work's loss.
-        """
+        """Write the error a held turn ended with, which ends it, or leaves the platform turn that took it running."""
         turn = self._running()
         self._send_event(error, turn.number)
         turn.in_flight = False
         if turn.is_engines:
             self._end_turn(None)
-        if self._work.open_works():
-            raise RuntimeError("Claude Code was let go with background work open")
 
     def _count_result(self, turn: _Turn, read: ReadResult) -> None:
         turn.in_flight = False

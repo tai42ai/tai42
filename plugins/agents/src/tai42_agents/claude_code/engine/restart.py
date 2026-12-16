@@ -30,6 +30,8 @@ class EngineActivity:
     work_open: bool
     #: Whether a numbered turn runs, whoever began it: from the frame that numbers it to its end.
     turn_open: bool
+    #: Whether a turn Claude Code began waits for its number, what was read of it untold.
+    turn_held: bool
 
 
 class Connect(Protocol):
@@ -71,6 +73,8 @@ class ClaudeCodeSubprocess:
         self._placement: Placement | None = None
         self._started: SubprocessStart | None = None
         self._ending: asyncio.Future[None] | None = None
+        # What the last subprocess was lost by, until another is connected.
+        self._lost_by: Exception | None = None
         self._one_at_a_time = asyncio.Lock()
 
     @property
@@ -90,11 +94,20 @@ class ClaudeCodeSubprocess:
     async def restart_between_turns(self) -> None:
         """Restart the subprocess where it is due and the moment is quiet, on the reach it has.
 
-        Called at each fact that can make it so: a placement, the state ``idle``, a work's end, a turn's end.
+        Called at each fact that can make it so: a placement, the state ``idle``, a work's end, a turn's end or
+        refusal, the loss of the subprocess.
         A restart ends the client's messages, so the task that reads them cannot be the one that calls.
+
+        Raises:
+            Exception: what the last subprocess was lost by, where it left work open and no turn is held.
         """
         async with self._alone():
-            if self._started is None or self._read_activity().turn_open:
+            activity = self._read_activity()
+            if activity.turn_open:
+                return
+            if not activity.turn_held:
+                self._raise_where_work_is_lost()
+            if self._started is None:
                 return
             if self._is_outdated(self._started) and self._is_quiet():
                 await self._start(self._started.reach, in_turn=False)
@@ -109,8 +122,10 @@ class ClaudeCodeSubprocess:
 
         Raises:
             RuntimeError: nothing was placed yet.
+            Exception: what the last subprocess was lost by, where it left work open.
         """
         async with self._alone():
+            self._raise_where_work_is_lost()
             started = self._started
             if started is not None:
                 is_due = self._is_outdated(started) or _names(started.reach) != _names(reach)
@@ -123,20 +138,22 @@ class ClaudeCodeSubprocess:
         async with self._alone():
             await self._end()
 
-    def abandon(self) -> None:
-        """Begin the end of a subprocess whose messages are over, where there is one; the next call waits for it.
+    def lose(self, error: Exception) -> None:
+        """Begin the end of the subprocess, whose messages ended with ``error``; the next call waits for it.
 
         The end waits for the task that read the messages, so that task can call this and not ``disconnect``.
+        Work left open is lost with the subprocess, and only the engine's end tells that: ``restart_between_turns``
+        raises ``error`` for it once no turn is open or held, as the end of a work may be held too, and
+        ``connect_for_turn`` raises it at the next turn.
         """
-        if self._started is not None:
-            self._started = None
-            self._ending = asyncio.ensure_future(self._disconnect())
+        self._lost_by = error
+        self._begin_end()
 
     @asynccontextmanager
     async def held(self) -> AsyncIterator[Callable[[], Awaitable[None]]]:
         """Keep every other call waiting until the block ends; what it is given ends the subprocess, as ``disconnect``.
 
-        Until the block calls that, the subprocess it began with is not disconnected.
+        Until the block calls that, the subprocess it began with is disconnected only where it is lost.
         """
         async with self._alone():
             yield self._end
@@ -146,6 +163,10 @@ class ClaudeCodeSubprocess:
         async with self._one_at_a_time:
             await self._wait_for_ending()
             yield
+
+    def _raise_where_work_is_lost(self) -> None:
+        if self._lost_by is not None and self._read_activity().work_open:
+            raise self._lost_by
 
     def _is_outdated(self, started: SubprocessStart) -> bool:
         return started.placement != self._placement or (started.placement.runs_on_login and self._login_failed())
@@ -170,6 +191,7 @@ class ClaudeCodeSubprocess:
             raise
         if is_connected:
             self._started = start
+            self._lost_by = None
         return is_connected
 
     async def _end_stopped(self, connecting: asyncio.Future[bool]) -> None:
@@ -178,8 +200,13 @@ class ClaudeCodeSubprocess:
             await self._disconnect()
 
     async def _end(self) -> None:
-        self.abandon()
+        self._begin_end()
         await self._wait_for_ending()
+
+    def _begin_end(self) -> None:
+        if self._started is not None:
+            self._started = None
+            self._ending = asyncio.ensure_future(self._disconnect())
 
     async def _wait_for_ending(self) -> None:
         if self._ending is not None:
