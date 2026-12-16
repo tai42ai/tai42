@@ -10,7 +10,6 @@ real driver's code takes part. At the give-up's bound the platform closes the pa
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -61,6 +60,7 @@ from .._fakes.hooks_manager import RecordingHooksManager
 from .._interactions_store import configure_interactions_store
 from ..states.conftest import FakeStatesPg
 from ._continuation_support import make_wired, owe_continuation
+from ._owed_record_time import age_owed_record, now_ms, use_one_minute_horizon
 from ._states_chokepoint import completed_origins, door_binding, serve_states_chokepoint
 
 ABANDONED = {"tai42:resume_abandoned": True}
@@ -162,10 +162,6 @@ def _request(interaction_id: str = "iid-g", **overrides: Any) -> InteractionRequ
     }
     fields.update(overrides)
     return InteractionRequest(**fields)
-
-
-def _now_ms() -> int:
-    return int(datetime.now(UTC).timestamp() * 1000)
 
 
 async def _owed_still(wired: SimpleNamespace, interaction_id: str) -> bool:
@@ -368,7 +364,7 @@ async def test_a_raising_handler_delivers_nothing_the_record_stands_and_the_next
 
     register_park_giveup_handler(broken)
     _serve_reaper(monkeypatch, wired)
-    past = _now_ms() - 1000
+    past = now_ms() - 1000
     await owe_continuation(wired, _request(), fingerprint="fp-g", deadline_ms=past)
     caplog.set_level(logging.ERROR)
 
@@ -415,7 +411,7 @@ async def test_a_handled_value_a_drive_would_refuse_is_raised_with_nothing_deliv
 
 
 async def test_the_reaper_gives_up_off_the_record_past_its_deadline(wired, monkeypatch) -> None:
-    await owe_continuation(wired, _request("iid-r"), fingerprint="fp-stored", deadline_ms=_now_ms() - 1000)
+    await owe_continuation(wired, _request("iid-r"), fingerprint="fp-stored", deadline_ms=now_ms() - 1000)
     _serve_reaper(monkeypatch, wired)
     seen: list[tuple[str, str]] = []
 
@@ -453,7 +449,7 @@ def events(monkeypatch: pytest.MonkeyPatch) -> RecordingHooksManager:
 
 def _past_the_bound(wired: SimpleNamespace) -> int:
     """A resume deadline one horizon and a second past: the give-up's bound has passed."""
-    return _now_ms() - wired.settings.idle_ttl_seconds * 1000 - 1000
+    return now_ms() - wired.settings.idle_ttl_seconds * 1000 - 1000
 
 
 async def test_at_the_give_ups_bound_the_parks_keys_fire_with_the_abandonment_reason_before_the_failed(
@@ -494,7 +490,7 @@ async def test_a_park_with_no_run_stands_through_every_give_up_and_closes_at_its
     tools = _wire_tools(monkeypatch, {})
     _serve_reaper(monkeypatch, wired)
     await owe_continuation(
-        wired, _request(run_delivery_id=None, delivery=None, session="s-1"), deadline_ms=_now_ms() - 1000
+        wired, _request(run_delivery_id=None, delivery=None, session="s-1"), deadline_ms=now_ms() - 1000
     )
     caplog.set_level(logging.ERROR)
 
@@ -515,10 +511,15 @@ async def test_a_park_with_no_run_stands_through_every_give_up_and_closes_at_its
     assert not await _owed_still(wired, "iid-g")
 
 
-async def _elapse(wired: SimpleNamespace, seconds: float) -> None:
-    """Let ``seconds`` pass on the wall clock the deadlines read and on the fake's TTL clock alike."""
-    await asyncio.sleep(seconds)
-    wired.fake.advance(seconds)
+async def _age_resume_past_one_horizon(wired: SimpleNamespace) -> None:
+    """Let just over one horizon pass for ``iid-g``'s continuation-due record, the most its deadline lies ahead."""
+    await age_owed_record(
+        wired,
+        wired.store.continuation_due_key("iid-g"),
+        wired.store.continuation_due_index_key,
+        "iid-g",
+        wired.settings.idle_ttl_seconds + 1,
+    )
 
 
 async def _resume_deadline(wired: SimpleNamespace) -> int:
@@ -528,9 +529,7 @@ async def _resume_deadline(wired: SimpleNamespace) -> int:
 async def test_a_resume_dead_letter_raising_at_its_delivery_after_a_deadline_move_is_repeated_at_the_next_pass(
     wired, monkeypatch, binds, kill_seam, events, caplog
 ) -> None:
-    # A one-second horizon and backoff, so the record's deadline, bound and TTL pass in real time.
-    monkeypatch.setattr(wired.settings, "idle_ttl_seconds", 1)
-    monkeypatch.setattr(wired.settings, "redelivery_delay_seconds", 1.0)
+    use_one_minute_horizon(monkeypatch, wired)
     tools = _wire_tools(monkeypatch, {})
     holding = {"on": True}
 
@@ -555,23 +554,22 @@ async def test_a_resume_dead_letter_raising_at_its_delivery_after_a_deadline_mov
     caplog.set_level(logging.ERROR)
 
     # Past the resume's deadline a live drive turns the give-up away: the deadline moves one horizon on.
-    await _elapse(wired, 1.05)
+    await _age_resume_past_one_horizon(wired)
     first_deadline = await _resume_deadline(wired)
     await reaper_module.redeliver_due_continuations_once()
     assert await _resume_deadline(wired) > first_deadline
 
     # The give-up opens again past the moved deadline and fails; past the bound the dead letter's delivery raises.
     holding["on"] = False
-    await _elapse(wired, 1.05)
+    await _age_resume_past_one_horizon(wired)
     await reaper_module.redeliver_due_continuations_once()
-    await _elapse(wired, 1.05)
+    await _age_resume_past_one_horizon(wired)
     await reaper_module.redeliver_due_continuations_once()
     assert raised["once"]
     assert _door_fires(tools) == []
     assert await _owed_still(wired, "iid-g")
 
     # The next pass repeats the dead letter and delivers the run's FAILED.
-    await _elapse(wired, 0.05)
     await reaper_module.redeliver_due_continuations_once()
     (fire,) = _door_fires(tools)
     assert (fire["status"], fire["result"]) == (PARK_COMPLETION_FAILED, ABANDONED)
@@ -580,7 +578,7 @@ async def test_a_resume_dead_letter_raising_at_its_delivery_after_a_deadline_mov
     ]
     assert not await _owed_still(wired, "iid-g")
 
-    await _elapse(wired, 1.1)
+    await _age_resume_past_one_horizon(wired)
     await reaper_module.redeliver_due_continuations_once()
     assert not any("aged out" in r.getMessage() for r in caplog.records)
     assert len(events.events) == 1

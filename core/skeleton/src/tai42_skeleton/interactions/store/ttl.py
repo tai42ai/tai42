@@ -1,4 +1,4 @@
-"""Deadline, TTL and media-id computation from a request.
+"""Deadline, TTL and media-id computation.
 
 The millisecond clocks, the served-media id extraction, the per-key TTL an async
 park's horizon needs, and the deadline and TTL of a record the machinery owes a park.

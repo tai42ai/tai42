@@ -54,6 +54,7 @@ from ._continuation_support import (
     record_frame_binds,
     seed_due,
 )
+from ._owed_record_time import now_ms
 
 # A park that captured a subject and an actor, and the context its resumed run drives under.
 _CAPTURED = StateContext(
@@ -296,10 +297,6 @@ def seams(monkeypatch) -> SimpleNamespace:
     return SimpleNamespace(giveup=park_giveup.register_park_giveup_handler, kill=park_kill.register_park_kill_handler)
 
 
-def _now_ms() -> int:
-    return int(datetime.now(UTC).timestamp() * 1000)
-
-
 def _addressed(iid: str, run_delivery_id: str, *, chain_keys: list[str] | None = None) -> InteractionRequest:
     now = datetime.now(UTC)
     return InteractionRequest(
@@ -330,26 +327,26 @@ async def test_a_resume_past_its_deadline_opens_its_give_up_once_then_closes_at_
 
     seams.giveup(_never)
     horizon_ms = wired.settings.idle_ttl_seconds * 1000
-    before = _now_ms()
+    before = now_ms()
     await owe_continuation(wired, _addressed("ow", "rd-ow"))
     record = await wired.fake.hgetall(wired.store.continuation_due_key("ow"))
-    assert before + horizon_ms <= int(record["deadline_ms"]) <= _now_ms() + horizon_ms
+    assert before + horizon_ms <= int(record["deadline_ms"]) <= now_ms() + horizon_ms
     assert await wired.fake.ttl(wired.store.continuation_due_key("ow")) > wired.settings.idle_ttl_seconds
 
     # Past the deadline: the give-up stage opens once, its backoff restarting at the base delay.
-    await wired.fake.hset(wired.store.continuation_due_key("ow"), "deadline_ms", str(_now_ms() - 1000))
-    pass_at = _now_ms()
+    await wired.fake.hset(wired.store.continuation_due_key("ow"), "deadline_ms", str(now_ms() - 1000))
+    pass_at = now_ms()
     await reaper_module.redeliver_due_continuations_once()
     record = await wired.fake.hgetall(wired.store.continuation_due_key("ow"))
     assert int(record["giveup_since"]) >= pass_at
     assert record["attempts"] == "0"
     base_ms = int(wired.settings.redelivery_delay_seconds * 1000)
     next_at = await wired.fake.zscore(wired.store.continuation_due_index_key, "ow")
-    assert pass_at + base_ms <= next_at <= _now_ms() + base_ms
+    assert pass_at + base_ms <= next_at <= now_ms() + base_ms
     assert tools == []
 
     # At the deadline plus one horizon: the run's FAILED, the event once, the record and the member cleared.
-    await wired.fake.hset(wired.store.continuation_due_key("ow"), "deadline_ms", str(_now_ms() - horizon_ms - 1000))
+    await wired.fake.hset(wired.store.continuation_due_key("ow"), "deadline_ms", str(now_ms() - horizon_ms - 1000))
     await wired.fake.zadd(wired.store.continuation_due_index_key, {"ow": 0})
     await reaper_module.redeliver_due_continuations_once()
 
@@ -369,9 +366,9 @@ async def test_a_give_up_a_live_drive_turns_away_moves_the_deadline_and_the_driv
         raise DriveInProgressError("thread-1", interaction_id)
 
     seams.giveup(_live)
-    await owe_continuation(wired, _addressed("lv", "rd-lv"), deadline_ms=_now_ms() - 1000)
-    await wired.fake.hset(wired.store.continuation_due_key("lv"), "giveup_since", str(_now_ms() - 500))
-    before = _now_ms()
+    await owe_continuation(wired, _addressed("lv", "rd-lv"), deadline_ms=now_ms() - 1000)
+    await wired.fake.hset(wired.store.continuation_due_key("lv"), "giveup_since", str(now_ms() - 500))
+    before = now_ms()
 
     await reaper_module.redeliver_due_continuations_once()
 
@@ -440,7 +437,7 @@ async def test_a_drive_ending_under_a_taken_down_run_completes_the_kills_it_owes
 
     seams.kill(_driver, continuation_tool="resume_tool")
     await owe_continuation(
-        wired, _addressed("dk", "rd-dk", chain_keys=chain_keys), first_attempt_at_ms=_now_ms() + 60_000
+        wired, _addressed("dk", "rd-dk", chain_keys=chain_keys), first_attempt_at_ms=now_ms() + 60_000
     )
 
     async def _drive(*_args, **_kwargs):

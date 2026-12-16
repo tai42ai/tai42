@@ -10,7 +10,6 @@ expiry reaper's ``on_expiry="kill"`` branch all reach it.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -45,6 +44,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.hooks_manager import RecordingHooksManager
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_no_identity, drive_resumed_run, make_wired, record_frame_binds
+from ._owed_record_time import age_owed_record, now_ms, use_one_minute_horizon
 
 
 @pytest.fixture(autouse=True)
@@ -548,13 +548,19 @@ def events(monkeypatch) -> RecordingHooksManager:
     return hooks
 
 
-def _now_ms() -> int:
-    return int(datetime.now(UTC).timestamp() * 1000)
+async def _age_kill(wired, iid: str, seconds: float) -> None:
+    """Let ``seconds`` pass for ``iid``'s kill-due record."""
+    await age_owed_record(wired, wired.store.kill_due_key(iid), wired.store.kill_due_index_key, iid, seconds)
+
+
+def _one_horizon_and_a_second(wired) -> int:
+    """Seconds just past one horizon, the most a kill's deadline lies ahead."""
+    return wired.settings.idle_ttl_seconds + 1
 
 
 async def _past_its_deadline(wired, iid: str) -> None:
     """Put ``iid``'s kill-due record past its deadline and make it due now."""
-    await wired.fake.hset(wired.store.kill_due_key(iid), "deadline_ms", str(_now_ms() - 1000))
+    await wired.fake.hset(wired.store.kill_due_key(iid), "deadline_ms", str(now_ms() - 1000))
     await wired.fake.zadd(wired.store.kill_due_index_key, {iid: 0})
 
 
@@ -623,7 +629,7 @@ async def test_a_kill_a_live_drive_turns_away_moves_its_deadline_and_never_reach
 
     for _ in range(3):
         await _past_its_deadline(wired, "lv")
-        before = _now_ms()
+        before = now_ms()
         assert await reaper_module.redeliver_due_kills_once() == 1
         due = await wired.store.read_kill_due(wired.fake, "lv")
         assert due is not None
@@ -673,36 +679,24 @@ async def test_an_attempt_just_before_a_moved_deadline_never_schedules_the_kill_
     await _past_its_deadline(wired, "gap")
     assert await reaper_module.redeliver_due_kills_once() == 1
 
-    # The drive has ended but a link is not ready. A pass lands just before the moved deadline,
-    # the record's TTL ending one horizon past that deadline, as the move set it.
+    # The drive has ended but a link is not ready. A pass lands a minute before the moved deadline,
+    # less than the capped backoff, the record's TTL ending one horizon past that deadline, as the move set it.
     holding["on"] = False
-    deadline_ms = _now_ms() + 150
-    await wired.fake.hset(key, "deadline_ms", str(deadline_ms))
-    await wired.fake.pexpire(key, wired.settings.idle_ttl_seconds * 1000 + 150)
+    before_deadline_s = 60
+    await wired.fake.hset(key, "deadline_ms", str(now_ms() + before_deadline_s * 1000))
+    await wired.fake.expire(key, wired.settings.idle_ttl_seconds + before_deadline_s)
     await wired.fake.zadd(wired.store.kill_due_index_key, {"gap": 0})
     assert await reaper_module.redeliver_due_kills_once() == 1
     assert _deliver_statuses(tools) == []
 
     # The kill's next attempt is due at its deadline, so the pass past it closes the kill at its bound.
-    await asyncio.sleep((deadline_ms - _now_ms()) / 1000 + 0.05)
+    await _age_kill(wired, "gap", before_deadline_s + 1)
     assert await reaper_module.redeliver_due_kills_once() == 1
     assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
     assert [(e.topic, e.payload) for e in events.events] == [
         (reaper_module.KILL_ABANDONED_EVENT_TOPIC, {"interaction_id": "gap", "run_delivery_id": "rd-gap"})
     ]
     assert not await _kill_due_present(wired, "gap")
-
-
-def _one_second_horizon(monkeypatch, wired) -> None:
-    """A one-second horizon and backoff, so a record's deadline and TTL pass in real time."""
-    monkeypatch.setattr(wired.settings, "idle_ttl_seconds", 1)
-    monkeypatch.setattr(wired.settings, "redelivery_delay_seconds", 1.0)
-
-
-async def _elapse(wired, seconds: float) -> None:
-    """Let ``seconds`` pass on the wall clock the deadlines read and on the fake's TTL clock alike."""
-    await asyncio.sleep(seconds)
-    wired.fake.advance(seconds)
 
 
 def _deliver_raising_once(monkeypatch, before_raise=None) -> None:
@@ -726,7 +720,7 @@ async def test_a_kill_dead_letter_raising_at_its_delivery_after_a_deadline_move_
 ):
     import logging
 
-    _one_second_horizon(monkeypatch, wired)
+    use_one_minute_horizon(monkeypatch, wired)
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     holding = {"on": True}
 
@@ -742,20 +736,19 @@ async def test_a_kill_dead_letter_raising_at_its_delivery_after_a_deadline_move_
     await kill_park(wired.fake, wired.store, "dl", "kg", reason="cancelled")
 
     # Past the first deadline a live drive turns the attempt away: the deadline moves one horizon on.
-    await _elapse(wired, 1.05)
+    await _age_kill(wired, "dl", _one_horizon_and_a_second(wired))
     first_deadline = (await wired.store.read_kill_due(wired.fake, "dl")).deadline_ms
     assert await reaper_module.redeliver_due_kills_once() == 1
     assert (await wired.store.read_kill_due(wired.fake, "dl")).deadline_ms > first_deadline
 
     # Past the moved deadline the dead letter runs and its delivery raises: the record stands.
     holding["on"] = False
-    await _elapse(wired, 1.05)
+    await _age_kill(wired, "dl", _one_horizon_and_a_second(wired))
     assert await reaper_module.redeliver_due_kills_once() == 0
     assert _deliver_statuses(tools) == []
     assert await _kill_due_present(wired, "dl")
 
     # The next pass repeats the dead letter and delivers the terminal.
-    await _elapse(wired, 0.05)
     assert await reaper_module.redeliver_due_kills_once() == 1
     assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
     assert [(e.topic, e.payload) for e in events.events] == [
@@ -763,7 +756,7 @@ async def test_a_kill_dead_letter_raising_at_its_delivery_after_a_deadline_move_
     ]
     assert not await _kill_due_present(wired, "dl")
 
-    await _elapse(wired, 1.1)
+    await _age_kill(wired, "dl", _one_horizon_and_a_second(wired))
     assert await reaper_module.redeliver_due_kills_once() == 0
     assert not any("aged out" in r.getMessage() for r in caplog.records)
     assert len(events.events) == 1
@@ -772,7 +765,7 @@ async def test_a_kill_dead_letter_raising_at_its_delivery_after_a_deadline_move_
 async def test_a_kill_dead_letter_raising_after_its_record_was_cleared_adds_no_index_member(
     wired, monkeypatch, kill_handlers, events
 ):
-    _one_second_horizon(monkeypatch, wired)
+    use_one_minute_horizon(monkeypatch, wired)
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_owning_handler(set(), [], not_ready={"cl"}))
 
@@ -783,7 +776,7 @@ async def test_a_kill_dead_letter_raising_after_its_record_was_cleared_adds_no_i
     await _add_park(wired, iid="cl", delivery=_ADDRESS, run_delivery_id="rd-cl")
     await kill_park(wired.fake, wired.store, "cl", "kg", reason="cancelled")
 
-    await _elapse(wired, 1.05)
+    await _age_kill(wired, "cl", _one_horizon_and_a_second(wired))
     assert await reaper_module.redeliver_due_kills_once() == 0
 
     assert await wired.fake.zscore(wired.store.kill_due_index_key, "cl") is None
