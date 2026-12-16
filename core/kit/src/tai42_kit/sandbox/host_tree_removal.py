@@ -1,76 +1,102 @@
 """The removal of a host directory tree a sandbox's processes wrote.
 
 A session's process may leave a directory its owner cannot write, read or search (a module cache's read-only
-directories, a ``chmod a-w``). The provider owns what its sessions made, so such a directory is given back to its
-owner and the removal goes on. No link is followed, so nothing outside the tree changes.
+directories, a ``chmod a-w``), or a tree deeper than the provider's free file descriptors. The provider owns what its
+sessions made, so such a directory is given back to its owner and the removal goes on. No link is followed, so nothing
+outside the tree changes.
 """
 
 from __future__ import annotations
 
+import errno
 import os
-import shutil
 import stat
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
+
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+@dataclass(frozen=True)
+class _Level:
+    """A directory the walk entered: its name in its parent, its identity, and its subdirectories not yet removed."""
+
+    name: str
+    identity: tuple[int, int]
+    subdirectories: Iterator[str]
 
 
 def remove_host_tree(path: str | Path, *, dir_fd: int | None = None) -> None:
     """Remove the directory tree ``path``, relative to ``dir_fd`` where one is given, whatever its directories' modes.
 
-    Raises as :func:`shutil.rmtree` does: :class:`FileNotFoundError` where ``path`` is gone, another
-    :class:`OSError` where an entry cannot be removed or a directory's mode cannot be changed.
+    The walk holds one directory open whatever the tree's depth: it climbs back through ``..``, checked to be the
+    directory it came down from. An entry gone meanwhile is passed over.
+
+    Raises :class:`FileNotFoundError` where ``path`` is gone, :class:`NotADirectoryError` where it is no directory
+    (a link included), another :class:`OSError` where an entry cannot be removed, a directory's mode cannot be
+    changed, or a directory of the tree is moved out of it during the walk.
     """
+    top = os.fspath(path)
+    directory_fd, identity = _entered(top, dir_fd)
     try:
-        shutil.rmtree(path, dir_fd=dir_fd)
-    except PermissionError:
-        # A directory closed to its owner stops the first pass; the second runs over the tree opened to its owner.
-        _open_to_owner(os.fspath(path), dir_fd)
-        shutil.rmtree(path, dir_fd=dir_fd)
-
-
-def _open_to_owner(name: str, dir_fd: int | None) -> None:
-    """Give the owner read, write and search on the directory ``name`` and on every directory under it.
-
-    The walk keeps its own stack, as :func:`shutil.rmtree` does, so a tree's depth meets no recursion limit. An
-    entry gone meanwhile is passed over.
-    """
-    top = _opened_to_owner(name, dir_fd)
-    if top is None:
-        return
-    stack = [top]
-    try:
-        while stack:
-            directory_fd, subdirectories = stack[-1]
-            subdirectory = next(subdirectories, None)
-            if subdirectory is None:
-                os.close(stack.pop()[0])
+        levels = [_Level(top, identity, _unlink_all_but_subdirectories(directory_fd))]
+        while True:
+            level = levels[-1]
+            subdirectory = next(level.subdirectories, None)
+            if subdirectory is not None:
+                try:
+                    subdirectory_fd, identity = _entered(subdirectory, directory_fd)
+                except FileNotFoundError:
+                    continue
+                parent_fd, directory_fd = directory_fd, subdirectory_fd
+                os.close(parent_fd)
+                levels.append(_Level(subdirectory, identity, _unlink_all_but_subdirectories(directory_fd)))
                 continue
-            opened = _opened_to_owner(subdirectory, directory_fd)
-            if opened is not None:
-                stack.append(opened)
+            levels.pop()
+            if not levels:
+                break
+            emptied_fd, directory_fd = directory_fd, _parent(directory_fd, levels[-1].identity)
+            os.close(emptied_fd)
+            os.rmdir(level.name, dir_fd=directory_fd)
     finally:
-        for directory_fd, _ in stack:
-            os.close(directory_fd)
-
-
-def _opened_to_owner(name: str, dir_fd: int | None) -> tuple[int, Iterator[str]] | None:
-    """Give the owner read, write and search on the directory ``name``, open it, and name its subdirectories.
-
-    ``None`` where ``name`` is no directory or is gone.
-    """
-    try:
-        mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
-        if not stat.S_ISDIR(mode):
-            return None
-        if mode & stat.S_IRWXU != stat.S_IRWXU:
-            os.chmod(name, stat.S_IMODE(mode) | stat.S_IRWXU, dir_fd=dir_fd, follow_symlinks=False)
-        directory_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
-    except FileNotFoundError:
-        return None
-    try:
-        with os.scandir(directory_fd) as entries:
-            subdirectories = [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
-    except BaseException:
         os.close(directory_fd)
-        raise
-    return directory_fd, iter(subdirectories)
+    os.rmdir(top, dir_fd=dir_fd)
+
+
+def _entered(name: str, dir_fd: int | None) -> tuple[int, tuple[int, int]]:
+    """Give the owner read, write and search on the directory ``name``, open it, and return it with its identity."""
+    mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+    if not stat.S_ISDIR(mode):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), name)
+    if mode & stat.S_IRWXU != stat.S_IRWXU:
+        os.chmod(name, stat.S_IMODE(mode) | stat.S_IRWXU, dir_fd=dir_fd, follow_symlinks=False)
+    directory_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=dir_fd)
+    opened = os.fstat(directory_fd)
+    return directory_fd, (opened.st_dev, opened.st_ino)
+
+
+def _parent(directory_fd: int, identity: tuple[int, int]) -> int:
+    """Open the parent of ``directory_fd``, which must be the directory of ``identity``."""
+    parent_fd = os.open("..", _DIRECTORY_FLAGS, dir_fd=directory_fd)
+    opened = os.fstat(parent_fd)
+    if (opened.st_dev, opened.st_ino) != identity:
+        os.close(parent_fd)
+        raise OSError("a directory of the tree was moved during its removal")
+    return parent_fd
+
+
+def _unlink_all_but_subdirectories(directory_fd: int) -> Iterator[str]:
+    """Unlink every entry of ``directory_fd`` that is no directory; return the names of its subdirectories."""
+    with os.scandir(directory_fd) as listed:
+        entries = list(listed)
+    subdirectories = []
+    for entry in entries:
+        if entry.is_dir(follow_symlinks=False):
+            subdirectories.append(entry.name)
+            continue
+        try:
+            os.unlink(entry.name, dir_fd=directory_fd)
+        except FileNotFoundError:
+            continue
+    return iter(subdirectories)

@@ -606,7 +606,7 @@ async def test_a_removal_failing_in_the_entries_leaves_the_record_standing_for_t
     directory = await _dead_compute(tmp_path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(shutil, "rmtree", _busy)
+        patch.setattr(host_compute_record, "remove_host_tree", _busy)
         with pytest.raises(SandboxError, match=r"cannot be removed: \[Errno 16\] busy"):
             await read_standing_computes([directory], end_holder=ends)
 

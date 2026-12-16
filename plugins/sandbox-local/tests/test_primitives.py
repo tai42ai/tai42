@@ -8,7 +8,6 @@ import fcntl
 import json
 import logging
 import os
-import shutil
 from ipaddress import ip_network
 from pathlib import Path
 from typing import Any
@@ -32,6 +31,7 @@ from tai42_kit.sandbox import (
     write_compute_record,
 )
 from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
+from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
@@ -158,14 +158,13 @@ async def test_a_disk_that_cannot_be_removed_is_named_and_the_other_removed(
     sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
-    removed = shutil.rmtree
 
-    def rmtree(path: Any, *args: Any, **kwargs: Any) -> None:
-        if str(path).endswith(".workspace"):
+    def remove_all_but_the_workspace(path: Path) -> None:
+        if path.name.endswith(".workspace"):
             raise PermissionError("held")
-        removed(path, *args, **kwargs)
+        remove_host_tree(path)
 
-    monkeypatch.setattr("shutil.rmtree", rmtree)
+    monkeypatch.setattr(provider, "remove_host_tree", remove_all_but_the_workspace)
     with pytest.raises(SandboxError, match=r"tai-sbx\.ws\.workspace cannot be removed: held"):
         await sandbox._remove_disks("ws")
     assert [path.name for path in local_root.iterdir()] == ["tai-sbx.ws.workspace"]

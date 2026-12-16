@@ -13,6 +13,8 @@ import pytest
 from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 
+from ..compute.descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
+
 
 def _closed_to_its_owner(tree: Path) -> None:
     """Leave under ``tree`` what a session's processes may: a directory its owner cannot write, and one it cannot
@@ -61,6 +63,19 @@ def test_a_tree_closed_to_its_owner_deeper_than_the_recursion_limit_is_removed(t
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_tree_closed_to_its_owner_deeper_than_the_free_file_descriptors_is_removed(tmp_path: Path) -> None:
+    deepest = tmp_path / "tree"
+    deepest.mkdir()
+    for _ in range(64):
+        deepest /= "d"
+        deepest.mkdir()
+    make_unwritable_directory(deepest / "closed")
+    with at_descriptor_limit(free=8):
+        remove_host_tree(tmp_path / "tree")
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_a_link_in_the_tree_is_removed_and_what_it_names_left_as_it_was(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     (outside / "kept").mkdir(parents=True)
@@ -76,6 +91,28 @@ def test_a_link_in_the_tree_is_removed_and_what_it_names_left_as_it_was(tmp_path
     assert [path.name for path in tmp_path.iterdir()] == ["outside"]
     assert stat.S_IMODE((outside / "kept").stat().st_mode) == 0o500
     assert (outside / "kept" / "f").read_text() == "x"
+
+
+def test_a_directory_moved_out_of_the_tree_during_the_removal_stops_it_before_anything_outside_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tree" / "a" / "b").mkdir(parents=True)
+    (tmp_path / "tree" / "a" / "b" / "f").write_text("x")
+    (tmp_path / "tree" / "c").mkdir()
+    (tmp_path / "c").mkdir()
+    unlink = os.unlink
+
+    def unlink_then_move_a_out(name: str, *, dir_fd: int | None = None) -> None:
+        unlink(name, dir_fd=dir_fd)
+        (tmp_path / "tree" / "a").rename(tmp_path / "moved")
+
+    monkeypatch.setattr(os, "unlink", unlink_then_move_a_out)
+    with pytest.raises(OSError, match="moved during its removal"):
+        remove_host_tree(tmp_path / "tree")
+    monkeypatch.undo()
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["c", "moved", "tree"]
+    assert list((tmp_path / "moved").iterdir()) == []
 
 
 def test_a_tree_that_is_gone_raises_file_not_found(tmp_path: Path) -> None:
