@@ -19,7 +19,15 @@ from tai42_e2e.session_driving import SESSION_DEADLINE, event, event_names, even
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_support import claude_session, content_texts, engine_home, session_workspace, signed_in
+from ._claude_support import (
+    claude_session,
+    content_texts,
+    engine_home,
+    sent_turn,
+    session_workspace,
+    signed_in,
+    turn_ended,
+)
 
 #: A template's settings that keep a checkpoint of each file Claude Code changes.
 CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
@@ -133,9 +141,7 @@ async def compacted(api: ApiClient, llm_stub: LlmStub, session_id: str) -> None:
 
 async def ran_to_end(api: ApiClient, session_id: str, text: str) -> None:
     """Run a turn of ``text`` to its end, whatever it answers, and the session idle after it."""
-    turns = (await event_names(api, session_id)).count("turn.started")
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
-    await event(api, session_id, "turn.ended", count=turns + 1)
+    await turn_ended(api, session_id, await sent_turn(api, session_id, text))
     await state(api, session_id, "idle")
 
 
