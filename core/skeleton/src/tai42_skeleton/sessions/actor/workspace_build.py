@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
-from tai42_skeleton.sessions.actor.build_sources import check_build_sources
+from tai42_skeleton.sessions.actor.build_sources import build_identity_scope, refuse_unreached_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError
 from tai42_skeleton.sessions.pinned_template import template_at
 
@@ -25,21 +25,23 @@ async def build_workspace(holder: Holder, *, failure_code: str, built_from: Sess
 
     ``built_from`` is the record whose ``built_version`` and ``started_builds`` name the workspace's files: the
     session's own, or a fork's source's; ``kind.build`` is handed their documents. The sources are read through the
-    one check first, and the build's version is recorded as started before the build writes anything.
+    one check first, and the build's version is recorded as started before the build writes anything. The check and
+    ``kind.build`` run under one bind of the session's identity.
     """
     held = holder.held
     record = held.record
     if record.built_version == record.agent_version and not record.started_builds:
         return
-    await check_build_sources(held, held.template)
-    previous = await _documents_built(built_from)
-    async with held.fenced() as write:
-        await write.set(held.session_id, started_builds=[*record.started_builds, record.agent_version])
-    await held.reread()
-    try:
-        await held.kind.build(holder.runtime, held.template, previous)
-    except Exception as exc:
-        raise StepFailedError(failure_code, str(exc) or type(exc).__name__) from exc
+    async with build_identity_scope(held):
+        await refuse_unreached_build_sources(held.template)
+        previous = await _documents_built(built_from)
+        async with held.fenced() as write:
+            await write.set(held.session_id, started_builds=[*record.started_builds, record.agent_version])
+        await held.reread()
+        try:
+            await held.kind.build(holder.runtime, held.template, previous)
+        except Exception as exc:
+            raise StepFailedError(failure_code, str(exc) or type(exc).__name__) from exc
     async with held.fenced() as write:
         await write.set(held.session_id, built_version=record.agent_version, started_builds=[])
     await held.reread()

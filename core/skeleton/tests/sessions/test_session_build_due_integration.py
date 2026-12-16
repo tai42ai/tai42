@@ -17,7 +17,6 @@ from tai42_contract.sessions import AgentTemplate, AgentTemplateBody, SessionRec
 from tai42_skeleton.operations.sessions import fork_session, move_session_version
 from tai42_skeleton.sessions.actor import workspace_build
 from tai42_skeleton.sessions.actor.compute import StepFailedError
-from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 
@@ -143,11 +142,11 @@ async def test_a_move_refused_before_its_build_wrote_then_back_builds_nothing(
     await _new_version(world, "v2")
     await world.idle(session_id)
 
-    async def refused(held: HeldSession, template: AgentTemplate) -> None:
+    async def refused(template: AgentTemplate) -> None:
         raise StepFailedError("build_refused", "file notes is not yours or does not exist")
 
     with monkeypatch.context() as patched:
-        patched.setattr(workspace_build, "check_build_sources", refused)
+        patched.setattr(workspace_build, "refuse_unreached_build_sources", refused)
         await move_session_version(session_id)
         (failed,) = await world.until_event(session_id, "session.failed")
     assert failed.data["code"] == "build_refused"
