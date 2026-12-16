@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import logging
 from collections.abc import Callable, Coroutine
 from typing import Any
 
@@ -931,11 +932,13 @@ def test_a_report_the_platform_refuses_is_logged_and_the_waiting_member_released
 
 
 @_REPORTED_ENDS
-def test_a_report_the_hold_end_cuts_ends_the_relays_with_nothing_more(
+def test_a_report_the_hold_end_cuts_ends_the_relays_and_is_logged_as_cut(
     caplog: pytest.LogCaptureFixture,
     end: Callable[[Hold, FakeExecHandle], Coroutine[Any, Any, None]],
     report: tuple[str, str],
 ) -> None:
+    caplog.set_level(logging.INFO, logger="tai42_agents.claude_code.kind.delivery")
+
     async def scenario(hold: Hold) -> None:
         hold.kind.report_error = HoldEnded("the hold ended")
         handle = await hold.opened()
@@ -949,6 +952,10 @@ def test_a_report_the_hold_end_cuts_ends_the_relays_with_nothing_more(
 
     run(scenario)
     assert [record for record in caplog.records if record.levelname == "ERROR"] == []
+    assert [record.getMessage() for record in caplog.records if record.levelname == "INFO"] == [
+        f"session session-1: the engine's relay ended ({report[1]}), and its report was cut by the hold's end: "
+        "the hold ended"
+    ]
 
 
 @_REPORTED_ENDS

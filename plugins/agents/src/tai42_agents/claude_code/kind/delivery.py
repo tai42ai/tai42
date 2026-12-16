@@ -445,9 +445,14 @@ class Delivery:
             elif error.code is ErrorCode.ENGINE_PROTOCOL:
                 await self._acts.protocol_fault(runtime, str(error))
             # The kind was told of a killed relay where it chose the end.
-        except HoldEnded:
+        except HoldEnded as cut:
             # The next holder finds the engine's state itself.
-            _log_hold_end(error)
+            logger.info(
+                "session %s: the engine's relay ended (%s), and its report was cut by the hold's end: %s",
+                runtime.session.id,
+                error,
+                cut,
+            )
         except RuntimeRefused:
             # Refused during ``start``, where the contract takes no report of an engine's end, ``fail`` included: no
             # other report is left.
