@@ -10,11 +10,12 @@ import http.server
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
 
+from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.net import (
     GuardedRequestError,
     GuardedRequestTimeoutError,
@@ -57,7 +58,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             for _ in range(20):
-                time.sleep(0.2)
+                if server.stopping.wait(0.2):
+                    return
                 try:
                     self.wfile.write(b"x")
                     self.wfile.flush()
@@ -65,7 +67,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
             return
         if mode == "silent":
-            time.sleep(3)
+            server.stopping.wait(3)
             return
         payload: bytes = server.payload
         self.send_response(server.status)
@@ -104,9 +106,15 @@ class _Server:
 
 
 @pytest.fixture
-def server() -> Iterator[_Server]:
+async def server() -> AsyncIterator[_Server]:
+    """A loopback server whose teardown ends every connection it served.
+
+    The test loop's kit clients are released first, so the connections they keep alive close and
+    ``server_close`` joins every handler thread.
+    """
     srv: Any = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    srv.daemon_threads = True
+    srv.daemon_threads = False
+    srv.stopping = threading.Event()
     srv.requests = []
     srv.mode = "plain"
     srv.payload = b"{}"
@@ -117,6 +125,8 @@ def server() -> Iterator[_Server]:
     try:
         yield _Server(srv)
     finally:
+        await release_loop_bound_resources()
+        srv.stopping.set()
         srv.shutdown()
         srv.server_close()
         poll_until_blocking(lambda: not thread.is_alive())
