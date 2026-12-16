@@ -14,7 +14,7 @@ from tai42_skeleton.marketplace.errors import (
 )
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
-from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
+from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
 from tai42_skeleton.template.errors import StoredObjectHeldError
@@ -205,7 +205,7 @@ def _stored_at_the_environment_build(world: SkillWorld, installer: Installer) ->
     prepare = installer._prepare_environment
 
     async def recording(*args: Any, **kwargs: Any) -> Any:
-        seen.append(world.stored(f"{INSTALLED_SKILLS_DIR_ID}/notes"))
+        seen.append(world.stored(installed_skill_item_folder("notes")))
         return await prepare(*args, **kwargs)
 
     installer._prepare_environment = recording  # type: ignore[method-assign]

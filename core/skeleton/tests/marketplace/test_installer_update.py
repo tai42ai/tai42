@@ -20,7 +20,7 @@ from tai42_skeleton.marketplace.errors import (
     PluginDependencyConflictError,
     RegistryResponseError,
 )
-from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
+from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.template.errors import StoredObjectHeldError
 
@@ -651,7 +651,7 @@ async def test_an_update_failing_after_a_dropped_item_s_delete_keeps_its_entry_a
 
         with pytest.raises(RuntimeError, match="manifest persist failed"):
             await world.h.installer().update("tai42/toolbox")
-        assert world.stored(f"{INSTALLED_SKILLS_DIR_ID}/notes") == {}
+        assert world.stored(installed_skill_item_folder("notes")) == {}
         assert world.h.cm._manifest["skills"] == [_notes_entry("1.0.0")]
         assert world.h.store.rows["tai42/toolbox"].version == "1.0.0"
         assert layer_inputs(world.h) is None

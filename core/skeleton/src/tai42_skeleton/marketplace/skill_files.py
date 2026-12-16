@@ -49,6 +49,16 @@ class WrittenSkillFolders:
     created: list[str] = field(default_factory=list[str])
 
 
+def installed_skill_item_folder(item: str) -> str:
+    """The stored folder holding every installed version's folder of the skill item ``item``."""
+    return f"{INSTALLED_SKILLS_DIR_ID}/{item}"
+
+
+def installed_skill_version_folder(item: str, version: str) -> str:
+    """The stored folder holding the files of the skill item ``item`` as its ``version`` installed them."""
+    return f"{installed_skill_item_folder(item)}/{version}"
+
+
 def skill_names(spec: PluginSpec) -> list[str]:
     """The names of ``spec``'s ``skill`` items, in the spec's order."""
     return [item.name for item in _skill_items(spec)]
@@ -79,7 +89,7 @@ async def write_skill_folders(spec: PluginSpec, written: WrittenSkillFolders) ->
         return
     to_write = _installed_item_files(spec, items)
     for item, files in to_write:
-        folder = f"{INSTALLED_SKILLS_DIR_ID}/{item.name}/{spec.version}"
+        folder = installed_skill_version_folder(item.name, spec.version)
         if not await _stored_files_under(folder):
             written.created.append(folder)
         for relative, data in files:
@@ -92,7 +102,7 @@ async def delete_skill_items(names: Collection[str]) -> None:
     The files are the store's records under ``.tai42-skills/<item>/``; none read deletes nothing. A
     record naming one of them refuses the whole delete with the store's held text, nothing deleted.
     """
-    await _delete_folders(f"{INSTALLED_SKILLS_DIR_ID}/{name}" for name in names)
+    await _delete_folders(installed_skill_item_folder(name) for name in names)
 
 
 async def remove_created_folders(written: WrittenSkillFolders) -> None:

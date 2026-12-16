@@ -18,7 +18,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
+from tai42_skeleton.marketplace.skill_files import installed_skill_version_folder
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.tools import holder_kinds
 
@@ -43,7 +43,7 @@ def skill_spec(*, version: str = "1.0.0", provides: list[dict[str, Any]] | None 
 
 def version_folder(version: str, item: str = "notes") -> str:
     """The stored-file folder of ``item``'s installed ``version``."""
-    return f"{INSTALLED_SKILLS_DIR_ID}/{item}/{version}"
+    return installed_skill_version_folder(item, version)
 
 
 class SkillWorld:
