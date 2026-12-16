@@ -439,10 +439,22 @@ class ScriptedKind:
         await rt.sandbox.put_file(".previous-build", versions.encode())
 
     def _spawn(self, rt: SessionRuntime, work: Awaitable[None]) -> None:
-        """Run ``work`` as a task of the engine's own; one that raises fails ``rt``'s session with what it raised."""
+        """Run ``work`` as a task of the engine's own; one that raises fails ``rt``'s session with what it raised.
+
+        A failure that could not fail the session ends the task and is logged at its end with what the work raised.
+        """
         task = asyncio.ensure_future(_failing_the_session(rt, work))
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+
+        def _end_spawned_task(finished: asyncio.Task[None]) -> None:
+            self._tasks.discard(finished)
+            if finished.cancelled():
+                return
+            exc = finished.exception()
+            if exc is not None:
+                logger.error("session %s: its engine's task failure could not fail it", rt.session.id, exc_info=exc)
+
+        task.add_done_callback(_end_spawned_task)
 
     async def _record(self, rt: SessionRuntime, act: EngineAct) -> None:
         if self._script(rt).record_engine_acts:
@@ -1008,20 +1020,15 @@ def _call_result(result: BridgeCallResult) -> dict[str, Any]:
 async def _failing_the_session(rt: SessionRuntime, work: Awaitable[None]) -> None:
     """Await ``work``; where it raises, fail ``rt``'s session with what it raised, the kind's own failure.
 
-    A ``HoldEnded`` ends the task with nothing answered: its act is left to the next holder. A failure the hold's
-    end refuses leaves no session to fail through, so what the work raised is logged as an error.
+    A ``HoldEnded`` of the work ends the task with nothing answered: its act is left to the next holder. A raise of
+    ``rt.fail`` ends the task with it.
     """
     try:
         await work
     except HoldEnded:
         return
     except Exception as error:
-        try:
-            await rt.fail(ENGINE_TASK_FAILED_CODE, str(error))
-        except HoldEnded:
-            logger.error(
-                "session %s: the hold ended before its engine's task failure was written", rt.session.id, exc_info=error
-            )
+        await rt.fail(ENGINE_TASK_FAILED_CODE, str(error))
 
 
 async def _until_state(rt: SessionRuntime, wanted: str, seconds: float) -> None:
