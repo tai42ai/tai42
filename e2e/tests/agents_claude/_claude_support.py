@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -338,6 +339,33 @@ def _is_claude_code(arguments: list[str]) -> bool:
 
 #: How often a case looks for an engine's daemon, which listens within a second of its fork.
 _DAEMON_POLL_SECONDS = 0.005
+
+
+def claude_code_pids(stack: TaiStack, session_id: str) -> list[int]:
+    """The pid of each Claude Code process the session's engine runs now."""
+    return [pid for pid, arguments in session_processes(stack, session_id) if _is_claude_code(arguments)]
+
+
+def signal_claude_code(stack: TaiStack, session_id: str, signal_number: int) -> int:
+    """Send ``signal_number`` to the session's Claude Code as soon as one runs: before it reads a line, where it is
+    being started; its pid."""
+    pid = wait_for(
+        lambda: next(iter(claude_code_pids(stack, session_id)), None),
+        deadline=SESSION_DEADLINE,
+        interval=_DAEMON_POLL_SECONDS,
+        message=f"session {session_id} never ran a Claude Code",
+    )
+    os.kill(pid, signal_number)
+    return pid
+
+
+def kill_engine(stack: TaiStack, session_id: str) -> None:
+    """Kill the session's engine daemon and every Claude Code it runs, the daemon stopped first so that it sees none
+    of them end."""
+    signal_engine_daemon(stack, session_id, signal.SIGSTOP)
+    for pid in claude_code_pids(stack, session_id):
+        os.kill(pid, signal.SIGKILL)
+    signal_engine_daemon(stack, session_id, signal.SIGKILL)
 
 
 def signal_engine_daemon(stack: TaiStack, session_id: str, signal_number: int) -> None:

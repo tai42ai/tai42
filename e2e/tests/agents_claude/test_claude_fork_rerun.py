@@ -8,12 +8,21 @@ from pathlib import Path
 
 import pytest
 
+from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import TAKE_OVER_DEADLINE, close, event, event_names, lose_the_holder
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_conversation import SHORT_LEASES, conversation, conversing, copied, kept_conversation, said, transcripts
+from ._claude_conversation import (
+    SHORT_LEASES,
+    conversation,
+    conversing,
+    copied,
+    kept_conversation,
+    long_reply,
+    transcripts,
+)
 from ._claude_support import engine_home
 
 pytestmark = pytest.mark.needs(
@@ -32,13 +41,14 @@ async def _carrying(home: Path) -> Path:
     return await wait_for_async(part_way, deadline=60, interval=0.05, message=f"no copy was carried into {home}")
 
 
+@pytest.mark.timeout(300)
 async def test_a_fork_run_again_after_its_holder_was_lost_leaves_one_conversation_the_one_carried_last(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack
     with deployment_settings(stack, SHORT_LEASES):
-        api, source = await conversing(stack, uniq, "writes_a_long_reply.py")
-        await said(api, source, "one")
+        api, source = await conversing(stack, uniq)
+        await long_reply(api, llm_stub, stack, source, "one")
         fork = str((await api.post(f"/api/sessions/{source}/fork", json={}))["id"])
         home = engine_home(stack, fork)
         first = await _carrying(home)
