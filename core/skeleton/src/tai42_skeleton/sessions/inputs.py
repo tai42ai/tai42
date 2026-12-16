@@ -1,8 +1,9 @@
 """The input record: where an input came from, who delivered it and where its answer goes, written once at enqueue.
 
-``shaped`` and ``binding`` are written where its turn starts, for an input its door shaped there. The media an input's
-attachments and its shaped input name are the input's, released with it; an input never written returns them to
-pending.
+``shaped`` and ``binding`` are written where its turn starts, for an input its door shaped there. A media its
+attachments or its shaped input name that is bound to the input is released with it, and one its attachments name
+returns to pending where the input is never written; a media a channel's ingest bound to its message stays the
+message's.
 """
 
 from __future__ import annotations

@@ -28,8 +28,8 @@ class RouteTurnOpening:
     """A route-delivered input's turn: its session, the route and its record of the message, the input as written.
 
     ``read_queued`` reads the ids of the route's records of the messages whose inputs wait untaken on the session's
-    queue. ``admit_media`` admits to the input the media its start program built that the written input did not carry,
-    as the input act admits an input's; a media it refuses raises :class:`StartProgramError`.
+    queue. ``admit_media`` admits the media the turn's input carries that the written input did not, as the input act
+    admits an input's, binding none; a media it refuses raises the act's ``BadRequestError``.
     """
 
     session_id: str
@@ -69,8 +69,8 @@ class RouteTurnHooks(Protocol):
     async def open(self, opening: RouteTurnOpening) -> OpenedRouteTurn | None:
         """Open the route's turn; ``None`` where its start program built no input.
 
-        A start program's failure raises :class:`StartProgramError`, a binding's ``InputBindingError``, any other
-        failure as it is.
+        A start program's failure, or an input it built the input act refuses, raises :class:`StartProgramError`; a
+        binding's, or an input its injections left the act refuses, ``InputBindingError``; any other failure as it is.
         """
         ...
 

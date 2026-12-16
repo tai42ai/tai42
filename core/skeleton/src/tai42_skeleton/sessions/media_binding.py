@@ -1,4 +1,4 @@
-"""The input's attachments bound to it before its write, and an image refused where the kind reads none.
+"""An input's attachments admitted as the input act takes them, then bound to it; an image the kind reads not refused.
 
 An HTTP input's attachment is a pending media of the media door the caller owns, bound to the input:
 its life is then the input's record's, and an input whose bind or write fails returns what it bound to
@@ -35,14 +35,21 @@ async def _usable(media_id: str, principal: str, *, route_delivered: bool) -> In
     raise _unknown(media_id)
 
 
-async def bind_input_media(
-    record: SessionRecord, input_id: str, media_ids: Sequence[str], *, principal: str, route_delivered: bool
-) -> None:
-    """Bind each attachment to ``input_id``; refuse one not ``principal``'s and an image the kind reads not."""
+async def admit_input_media(
+    record: SessionRecord, media_ids: Sequence[str], *, principal: str, route_delivered: bool
+) -> list[InboundMediaMeta]:
+    """Each attachment as the input act takes it; refuse one not ``principal``'s and an image the kind reads not."""
     metas = [await _usable(media_id, principal, route_delivered=route_delivered) for media_id in media_ids]
     if not kind_reads_images(record.kind) and any(meta.kind is MediaKind.IMAGE for meta in metas):
         raise BadRequestError(f"kind {record.kind} accepts no images")
-    for meta in metas:
+    return metas
+
+
+async def bind_input_media(
+    record: SessionRecord, input_id: str, media_ids: Sequence[str], *, principal: str, route_delivered: bool
+) -> None:
+    """Admit each attachment (:func:`admit_input_media`), then bind each pending one to ``input_id``."""
+    for meta in await admit_input_media(record, media_ids, principal=principal, route_delivered=route_delivered):
         if meta.pending:
             try:
                 await bind_media_to_input(meta.media_id, principal=principal, input_id=input_id)
@@ -50,4 +57,4 @@ async def bind_input_media(
                 raise _unknown(meta.media_id) from exc
 
 
-__all__ = ["bind_input_media"]
+__all__ = ["admit_input_media", "bind_input_media"]

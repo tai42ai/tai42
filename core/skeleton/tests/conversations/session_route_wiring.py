@@ -7,7 +7,8 @@ thread meets on a channel thread, each address's own.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import replace
 from typing import Any
 
 from tai42_contract.conversations import ConversationRoute, TargetConversationConfig
@@ -18,6 +19,7 @@ from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.turn import accessors
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedLine
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
@@ -188,6 +190,24 @@ def turn_opening(
         read_queued=read_queued,
         admit_media=admits_no_media,
     )
+
+
+class MediaAdmission:
+    """The input act's admission of the media a route's turn adds to its input: each call's media, or its refusal."""
+
+    def __init__(self, refusal: str | None = None) -> None:
+        self.calls: list[list[str]] = []
+        self.refusal = refusal
+
+    async def __call__(self, media_ids: Sequence[str]) -> None:
+        self.calls.append(list(media_ids))
+        if self.refusal is not None:
+            raise BadRequestError(self.refusal)
+
+
+def admitting(opening: RouteTurnOpening, admission: MediaAdmission) -> RouteTurnOpening:
+    """``opening`` with ``admission`` admitting the media its turn adds."""
+    return replace(opening, admit_media=admission)
 
 
 def bound_input(opened: OpenedRouteTurn) -> BoundInput:

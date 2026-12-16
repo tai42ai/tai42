@@ -5,11 +5,11 @@ that took the message. Before that turn starts the route owes the session what i
 order: the thread's lines the session has not seen since its last turn there, read as a tool's ``turn.unseen`` is,
 less what still waits on the session's queue; then its start program, which reads the document a tool target's turn
 is dispatched from and builds the whole input ``{text, attachments, unseen}`` — or none, and the input is dropped; then
-its state binding, whose injections write that input under the route's conversation state context. The reply window
-and the parked questions are read only for a start program. The handing is the route record's: from it the record
-reads ``target_action`` ``"started"``, so the session's next turn stops there. The binding's updates apply at the turn's
-end under the context stored with the input, whichever holder ends it; what they hold for the reply's outcome is
-settled on the replies that name the turn.
+its state binding, whose injections write that input under the route's conversation state context. The input each
+leaves is admitted as the input act admits one, binding no media. The reply window and the parked questions are read
+only for a start program. The handing is the route record's: from it the record reads ``target_action`` ``"started"``,
+so the session's next turn stops there. The binding's updates apply at the turn's end under the context stored with the
+input, whichever holder ends it; what they hold for the reply's outcome is settled on the replies that name the turn.
 """
 
 from __future__ import annotations
@@ -38,7 +38,8 @@ from tai42_skeleton.conversations.turn.routing import _multichannel_context
 from tai42_skeleton.conversations.turn.target import _resolve_existing_person
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_session_unseen
 from tai42_skeleton.interactions.parked_runs import list_parked_for
-from tai42_skeleton.sessions.input_binding import InputBinding, bind_input
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.sessions.input_binding import InputBinding, InputBindingError, bind_input
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
 
@@ -131,7 +132,7 @@ def _with_media_ids(member: object) -> object:
 
 
 def _built_input(built: dict[str, object]) -> ShapedInput:
-    """The input a start program ``built``; another shape, or neither a text nor an attachment, raises."""
+    """The input a start program ``built``; another shape raises."""
     lines = built.get("unseen")
     if isinstance(lines, list):
         built = built | {"unseen": [_with_media_ids(line) for line in cast("list[object]", lines)]}
@@ -139,9 +140,20 @@ def _built_input(built: dict[str, object]) -> ShapedInput:
         shaped = ShapedInput.model_validate(_with_media_ids(built))
     except ValidationError as exc:
         raise StartProgramError(f"start_expr built an input of another shape: {exc}") from exc
-    if SessionInput(text=shaped.text, attachments=shaped.attachments).is_empty:
-        raise StartProgramError("start_expr built an empty input: neither a text nor an attachment")
     return shaped
+
+
+async def _admit_input(opening: RouteTurnOpening, shaped: ShapedInput, admitted: Sequence[str]) -> None:
+    """Admit ``shaped`` as the input act admits an input; a refusal raises the act's ``BadRequestError``.
+
+    It holds a text or an attachment, and each media it carries that neither the written input nor ``admitted`` holds
+    is admitted to the input.
+    """
+    if SessionInput(text=shaped.text, attachments=shaped.attachments).is_empty:
+        raise BadRequestError("empty input")
+    added = [media_id for media_id in shaped.attachments if media_id not in (*opening.body.attachments, *admitted)]
+    if added:
+        await opening.admit_media(added)
 
 
 async def _start_program_input(
@@ -184,9 +196,10 @@ async def _start_program_input(
     if start is None:
         return None
     built = _built_input(start)
-    added = [media_id for media_id in built.attachments if media_id not in opening.body.attachments]
-    if added:
-        await opening.admit_media(added)
+    try:
+        await _admit_input(opening, built, ())
+    except BadRequestError as exc:
+        raise StartProgramError(f"start_expr built an input the session does not take: {exc}") from exc
     return built
 
 
@@ -224,7 +237,12 @@ class RouteTurns:
             shaped = built
         binding = None
         if state_binding is not None and scope is not None:
-            shaped = await bind_input(accessors._app(), state_binding, scope.context, shaped)
+            bound = await bind_input(accessors._app(), state_binding, scope.context, shaped)
+            try:
+                await _admit_input(opening, bound, shaped.attachments)
+            except BadRequestError as exc:
+                raise InputBindingError(f"state binding left an input the session does not take: {exc}") from exc
+            shaped = bound
             binding = InputBinding(state_binding=state_binding, state_context=scope.context)
         return _OpenedRouteTurn(
             message_id=record.message_id,

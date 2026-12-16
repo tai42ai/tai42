@@ -142,7 +142,7 @@ async def execute_input(holder: Holder, command: Command) -> None:
 
 
 async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping) -> ResolvedInput | None:
-    """The input the kind's turn runs on, as its shaping left it: the files placed, then the route's handing.
+    """The input the kind's turn runs on as its shaping left it: the media it adds bound, its files placed, the handing.
 
     A shaping or a step that fails ends the turn failed before the kind runs (:func:`_end_failed_before_kind`), and a
     turn stopped by then ends as its stop ends it, its handing taken back (:func:`_end_stopped_before_kind`): ``None``.
@@ -152,6 +152,7 @@ async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping)
         await _end_failed_before_kind(holder, turn, shaping.failure)
         return None
     try:
+        await shaping.bind_added_media(held.record)
         resolved = await resolve_attachments(held, turn.number, shaping.input)
         await hand_route_turn(turn, shaping.opened)
     except Exception as exc:
@@ -280,21 +281,13 @@ async def ready_for_turn(holder: Holder, ending: Ending) -> bool:
 async def _start_turn(
     holder: Holder, command: Command, row: InputRecord, identity: Any, step: EngineStep
 ) -> tuple[RunningTurn, TurnShaping] | None:
-    """Shape the input, then take it in the write of its ``turn.started``; ``None`` where the step ended before it.
-
-    A media the shaping bound to the input goes back to pending where that write does not land.
-    """
+    """Shape the input, then take it in the write of its ``turn.started``; ``None`` where the step ended before it."""
     held = holder.held
     reach = await compute_tool_reach(held.template.tools, identity)
     shaping = await shape_turn_input(held, row, identity)
     held.read_stop()
-    try:
-        turn = await _write_turn_start(holder, command, row, identity, step, shaping, reach)
-    except BaseException:
-        await shaping.unbind_admitted(row.input_id)
-        raise
+    turn = await _write_turn_start(holder, command, row, identity, step, shaping, reach)
     if turn is None:
-        await shaping.unbind_admitted(row.input_id)
         return None
     await held.reread()
     held.turn_binds[turn.number] = TurnBind(door=row.door, identity=identity, reach=reach)

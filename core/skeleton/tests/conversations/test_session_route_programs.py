@@ -11,7 +11,6 @@ parked questions are read only where one is set.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -25,11 +24,13 @@ from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
+from tai42_skeleton.sessions.route_turn import StartProgramError
 
 from .conftest import opened_route_turn
 from .session_route_wiring import (
     SESSION,
+    MediaAdmission,
+    admitting,
     client_message,
     delivered_message,
     operator_line,
@@ -61,23 +62,6 @@ def _program_route(target_kind: str, start: str) -> ConversationRoute:
     return session_route(target_kind).model_copy(update={"start_expr": TemplatedText(content=start)})
 
 
-class _Admitted:
-    """The media admission of the turn's input: each call's media, or the refusal it raises."""
-
-    def __init__(self, refusal: str | None = None) -> None:
-        self.calls: list[list[str]] = []
-        self.refusal = refusal
-
-    async def __call__(self, media_ids: Sequence[str]) -> None:
-        self.calls.append(list(media_ids))
-        if self.refusal is not None:
-            raise StartProgramError(self.refusal)
-
-
-def _admitting(opening: RouteTurnOpening, admitted: _Admitted) -> RouteTurnOpening:
-    return replace(opening, admit_media=admitted)
-
-
 async def test_the_start_program_builds_the_whole_input_the_turn_is_handed(conversations_env, monkeypatch, target_kind):
     conversations_env.seed_route("line")
     start = (
@@ -91,9 +75,9 @@ async def test_the_start_program_builds_the_whole_input_the_turn_is_handed(conve
         operator_send("o1", THREAD_BASE_EPOCH + 1),
         delivered_message("m1", THREAD_BASE_EPOCH + 2),
     )
-    admitted = _Admitted()
+    admitted = MediaAdmission()
 
-    opening = _admitting(turn_opening("m1", "hi"), admitted)
+    opening = admitting(turn_opening("m1", "hi"), admitted)
     opening = replace(opening, body=opening.body.model_copy(update={"attachments": [X2]}))
     opened = await opened_route_turn(opening)
 
@@ -250,10 +234,10 @@ async def test_a_media_the_input_act_refuses_fails_the_opening(conversations_env
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, _program_route(target_kind, f'{{text: "see", attachments: ["{X1}"]}}'))
     await seed(delivered_message("m1", THREAD_BASE_EPOCH))
-    admitted = _Admitted(refusal=f"media {X1} is unknown, expired or not yours")
+    admitted = MediaAdmission(refusal=f"media {X1} is unknown, expired or not yours")
 
     with pytest.raises(StartProgramError, match="is unknown, expired or not yours"):
-        await RouteTurns().open(_admitting(turn_opening("m1", "hi"), admitted))
+        await RouteTurns().open(admitting(turn_opening("m1", "hi"), admitted))
     assert admitted.calls == [[X1]]
 
 

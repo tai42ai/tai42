@@ -47,8 +47,10 @@ from .conftest import (
 )
 from .session_route_wiring import (
     SESSION,
+    MediaAdmission,
     TargetConfigs,
     TurnStates,
+    admitting,
     bound_input,
     client_message,
     delivered_message,
@@ -587,6 +589,67 @@ async def test_a_failed_injection_fails_the_opening(conversations_env, monkeypat
     with pytest.raises(InputBindingError, match="injection failed"):
         await opened_route_turn(turn_opening("m1", "hi"))
     assert (outermost_run(), current_state_context()) == (True, None)
+
+
+# Stored media ids, each the 43 characters the platform mints: the message's own, and one an injection adds.
+_SENT, _INJECTED = (f"{name}{'a' * (43 - len(name))}" for name in ("sent-1", "injected-1"))
+
+
+def _injecting_files(monkeypatch, target_kind: str, files: list[str]) -> None:
+    wire_session_route(
+        monkeypatch,
+        session_route(target_kind),
+        binding=state_binding(
+            input_injections=[StateInjection(jq=TemplatedText(content=".files"), into="attachments")]
+        ),
+        states=TurnStates(record={"files": files}),
+    )
+
+
+def _sent_with_file(message_id: str, admission: MediaAdmission) -> RouteTurnOpening:
+    opening = admitting(turn_opening(message_id, "hi"), admission)
+    return replace(opening, body=opening.body.model_copy(update={"attachments": [_SENT]}))
+
+
+async def test_a_media_an_injection_adds_is_admitted_as_the_input_act_admits_it(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    _injecting_files(monkeypatch, target_kind, [_SENT, _INJECTED])
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
+    admission = MediaAdmission()
+
+    opened = await opened_route_turn(_sent_with_file("m1", admission))
+
+    assert opened.input == ShapedInput(text="hi", attachments=[_SENT, _INJECTED])
+    assert admission.calls == [[_INJECTED]]
+
+
+async def test_a_media_an_injection_adds_that_the_input_act_refuses_fails_the_opening(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    _injecting_files(monkeypatch, target_kind, [_INJECTED])
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
+    admission = MediaAdmission(refusal=f"media {_INJECTED} is unknown, expired or not yours")
+
+    with pytest.raises(InputBindingError, match=f"does not take: media {_INJECTED} is unknown"):
+        await opened_route_turn(_sent_with_file("m1", admission))
+    assert admission.calls == [[_INJECTED]]
+
+
+async def test_an_injection_that_leaves_an_empty_input_fails_the_opening(conversations_env, monkeypatch, target_kind):
+    conversations_env.seed_route("line")
+    wire_session_route(
+        monkeypatch,
+        session_route(target_kind),
+        binding=state_binding(input_injections=[StateInjection(jq=TemplatedText(content=".note"), into="text")]),
+        states=TurnStates(record={"note": None}),
+    )
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
+
+    with pytest.raises(InputBindingError, match="does not take: empty input"):
+        await opened_route_turn(turn_opening("m1", "hi"))
 
 
 async def test_the_binding_runs_under_the_route_s_conversation_context_stored_with_it(

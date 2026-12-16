@@ -1,8 +1,9 @@
 """The media a route's start program adds to a session's input, on a REAL Postgres and Redis.
 
-A media the program adds is bound to the input where its turn starts on it: the session's removal makes it due for
-the retention reaper as it does the input's sent ones. One whose turn does not start on the shaped input — the opening
-failed after the bind, or the input was dropped before its ``turn.started`` — goes back to its principal's pending life.
+A media the program adds is bound to the input once its turn's ``turn.started`` holds the shaped input: the session's
+removal makes it due for the retention reaper as it does the input's sent ones. One the turn does not start on — the
+opening failed, the binding dropped it, or the input was dropped before its ``turn.started`` — stays its principal's
+pending file; one lost between its admission and that write fails the turn before its kind.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -30,7 +31,7 @@ from tai42_skeleton.sessions.actor import inbox
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.input_binding import InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
-from tai42_skeleton.sessions.route_turn import StartProgramError
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
 from tai42_skeleton.sessions.store import read_record
 
 from .conftest import (
@@ -112,7 +113,7 @@ async def _meta(store: InboundMediaMetaStore, media_id: str) -> InboundMediaMeta
     return meta
 
 
-async def _pending_again(store: InboundMediaMetaStore, media_id: str) -> None:
+async def _still_pending(store: InboundMediaMetaStore, media_id: str) -> None:
     meta = await _meta(store, media_id)
     score = await store.score(media_id)
     assert (meta.pending, meta.bound_record_id) == (True, None)
@@ -157,7 +158,7 @@ async def test_a_media_the_start_program_adds_is_made_due_by_the_session_s_remov
     assert score <= time.time()
 
 
-async def test_a_media_bound_by_an_opening_that_then_fails_goes_back_to_pending(
+async def test_a_media_of_an_opening_that_then_fails_stays_pending(
     world: SessionWorld, replies: SentReplies, media_store: InboundMediaMetaStore
 ) -> None:
     media_id = await _owner_s_pending_file(media_store)
@@ -170,10 +171,10 @@ async def test_a_media_bound_by_an_opening_that_then_fails_goes_back_to_pending(
     await until_commands_done(world, session_id, "input")
 
     assert world.kind.inputs == []
-    await _pending_again(media_store, media_id)
+    await _still_pending(media_store, media_id)
 
 
-async def test_a_media_of_an_input_dropped_before_its_turn_starts_goes_back_to_pending(
+async def test_a_media_of_an_input_dropped_before_its_turn_starts_stays_pending(
     world: SessionWorld, replies: SentReplies, media_store: InboundMediaMetaStore
 ) -> None:
     media_id = await _owner_s_pending_file(media_store)
@@ -192,4 +193,44 @@ async def test_a_media_of_an_input_dropped_before_its_turn_starts_goes_back_to_p
 
     assert dropped.data["cause"] == "expired"
     assert world.kind.inputs == []
-    await _pending_again(media_store, media_id)
+    await _still_pending(media_store, media_id)
+
+
+async def test_a_media_the_start_program_adds_that_the_binding_drops_is_never_bound_to_the_input(
+    world: SessionWorld, replies: SentReplies, media_store: InboundMediaMetaStore
+) -> None:
+    media_id = await _owner_s_pending_file(media_store)
+    _program_adds(world, media_id)
+    world.route_turns.injected = ShapedInput(text="hi")
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id)
+    await world.until_event(session_id, "turn.ended")
+    await until_commands_done(world, session_id, "input")
+
+    assert [handed.attachments for handed in world.kind.inputs] == [[]]
+    await _still_pending(media_store, media_id)
+
+
+async def test_a_media_lost_between_its_admission_and_its_turn_s_start_fails_the_turn_before_its_kind(
+    world: SessionWorld, replies: SentReplies, media_store: InboundMediaMetaStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_id = await _owner_s_pending_file(media_store)
+    _program_adds(world, media_id)
+    opens = world.route_turns.open
+
+    async def opened_then_lost(opening: RouteTurnOpening) -> Any:
+        opened = await opens(opening)
+        await media_store.delete(media_id)
+        return opened
+
+    monkeypatch.setattr(world.route_turns, "open", opened_then_lost)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id)
+    await world.until_event(session_id, "turn.ended")
+    await until_commands_done(world, session_id, "input")
+
+    assert world.kind.inputs == []
+    (error,) = await world.events_named(session_id, "error")
+    assert error.data == {"code": "turn_failed", "message": f"media {media_id} is unknown, expired or not yours"}
