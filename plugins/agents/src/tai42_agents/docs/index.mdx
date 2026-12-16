@@ -291,7 +291,7 @@ interrupt, which takes precedence over the missing-structured raise.
 Runs Claude Code as the agent of a session: the real `claude` binary, driven through the Claude
 Agent SDK by an engine that runs **inside the session's sandbox**. The plugin server never runs the
 SDK: at each start the kind writes the engine's code into the session's home, and the engine runs
-there on the image's Python and SDK. The project Claude Code works in is the session's workspace,
+there on the sandbox's Python and SDK. The project Claude Code works in is the session's workspace,
 `/workspace`, shared with the person through the platform; its home, `/home/sandbox`, is the
 session's private disk, where Claude Code keeps its conversation, its memory and its settings as
 on a machine.
@@ -301,6 +301,10 @@ on a machine.
 `claude_code` requires a registered sandbox provider. Install one, e.g.
 `tai marketplace install tai42-sandbox-docker`. With none registered, no session gets a compute
 (`SandboxUnavailableError`).
+
+On `tai42-sandbox-local` no image runs: the host's own `python3` runs the engine, and must carry the
+Claude Agent SDK at the pin and the `mcp` package beside it, as [an image](#the-image-and-the-pin)
+does.
 
 ### The engine and when it is up
 
@@ -387,8 +391,12 @@ Every session reaches the hosts Claude Code dials for its model calls, its sign-
 terminal's Remote Control, whatever its network tier, so a session on `none` still runs its turns, its
 login and its terminal: `api.anthropic.com`, `platform.claude.com`, `oauth2.googleapis.com`,
 `www.googleapis.com`, `claude.googleapis.com` and `login.microsoftonline.com`, plus the host of
-`env.ANTHROPIC_BASE_URL` in `TAI_AGENTS_CLAUDE_SETTINGS` where it names one. That host is read as the
-setting reads at each start, so a change to it reaches a running session from its next restart. A
+`env.ANTHROPIC_BASE_URL` in `TAI_AGENTS_CLAUDE_SETTINGS` where it names one. Each must resolve to
+public addresses alone. Where one does not resolve, or resolves to a private address, no
+`claude_code` session gets a compute, whichever model service it uses, and the error names the host:
+a model gateway on a private network cannot be used. The host of `env.ANTHROPIC_BASE_URL` is read
+as the setting reads at each start, so a change to it reaches a running session from its next
+restart. A
 provider way whose host follows its credential's fields (a region, a resource) adds that host to the
 session, read at the session's create from the credential it was created under: a connection, or the
 deployment's fall-back. A changed host reaches the session from its next create (a wake, a version
