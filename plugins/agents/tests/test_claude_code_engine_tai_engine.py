@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, __version__
+from claude_agent_sdk import __version__
 
 from tai42_agents.claude_code.engine import composition, tai_engine
 from tai42_agents.claude_code.engine.codec import write_down_frame
@@ -41,7 +41,7 @@ from tai42_agents.claude_code.engine.protocol import (
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
-from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
+from ._claude_sdk_fake import Connected, Disconnected, Queried
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import SECRET
 from ._engine_home import (
@@ -52,7 +52,7 @@ from ._engine_home import (
     start_daemon,
     start_frame,
 )
-from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
+from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials, stuck
 from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS, let_run, until, wait_until
@@ -415,24 +415,6 @@ async def test_credentials_that_name_an_absent_file_are_its_end_and_are_not_take
             "ProtocolFault: the credentials frame names secrets that have no file: A"
         )
         assert holder.taken_ids() == {"c-1"}
-
-
-class _StuckClient:
-    """A client whose disconnect fails, over one that connects."""
-
-    def __init__(self, client: ClaudeSDKClient) -> None:
-        self._client = client
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._client, name)
-
-    async def disconnect(self) -> None:
-        await self._client.disconnect()
-        raise OSError("it does not end")
-
-
-def stuck(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
-    return _StuckClient(claude.client(options))
 
 
 @asynchronous

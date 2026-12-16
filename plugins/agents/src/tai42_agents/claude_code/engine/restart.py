@@ -1,4 +1,7 @@
-"""The one rule by which a running Claude Code gets what it reads at its start alone: a restart, at a quiet moment."""
+"""When a running Claude Code is restarted to get what it reads at its start alone, and when its loss ends the engine.
+
+A restart waits for a quiet moment; a Claude Code lost with work open is the engine's end.
+"""
 
 from __future__ import annotations
 
@@ -43,7 +46,10 @@ class Connect(Protocol):
 
 
 class ClaudeCodeSubprocess:
-    """The one Claude Code subprocess of an engine life: what it was started with, and when it is restarted.
+    """The one Claude Code subprocess of an engine life: what it was started with, its restarts, and its loss.
+
+    A restart waits for a quiet moment; a loss with work open is raised, as the engine's end, by the next call that
+    may restart it or connect one for a turn.
 
     Its calls wait for one another, and each waits for an end under way before it goes on, so there is never a
     second subprocess beside it. A start or an end that raises or is cancelled leaves none connected; one cancelled

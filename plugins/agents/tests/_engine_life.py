@@ -46,6 +46,25 @@ CANCELLED = {"still_queued": [], "cancelled": []}
 MakeClient = Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient]
 
 
+class _StuckClient:
+    """A client whose disconnect fails, over one that connects."""
+
+    def __init__(self, client: ClaudeSDKClient) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    async def disconnect(self) -> None:
+        await self._client.disconnect()
+        raise OSError("it does not end")
+
+
+def stuck(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
+    """A client whose process does not end: its disconnect raises ``OSError("it does not end")``."""
+    return _StuckClient(claude.client(options))
+
+
 def credentials(id_: str, **options: Any) -> CredentialsFrame:
     return CredentialsFrame(id=id_, signin=SettingSignin(setting="A_KEY"), secret=[], options=options)
 
@@ -211,6 +230,14 @@ async def a_first_turn(life: Life, holder: Holder) -> None:
     holder.send(turn_frame(1))
     life.claude.play(frames.result(await life.next_message()))
     await holder.next(TurnDoneFrame)
+
+
+async def runs_turn(life: Life, holder: Holder, number: int) -> None:
+    """Run a platform turn to its result, on whatever Claude Code the engine has for it."""
+    ended = len(sent(holder, TurnDoneFrame))
+    holder.send(turn_frame(number))
+    life.claude.play(frames.result(await life.next_message()))
+    assert (await holder.next(TurnDoneFrame, ended + 1)).turn == number
 
 
 async def has_read(life: Life, *played: frames.Frame) -> None:

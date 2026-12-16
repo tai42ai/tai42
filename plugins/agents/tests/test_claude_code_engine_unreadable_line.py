@@ -36,7 +36,7 @@ from ._claude_process import BUFFER_BYTES, claude_process
 from ._claude_sdk_fake import UNREADABLE_LINE, Connected, Disconnected, ScriptedClaude, unreadable_line
 from ._claude_turn_engine import TurnEngine, turn_frame
 from ._engine_home import start_frame
-from ._engine_life import Holder, Life, a_first_turn, a_life, credentials, end_of, sent
+from ._engine_life import Holder, Life, a_first_turn, a_life, credentials, end_of, runs_turn, sent, stuck
 from ._session_home import enter_session_home
 from ._waits import let_run, until
 
@@ -54,14 +54,6 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def codes(holder: Holder) -> list[tuple[int, str]]:
     return [(frame.turn, frame.event.data["code"]) for frame in sent(holder, EventFrame) if frame.event.name == "error"]
-
-
-async def runs_turn(life: Life, holder: Holder, number: int) -> None:
-    """Run a turn to its result, on whatever Claude Code the engine has for it."""
-    ended = len(sent(holder, TurnDoneFrame))
-    holder.send(turn_frame(number))
-    life.claude.play(frames.result(await life.next_message()))
-    assert (await holder.next(TurnDoneFrame, ended + 1)).turn == number
 
 
 async def assert_fatal(life: Life, holder: Holder) -> None:
@@ -591,23 +583,7 @@ async def test_a_turn_past_its_time_names_both() -> None:
 
 @asynchronous
 async def test_a_disconnect_that_fails_after_it_is_the_engines_end() -> None:
-    class Stuck:
-        """A client whose process does not end."""
-
-        def __init__(self, client: ClaudeSDKClient) -> None:
-            self._client = client
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self._client, name)
-
-        async def disconnect(self) -> None:
-            await self._client.disconnect()
-            raise OSError("it does not end")
-
-    def make_client(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
-        return Stuck(claude.client(options))
-
-    async with a_life(make_client) as (life, holder):
+    async with a_life(stuck) as (life, holder):
         holder.send(turn_frame(1))
         await life.next_message()
         life.claude.write_unreadable_line()

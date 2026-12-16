@@ -33,6 +33,7 @@ from ._engine_life import (
     a_life,
     credentials,
     has_read,
+    runs_turn,
     sent,
     stopped,
 )
@@ -53,14 +54,6 @@ def work_events(holder: Holder) -> list[tuple[int, str, str]]:
         for frame in sent(holder, EventFrame)
         if frame.event.name.startswith("background.")
     ]
-
-
-async def runs_turn(life: Life, holder: Holder, number: int) -> None:
-    """Run a platform turn to its result."""
-    ended = len(sent(holder, TurnDoneFrame))
-    holder.send(turn_frame(number))
-    life.claude.play(frames.result(await life.next_message()))
-    assert (await holder.next(TurnDoneFrame, ended + 1)).turn == number
 
 
 # --- A task of an earlier Claude Code -------------------------------------------------------
