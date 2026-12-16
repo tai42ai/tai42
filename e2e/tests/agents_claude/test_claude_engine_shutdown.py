@@ -307,7 +307,7 @@ async def test_a_sleep_ends_the_engine_with_its_credentials_and_a_files_act_wake
     api = await _signed_in_as_themselves(sleepy_stack, uniq)
     session_id = await claude_session(api, uniq, keep_running=True)
     home = engine_home(sleepy_stack, session_id)
-    await sent_turn(api, session_id, "hello")
+    first = await sent_turn(api, session_id, "hello")
 
     async def asked() -> bool:
         return llm_stub.held_replies > 0
@@ -322,9 +322,12 @@ async def test_a_sleep_ends_the_engine_with_its_credentials_and_a_files_act_wake
     assert not (home / credentials.CREDENTIALS_DIRECTORY).exists()
 
     await file_put(api, session_id, "notes.txt", b"awake")
-    await event(api, session_id, "session.woke")
+    # The woken engine is slept again after the stack's few idle seconds, sooner than a read of the log returns.
     wait_for(lambda: engine_lives(home), deadline=SESSION_DEADLINE, message=f"no engine started on {home} at the wake")
-    await turn_ended(api, session_id, await sent_turn(api, session_id, "hello again"))
+    await event(api, session_id, "session.woke")
+    # The input may find the session slept again, then held until the wake it asks for: its turn is the next.
+    await api.post(f"/api/sessions/{session_id}/input", json={"text": "hello again"})
+    await turn_ended(api, session_id, first + 1)
     lives = [
         str(frame["frame_id"]).rpartition("/")[0]
         for frame in await events(api, session_id)
