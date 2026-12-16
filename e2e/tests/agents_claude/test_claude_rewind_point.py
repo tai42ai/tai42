@@ -5,7 +5,6 @@ text and nothing moved."""
 
 from __future__ import annotations
 
-import signal
 from collections.abc import Callable
 
 import pytest
@@ -36,10 +35,11 @@ from ._claude_conversation import (
     rewind_refused,
     rewound,
     said,
+    sent_nothing,
     transcript,
     wrote,
 )
-from ._claude_support import engine_home, sent_turn, session_workspace, signal_claude_code, turn_ended
+from ._claude_support import engine_home, session_workspace
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
@@ -135,10 +135,7 @@ async def test_a_rewind_to_before_a_turn_never_sent_is_refused_with_the_no_point
 ) -> None:
     stack = claude_agent_stack
     api, session_id = await conversing(stack, uniq)
-    number = await sent_turn(api, session_id, "one")
-    # Claude Code is killed as it starts, before it reads the turn's message.
-    signal_claude_code(stack, session_id, signal.SIGKILL)
-    await turn_ended(api, session_id, number)
+    await sent_nothing(stack, api, session_id)
     home = engine_home(stack, session_id)
     before = ledger(home)
     assert await rewind_refused(api, session_id, 1) == NO_POINT.format(1)

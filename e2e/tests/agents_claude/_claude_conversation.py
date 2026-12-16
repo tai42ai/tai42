@@ -7,6 +7,7 @@ The engine and Claude Code run as they ship; the model's replies are the stack's
 from __future__ import annotations
 
 import json
+import signal
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, Final
@@ -25,6 +26,7 @@ from ._claude_support import (
     engine_home,
     sent_turn,
     session_workspace,
+    signal_claude_code,
     signed_in,
     turn_ended,
 )
@@ -143,6 +145,13 @@ async def ran_to_end(api: ApiClient, session_id: str, text: str) -> None:
     """Run a turn of ``text`` to its end, whatever it answers, and the session idle after it."""
     await turn_ended(api, session_id, await sent_turn(api, session_id, text))
     await state(api, session_id, "idle")
+
+
+async def sent_nothing(stack: TaiStack, api: ApiClient, session_id: str) -> None:
+    """Run a turn whose Claude Code is killed as it starts, before it reads the turn's message."""
+    number = await sent_turn(api, session_id, "one")
+    signal_claude_code(stack, session_id, signal.SIGKILL)
+    await turn_ended(api, session_id, number)
 
 
 async def engine_died(api: ApiClient, session_id: str) -> None:

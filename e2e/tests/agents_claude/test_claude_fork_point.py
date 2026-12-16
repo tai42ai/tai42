@@ -5,7 +5,6 @@ text."""
 
 from __future__ import annotations
 
-import signal
 from collections.abc import Callable
 from uuid import uuid4
 
@@ -43,6 +42,7 @@ from ._claude_conversation import (
     rewound,
     run_in_background,
     said,
+    sent_nothing,
     spoken,
     waits_for,
 )
@@ -52,7 +52,6 @@ from ._claude_support import (
     kill_engine,
     sent_turn,
     session_workspace,
-    signal_claude_code,
     turn_ended,
 )
 
@@ -179,7 +178,7 @@ async def test_a_fork_of_a_session_whose_turns_sent_nothing_copies_nothing(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq)
-    await _sent_nothing(claude_agent_stack, api, source)
+    await sent_nothing(claude_agent_stack, api, source)
     fork = await forked(api, source)
     assert copied(claude_agent_stack, fork) == []
     await close(api, fork)
@@ -203,7 +202,7 @@ async def test_a_fork_before_a_turn_never_sent_is_refused_with_the_no_point_text
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq)
-    await _sent_nothing(claude_agent_stack, api, source)
+    await sent_nothing(claude_agent_stack, api, source)
     assert await fork_refused(api, source, 1) == NO_POINT.format(1)
     await close(api, source)
 
@@ -224,13 +223,6 @@ async def test_a_fork_before_a_turn_behind_a_compaction_is_refused_and_one_after
     assert ("three" in texts, SUMMARY_TEXT in "".join(texts)) == (False, True)
     await close(api, fork)
     await close(api, source)
-
-
-async def _sent_nothing(stack: TaiStack, api: ApiClient, session_id: str) -> None:
-    """Run a turn whose Claude Code is killed as it starts, before it reads the turn's message."""
-    sent = await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
-    signal_claude_code(stack, session_id, signal.SIGKILL)
-    await turn_ended(api, session_id, int(sent["turn"]))
 
 
 async def _begins_a_conversation(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, fork: str) -> None:
