@@ -176,7 +176,8 @@ def standing(pid: int) -> bool:
     """Whether process ``pid`` runs: it exists and is no zombie."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # Gone before the open, or between the open and the read.
         return False
     return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
 
