@@ -64,7 +64,7 @@ from tai42_kit.sandbox import (
     reach_in_force,
 )
 from tai42_kit.sandbox.create_checks import check_prepare_reach, check_reach
-from tai42_kit.sandbox.environment import materialisation_commands
+from tai42_kit.sandbox.environment import MaterialisationCommand, materialisation_commands
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.network import ReachPolicy
@@ -367,7 +367,7 @@ class LocalSandbox(ManagedSandbox):
         definition: PreparedEnvironment,
         cache_key: str,
         directory: Path,
-        commands: Sequence[Sequence[str]],
+        commands: Sequence[MaterialisationCommand],
         renew: ClaimRenewal,
     ) -> None:
         """Run ``commands`` in a preparation namespace of ``cache_key`` over ``directory``, ended once they end."""

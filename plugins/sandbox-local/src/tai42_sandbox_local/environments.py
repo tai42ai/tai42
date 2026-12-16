@@ -17,6 +17,7 @@ from pathlib import Path
 
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import ClaimRenewal, EnvironmentMarkers, ListedEnvironment
+from tai42_kit.sandbox.environment import MaterialisationCommand
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 
 from tai42_sandbox_local.computes import HostComputes
@@ -85,17 +86,22 @@ class HostEnvironments:
 
 
 async def materialise(
-    entry: NamespaceEntry, commands: Sequence[Sequence[str]], *, directory: str, path: str, renew: ClaimRenewal
+    entry: NamespaceEntry,
+    commands: Sequence[MaterialisationCommand],
+    *,
+    directory: str,
+    path: str,
+    renew: ClaimRenewal,
 ) -> None:
     """Run each of ``commands`` to its end in the namespaces ``entry`` enters, in ``directory``, on ``path``.
 
-    The claim is renewed before each command. A command that exits non-zero raises with what it
-    wrote on its stderr; one that cannot be run raises as its spawn does. A command still running
-    as the call fails or is cancelled is killed.
+    A command runs with its own environment over ``path``. The claim is renewed before each command.
+    A command that exits non-zero raises with what it wrote on its stderr; one that cannot be run
+    raises as its spawn does. A command still running as the call fails or is cancelled is killed.
     """
-    for argv in commands:
+    for command in commands:
         await renew()
-        process = await entry.spawn(argv, cwd=directory, env={"PATH": path}, stdin=False)
+        process = await entry.spawn(command.argv, cwd=directory, env={"PATH": path, **command.env}, stdin=False)
         stderr = bytearray()
         try:
             while (chunk := await process.next_output()) is not None:
@@ -108,7 +114,7 @@ async def materialise(
         code = process.exit_code()
         if code != 0:
             said = stderr.decode(errors="replace").strip()
-            raise SandboxError(f"the prepare's command {' '.join(argv)} exited {code}: {said}")
+            raise SandboxError(f"the prepare's command {' '.join(command.argv)} exited {code}: {said}")
 
 
 def _markers(cache_key: str) -> EnvironmentMarkers:

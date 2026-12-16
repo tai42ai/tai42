@@ -451,7 +451,6 @@ class FakeSessionRuntime(_FakeAsker):
         self._session = session or session_record()
         self._template = template or agent_template()
         self._event_result_max_bytes = event_result_max_bytes
-        self._hold_end = asyncio.Event()
 
     @property
     def session(self) -> SessionRecord:

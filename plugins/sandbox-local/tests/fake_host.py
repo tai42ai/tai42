@@ -178,8 +178,10 @@ venv = Path(sys.argv[4])
 # A virtual environment's ``python3 -m pip install --no-user --prefix <that environment> --target "" <package>...``,
 # run as the installer below's ``<tool> install <package>...``.
 _PIP = """
-import sys
+import json, os, sys
 venv = str(Path(sys.argv[0]).parent.parent)
+with open(BIN / "pip.log", "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "nousersite": os.environ.get("PYTHONNOUSERSITE")}) + "\\n")
 if sys.argv[1:9] != ["-m", "pip", "install", "--no-user", "--prefix", venv, "--target", ""]:
     print(f"python3: not a pip install: {sys.argv[1:]}", file=sys.stderr)
     sys.exit(2)
@@ -235,6 +237,12 @@ class FakeHost:
         if not (self.bin / "python.log").exists():
             return []
         return [json.loads(line) for line in (self.bin / "python.log").read_text().splitlines()]
+
+    def pip_calls(self) -> list[dict[str, Any]]:
+        """Each run of a virtual environment's ``python3``: its arguments and the ``PYTHONNOUSERSITE`` it ran with."""
+        if not (self.bin / "pip.log").exists():
+            return []
+        return [json.loads(line) for line in (self.bin / "pip.log").read_text().splitlines()]
 
     def hanging_install(self) -> int | None:
         """The pid of the install of ``hanging`` that runs, ``None`` before one starts."""

@@ -3,22 +3,20 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPackages, SandboxError
 
-from tai42_kit.sandbox.environment import materialisation_commands, path_entries
+from tai42_kit.sandbox.environment import MaterialisationCommand, materialisation_commands, path_entries
 
 _MOUNT = "/opt/env"
 
-_INSTALL = [
-    "env",
-    "PYTHONNOUSERSITE=1",
+_INSTALL = (
     "/opt/env/venv/bin/python3",
     "-m",
     "pip",
@@ -28,9 +26,11 @@ _INSTALL = [
     "/opt/env/venv",
     "--target",
     "",
-]
+)
 
-_VENV = ["python3", "-m", "venv", "--system-site-packages", "/opt/env/venv"]
+_NO_USER_SITE = {"PYTHONNOUSERSITE": "1"}
+
+_VENV = MaterialisationCommand(("python3", "-m", "venv", "--system-site-packages", "/opt/env/venv"))
 
 
 def _definition(
@@ -43,14 +43,14 @@ def _definition(
 def test_pip_packages_are_installed_in_a_virtual_environment_made_first() -> None:
     made, layered, install = materialisation_commands(_definition(pip=["alpha==1.0", "beta[extra]>=2"]), _MOUNT)
     assert made == _VENV
-    assert layered == ["python3", "-c", layered[2], "/opt/env/venv"]
-    assert install == [*_INSTALL, "alpha==1.0", "beta[extra]>=2"]
+    assert layered == MaterialisationCommand(("python3", "-c", layered.argv[2], "/opt/env/venv"))
+    assert install == MaterialisationCommand((*_INSTALL, "alpha==1.0", "beta[extra]>=2"), _NO_USER_SITE)
 
 
 _SYSTEM_PYTHON = f"{sys.base_prefix}/bin/python{sys.version_info.major}.{sys.version_info.minor}"
 
 
-def _run(argv: list[str], *path: Path, **env: str) -> str:
+def _run(argv: Sequence[str], *path: Path, **env: str) -> str:
     """``argv``'s output, run in ``env`` alone with ``path`` as its ``PATH``."""
     env["PATH"] = os.pathsep.join(map(str, path))
     ran = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
@@ -71,8 +71,8 @@ def test_a_virtual_environment_s_own_packages_stay_importable_under_the_installe
         (directory / f"{module}.py").write_text("ORIGIN = 'outer'\n")
     (_site_packages(outer) / "linked.pth").write_text(f"{linked}\n")
 
-    for argv in materialisation_commands(_definition(pip=["alpha"]), str(mount))[:-1]:
-        _run(argv, outer / "bin")
+    for command in materialisation_commands(_definition(pip=["alpha"]), str(mount))[:-1]:
+        _run(command.argv, outer / "bin", **command.env)
 
     session_path = (*map(Path, path_entries(str(mount))), outer / "bin")
     origins = ["python3", "-c", "import linked_marker, marker; print(linked_marker.ORIGIN, marker.ORIGIN)"]
@@ -82,8 +82,8 @@ def test_a_virtual_environment_s_own_packages_stay_importable_under_the_installe
 
 
 def test_a_system_interpreter_adds_no_directory_of_its_own(tmp_path: Path) -> None:
-    for _, *arguments in materialisation_commands(_definition(pip=["alpha"]), str(tmp_path))[:-1]:
-        _run([_SYSTEM_PYTHON, *arguments])
+    for command in materialisation_commands(_definition(pip=["alpha"]), str(tmp_path))[:-1]:
+        _run([_SYSTEM_PYTHON, *command.argv[1:]], **command.env)
 
     assert (_site_packages(tmp_path / "venv") / "base.pth").read_bytes() == b""
     assert "include-system-site-packages = true" in (tmp_path / "venv" / "pyvenv.cfg").read_text().splitlines()
@@ -141,15 +141,31 @@ def test_the_preparing_user_s_pip_configuration_fetches_the_packages_and_moves_t
     assert not (preparer / ".local").exists()
 
 
+def test_a_mount_path_holding_an_equals_sign_is_installed_into_as_any_other(tmp_path: Path) -> None:
+    wheels, mount = tmp_path / "wheels", tmp_path / "root=x" / "mount"
+    wheels.mkdir()
+    _wheel(wheels, "alpha", "beta")
+    _wheel(wheels, "beta")
+
+    offline = {"PIP_CONFIG_FILE": os.devnull, "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": str(wheels)}
+    _prepare(mount, HOME=str(tmp_path / "preparer"), **offline)
+
+    _run(["python3", "-c", "import alpha, beta"], *map(Path, path_entries(str(mount))), HOME=str(tmp_path / "session"))
+    assert {"alpha.py", "beta.py"} <= {path.name for path in _site_packages(mount / "venv").iterdir()}
+
+
 def _prepare(mount: Path, **env: str) -> None:
-    """Run the commands that install ``alpha`` under ``mount`` in ``env`` alone, ``python3`` the system's."""
-    for program, *arguments in materialisation_commands(_definition(pip=["alpha"]), str(mount)):
-        _run([_SYSTEM_PYTHON if program == "python3" else shutil.which(program) or program, *arguments], **env)
+    """Run the commands that install ``alpha`` under ``mount`` in ``env`` and their own, ``python3`` the system's."""
+    for command in materialisation_commands(_definition(pip=["alpha"]), str(mount)):
+        program, *arguments = command.argv
+        _run([_SYSTEM_PYTHON if program == "python3" else program, *arguments], **{**env, **command.env})
 
 
 def test_npm_packages_are_installed_globally_under_their_prefix() -> None:
     assert materialisation_commands(_definition(npm=["gamma@1.0.0", "@scope/delta"]), _MOUNT) == [
-        ["npm", "install", "-g", "--prefix", "/opt/env/node", "--bin-links", "gamma@1.0.0", "@scope/delta"],
+        MaterialisationCommand(
+            ("npm", "install", "-g", "--prefix", "/opt/env/node", "--bin-links", "gamma@1.0.0", "@scope/delta")
+        ),
     ]
 
 
@@ -157,8 +173,8 @@ def test_both_package_lists_are_built_side_by_side() -> None:
     pip = materialisation_commands(_definition(pip=["alpha"]), _MOUNT)
     assert materialisation_commands(_definition(pip=["alpha"], npm=["gamma"]), _MOUNT) == [
         *pip[:-1],
-        [*_INSTALL, "alpha"],
-        ["npm", "install", "-g", "--prefix", "/opt/env/node", "--bin-links", "gamma"],
+        MaterialisationCommand((*_INSTALL, "alpha"), _NO_USER_SITE),
+        MaterialisationCommand(("npm", "install", "-g", "--prefix", "/opt/env/node", "--bin-links", "gamma")),
     ]
 
 

@@ -142,8 +142,9 @@ reach them; the packages land under `/opt/tai-env` whatever its `user`, `prefix`
 `bin-links` say, while a `root` or `python` it sets moves them as it moves every other install
 there. The base image carries `python3` with its `venv` module
 where the definition names `pip` packages, `npm` where it names `npm` packages, and `apt-get`
-where it names `apt` packages. The tag present is the cache's hit; a failed build raises with its
-last output lines.
+where it names `apt` packages, with `env`, the program those steps set their own variables
+through, where it names `pip` or `apt` packages. The tag present is the cache's hit; a failed
+build raises with its last output lines.
 
 ## Security model
 

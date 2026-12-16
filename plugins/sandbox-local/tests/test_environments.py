@@ -127,6 +127,24 @@ async def test_a_prepare_installs_each_list_in_a_preparation_namespace_on_the_eg
     await all_ended(fake_host.holder_pids())
 
 
+async def test_a_base_path_holding_python3_and_npm_alone_prepares_both_lists(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", str(fake_host.bin))
+    reset_all_settings()
+
+    await sandbox._prepare_environment(_definition(pip=["alpha"], npm=["beta"]), K1, no_claim_to_lose)
+
+    environment = _environment(local_root)
+    assert (environment / "venv" / "bin" / "alpha").is_file()
+    assert (environment / "node" / "bin" / "beta").is_file()
+    venv = str(environment / "venv")
+    assert fake_host.pip_calls() == [
+        {"argv": ["-m", "pip", "install", "--no-user", "--prefix", venv, "--target", "", "alpha"], "nousersite": "1"}
+    ]
+    await all_ended(fake_host.holder_pids())
+
+
 async def test_a_definition_with_no_package_is_an_empty_directory_with_no_namespace(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:
@@ -212,7 +230,7 @@ async def test_a_command_that_fails_fails_the_prepare_with_its_stderr_and_nothin
 ) -> None:
     environment = _environment(local_root)
     venv = environment / "venv"
-    install = f"env PYTHONNOUSERSITE=1 {venv / 'bin' / 'python3'} -m pip install --no-user --prefix {venv} --target "
+    install = f"{venv / 'bin' / 'python3'} -m pip install --no-user --prefix {venv} --target "
     failure = f"^the prepare's command {install} broken exited 1: ERROR: no matching distribution found for broken$"
     with pytest.raises(SandboxError, match=failure):
         await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)

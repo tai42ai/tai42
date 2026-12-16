@@ -9,6 +9,7 @@ import json
 import tarfile
 from collections.abc import AsyncIterator
 from ipaddress import ip_network
+from itertools import takewhile
 from typing import Any
 
 import aiohttp
@@ -23,7 +24,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ListedEnvironment, ReadyEnvironment, put_reach_in_force
 from tai42_kit.sandbox.claims import ClaimLostError
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
-from tai42_kit.sandbox.environment import materialisation_commands
+from tai42_kit.sandbox.environment import MaterialisationCommand, materialisation_commands
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import reach_in_force
 
@@ -102,7 +103,8 @@ def test_an_environment_is_mounted_only_where_it_installs_pip_or_npm_packages(
 
 def test_the_dockerfile_installs_every_package_list_as_root_then_runs_as_the_base_image_s_user() -> None:
     dockerfile = environment_dockerfile(_definition(apt=("jq", "curl"), pip=("six",), npm=("left-pad",)), "app")
-    [script] = [argv[2] for argv in materialisation_commands(_definition(pip=("six",)), "/x") if argv[1] == "-c"]
+    commands = materialisation_commands(_definition(pip=("six",)), "/x")
+    [script] = [command.argv[2] for command in commands if command.argv[1] == "-c"]
     assert dockerfile.splitlines() == [
         f"FROM {_BASE}",
         "USER root",
@@ -122,12 +124,20 @@ def test_the_dockerfile_of_a_base_image_run_as_root_ends_as_root() -> None:
     assert environment_dockerfile(_definition(), "").splitlines() == [f"FROM {_BASE}", "USER root", "USER root"]
 
 
-def test_each_of_the_kit_s_commands_is_one_line_that_gives_its_arguments_back() -> None:
+def _command_of(step: str) -> MaterialisationCommand:
+    """The command a ``RUN`` line runs: its arguments, after the variables ``env`` sets where it opens the line."""
+    argv = json.loads(step.removeprefix("RUN "))
+    if argv[0] != "env":
+        return MaterialisationCommand(tuple(argv))
+    assignments = list(takewhile(lambda argument: "=" in argument, argv[1:]))
+    env = dict(assignment.split("=", 1) for assignment in assignments)
+    return MaterialisationCommand(tuple(argv[1 + len(assignments) :]), env)
+
+
+def test_each_of_the_kit_s_commands_is_one_line_that_gives_the_command_back() -> None:
     definition = _definition(pip=("six",), npm=("left-pad",))
     steps = [line for line in environment_dockerfile(definition, "").splitlines() if line.startswith("RUN ")]
-    assert [json.loads(step.removeprefix("RUN ")) for step in steps] == materialisation_commands(
-        definition, "/opt/tai-env"
-    )
+    assert [_command_of(step) for step in steps] == materialisation_commands(definition, "/opt/tai-env")
 
 
 def test_a_package_name_is_one_argument_of_its_step_whatever_it_holds() -> None:
