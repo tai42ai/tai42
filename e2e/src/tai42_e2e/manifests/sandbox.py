@@ -238,17 +238,22 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
     through the deployment's Claude Code settings. Every command of a session runs behind the harness's refusing
     proxy (``res.refusing_proxy_url``), the loopback hosts exempted, so no process reaches a host but the set's own,
     and the platform's lookups answer the kind's engine and way hosts.
-    A case's credential is its owner's connection, of any value, and its input's files come through the media door, on
-    the redis conversations backend. REAL leg: the model calls reach Anthropic on the Anthropic key, with no model
-    server, no proxy and the host's own lookups. Access control is on (``seed_auth=True``)."""
+    A case's credential is its owner's connection, of any value, its input's files come through the media door, and a
+    conversation route's turns bring their thread's lines, both on the redis conversations backend. REAL leg: the model
+    calls reach Anthropic on the Anthropic key, with no model server, no proxy and the host's own lookups. Access
+    control is on (``seed_auth=True``)."""
     base = _build_claude_code_sessions_stack(res, variants)
+    manifest = {
+        **base.manifest,
+        "routers_modules": [*base.manifest["routers_modules"], "tai42_skeleton.routers.conversations"],
+    }
     env = {
         **base.env,
         "CONVERSATIONS_REDIS_URL": res.redis_url,
         "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
     }
     if _switch().is_real("claude_agent"):
-        return replace(base, name="claude-agent", env={**env, **_anthropic_credential_env()})
+        return replace(base, name="claude-agent", manifest=manifest, env={**env, **_anthropic_credential_env()})
     if res.anthropic_base_url is None:
         raise RuntimeError("build_claude_agent_stack requires resources.anthropic_base_url, the scripted model server")
     if res.refusing_proxy_url is None:
@@ -261,10 +266,7 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
             NO_PROXY_SETTING: _LOOPBACK_HOSTS,
         }
     )
-    manifest = {
-        **base.manifest,
-        "lifecycle_modules": [*base.manifest["lifecycle_modules"], _CLAUDE_CODE_HOSTS_RESOLVING_MODULE],
-    }
+    manifest["lifecycle_modules"] = [*base.manifest["lifecycle_modules"], _CLAUDE_CODE_HOSTS_RESOLVING_MODULE]
     return replace(base, name="claude-agent", manifest=manifest, env=env)
 
 

@@ -23,6 +23,7 @@ from tai42_contract.agent_kinds import (
     ErrorEvent,
     FailureText,
     KindEvent,
+    ResolvedAttachment,
     ResolvedInput,
     RuntimeRefused,
     SessionRuntime,
@@ -354,18 +355,25 @@ class Hold:
 
 async def _turn_frame(rt: SessionRuntime, turn_input: ResolvedInput) -> TurnFrame:
     """The ``turn`` frame of a new input: its unseen lines, text and files, and the reach as the bridge lists it."""
-    attachments = [
-        Attachment(path=attachment.path, media_type=attachment.media_type, kind=attachment.kind.value)
-        for attachment in turn_input.attachments
+    unseen = [
+        UnseenLine(role=line.role, content=line.content, attachments=_frame_attachments(line.attachments))
+        for line in turn_input.unseen
     ]
-    unseen = [UnseenLine(role=line.role, content=line.text, attachments=[]) for line in turn_input.unseen]
     reach = [ReachTool(name=tool.name, description=tool.description) for tool in await rt.bridge.list()]
     return TurnFrame(
         id=uuid4().hex,
         turn=turn_input.turn,
-        input=TurnInput(text=turn_input.text, attachments=attachments, unseen=unseen),
+        input=TurnInput(text=turn_input.text, attachments=_frame_attachments(turn_input.attachments), unseen=unseen),
         reach=reach,
     )
+
+
+def _frame_attachments(attachments: list[ResolvedAttachment]) -> list[Attachment]:
+    """Each file of the input or of a line as the engine's frames name it."""
+    return [
+        Attachment(path=attachment.path, media_type=attachment.media_type, kind=attachment.kind.value)
+        for attachment in attachments
+    ]
 
 
 def _answer_frame(ask_id: str, outcome: AskOutcome) -> AnswerFrame:

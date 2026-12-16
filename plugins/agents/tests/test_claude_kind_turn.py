@@ -23,9 +23,9 @@ from tai42_contract.agent_kinds import (
     ErrorEvent,
     FailureText,
     KindEvent,
-    MemoryLine,
     ResolvedAttachment,
     ResolvedInput,
+    UnseenLine,
     WorkStarted,
 )
 from tai42_contract.interactions.models.media import MediaKind
@@ -89,9 +89,13 @@ def test_a_turn_sends_its_input_and_gives_its_events_each_acknowledged_once_the_
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(kind, rt)
         image = ResolvedAttachment(path=".inbox/3/a.png", media_type="image/png", kind=MediaKind.IMAGE)
+        line_files = [
+            ResolvedAttachment(path=".inbox/3/b.png", media_type="image/png", kind=MediaKind.IMAGE),
+            ResolvedAttachment(path=".inbox/3/c.txt", media_type="text/plain", kind=MediaKind.DOCUMENT),
+        ]
         unseen = [
-            MemoryLine(record_id="record-1", role="user", text="Is it up?"),
-            MemoryLine(record_id="record-2", role="assistant", text="It is."),
+            UnseenLine(role="user", content="Is it up?", attachments=line_files),
+            UnseenLine(role="assistant", content="It is."),
         ]
         events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Look", attachments=[image], unseen=unseen)))
         first = asyncio.ensure_future(anext(events))
@@ -104,7 +108,14 @@ def test_a_turn_sends_its_input_and_gives_its_events_each_acknowledged_once_the_
                 "text": "Look",
                 "attachments": [{"path": ".inbox/3/a.png", "media_type": "image/png", "kind": "image"}],
                 "unseen": [
-                    {"role": "user", "content": "Is it up?", "attachments": []},
+                    {
+                        "role": "user",
+                        "content": "Is it up?",
+                        "attachments": [
+                            {"path": ".inbox/3/b.png", "media_type": "image/png", "kind": "image"},
+                            {"path": ".inbox/3/c.txt", "media_type": "text/plain", "kind": "document"},
+                        ],
+                    },
                     {"role": "assistant", "content": "It is.", "attachments": []},
                 ],
             },

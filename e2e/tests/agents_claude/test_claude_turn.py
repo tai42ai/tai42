@@ -18,7 +18,19 @@ from tai42_e2e.claude_code_transcript import transcript_entries
 from tai42_e2e.engine_home_files import kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, event_names, events, file_put, media_upload, state, turn_row
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
+from tai42_e2e.session_driving import (
+    api_route,
+    close,
+    event_names,
+    events,
+    file_put,
+    route_message,
+    state,
+    turn_row,
+    uploaded_media,
+)
+from tai42_e2e.session_route_targets import api_thread_id, operator_sends, route_owner, served_attachment
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import conversing, rewound, said
@@ -28,6 +40,8 @@ from ._claude_support import (
     asked_blocks,
     asked_texts,
     claude_session,
+    connected,
+    content_blocks,
     engine_home,
     error_codes,
     kind_events,
@@ -44,6 +58,17 @@ pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_cod
 
 #: The platform tool the sets' templates reach.
 _TOOL = "e2e_echo"
+
+_PNG = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"\x00" * 64
+
+#: The line of words over the conversation's lines a turn is handed with its input.
+_UNSEEN_HEADING = (
+    "Messages of this conversation from before the one below, oldest first, one JSON object per line; "
+    'an "assistant" line was sent in this conversation, but not by you:'
+)
+
+#: A route's start program that fails on the message ``see these``; every other is its text and the lines it is owed.
+_FAILS_ON_SEE_THESE = 'if .message == "see these" then error("no input") else {text: .message, unseen: .turn.lines} end'
 
 
 def _life_and_seq(frame_id: str) -> tuple[str, int]:
@@ -108,19 +133,61 @@ async def test_a_document_and_an_image_reach_the_model_as_the_image_and_the_inbo
     llm_stub.script([DONE])
     api = await signed_in(claude_agent_stack, uniq)
     session_id = await claude_session(api, uniq)
-    png = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"\x00" * 64
-    media = []
-    for name, mime, data in [("notes.txt", "text/plain", b"plain notes\n"), ("shot.png", "image/png", png)]:
-        body, headers = media_upload(name, mime, data)
-        media.append((await api.request_raw("POST", "/api/media", content=body, headers=headers)).json()["data"])
-    number = await sent_turn(api, session_id, "look", attachments=[item["media_id"] for item in media])
+    notes = await uploaded_media(api, "notes.txt", "text/plain", b"plain notes\n")
+    shot = await uploaded_media(api, "shot.png", "image/png", _PNG)
+    number = await sent_turn(api, session_id, "look", attachments=[notes, shot])
     await turn_ended(api, session_id, number)
 
     (asked,) = llm_stub.message_turns
-    image = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}
-    assert image in [block.get("source") for block in asked_blocks(asked)]
+    assert _image_source(_PNG) in [block.get("source") for block in asked_blocks(asked)]
     document = session_workspace(claude_agent_stack, session_id) / f".inbox/{number}/notes.txt"
     assert f"look\nAttached file: {document} (text/plain)\n" in asked_texts(asked)
+    await close(api, session_id)
+
+
+def _image_source(png: bytes) -> dict[str, str]:
+    """The source of the image block the model is sent of ``png``."""
+    return {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()}
+
+
+@pytest.mark.needs("setting:conversations:redis")
+async def test_the_lines_a_session_missed_reach_the_model_as_its_message_s_first_block_with_their_files(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    llm_stub.script([DONE, DONE])
+    runs_as, api = route_owner(claude_agent_stack, uniq)
+    await connected(api, uniq)
+    session_id = await claude_session(api, uniq)
+    route, user = uniq("claude-route").replace("_", "-"), uniq("claude-user")
+    await api_route(api, route, "session", session_id, runs_as, start_expr={"content": _FAILS_ON_SEE_THESE})
+    notes = await uploaded_media(api, "notes.txt", "text/plain", b"plain notes\n")
+    shot = await uploaded_media(api, "shot.png", "image/png", _PNG)
+
+    await route_message(api, route, user, "hello", wait_seconds=0)
+    await turn_ended(api, session_id, 1)
+    # The message's turn fails before the engine is sent it: the message and its files are owed to the next turn.
+    files = [served_attachment("document", notes), served_attachment("image", shot)]
+    await route_message(api, route, user, "see these", wait_seconds=0, attachments=files)
+    await turn_ended(api, session_id, 2)
+    await operator_sends(api, route, api_thread_id(route, runs_as, user), "seen by hand")
+    await route_message(api, route, user, "and now?", wait_seconds=0)
+    await turn_ended(api, session_id, 3)
+
+    unhanded, handed = llm_stub.message_turns
+    assert [text for text in asked_texts(unhanded) if _UNSEEN_HEADING in text] == []
+    inbox = session_workspace(claude_agent_stack, session_id) / ".inbox/3"
+    files_named = [f"{inbox}/notes.txt (text/plain)", f"{inbox}/shot.png (image/png)"]
+    missed = [
+        {"role": "user", "content": "see these", "attachments": files_named},
+        {"role": "assistant", "content": ERROR_ANSWER_TEXT},
+        {"role": "assistant", "content": "seen by hand"},
+    ]
+    # Claude Code ends the text with a line break and names the image's copy in a block of its own after it.
+    lines, image, text, _ = content_blocks(handed["messages"][-1]["content"])
+    heading, *entries = lines["text"].splitlines()
+    assert (heading, [json.loads(entry) for entry in entries]) == (_UNSEEN_HEADING, missed)
+    assert (image["type"], image["source"]) == ("image", _image_source(_PNG))
+    assert text["text"] == "and now?\n"
     await close(api, session_id)
 
 

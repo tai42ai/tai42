@@ -163,10 +163,12 @@ def test_the_fake_provider_s_stack_refuses_resources_without_the_refusing_proxy(
         build_claude_agent_stack(res, _VARIANTS)
 
 
-def test_the_fake_provider_s_stack_takes_an_input_s_files_on_the_redis_conversations_backend(tmp_path: Path) -> None:
+def test_the_fake_provider_s_stack_takes_files_and_routes_on_the_redis_conversations_backend(tmp_path: Path) -> None:
     res = _res(tmp_path)
     config = build_claude_agent_stack(res, _VARIANTS)
-    assert "tai42_skeleton.routers.media" in config.manifest["routers_modules"]
+    assert {"tai42_skeleton.routers.media", "tai42_skeleton.routers.conversations"} <= {
+        *config.manifest["routers_modules"]
+    }
     assert config.env["CONVERSATIONS_REDIS_URL"] == res.redis_url
     assert config.env["CONVERSATIONS_PREFIX"] == f"{res.bus_namespace}:conversations"
 
