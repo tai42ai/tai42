@@ -5,8 +5,10 @@ on with the copy; a source whose engine never started; and the fork's first buil
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from tai42_kit.sandbox.settings import SandboxSettings
@@ -16,7 +18,7 @@ from tai42_e2e.engine_code import conversation_files, copy_store
 from tai42_e2e.engine_home_files import conversation_transcript, kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, file_put, opened, person, template
+from tai42_e2e.session_driving import close, file_put, input_reply, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import (
@@ -25,12 +27,16 @@ from ._claude_conversation import (
     conversation,
     conversing,
     copied,
+    copied_entries,
     forked,
+    kept_entries,
     ledger,
     long_reply,
+    reply,
     said,
 )
 from ._claude_support import (
+    BASH_ALLOWED,
     CLAUDE_CODE,
     assert_engine_code_written,
     engine_home,
@@ -38,6 +44,7 @@ from ._claude_support import (
     session_workspace,
     signed_in,
     stored_folder,
+    tool_call,
 )
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
@@ -60,6 +67,13 @@ async def test_a_copy_larger_than_the_sandbox_s_output_bound_is_carried_whole_in
     await close(api, source)
 
 
+def _printed(entries: list[dict[str, Any]]) -> str:
+    """What the tool results among ``entries`` hold."""
+    contents = [entry["message"]["content"] for entry in entries if entry.get("type") == "user"]
+    blocks = [block for content in contents if isinstance(content, list) for block in content]
+    return json.dumps([block["content"] for block in blocks if block.get("type") == "tool_result"])
+
+
 @pytest.mark.timeout(300)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_copy_taken_while_the_engine_is_up_holds_no_placed_value(
@@ -70,11 +84,20 @@ async def test_a_copy_taken_while_the_engine_is_up_holds_no_placed_value(
         api = person(stack, uniq)
         key = uniq("key")
         await start_connect(api, CLAUDE_CODE, way="api_key", fields={"anthropic_api_key": key})
-        source = await opened(api, await template(api, uniq, kind=CLAUDE_CODE, keep_running=True))
+        source = await opened(
+            api, await template(api, uniq, kind=CLAUDE_CODE, keep_running=True, kind_settings=BASH_ALLOWED)
+        )
         await said(api, llm_stub, source, f"use {key}")
         assert conversation(engine_home(stack, source)) == [f"use {key}", f"reply to use {key}"]
+        await file_put(api, source, "key.txt", key.encode())
+        llm_stub.script([tool_call("Bash", command="cat key.txt", description="read"), reply("one")])
+        assert await input_reply(api, source, "one") == "reply to one"
+        assert key in _printed(kept_entries(engine_home(stack, source)))
+
         fork = await forked(api, source)
-        assert copied(stack, fork) == ["use [REDACTED]", "reply to use [REDACTED]"]
+        assert copied(stack, fork) == ["use [REDACTED]", "reply to use [REDACTED]", "one", "reply to one"]
+        assert "[REDACTED]" in _printed(copied_entries(stack, fork))
+        assert key not in json.dumps(copied_entries(stack, fork))
         await close(api, fork)
         await close(api, source)
 

@@ -95,15 +95,16 @@ async def _errors(api: ApiClient, session_id: str) -> list[tuple[int, dict[str, 
     return [(frame["turn"], frame["data"]) for frame in await events_named(api, session_id, "error")]
 
 
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize(
     ("end", "keep_running", "gone", "refusal"),
     [
         pytest.param(_engine_killed_as_asked, True, ENGINE_ENDED, ENGINE_ENDED, id="killed_as_asked"),
         pytest.param(_engine_killed_restoring, False, ENGINE_ENDED, PENDING, id="killed_restoring"),
-        pytest.param(_restore_lost, False, RESTORE_LOST, PENDING, id="restore_lost", marks=pytest.mark.timeout(300)),
+        pytest.param(_restore_lost, False, RESTORE_LOST, PENDING, id="restore_lost"),
     ],
 )
-async def test_a_rewind_its_engine_ended_in_is_refused_with_where_it_stopped_and_a_rewind_again_finishes_it(
+async def test_a_rewind_its_engine_ended_in_is_refused_with_where_it_stopped_cuts_nothing_and_a_rewind_again_ends_it(
     claude_agent_stack: TaiStack,
     llm_stub: LlmStub,
     uniq: Callable[[str], str],
@@ -124,12 +125,16 @@ async def test_a_rewind_its_engine_ended_in_is_refused_with_where_it_stopped_and
     ]
     assert "session.rewound" not in await event_names(api, session_id)
     await state(api, session_id, "idle")
+    await said(api, llm_stub, session_id, "three")
+    assert asked(llm_stub, "three", SAID) == ["one", "reply to one", "two", "reply to two", "three"]
 
     assert await rewound(api, session_id, 2) is True
     assert (session_workspace(stack, session_id) / NOTES).read_text(encoding="utf-8") == "one"
     record = recorded_rewind(engine_home(stack, session_id))
     assert record is not None
     assert (record.turn, record.files_done) == (2, True)
+    await said(api, llm_stub, session_id, "four")
+    assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "four"]
     await close(api, session_id)
 
 

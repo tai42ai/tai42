@@ -317,12 +317,13 @@ async def test_a_fork_of_a_session_with_no_turn_copies_nothing(
 
 
 async def test_a_fork_of_a_session_whose_turns_sent_nothing_copies_nothing(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq)
     await sent_nothing(claude_agent_stack, api, source)
     fork = await forked(api, source)
     assert copied(claude_agent_stack, fork) == []
+    await _begins_a_conversation(claude_agent_stack, api, llm_stub, fork)
     await close(api, fork)
     await close(api, source)
 

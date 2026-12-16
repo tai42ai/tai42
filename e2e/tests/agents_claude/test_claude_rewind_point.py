@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -55,6 +56,12 @@ from ._claude_support import BASH_ALLOWED, claude_code_killed, engine_home, sess
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
+#: The workspace file that holds a line for each Claude Code the engine connected, and the hook that writes it.
+_CONNECTS: Final = "connects.txt"
+_CONNECTS_NOTED: Final = {
+    "settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"echo one >> {_CONNECTS}"}]}]}}
+}
+
 
 @pytest.mark.timeout(240)
 @pytest.mark.parametrize("checkpoints", [True, False])
@@ -62,13 +69,17 @@ async def test_a_rewind_cuts_the_conversation_and_the_next_turn_goes_on_from_its
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], checkpoints: bool
 ) -> None:
     stack = claude_agent_stack
-    settings = {**WRITES, **(CHECKPOINTS if checkpoints else {})}
+    settings = {**WRITES, **_CONNECTS_NOTED, **(CHECKPOINTS if checkpoints else {})}
     api, session_id = await conversing(stack, uniq, kind_settings=settings)
     await wrote(api, llm_stub, stack, session_id, "one", "two")
     home = engine_home(stack, session_id)
     kept = lines_below(home, 2)
+    connects = session_workspace(stack, session_id) / _CONNECTS
+    before = len(connects.read_text(encoding="utf-8").splitlines())
 
     assert await rewound(api, session_id, 2) is checkpoints
+    # The restore of the files alone needs a Claude Code.
+    assert len(connects.read_text(encoding="utf-8").splitlines()) - before == (1 if checkpoints else 0)
     notes = session_workspace(stack, session_id) / NOTES
     assert notes.read_text(encoding="utf-8") == ("one" if checkpoints else "two")
     assert ledger(home) == kept
