@@ -342,7 +342,7 @@ def test_a_failure_the_platform_refuses_is_raised(monkeypatch: pytest.MonkeyPatc
     run(FakeSessionRuntime(), scenario)
 
 
-def test_a_hold_that_ended_is_raised_by_both() -> None:
+def test_a_session_with_no_compute_up_is_refused_by_both() -> None:
     async def scenario(hold: Hold) -> None:
         hold.runtime.compute = None
         with pytest.raises(RuntimeRefused, match=r"^session session-1 has no compute up$"):

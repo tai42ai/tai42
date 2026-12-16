@@ -140,10 +140,11 @@ then the base image's own user again. The installs run under root's own `pip` an
 configuration in the base image (its files and `ENV`), so its package index, proxy and certificates
 reach them; the packages land under `/opt/tai-env` whatever its `user`, `prefix`, `target` or
 `bin-links` say, while a `root` or `python` it sets moves them as it moves every other install
-there. The base image carries `python3` with its `venv` module
-where the definition names `pip` packages, `npm` with the `node` it runs on where it names `npm`
-packages, and `apt-get` where it names `apt` packages, with `env`, the program those steps set
-their own variables through, where it names `pip` or `apt` packages. The tag present is the
+there. `python3` with its `venv` module, where the definition names `pip` packages, and `npm`
+with the `node` it runs on, where it names `npm` packages, come from the base image or from the
+definition's own `apt` packages, which install first. The base image carries `apt-get` where the
+definition names `apt` packages, with `env`, the program those steps set their own variables
+through, where it names `pip` or `apt` packages. The tag present is the
 cache's hit; a failed build raises with its last output lines.
 
 ## Security model

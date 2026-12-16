@@ -151,9 +151,10 @@ then the base image's own user again. The installs run under root's own `pip` an
 configuration in the base image, its files and `ENV` among it, so the base image's package index,
 proxy and certificates reach them; the packages land under `/opt/tai-env` whatever its `user`,
 `prefix`, `target` or `bin-links` say, while a `root` or `python` it sets moves these installs as
-it moves every other install there. A base image whose definition names `pip` packages must
-carry `python3` with its `venv` module, one that names `npm` packages must carry `npm` with the
-`node` it runs on, and one that names `apt` packages must carry `apt-get`; one that names `pip` or
+it moves every other install there. A definition that names `pip` packages needs `python3` with
+its `venv` module, and one that names `npm` packages needs `npm` with the `node` it runs on, each
+from the base image or from the definition's own `apt` packages, which install first; a base image
+whose definition names `apt` packages must carry `apt-get`, and one whose definition names `pip` or
 `apt` packages must also carry `env`, the program those steps set their own variables through.
 The build runs on the `tai-sbx-egress` network, under the filter and the egress allow-list as a session there is, and
 only once the filter is installed. The image is tagged `tai-env:<the definition's digest>` and carries the platform's
