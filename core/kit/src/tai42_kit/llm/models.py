@@ -108,6 +108,8 @@ def _build_llm(provider: str, **kwargs) -> BaseChatModel:
         case "openai":
             from langchain_openai import ChatOpenAI
 
+            # The chat model streams no usage figures under a base URL unless asked to.
+            kwargs = {"stream_usage": True, **kwargs}
             return replay_chat_model_class(ChatOpenAI)(**carried("openai", kwargs, ChatOpenAI, _openai_call_parameters))
 
         case "google":

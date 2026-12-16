@@ -17,15 +17,16 @@ provider over the shape :func:`~tai42_kit.llm.models.shape_native_schema` produc
 * neither — refused loudly at compile with :class:`StructuredOutputUnsupportedError`,
   naming both missing capabilities, before any model call.
 
-This module owns the plan, the capability logic and the schema preparation; it builds
-no LangChain strategy object (that is the agents plugin's binding seam) so it stays
-free of the agent framework.
+This module owns the plan, the capability logic, the schema preparation and the rule that a
+JSON-Schema ``response_format`` carries the titles its structured-output names come from; it
+builds no LangChain strategy object (:mod:`tai42_kit.llm.structured_rail` binds the plan), so it
+stays free of the agent framework.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.utils.json_schema import dereference_refs
@@ -80,6 +81,73 @@ class StructuredOutputPlan:
     tool_schema: dict[str, Any] | type[BaseModel] | None = None
 
 
+class UntitledResponseFormatError(ValueError):
+    """A JSON-Schema ``response_format`` lacks a title a structured-output name is taken from."""
+
+
+def _is_title(value: Any) -> TypeGuard[str]:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _local_target(root: dict[str, Any], ref: str) -> Any:
+    """What the local ``ref`` (``#/…``) points at in ``root``, or ``None`` where it points at nothing."""
+    target: Any = root
+    for segment in ref.removeprefix("#").split("/")[1:]:
+        key = segment.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict):
+            target = target.get(key)
+        elif isinstance(target, list) and key.isdigit() and int(key) < len(target):
+            target = target[int(key)]
+        else:
+            return None
+    return target
+
+
+def _resolved(root: dict[str, Any], node: Any) -> Any:
+    """``node`` with its own local ``$ref`` chain followed, its sibling keys kept over the target's.
+
+    Only the node itself is resolved, never what it holds; a ref that is not local, points at
+    nothing that is an object, or comes back round leaves the node as it stands.
+    """
+    seen: set[str] = set()
+    while isinstance(node, dict) and isinstance(ref := node.get("$ref"), str) and ref.startswith("#"):
+        target = _local_target(root, ref)
+        if ref in seen or not isinstance(target, dict):
+            break
+        seen.add(ref)
+        node = {**target, **{key: value for key, value in node.items() if key != "$ref"}}
+    return node
+
+
+def _one_of_leaves(root: dict[str, Any], node: dict[str, Any]) -> list[Any]:
+    """The leaf variants of ``node``'s ``oneOf``, each resolved and a nested ``oneOf`` walked into, in order."""
+    leaves: list[Any] = []
+    for variant in node.get("oneOf", []):
+        resolved = _resolved(root, variant)
+        if isinstance(resolved, dict) and "oneOf" in resolved:
+            leaves.extend(_one_of_leaves(root, resolved))
+        else:
+            leaves.append(resolved)
+    return leaves
+
+
+def response_format_title(response_format: dict[str, Any]) -> str:
+    """The structured-output name of a JSON-Schema ``response_format``: its top-level ``title``.
+
+    The title is read with a root ``$ref`` resolved. Each ``oneOf`` leaf variant names the tool
+    the tool tier binds for it, so each needs its own title too. A missing or blank one raises
+    :class:`UntitledResponseFormatError`, a variant named by its 0-based place among the leaves.
+    """
+    root = _resolved(response_format, response_format)
+    title = root.get("title")
+    if not _is_title(title):
+        raise UntitledResponseFormatError("response_format needs a top-level title")
+    for index, variant in enumerate(_one_of_leaves(response_format, root)):
+        if not (isinstance(variant, dict) and _is_title(variant.get("title"))):
+            raise UntitledResponseFormatError(f"response_format oneOf variant {index} needs a non-empty title")
+    return title
+
+
 def _schema_dict_and_name(response_format: Any) -> tuple[dict[str, Any], str, Any]:
     """The authored ``(json_schema_dict, name, validation_schema)`` for a dict or pydantic class.
 
@@ -88,8 +156,7 @@ def _schema_dict_and_name(response_format: Any) -> tuple[dict[str, Any], str, An
     dict) while its JSON schema drives the native representability check.
     """
     if isinstance(response_format, dict):
-        name = response_format.get("title") or "Response"
-        return response_format, name, response_format
+        return response_format, response_format_title(response_format), response_format
     if isinstance(response_format, type) and issubclass(response_format, BaseModel):
         return response_format.model_json_schema(), response_format.__name__, response_format
     raise TypeError(
