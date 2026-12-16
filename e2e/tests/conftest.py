@@ -1054,8 +1054,8 @@ def sandbox_local_deep_stack(
 @pytest.fixture(scope="module")
 def sandbox_local_claude_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The sessions stack with the ``claude_code`` kind over the ``sandbox-local`` provider: a session runs the
-    real engine, under ``TAI_E2E_REAL=claude_agent`` on the Anthropic key. Its connections are made over random
-    connector keys. Seeded with a root key (``seed_auth=True``)."""
+    real engine on its owner's connection, and under ``TAI_E2E_REAL=claude_agent`` on the Anthropic key. Its
+    connections are made over random connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("sandbox-local-claude"),

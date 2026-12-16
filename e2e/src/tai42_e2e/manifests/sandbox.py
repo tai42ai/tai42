@@ -216,8 +216,9 @@ def _anthropic_credential_env() -> dict[str, str]:
 
 def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The sessions stack with the ``claude_code`` kind over the ``sandbox-local`` provider: a session's engine is
-    the real one, run by the ``python3`` of the harness's ``sandbox_local_base_path``. REAL leg: its turns run on the
-    Anthropic key. Access control is on (``seed_auth=True``)."""
+    the real one, run by the ``python3`` of the harness's ``sandbox_local_base_path``. It sets no credential: a
+    session runs on its owner's connection. REAL leg: its turns run on the Anthropic key. Access control is on
+    (``seed_auth=True``)."""
     base = _build_claude_code_sessions_stack(res, variants)
     switch = _switch()
     env = {**base.env, **_sandbox_local_env(res), "SANDBOX_LOCAL_BASE_PATH": switch.sandbox_local_base_path}
