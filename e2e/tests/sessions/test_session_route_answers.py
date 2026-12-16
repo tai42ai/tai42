@@ -80,7 +80,8 @@ async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_
 ) -> None:
     key = person_key(ownership_stack, uniq)
     api = key.api(ownership_stack.base_url())
-    route = await _route(api, uniq, key.key_id, "agent", await template(api, uniq, kind_settings={"hold": True}))
+    agent = await template(api, uniq, kind_settings={"hold": True, "unanswered_after_hold": True})
+    route = await _route(api, uniq, key.key_id, "agent", agent)
     user = uniq("end-user")
     await route_message(api, route, user, "held", wait_seconds=20)
     session_id = await route_opened_session(api, route)

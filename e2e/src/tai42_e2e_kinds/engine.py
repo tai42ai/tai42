@@ -34,7 +34,8 @@ question before its message, and the engine names its event's kind at the turn's
 neither. The engine can end under its holder where the script says (:data:`EngineGonePoint`): the kind reports it
 through ``rt.engine_gone`` from inside a kind call, from a task of its own after one, or between turns, and a turn the
 end cut stops as the holder ends it, its ``usage`` reported with no frame and no figure. Every event the script does
-not malform carries the engine's own frame id, unique per session across workers."""
+not malform carries the engine's own frame id, unique per session across workers. A held turn the script leaves
+unanswered ends, once stopped, with its usage alone, no reply."""
 
 from __future__ import annotations
 
@@ -269,6 +270,7 @@ class ScriptSettings(BaseModel):
     hold_call: HeldCall | None = None
     act_after_end: bool = False
     act_after_hold: bool = False
+    unanswered_after_hold: bool = False
     lose_worker_at: LossPoint | None = None
     lose_worker_after: int = Field(default=1, ge=1)
     malformed: Malformed | None = None
@@ -720,10 +722,13 @@ class ScriptedKind:
                     EngineFrame(event="message.delta", frame_id=self._frame(rt), text=word) for word in reply.split(" ")
                 ]
             frames.append(EngineFrame(event="message.final", frame_id=self._frame(rt), text=reply))
-        frames.append(EngineFrame(event="usage", frame_id=self._frame(rt), tokens=1))
+        frames.append(self._usage_frame(rt))
         if script.worded_work == "after":
             frames += self._worded_work_frames(rt, finished=True)
         return frames
+
+    def _usage_frame(self, rt: SessionRuntime) -> EngineFrame:
+        return EngineFrame(event="usage", frame_id=self._frame(rt), tokens=1)
 
     async def _present(
         self, rt: SessionRuntime, state: SessionEngineState, frames: list[EngineFrame]
@@ -798,6 +803,9 @@ class ScriptedKind:
                         await self._act_after_hold(rt, script)
                     raise
                 if rt.session.id in self._engine_ended:
+                    return
+                if script.unanswered_after_hold:
+                    yield _kind_event(self._usage_frame(rt))
                     return
             if script.ask is not None and script.ask_beside is not None:
                 beside = await self._asked_beside_call(rt, script.ask, script.ask_beside, state, interrupted)
