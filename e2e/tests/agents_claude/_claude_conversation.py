@@ -1,5 +1,5 @@
-"""The driving of the ``claude_code`` fork and rewind sets' sessions: a session of the kind and the turns its model is
-scripted for, what the model was asked, and the acts made or refused.
+"""The driving of a ``claude_code`` session's conversation: the turns its model is scripted for, work held, queued or
+run in the background, compactions, forks and rewinds, what the model was asked, and the acts made or refused.
 
 The engine and Claude Code run as they ship; the model's replies are the stack's ``llm_stub``'s.
 """

@@ -218,6 +218,13 @@ def told_results(request: dict[str, Any]) -> list[tuple[str, bool]]:
     return told
 
 
+def told_of_the_first_call(llm_stub: LlmStub) -> tuple[str, bool]:
+    """What the model was told, in its second and last call, of the tool call its first reply made."""
+    _, after = llm_stub.message_turns
+    (told,) = told_results(after)
+    return told
+
+
 async def model_held(llm_stub: LlmStub, count: int = 1) -> None:
     """Wait until ``count`` of the model's replies are held."""
 

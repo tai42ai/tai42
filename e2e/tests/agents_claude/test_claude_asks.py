@@ -30,7 +30,7 @@ from ._claude_support import (
     claude_session,
     sent_turn,
     signed_in,
-    told_results,
+    told_of_the_first_call,
     tool_call,
     turn_ended,
 )
@@ -92,13 +92,6 @@ async def _asking(
     return api, session_id, number, await event(api, session_id, "ask")
 
 
-def _told(llm_stub: LlmStub) -> tuple[str, bool]:
-    """What the model was told of the tool call its first reply made."""
-    _, after = llm_stub.message_turns
-    (told,) = told_results(after)
-    return told
-
-
 @pytest.mark.parametrize("asked", list(_ASKS))
 async def test_the_engine_s_ask_waits_for_the_person_and_their_answer_reaches_the_model(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], asked: str
@@ -114,7 +107,7 @@ async def test_the_engine_s_ask_waits_for_the_person_and_their_answer_reaches_th
     await api.post(f"/api/interactions/{raised['data']['ask_id']}/answer", json={"answer": answer})
 
     await turn_ended(api, session_id, number)
-    text, is_error = _told(llm_stub)
+    text, is_error = told_of_the_first_call(llm_stub)
     assert told[0] in text
     assert is_error is told[1]
     await state(api, session_id, "idle")
@@ -131,7 +124,7 @@ async def test_a_question_the_person_cancels_reaches_the_model_withdrawn_with_it
     await turn_ended(api, session_id, number)
     withdrawn = await event(api, session_id, "ask.withdrawn")
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "cancelled"}
-    assert _told(llm_stub) == ("the question was withdrawn (cancelled)", True)
+    assert told_of_the_first_call(llm_stub) == ("the question was withdrawn (cancelled)", True)
     await close(api, session_id)
 
 
@@ -145,7 +138,7 @@ async def test_a_question_nobody_answers_reaches_the_model_expired_and_its_turn_
     assert expired["data"] == {"ask_id": raised["data"]["ask_id"], "on_expiry": "resume"}
     ended = await turn_ended(api, session_id, number)
     assert ended["data"]["stopped"] is False
-    assert _told(llm_stub) == ("nobody answered before the question expired", True)
+    assert told_of_the_first_call(llm_stub) == ("nobody answered before the question expired", True)
     await close(api, session_id)
 
 
@@ -186,6 +179,6 @@ async def test_an_ask_raised_before_a_take_over_is_matched_by_its_frame_and_rais
     assert ended["data"]["stopped"] is False
     assert [frame["data"]["ask_id"] for frame in await events_named(api, session_id, "ask")] == [ask_id]
     assert await events_named(api, session_id, "ask.withdrawn") == []
-    text, is_error = _told(llm_stub)
+    text, is_error = told_of_the_first_call(llm_stub)
     assert (told[0] in text, is_error) == (True, told[1])
     await close(api, session_id)

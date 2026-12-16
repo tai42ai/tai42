@@ -33,6 +33,7 @@ from ._claude_support import (
     ran_turn,
     sent_turn,
     signed_in,
+    told_of_the_first_call,
     told_results,
     tool_call,
     turn_ended,
@@ -42,12 +43,6 @@ pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_cod
 
 _ECHO = "e2e_echo"
 _SLEEP = "e2e_sleep"
-
-
-def _told(llm_stub: LlmStub, reply: int = 1) -> tuple[str, bool]:
-    """What the model was told, in its call after its reply ``reply - 1``, of the tool call that reply made."""
-    (told,) = told_results(llm_stub.message_turns[reply])
-    return told
 
 
 def _search(tool: str) -> dict[str, object]:
@@ -66,7 +61,7 @@ async def test_a_call_runs_under_its_call_id_and_its_result_reaches_the_model(
     assert made["data"] == {"call_id": call_id, "name": _ECHO, "arguments": {"payload": "ping"}}
     (result,) = await events_named(api, session_id, "bridge.result")
     assert (result["data"]["call_id"], result["data"]["ok"]) == (call_id, True)
-    text, is_error = _told(llm_stub)
+    text, is_error = told_of_the_first_call(llm_stub)
     assert (json.loads(text), is_error) == (result["data"]["result"], False)
     assert "ping" in text
     assert "ask" not in await event_names(api, session_id)
@@ -82,7 +77,7 @@ async def test_a_call_the_tool_fails_hands_the_model_the_platform_s_error_as_it_
     (made,) = await events_named(api, session_id, "bridge.call")
     (result,) = await events_named(api, session_id, "bridge.result")
     assert (result["data"]["call_id"], result["data"]["ok"]) == (made["data"]["call_id"], False)
-    text, is_error = _told(llm_stub)
+    text, is_error = told_of_the_first_call(llm_stub)
     # Claude Code adds the tool's schema after the error of a call it had not loaded the definition of.
     assert (text.startswith(result["data"]["error"]), is_error) == (True, True)
     await close(api, session_id)
@@ -177,7 +172,7 @@ async def test_a_call_presented_again_after_a_take_over_is_answered_from_the_log
     ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False
     lost = f"call {call_id} was lost with its worker"
-    text, is_error = _told(llm_stub)
+    text, is_error = told_of_the_first_call(llm_stub)
     assert (text.startswith(lost), is_error) == (True, True)
     results = [frame["data"] for frame in await events_named(api, session_id, "bridge.result")]
     assert [(result["call_id"], result["error"]) for result in results] == [(call_id, lost)]
@@ -202,6 +197,6 @@ async def test_the_platform_s_ask_tool_called_by_the_model_asks_the_person_and_h
     await turn_ended(api, session_id, number)
     (result,) = await events_named(api, session_id, "bridge.result")
     assert result["data"]["call_id"] == asked["data"]["call_id"]
-    text, is_error = _told(llm_stub)
+    text, is_error = told_of_the_first_call(llm_stub)
     assert (is_error, "main" in text) == (False, True)
     await close(api, session_id)

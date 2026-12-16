@@ -27,7 +27,7 @@ from ._claude_support import (
     ran_turn,
     sent_turn,
     signed_in,
-    told_results,
+    told_of_the_first_call,
     tool_call,
     turn_ended,
 )
@@ -69,8 +69,7 @@ async def test_a_turn_across_a_take_over_hands_its_answer_once(
 
     ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False
-    _, after = llm_stub.message_turns
-    ((text, is_error),) = told_results(after)
+    text, is_error = told_of_the_first_call(llm_stub)
     assert ("yes" in text, is_error) == (True, False)
     logged = await kind_events(api, session_id, number)
     assert [name for name, _ in logged] == ["tool.call", "tool.result", "message.final", "usage"]
