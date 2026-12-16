@@ -228,12 +228,13 @@ class DockerSandboxSession(ManagedSandboxSession):
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
-        A host-side timeout kills the exec and raises :class:`SandboxExecTimeoutError`, its
-        counts taken as the kit's :func:`~tai42_kit.sandbox.sibling_kill_one_shot.run_one_shot`
-        states; output past ``max_output_bytes`` kills it the same way and returns its result
-        kept to the bound, marked truncated; any other failure (an engine error, a stdin it
-        cannot close, a cancelled call) kills it and propagates. A kill that fails, or finds a
-        process still holding the exec's output, then is logged and noted on the raised error.
+        A host-side timeout kills the exec and raises :class:`SandboxExecTimeoutError`; its counts
+        cover every byte the exec produced where its output ends within the grace after the kill,
+        else the bytes received, noted on the error as counts that may miss output; output past
+        ``max_output_bytes`` kills it the same way and returns its result kept to the bound, marked
+        truncated; any other failure (an engine error, a stdin it cannot close, a cancelled call)
+        kills it and propagates. A kill that fails, or finds a process still holding the exec's
+        output, then is logged and noted on the raised error.
         """
         exit_code, output = await self._run_to_completion(
             argv, cwd=cwd, stdin=stdin, timeout_seconds=timeout_seconds, max_output_bytes=max_output_bytes
@@ -249,7 +250,7 @@ class DockerSandboxSession(ManagedSandboxSession):
         timeout_seconds: float,
         max_output_bytes: int,
     ) -> tuple[int, OneShotOutput]:
-        """Run ``argv`` to completion as :meth:`_exec` states; returns its exit code and its output's bytes."""
+        """Run ``argv`` to completion; returns its exit code and its output's bytes."""
         exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, stdin=stdin is not None)
         output = OneShotOutput(max_bytes=max_output_bytes)
         exit_code = await run_one_shot(

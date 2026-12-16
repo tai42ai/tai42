@@ -111,17 +111,17 @@ class ManagedSandboxSession(ABC):
     ) -> ExecResult:
         """Run ``argv`` as given to completion in the absolute directory ``cwd``, under the compute's own environment.
 
-        As :meth:`~tai42_contract.sandbox.SessionSandbox.exec` states of the timeout. ``stdin`` is written, then
-        ended, where it is not ``None``. Output past ``max_output_bytes`` ends the exec; the result then carries
-        ``output_truncated`` with the bytes dropped.
+        On ``timeout_seconds``' expiry the exec is killed and :class:`~tai42_contract.sandbox.SandboxExecTimeoutError`
+        raised. ``stdin`` is written, then ended, where it is not ``None``. Output past ``max_output_bytes`` ends the
+        exec; the result then carries ``output_truncated`` with the bytes dropped.
         """
 
     @abstractmethod
     async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
         """Start ``argv`` as given, interactively, in the absolute directory ``cwd``, its stdin open.
 
-        It runs under the compute's own environment. As
-        :meth:`~tai42_contract.sandbox.SessionSandbox.exec_start` states of the timeout and the handle.
+        It runs under the compute's own environment. On ``timeout_seconds``' expiry the exec is killed and the
+        returned handle's ``output`` iterator raises :class:`~tai42_contract.sandbox.SandboxExecTimeoutError`.
         """
 
     @abstractmethod
