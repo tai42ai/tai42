@@ -528,11 +528,10 @@ def test_sandbox_abstract_methods_pinned_by_name():
         }
     )
     assert SessionSandbox.__abstractmethods__ == frozenset(
-        {"policy", "exec", "exec_start", "put_file", "get_file", "list_dir"}
+        {"workspace_path", "policy", "exec", "exec_start", "put_file", "get_file", "list_dir"}
     )
     assert SandboxSession.__abstractmethods__ == SessionSandbox.__abstractmethods__ | {
         "id",
-        "workspace_path",
         "info",
         "touch",
         "destroy",
