@@ -1,4 +1,4 @@
-"""The handing of a record's message to the session that took it, recorded right before that session's turn runs."""
+"""The handing of a record's message to its target, recorded right before the target is handed the turn."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from tai42_skeleton.conversations.models import MemoryAppended, TurnTarget
 
 
 class TurnHanding(BaseModel):
-    """The handing of a record's message to ``target``, the session that took it.
+    """The handing of a record's message to ``target``: the session that took it, or the model-call tool it runs.
 
     ``unseen_pending`` and ``memory_appended`` are what the turn's unseen read left pending and handed.
     """

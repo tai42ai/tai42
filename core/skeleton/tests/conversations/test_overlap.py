@@ -41,6 +41,7 @@ from .conftest import (
     NO_REPLY_WINDOW,
     NO_UNSEEN,
     BlockingTool,
+    DeclaresNoRunKind,
     EchoTool,
     FakeChannel,
     FakeManager,
@@ -517,7 +518,7 @@ async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(conversat
     assert conversations_env._strings.get(settings.keyspace.overlap_cancel_key(thread_id)) is None
 
 
-class _BlockingTools:
+class _BlockingTools(DeclaresNoRunKind):
     """A tool registry whose ``run_tool`` blocks until released — so a participant message can be
     accepted on the thread while a tool (here an event) turn is genuinely in flight."""
 

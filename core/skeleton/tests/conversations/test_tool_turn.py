@@ -27,6 +27,7 @@ from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     NO_REPLY_WINDOW,
     NO_UNSEEN,
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -865,7 +866,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
 
     seen: dict = {}
 
-    class _RecordingTools:
+    class _RecordingTools(DeclaresNoRunKind):
         async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None

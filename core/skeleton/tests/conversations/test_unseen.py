@@ -42,6 +42,7 @@ from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 
 from .conftest import (
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _settle,
@@ -542,7 +543,7 @@ async def _turn(text: str, provider_message_id: str, *, our_identity: str = "+15
     return record
 
 
-class _ScriptedTools:
+class _ScriptedTools(DeclaresNoRunKind):
     """A registry of tools that answer or raise in the order given, then echo.
 
     ``calls`` logs each dispatch as its tool, its message and the ids its ``turn.unseen`` lists.

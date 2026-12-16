@@ -37,6 +37,7 @@ from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import (
     NO_REPLY_WINDOW,
     NO_UNSEEN,
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _settle,
@@ -64,7 +65,7 @@ def files(conversations_env, monkeypatch: pytest.MonkeyPatch) -> Iterator[Memory
         yield records
 
 
-class _Tools:
+class _Tools(DeclaresNoRunKind):
     def __init__(self) -> None:
         self.ran_as: list[str | None] = []
         self.captured: list[tuple[str | None, str | None]] = []

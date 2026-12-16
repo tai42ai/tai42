@@ -35,6 +35,7 @@ from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.presets.bind import preset_bind
 
 from .conftest import (
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -67,7 +68,7 @@ async def test_the_event_door_turn_runs_in_its_own_run_context(conversations_env
 
     seen: dict = {}
 
-    class _CapturingTools:
+    class _CapturingTools(DeclaresNoRunKind):
         def __init__(self) -> None:
             self.calls: list[dict] = []
 
@@ -544,7 +545,7 @@ async def test_event_on_a_plain_thread_carries_no_person_fields(conversations_en
     assert "person_addresses" not in kwargs
 
 
-class _OrderedBlockingTools:
+class _OrderedBlockingTools(DeclaresNoRunKind):
     """A tool registry that blocks the FIRST turn until released and records the turn kind of
     each dispatch in the order it is invoked — so the FIFO's serialization is observable."""
 
@@ -671,7 +672,7 @@ async def _payload_arg_preset_tool(received: dict) -> Tool:
     )
 
 
-class _PresetTools:
+class _PresetTools(DeclaresNoRunKind):
     """Runs the conversation turn's kwargs through the real preset bind."""
 
     def __init__(self, tool: Tool) -> None:

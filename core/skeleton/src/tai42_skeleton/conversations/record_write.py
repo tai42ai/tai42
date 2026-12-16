@@ -395,7 +395,7 @@ class RecordWriteMixin(RecordStoreBase):
             )
 
     async def mark_turn_handed(self, message_id: str, handing: TurnHanding) -> None:
-        """Record ``handing`` of ``message_id``'s message, the session's turn on it to run.
+        """Record ``handing`` of ``message_id``'s message to its target, the turn on it to run.
 
         The record reads ``target_action`` ``"started"`` and the handing's target, ``unseen_pending`` and
         ``memory_appended`` from then on, whatever later writes of the record carry. A record that is gone raises.
@@ -409,7 +409,7 @@ class RecordWriteMixin(RecordStoreBase):
     async def take_back_turn_handed(self, message_id: str) -> bool:
         """Take back the handing of ``message_id``'s message; ``False`` where the record is gone.
 
-        The record reads the facts its turn's completion wrote again, and the session is handed its lines again.
+        The record reads the facts its turn's completion wrote again, and the target is handed its lines again.
         """
         key = self.settings.keyspace.record_key(message_id)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:

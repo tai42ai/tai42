@@ -4,11 +4,13 @@ The dispatch chokepoint enters :func:`door_run` once, around a door's outermost 
 every dispatch is NESTED: the guard is armed, so a nested dispatch applies no binding of its own.
 The door's binding applies ONCE, here: injections write the run input before the run, the merged
 binding is deposited for the span so a park deep inside captures it, and the updates apply after a
-clean terminal the door observed.
+clean terminal the door observed. The arguments a door owns are written over the run input after
+the injections, so no binding sets them.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -29,6 +31,20 @@ if TYPE_CHECKING:
 # Armed for the span of a door's run, so a NESTED dispatch (a tool the run itself dispatches) never
 # applies a binding — the door's binding is applied ONCE, around the outermost run.
 _binding_scope_armed: ContextVar[bool] = ContextVar("tai42_binding_scope_armed", default=False)
+
+
+# The arguments the door owns on the next outermost run it starts; a run takes them for its span alone.
+_door_arguments: ContextVar[Mapping[str, Any] | None] = ContextVar("tai42_door_arguments", default=None)
+
+
+@contextmanager
+def door_arguments(arguments: Mapping[str, Any]) -> Iterator[None]:
+    """Have the outermost run started in the body take ``arguments`` over its input, after its binding's injections."""
+    token = _door_arguments.set(arguments)
+    try:
+        yield
+    finally:
+        _door_arguments.reset(token)
 
 
 def outermost_run() -> bool:
@@ -79,22 +95,29 @@ async def door_run(
     Arms the binding guard and opens the run's own stage frame stack for the span. With a
     ``binding``: its injections write ``run_input`` in place before the drive, the binding (with the
     post-injection input and ``door_id``) is deposited for the span, and its updates apply over the
-    observed result after a clean terminal — one drive, one apply. ``None`` applies nothing.
+    observed result after a clean terminal — one drive, one apply. ``None`` applies nothing. The
+    arguments the door owns (:func:`door_arguments`) are then written over ``run_input``, and no run
+    the drive starts takes them again.
     """
+    owned = _door_arguments.get()
     armed_token = _binding_scope_armed.set(True)
+    owned_token = _door_arguments.set(None)
     try:
         with run_stage_scope():
             run = DoorRun()
             if binding is None:
+                run_input.update(owned or {})
                 yield run
                 return
             await apply_binding_injections(app, binding, run_input)
+            run_input.update(owned or {})
             with deferred_binding_scope(binding, run_input, door_id):
                 yield run
             if run.succeeded:
                 await apply_binding_updates(app, binding, run_input, run.result, door_id)
     finally:
+        _door_arguments.reset(owned_token)
         _binding_scope_armed.reset(armed_token)
 
 
-__all__ = ["DoorRun", "door_run", "nested_in_open_run", "outermost_run"]
+__all__ = ["DoorRun", "door_arguments", "door_run", "nested_in_open_run", "outermost_run"]

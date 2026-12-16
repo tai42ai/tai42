@@ -14,13 +14,11 @@ settled on the replies that name the turn.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
 from pydantic import ValidationError
-from tai42_contract.agent_kinds import MemoryRole
 from tai42_contract.conversations import ConversationRoute, Person, door_channel
 from tai42_contract.interactions import served_media_id
 from tai42_contract.sessions import SessionInput
@@ -28,23 +26,21 @@ from tai42_contract.states import StateContext
 from tai42_kit.interactions.door_contract import evaluate_door_contract, parked_entries_for_jq
 
 from tai42_skeleton.conversations import cache
-from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppended
+from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.outcome_settle import settle_replied_turn_writes
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
+from tai42_skeleton.conversations.turn.hand_over import hand_turn, take_back_turn
 from tai42_skeleton.conversations.turn.overlap import delivered_batch, turn_attachments
 from tai42_skeleton.conversations.turn.payload import turn_payload
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.routing import _multichannel_context
 from tai42_skeleton.conversations.turn.target import _resolve_existing_person
-from tai42_skeleton.conversations.turn.unseen import MemoryLine, ThreadUnseen, read_session_unseen
-from tai42_skeleton.conversations.turn_handing import TurnHanding
+from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_session_unseen
 from tai42_skeleton.interactions.parked_runs import list_parked_for
 from tai42_skeleton.sessions.input_binding import InputBinding, bind_input
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
-
-logger = logging.getLogger(__name__)
 
 
 class _OpenedRouteTurn:
@@ -54,20 +50,16 @@ class _OpenedRouteTurn:
         self,
         *,
         message_id: str,
-        session_id: str,
         shaped: ShapedInput,
         shaped_by_route: bool,
         binding: InputBinding | None,
-        pending: Sequence[str],
-        stamped: Sequence[MemoryLine],
+        unseen: ThreadUnseen,
     ) -> None:
         self._message_id = message_id
-        self._session_id = session_id
         self._input = shaped
         self._shaped_by_route = shaped_by_route
         self._binding = binding
-        self._pending = list(pending)
-        self._stamped = list(stamped)
+        self._unseen = unseen
 
     @property
     def input(self) -> ShapedInput:
@@ -82,14 +74,7 @@ class _OpenedRouteTurn:
         return self._binding
 
     async def hand(self) -> None:
-        lines: dict[str, list[MemoryRole]] = {}
-        for line in self._stamped:
-            lines.setdefault(line.record_id, []).append(line.role)
-        stamp = MemoryAppended(target_kind="session", target_name=self._session_id, lines=lines) if lines else None
-        await cache.get_conversations_manager().records.mark_turn_handed(
-            self._message_id,
-            TurnHanding(target=("session", self._session_id), unseen_pending=self._pending, memory_appended=stamp),
-        )
+        await hand_turn(self._message_id, self._unseen, self._unseen.waiting)
 
 
 async def _turn_replies(message_id: str, reply_ids: Sequence[str]) -> list[ConversationRecord]:
@@ -243,12 +228,10 @@ class RouteTurns:
             binding = InputBinding(state_binding=state_binding, state_context=scope.context)
         return _OpenedRouteTurn(
             message_id=record.message_id,
-            session_id=opening.session_id,
             shaped=shaped,
             shaped_by_route=scope is not None,
             binding=binding,
-            pending=unseen.waiting,
-            stamped=unseen.read_lines(),
+            unseen=unseen,
         )
 
     async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
@@ -257,11 +240,7 @@ class RouteTurns:
 
     async def take_back(self, message_id: str) -> None:
         """Take back the handing of ``message_id``'s message; a record that is gone hands nothing again."""
-        if not await cache.get_conversations_manager().records.take_back_turn_handed(message_id):
-            logger.warning(
-                "conversations: record %s is gone, so the handing of its message is not taken back",
-                message_id,
-            )
+        await take_back_turn(message_id)
 
 
 __all__ = ["RouteTurns"]

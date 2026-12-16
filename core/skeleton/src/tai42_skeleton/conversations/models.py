@@ -120,9 +120,9 @@ TurnTarget = tuple[ConversationTargetKind, str]
 
 
 class MemoryAppended(BaseModel):
-    """The thread lines one turn handed to a session, and that session.
+    """The thread lines one turn handed to its target, and that target: a session, or a model-call tool.
 
-    ``target_kind``/``target_name`` name the session that took them; ``lines`` maps each record's ``message_id`` to
+    ``target_kind``/``target_name`` name the target that took them; ``lines`` maps each record's ``message_id`` to
     the roles handed for it.
     """
 
@@ -407,11 +407,11 @@ class ConversationRecord(BaseModel):
     # the create step's route-gone branch and read back from that hash field; the operator sees
     # the honest marker on the record, not only a log line.
     route_missing: bool = False
-    # The thread lines this turn handed to the session that took its message, with that session. Written once, with
-    # ``target_action`` ``"started"``, the session as the target and ``unseen_pending``, right before the session's
-    # turn runs, onto its own hash field, so every later write of the record keeps it; a later turn of that session
-    # is handed none of these lines again. ``None`` when the turn handed none. Admin read door only; the caller read
-    # door withholds it.
+    # The thread lines this turn handed to its target, with that target: the session that took its message, or the
+    # model-call tool it runs. Written once, with ``target_action`` ``"started"``, the target and ``unseen_pending``,
+    # right before the target is handed the turn, onto its own hash field, so every later write of the record keeps
+    # it; a later turn of that target is handed none of these lines again. ``None`` when the turn handed none. Admin
+    # read door only; the caller read door withholds it.
     memory_appended: MemoryAppended | None = None
 
     # This record's sent messages, each with its part and the provider ids out-of-band
