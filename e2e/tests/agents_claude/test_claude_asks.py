@@ -1,9 +1,10 @@
 """The engine's questions to a ``claude_code`` session's person, on the holder's side, its engine and Claude Code real
 and its model scripted: each raised as the session's ask with what its frame carries and the platform's id handed
 back, its end — an answer, a withdrawal, the expiry — reaching the model as the tool's result, a background agent's
-ask raised through its work, and an ask the engine raised before a take-over matched by its frame and never raised
-again. An answer the engine holds no question for, inside a turn and between turns, is a state only the scripted
-engine reaches."""
+ask raised through its work, and an ask pending when its holder's worker is lost withdrawn with the turn, the fake
+sandbox's compute ending with the worker that holds it. An answer the engine holds no question for, inside a turn and
+between turns, is a state only the scripted engine reaches; an ask the engine raised before a take-over matched by its
+frame needs a compute that outlives its holder, which no host-process provider has."""
 
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
-    TAKE_OVER_DEADLINE,
     close,
     event,
     event_names,
@@ -30,8 +30,10 @@ from tai42_e2e.waiting import wait_for_async
 
 from ._claude_support import (
     DONE,
+    TAKE_OVER_CASE_TIMEOUT,
     claude_session,
     kind_events,
+    lost_with_its_compute,
     played,
     playing,
     sent_turn,
@@ -178,26 +180,25 @@ async def test_a_background_agent_s_ask_is_raised_through_its_work_and_its_answe
     await close(api, session_id)
 
 
+@pytest.mark.timeout(TAKE_OVER_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
-async def test_an_ask_raised_before_a_take_over_is_matched_by_its_frame_and_raised_once(
+async def test_an_ask_pending_at_a_take_over_is_withdrawn_with_its_turn_lost_with_the_compute(
     takeover_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    _, asks, _, _, answer, told = _ASKS["question"]
+    _, asks, _, _, _, _ = _ASKS["question"]
     api, session_id, number, raised = await _asking(takeover_stack, llm_stub, uniq, asks)
     ask_id = raised["data"]["ask_id"]
 
     async def persisted() -> bool:
         return ask_id in await pending_ids(api)
 
-    # An ask the lost holder logged and never persisted is withdrawn at the take-over.
     await wait_for_async(persisted, deadline=SESSION_DEADLINE, message=f"ask {ask_id} was never persisted")
     lose_the_holder(takeover_stack)
-    await api.post(f"/api/interactions/{raised['data']['ask_id']}/answer", json={"answer": answer})
 
-    ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
-    assert ended["data"]["stopped"] is False
+    await lost_with_its_compute(api, session_id, number, llm_stub)
+    withdrawn = [frame["data"] for frame in await events_named(api, session_id, "ask.withdrawn")]
+    assert withdrawn == [{"ask_id": ask_id, "cause": "worker lost"}]
     assert len(await events_named(api, session_id, "ask")) == 1
-    assert told[0] in _told(llm_stub)[0]
     await close(api, session_id)
 
 

@@ -1,9 +1,10 @@
 """The engine's calls of the platform's tools in a ``claude_code`` turn, on the holder's side, its engine and Claude
 Code real and its model scripted: each call run under its ``call_id`` and its end handed to the model, a definition
-listed to the model with its schema, the reach a turn's tools carry and its change, a call the stop ends, a call
-presented again after a take-over answered from the log, and the platform's own ``ask`` tool. A call and a
-definition outside the reach, and a call naming a turn that ended and no work, are states only the scripted engine
-reaches."""
+listed to the model with its schema, the reach a turn's tools carry and its change, a call the stop ends, a call in
+flight when its holder's worker is lost answered lost with the turn, the fake sandbox's compute ending with the worker
+that holds it, and the platform's own ``ask`` tool. A call and a definition outside the reach, and a call naming a
+turn that ended and no work, are states only the scripted engine reaches; a call presented again after a take-over
+needs a compute that outlives its holder, which no host-process provider has."""
 
 from __future__ import annotations
 
@@ -14,7 +15,6 @@ import pytest
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
     close,
     event,
     event_names,
@@ -29,9 +29,11 @@ from tai42_e2e.stack import TaiStack
 from ._claude_support import (
     CLAUDE_CODE,
     DONE,
+    TAKE_OVER_CASE_TIMEOUT,
     claude_session,
     engine_home,
     kind_events,
+    lost_with_its_compute,
     platform_call,
     played,
     playing,
@@ -171,8 +173,9 @@ async def test_a_call_in_flight_at_a_stop_is_answered_stopped_and_the_turn_ends_
     await close(api, session_id)
 
 
+@pytest.mark.timeout(TAKE_OVER_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
-async def test_a_call_presented_again_after_a_take_over_is_answered_from_the_log_and_its_turn_goes_on(
+async def test_a_call_in_flight_at_a_take_over_is_answered_lost_with_its_turn_lost_with_the_compute(
     takeover_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     llm_stub.script([platform_call(_SLEEP, seconds=25), DONE])
@@ -183,14 +186,10 @@ async def test_a_call_presented_again_after_a_take_over_is_answered_from_the_log
     call_id = made["data"]["call_id"]
     lose_the_holder(takeover_stack)
 
-    ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
-    assert ended["data"]["stopped"] is False
+    await lost_with_its_compute(api, session_id, number, llm_stub)
     lost = f"call {call_id} was lost with its worker"
-    assert _told(llm_stub) == (lost, True)
     results = [frame["data"] for frame in await events_named(api, session_id, "bridge.result")]
     assert [(result["call_id"], result["error"]) for result in results] == [(call_id, lost)]
-    names = await event_names(api, session_id)
-    assert (names.count("turn.started"), names.count("turn.ended")) == (1, 1)
     await close(api, session_id)
 
 

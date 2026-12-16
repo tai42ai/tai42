@@ -1,9 +1,11 @@
 """The turns a ``claude_code`` engine opens of its own, on the holder's side, its engine and Claude Code real and its
 model scripted: one a background task's end begins, opened with no kind and named at its end by the kind Claude Code
 gives it, two opened in order, one whose credential no longer resolves refused with the refusal's text, a task ending
-while a platform turn runs, and one going on across a take-over. An own turn opened under another kind, one read while
-a platform turn runs, the crossings of an ``engine_turn`` and a ``turn`` frame and one asked for while a version move
-shuts its engine down are states only the scripted engine reaches."""
+while a platform turn runs, and one running at a take-over lost with the fake sandbox's compute, which ends with the
+worker that holds it. An own turn opened under another kind, one read while a platform turn runs, the crossings of an
+``engine_turn`` and a ``turn`` frame and one asked for while a version move shuts its engine down are states only the
+scripted engine reaches; an own turn going on across a take-over needs a compute that outlives its holder, which no
+host-process provider has."""
 
 from __future__ import annotations
 
@@ -17,7 +19,6 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
-    TAKE_OVER_DEADLINE,
     close,
     event,
     events_named,
@@ -35,9 +36,11 @@ from ._claude_support import (
     CLAUDE_CODE,
     DONE,
     ENGINE_SCRIPTS,
+    TAKE_OVER_CASE_TIMEOUT,
     claude_session,
     engine_home,
     kind_events,
+    lost_with_its_compute,
     model_held,
     play,
     played,
@@ -170,8 +173,9 @@ async def test_a_task_that_ends_while_a_platform_turn_runs_reaches_the_model_and
     await close(api, session_id)
 
 
+@pytest.mark.timeout(TAKE_OVER_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
-async def test_an_engine_s_turn_running_at_a_take_over_goes_on_under_the_next_holder_and_ends_once(
+async def test_an_engine_s_turn_running_at_a_take_over_is_lost_with_the_compute_and_ends_once(
     takeover_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     region = {
@@ -186,12 +190,11 @@ async def test_an_engine_s_turn_running_at_a_take_over_goes_on_under_the_next_ho
     own = raised["turn"]
     assert own == number + 1
     lose_the_holder(takeover_stack)
-    await api.post(f"/api/interactions/{raised['data']['ask_id']}/answer", json={"answer": {"q1": "yes"}})
 
-    ended = await turn_ended(api, session_id, own, deadline=TAKE_OVER_DEADLINE)
-    assert ended["data"]["stopped"] is False
-    assert [frame["turn"] for frame in await events_named(api, session_id, "turn.started")] == [number, own]
-    assert [frame["turn"] for frame in await events_named(api, session_id, "turn.ended")] == [number, own]
+    await lost_with_its_compute(api, session_id, own, llm_stub)
+    started = [frame["turn"] for frame in await events_named(api, session_id, "turn.started")]
+    assert started[:2] == [number, own]
+    assert [frame["turn"] for frame in await events_named(api, session_id, "turn.ended")] == started
     await close(api, session_id)
 
 
