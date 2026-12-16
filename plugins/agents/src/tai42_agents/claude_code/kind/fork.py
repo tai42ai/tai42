@@ -66,7 +66,7 @@ async def fork_conversation(rt: SessionRuntime, source: SessionSandbox, turn: in
             failures; a piece read is not the one asked for; or the deployment's settings let no piece through.
         ConversationCommandError: A command of the source's engine ended in any other way, or printed what it
             never does.
-        SessionCommandError: A write under either home failed.
+        SessionCommandError: Either session's exec holds no ``HOME``, or a write under either home failed.
         SandboxError: The sandbox could not run a command, or the command passed its deadline.
     """
     settings = deployment_settings()
