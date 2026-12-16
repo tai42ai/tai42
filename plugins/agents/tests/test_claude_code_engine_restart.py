@@ -244,8 +244,9 @@ def test_a_reach_of_the_same_names_restarts_nothing() -> None:
         replace(IDLE, is_idle=False),
         replace(IDLE, work_open=True),
         replace(IDLE, turn_open=True),
+        replace(IDLE, turn_held=True),
     ],
-    ids=["running", "work", "turn"],
+    ids=["running", "work", "turn", "held turn"],
 )
 def test_a_placement_waits_for_the_quiet_moment(busy: EngineActivity) -> None:
     async def body(daemon: _Daemon) -> None:

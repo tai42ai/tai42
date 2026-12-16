@@ -68,6 +68,6 @@ class TaskLineage:
         """Whether the newest of the task's starts that were refused or admitted was refused."""
         return task_id in self._refused
 
-    def is_undecided(self, task_id: str) -> bool:
+    def is_undecided(self, task_id: str | None) -> bool:
         """Whether a start of the task was read that is neither refused nor admitted yet: its turn is held."""
-        return self._undecided[task_id] > 0
+        return task_id is not None and self._undecided[task_id] > 0

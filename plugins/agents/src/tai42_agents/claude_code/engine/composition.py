@@ -123,6 +123,7 @@ class Engine:
             connect_for_turn=lambda reach: self._subprocess.connect_for_turn(reach),
             on_interrupted=lambda: self._bridge.stop_turn(),
             on_quieter=self._restart_where_due,
+            begin_act=self._begin,
             with_log_tail=self._with_log_tail,
             turn_timeout_seconds=start_frame.turn_timeout_seconds,
             workspace=workspace,

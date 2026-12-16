@@ -351,12 +351,9 @@ async def test_an_agent_resumed_in_a_held_turn_is_refused_with_it() -> None:
 async def test_a_held_agents_acts_end_with_the_claude_code_they_came_from() -> None:
     async with a_life() as (life, holder):
         acts = await a_refused_agent_resumed_in_a_held_turn(life, holder)
-        holder.send(credentials("c-2", model="two"))
+        life.claude.write_unreadable_line()
         await acts.are_cut()
-        await until(lambda: len(life.clients) == 2)
-        holder.send(TurnOpenedFrame(seq=acts.resuming.seq, turn=2))
-        await until(lambda: work_events(holder))
-        await life.acted()
+        await holder.to_the_end()
         assert sent(holder, CallFrame) == []
         assert sent(holder, AskFrame) == []
 

@@ -408,7 +408,7 @@ async def _refuse(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMe
 
 async def _refuse_read(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMessage) -> None:
     lineage.refuse(start.task_id)
-    await tasks.refuse_start(start)
+    await tasks.refuse(start)
 
 
 async def _admit_read(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMessage, turn: int) -> None:
@@ -477,6 +477,66 @@ def test_an_agent_resumed_in_a_refused_turn_is_not_its_finished_runs(tasks: Engi
             assert await tasks.work_of("t") is None
 
     asyncio.run(go())
+
+
+# --- The refused tasks that are to be stopped -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("background", "later", "works"),
+    [
+        (True, [], {"t"}),
+        (False, [], set()),
+        (False, [updated("t", is_backgrounded=True)], {"t"}),
+        (False, [updated("t", status="completed")], set()),
+        (True, [updated("t", status="completed"), notified("t")], set()),
+    ],
+    ids=["started there", "in the foreground", "moved there", "ended in the foreground", "ended"],
+)
+def test_a_refused_task_is_to_be_stopped_once_while_it_runs_in_the_background(
+    tasks: EngineTasks, lineage: TaskLineage, background: bool, later: list[TaskMessage], works: set[str]
+) -> None:
+    async def go() -> None:
+        await _refuse(tasks, lineage, cast("TaskStartedMessage", started("t", background=background)))
+        for message in later:
+            await tasks.refuse(message)
+        assert tasks.take_refused_works() == works
+        assert tasks.take_refused_works() == set()
+
+    asyncio.run(go())
+
+
+def test_a_refused_task_resumed_in_a_turn_still_held_is_stopped_only_where_that_one_is_refused_too(
+    tasks: EngineTasks, lineage: TaskLineage
+) -> None:
+    async def go() -> None:
+        first, second = start_message("t", "r1"), start_message("t", "r2")
+        lineage.read_start(first)
+        lineage.read_start(second)
+        await _refuse_read(tasks, lineage, first)
+        assert tasks.take_refused_works() == set()
+        await _refuse_read(tasks, lineage, second)
+        assert tasks.take_refused_works() == {"t"}
+
+    asyncio.run(go())
+
+
+def test_an_open_works_agent_resumed_in_a_refused_turn_has_no_open_work(
+    tasks: EngineTasks, lineage: TaskLineage
+) -> None:
+    async def go() -> None:
+        await tasks.read(launched(lineage, "outer", by=None), 1)
+        await tasks.read(launched(lineage, "inner", by="outer", background=False), 1)
+        await tasks.read(notified("inner"), 1)
+        assert tasks.open_work_of("inner") == Binding(turn=1, work_id="outer-run")
+        await _refuse(tasks, lineage, start_message("inner", "r2"))
+        assert tasks.open_work_of("inner") is None
+        assert tasks.open_work_of("outer") == Binding(turn=1, work_id="outer-run")
+
+    asyncio.run(go())
+
+
+# --- An act that waits ----------------------------------------------------------------------
 
 
 def test_a_resumed_agents_act_waits_for_the_start_that_resumed_it(tasks: EngineTasks) -> None:

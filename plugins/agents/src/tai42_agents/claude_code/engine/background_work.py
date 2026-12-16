@@ -92,6 +92,8 @@ class EngineTasks:
         self._outbox_dir = outbox_dir
         self._runs: dict[str, Task] = {}
         self._current_runs: dict[str, str] = {}
+        # The refused tasks that run in the background, each until it ends or is taken to be stopped.
+        self._refused_works: set[str] = set()
         self._changed = asyncio.Condition()
 
     async def read(
@@ -104,14 +106,27 @@ class EngineTasks:
             return await self._update(message)
         return await self._finish(message)
 
-    async def refuse_start(self, message: TaskStartedMessage) -> None:
-        """Answer whoever waits for the task of a start the lineage has just taken as refused."""
+    async def refuse(self, message: TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage) -> None:
+        """Take a message of a task the lineage holds as refused, and answer whoever waits for that task."""
+        if isinstance(message, TaskNotificationMessage):
+            self._refused_works.discard(message.task_id)
+        elif _is_backgrounded(message) and not self._lineage.is_undecided(message.task_id):
+            # A later start that is still undecided shows that this run is over: the task runs as that start's.
+            self._refused_works.add(message.task_id)
         async with self._changed:
             self._changed.notify_all()
 
+    def take_refused_works(self) -> set[str]:
+        """The refused tasks that run in the background, each given once: they are to be stopped."""
+        works, self._refused_works = self._refused_works, set()
+        return works
+
     def open_work_of(self, task_id: str | None) -> Binding | None:
-        """The nearest open work from the task's current run up the runs whose calls started each, ``None`` if none."""
-        return self._open_work_from(self._current_run_of(task_id))
+        """The nearest open work from the task's current run up the runs whose calls started each, ``None`` if none.
+
+        A refused task is of none, whatever the run before the refused one was of.
+        """
+        return None if self._lineage.is_refused(task_id) else self._open_work_from(self._current_run_of(task_id))
 
     async def work_of(self, agent_id: str) -> Binding | None:
         """Whose an act of the agent is, once its newest start is refused or admitted: its open work's, else the turn's.
@@ -145,7 +160,7 @@ class EngineTasks:
             run_id=run_id,
             description=message.description,
             caller_run_id=caller_run_id,
-            backgrounded=data.get("is_backgrounded") is True,
+            backgrounded=_is_backgrounded(message),
             awaited=data.get("awaited") is True,
             turn=turn,
         )
@@ -155,7 +170,7 @@ class EngineTasks:
 
     async def _update(self, message: TaskUpdatedMessage) -> list[BoundEvent]:
         # A run's end is its notification's to tell: the update that precedes it carries no output.
-        if message.patch.get("is_backgrounded") is not True:
+        if not _is_backgrounded(message):
             return []
         task = self._run_of(message)
         if task.backgrounded or task.awaited or task.finished:
@@ -227,6 +242,12 @@ class EngineTasks:
             binding=self._open_work_from(task.caller_run_id) or Binding(turn=task.turn),
             event=EngineEvent(name="background.started", data={"work_id": task.work_id, "label": task.description}),
         )
+
+
+def _is_backgrounded(message: TaskStartedMessage | TaskUpdatedMessage) -> bool:
+    """Whether the message says that its task runs in the background, as it starts or from now on."""
+    facts = message.data if isinstance(message, TaskStartedMessage) else message.patch
+    return facts.get("is_backgrounded") is True
 
 
 def finished_result(

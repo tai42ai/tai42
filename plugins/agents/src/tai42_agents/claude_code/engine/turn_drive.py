@@ -105,8 +105,12 @@ class BackgroundWork(Protocol):
         """The nearest open work from the task up, ``None`` where there is none."""
         ...
 
-    async def refuse_start(self, message: TaskStartedMessage) -> None:
-        """Take the start of a task in a turn that was refused: what its agent does is no turn's and no work's."""
+    async def refuse(self, message: TaskMessage) -> None:
+        """Take a message of a task started in a turn that was refused: what it does is no turn's and no work's."""
+        ...
+
+    def take_refused_works(self) -> Iterable[str]:
+        """The refused tasks that run in the background, each given once."""
         ...
 
 
@@ -150,6 +154,7 @@ class TurnDrive:
         connect_for_turn: Callable[[Sequence[ReachTool]], Awaitable[bool]],
         on_interrupted: Callable[[], None],
         on_quieter: Callable[[], None],
+        begin_act: Callable[[Coroutine[Any, Any, None]], None],
         with_log_tail: Callable[[str], str],
         turn_timeout_seconds: float,
         workspace: Path,
@@ -166,6 +171,7 @@ class TurnDrive:
                 not; cancelled where the turn is stopped first.
             on_interrupted: Called once Claude Code has answered an interrupt.
             on_quieter: Called where the state turned idle, a work finished, or a turn ended or was refused.
+            begin_act: Runs an act as a task of its own; what it raises is the engine's end.
             with_log_tail: Gives an error's text with the last lines of the engine's log behind it.
             turn_timeout_seconds: How long the engine itself may run in one turn.
             workspace: Where an attachment's relative path starts.
@@ -178,6 +184,7 @@ class TurnDrive:
         self._connect_for_turn = connect_for_turn
         self._on_interrupted = on_interrupted
         self._on_quieter = on_quieter
+        self._begin_act = begin_act
         self._with_log_tail = with_log_tail
         self._turn_timeout_seconds = turn_timeout_seconds
         self._workspace = workspace
@@ -447,6 +454,7 @@ class TurnDrive:
             for message in held.messages:
                 await self._write_of_open_work(message)
             self._engine_turns.refuse_first()
+            self._stop_refused_works()
             self._engine_turns.ask_next()
             self._on_quieter()
         if not held.has_ended and await self._interrupt({}) is not None:
@@ -454,10 +462,8 @@ class TurnDrive:
 
     async def _write_of_open_work(self, message: Held) -> None:
         """Write a message of a refused turn where it is an open work's of an earlier one, and drop it where not."""
-        task_id = self._lineage.task_of(message)
-        # A task the refused turn resumed may have been started by an open work, and is the refused turn's now.
-        if self._lineage.is_refused(task_id) or self._work.open_work_of(task_id) is None:
-            await self._refuse_start(message)
+        if self._work.open_work_of(self._lineage.task_of(message)) is None:
+            await self._refuse(message)
         else:
             await self._write(message)
 
@@ -483,16 +489,28 @@ class TurnDrive:
                 await self._drop(message)
             else:
                 await self._write(message)
+        self._stop_refused_works()
         self._announce_number()
 
     async def _drop(self, message: Held) -> None:
         self._engine_turns.drop(message)
-        await self._refuse_start(message)
+        await self._refuse(message)
 
-    async def _refuse_start(self, message: Held) -> None:
+    async def _refuse(self, message: Held) -> None:
         if isinstance(message, TaskStartedMessage):
             self._lineage.refuse(message.task_id)
-            await self._work.refuse_start(message)
+        if isinstance(message, TaskMessage) and self._lineage.is_refused(message.task_id):
+            await self._work.refuse(message)
+
+    def _stop_refused_works(self) -> None:
+        """Have Claude Code stop what a refused turn left running in the background."""
+        for task_id in self._work.take_refused_works():
+            self._begin_act(self._stop_task(task_id))
+
+    async def _stop_task(self, task_id: str) -> None:
+        # Where the client is let go, the task ended with its subprocess.
+        if (client := self._client) is not None:
+            await self._ask(client.stop_task(task_id))
 
     def _announce_number(self) -> None:
         # What the refused turn asks before it ends is not the open turn's.
@@ -588,6 +606,7 @@ class TurnDrive:
             await self._read_of_turn(message)
         else:
             await self._read_of_task(message)
+        self._stop_refused_works()
 
     def _read_of_engine(self, message: Message) -> None:
         if isinstance(message, ConversationResetMessage):
@@ -618,12 +637,15 @@ class TurnDrive:
         if is_start:
             self._lineage.read_start(message)
         task_id = self._lineage.task_of(message)
-        if self._work.open_work_of(task_id) is not None:
+        if self._lineage.is_undecided(task_id):
+            # A held turn started or resumed it, an open work's agent too: whose it is comes with that turn's number.
+            self._engine_turns.hold_beside(message)
+        elif self._work.open_work_of(task_id) is not None:
             await self._write(message)
         elif is_start and task_id is None:
             await self._read_of_turn(message)
         elif self._engine_turns.holds_any:
-            # What it belongs to may be held, its task's start among it, or the start that resumes a refused task.
+            # What it belongs to may be held.
             self._engine_turns.hold_beside(message)
         elif self._lineage.is_refused(task_id):
             await self._drop(message)

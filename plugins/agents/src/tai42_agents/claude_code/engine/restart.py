@@ -92,7 +92,7 @@ class ClaudeCodeSubprocess:
         self._placement = placement
 
     async def restart_between_turns(self) -> None:
-        """Restart the subprocess where it is due and the moment is quiet, on the reach it has.
+        """Restart the subprocess where it is due and the moment is quiet, with no turn held, on the reach it has.
 
         Called at each fact that can make it so: a placement, the state ``idle``, a work's end, a turn's end or
         refusal, the loss of the subprocess.
@@ -103,10 +103,10 @@ class ClaudeCodeSubprocess:
         """
         async with self._alone():
             activity = self._read_activity()
-            if activity.turn_open:
+            if activity.turn_open or activity.turn_held:
+                # The work a held turn started, or the end of one read in it, is not told yet.
                 return
-            if not activity.turn_held:
-                self._raise_where_work_is_lost()
+            self._raise_where_work_is_lost()
             if self._started is None:
                 return
             if self._is_outdated(self._started) and self._is_quiet():

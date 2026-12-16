@@ -80,6 +80,7 @@ class ScriptedWork:
         self.may_read: asyncio.Event | None = None
         # By run: the open works, and the run whose call started each; by task, its current run.
         self._open: dict[str, Bound] = {}
+        self._refused_works: set[str] = set()
         self._callers: dict[str, str | None] = {}
         self._current: dict[str, str] = {}
 
@@ -105,13 +106,22 @@ class ScriptedWork:
         self._open[run_id] = Bound(turn, run_id)
         return [self._event(above or Bound(turn), "background.started", run_id)]
 
-    async def refuse_start(self, message: TaskStartedMessage) -> None:
+    async def refuse(self, message: TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage) -> None:
         if self.refusal_failure is not None:
             raise self.refusal_failure
-        self.refused.append(message.task_id)
+        if isinstance(message, TaskStartedMessage):
+            self.refused.append(message.task_id)
+            if message.data["is_backgrounded"]:
+                self._refused_works.add(message.task_id)
+        elif isinstance(message, TaskNotificationMessage):
+            self._refused_works.discard(message.task_id)
+
+    def take_refused_works(self) -> set[str]:
+        works, self._refused_works = self._refused_works, set()
+        return works
 
     def open_work_of(self, task_id: str | None) -> Bound | None:
-        return self._open_from(self._current_run_of(task_id))
+        return None if self._lineage.is_refused(task_id) else self._open_from(self._current_run_of(task_id))
 
     def _current_run_of(self, task_id: str | None) -> str | None:
         return None if task_id is None else self._current.get(task_id)
@@ -160,6 +170,7 @@ class TurnEngine:
             connect_for_turn=self._connect_for_turn,
             on_interrupted=self._count_interrupt,
             on_quieter=self._count_quieter,
+            begin_act=self._begin_act,
             with_log_tail=self.with_log_tail,
             turn_timeout_seconds=self.turn_timeout_seconds,
             workspace=self.workspace,
@@ -212,6 +223,9 @@ class TurnEngine:
         task = asyncio.create_task(act)
         self.tasks.append(task)
         return task
+
+    def _begin_act(self, act: Coroutine[Any, Any, None]) -> None:
+        self.start(act)
 
     def turn(self, number: int, text: str | None = "hello", *attachments: Attachment) -> asyncio.Task[None]:
         return self.start(self.drive.run_turn(turn_frame(number, text, *attachments)))

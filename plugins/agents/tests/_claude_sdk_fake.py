@@ -101,7 +101,7 @@ class ScriptedClaude:
         self._seen: Counter[type[Act]] = Counter()
         self._acted = asyncio.Event()
         self._refused_connects: deque[str | Exception] = deque()
-        self._answers: dict[str, _Success | _Refusal | _Held | _Unanswered] = {}
+        self._answers: dict[str, _Success | _Refusal | _Held | _Unanswered] = {"stop_task": _Success({})}
         self._waiting: dict[str, list[str]] = {}
         self._process: _ScriptedProcess | None = None
         # The process's own requests, by id, until the client answers.
