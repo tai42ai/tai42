@@ -35,6 +35,7 @@ from tai42_contract.conversations import (
     Person,
     PersonAddress,
     ReplyTexts,
+    channel_door,
     conversation_door_kind,
 )
 from tai42_contract.interactions.models import MediaKind
@@ -77,6 +78,7 @@ from tai42_skeleton.conversations.turn import reply_window as reply_window_modul
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
@@ -325,7 +327,7 @@ def durable_manager(**stores: object) -> RedisConversationsManager:
 
 
 class _EchoInput(BaseModel):
-    user_message: str = ""
+    user_message: TemplatedText | None = None
 
 
 class _AskingAgent(MemorylessTestAgent):
@@ -667,6 +669,10 @@ _TURN_LOGGER = "tai42_skeleton.conversations.turn"
 # directly hands it.
 NO_REPLY_WINDOW = ReplyWindow(state="none", closes_at=None)
 
+# The unseen block a turn carries when nothing on its thread is unseen: what a test driving a turn
+# seam directly hands it.
+NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("tool", "echo"))
+
 
 class EchoTool:
     """A tool registry whose tool records each dispatch as ``(message, thread)`` in ``calls`` — the thread its door
@@ -769,6 +775,7 @@ def _channel_route(
     route_name: str = "line",
     our_identity: str = "+15550001111",
     *,
+    channel: str = "twilio",
     target_kind: ConversationTargetKind = "agent",
     initial_mode: ConversationMode = "agent",
     turns_per_hour_override: int | None = None,
@@ -777,7 +784,7 @@ def _channel_route(
     return ChannelConversationRoute(
         owner="svc",
         route_name=route_name,
-        door="channel:twilio",
+        door=channel_door(channel),
         target_kind=target_kind,
         target_name="echo",
         runs_as="svc",

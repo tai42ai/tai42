@@ -1,52 +1,48 @@
-"""The host-subprocess session.
+"""The session of a local compute: its execs inside the holder's namespaces, its files from the host.
 
-``LocalSandboxSession`` implements only the runtime I/O the contract asks of a
-:class:`~tai42_contract.sandbox.SandboxSession` — ``workspace_path``, ``stat_path``, ``exec``,
-``exec_start``, ``put_file``, ``get_file`` — over a plain host subprocess (a
-:class:`~tai42_kit.sandbox.HostProcess`, its interactive exec a
-:class:`~tai42_kit.sandbox.HostExecHandle`) and the host filesystem; the ledger/TTL
-bookkeeping (``id`` / ``info`` / ``touch`` / ``destroy``) is inherited from
-:class:`~tai42_kit.sandbox.ManagedSandboxSession`.
+``LocalSandboxSession`` implements the kit's runtime primitives. Every exec enters the session's
+namespaces through its :class:`~tai42_sandbox_local.namespace_entry.NamespaceEntry`, as a
+:class:`~tai42_kit.sandbox.HostProcess` (its interactive exec a :class:`~tai42_kit.sandbox.HostExecHandle`)
+spawned with the provider's ``PATH`` alone: what else a command runs under is the kit's, through the exec's
+own channels. The paths an exec sees are the session's root's; the files door is the provider's own process,
+outside the namespaces, so it acts on the host directory mounted at the workspace's path.
 
-SECURITY INVARIANTS held here:
-
-- CLEAN env — a subprocess is spawned with a fixed ``PATH`` base plus the session's
-  ``spec.env`` and any per-exec ``env`` overlay, NEVER the host ``os.environ``. A
-  ``SecretStr`` value is unwrapped ONLY at the spawn call, never into a repr/log/error.
-- HOST I/O AT THE KIT'S PATH — the session answers what is at a host path, every link
-  answered with its own target, and performs real host I/O at the path the kit resolved;
-  the containment of every path and relative ``cwd`` is the kit's.
-- LOUD failure — every host error surfaces as a typed
-  :class:`~tai42_contract.sandbox.SandboxError`; the only swallowed case is the
-  contract's idempotent no-op on destroy (an already-gone directory). A kill reaches a
-  process group only while the kit's anchor holds it (:class:`~tai42_kit.sandbox.HostProcess`),
-  so a released group is never signalled and a kill is never a shot at a reused id.
+The containment of every path and relative ``cwd`` is the kit's. Every host error surfaces as a typed
+:class:`~tai42_contract.sandbox.SandboxError`. A kill reaches a process group only while the kit's anchor
+holds it (:class:`~tai42_kit.sandbox.HostProcess`), so a released group is never signalled and a kill is
+never a shot at a reused id.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from pydantic import SecretStr
-from tai42_contract.sandbox import (
-    ExecResult,
-    SandboxDurability,
-    SandboxError,
-    SandboxExecHandle,
-)
+from tai42_contract.sandbox import ExecResult, SandboxDirEntry, SandboxError, SandboxExecHandle
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, ManagedSandboxSession, run_host_process
-from tai42_kit.sandbox.host_files import read_host_file, stat_host_path, write_host_file
+from tai42_kit.sandbox.host_files import (
+    list_host_directory,
+    pack_host_directory,
+    read_host_file,
+    stat_host_path,
+    unpack_into_host_directory,
+    write_host_file,
+)
 from tai42_kit.sandbox.session import PathEntry
+
+from tai42_sandbox_local.execs import ComputeExecs
+from tai42_sandbox_local.namespace_entry import NamespaceEntry
+from tai42_sandbox_local.session_root import PRIVATE_TMP_MOUNT, WORKSPACE_MOUNT
 
 if TYPE_CHECKING:
     from tai42_sandbox_local.provider import LocalSandbox
 
 
 class LocalSandboxSession(ManagedSandboxSession):
-    """One host-subprocess session over a workspace directory on the host filesystem.
+    """One session of a compute directory: its execs in the holder's namespaces, its workspace a host directory.
 
-    Its ``id`` is its compute directory: its record, and an ephemeral session's scratch workspace inside.
+    Its ``id`` is its compute directory.
     """
 
     def __init__(
@@ -54,146 +50,114 @@ class LocalSandboxSession(ManagedSandboxSession):
         *,
         sandbox: LocalSandbox,
         session_id: str,
-        workspace_path: str,
-        durability: SandboxDurability,
+        entry: NamespaceEntry,
+        workspace_disk: str,
+        home_path: str,
         base_path: str,
-        spec_env: dict[str, SecretStr],
-        sidecar_path: str | None,
+        execs: ComputeExecs,
     ) -> None:
-        """Bind the session to its realpath-resolved ``workspace_path``, base env and sidecar."""
+        """Bind the session to its namespaces' ``entry``, the host directory ``workspace_disk`` and ``execs``.
+
+        ``workspace_disk`` is the directory mounted at the workspace's path, with no symbolic link on it.
+        Every exec is spawned with ``base_path`` as its ``PATH``.
+        """
         super().__init__(sandbox=sandbox, session_id=session_id)
-        # The ABSOLUTE, realpath-resolved workspace root.
-        self._workspace_path = workspace_path
-        self._durability: SandboxDurability = durability
-        self._base_path = base_path
-        self._spec_env = dict(spec_env)
-        self._sidecar_path = sidecar_path
-        self._handles: list[HostExecHandle] = []
+        self._entry = entry
+        self._workspace_disk = workspace_disk
+        self._home_path = home_path
+        self._env = {"PATH": base_path}
+        self._execs = execs
 
     @property
     def workspace_path(self) -> str:
-        """The absolute, realpath-resolved workspace root on the host filesystem."""
-        return self._workspace_path
+        """Where the workspace is mounted in the session's root."""
+        return WORKSPACE_MOUNT
 
     @property
-    def durability(self) -> SandboxDurability:
-        """This session's durability (``ephemeral`` or ``persistent``)."""
-        return self._durability
+    def home_path(self) -> str:
+        """Where the home is mounted in the session's root: the home path the session's row names."""
+        return self._home_path
 
     @property
-    def sidecar_path(self) -> str | None:
-        """The sidecar file of a persistent workspace disk, removed with it; ``None`` for an ephemeral session."""
-        return self._sidecar_path
+    def private_dir_path(self) -> str:
+        """The session root's own ``tmpfs``, which dies with the holder's mount namespace."""
+        return PRIVATE_TMP_MOUNT
 
-    # -- env ----------------------------------------------------------------------
-
-    def _build_env(self, env: dict[str, SecretStr] | None) -> dict[str, str]:
-        """The CLEAN subprocess env: the fixed ``PATH`` base, overlaid by ``spec.env`` then per-exec ``env``.
-
-        Per-exec keys win, a supplied ``PATH`` wins over the base. SecretStr values are
-        unwrapped ONLY here, never logged.
-        """
-        merged: dict[str, str] = {"PATH": self._base_path}
-        for key, value in self._spec_env.items():
-            merged[key] = value.get_secret_value()
-        if env:
-            for key, value in env.items():
-                merged[key] = value.get_secret_value()
-        return merged
+    def _host_path(self, path: str) -> str:
+        """The host path of the workspace path ``path``, as the kit resolved it."""
+        if path == WORKSPACE_MOUNT:
+            return self._workspace_disk
+        inside = path.removeprefix(f"{WORKSPACE_MOUNT}/")
+        if inside == path:
+            raise SandboxError(f"path {path!r} is outside the workspace of session {self.id}")
+        return os.path.join(self._workspace_disk, inside)
 
     # -- exec ---------------------------------------------------------------------
 
-    async def _spawn(
+    async def _spawn(self, argv: Sequence[str], *, cwd: str, stdin: bool) -> HostProcess:
+        """Spawn ``argv`` in the session's namespaces, in ``cwd``, with the provider's ``PATH`` alone."""
+        return await self._entry.spawn(argv, cwd=cwd, env=self._env, stdin=stdin)
+
+    async def _exec(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, str],
-        stdin: bool,
-    ) -> HostProcess:
-        """Spawn a host subprocess in its own session/process-group, anchored by the kit.
-
-        The anchor lets a later kill reach what the command leaves in its group. A spawn
-        failure (a missing binary, an unwritable cwd, an env the host cannot hold) raises a
-        typed error NAMING the binary, never any env value.
-        """
-        if not argv:
-            raise SandboxError("sandbox exec requires a non-empty argv")
-        try:
-            return await HostProcess.spawn(argv, cwd=cwd, env=env, stdin=stdin)
-        except (OSError, ValueError) as exc:
-            raise SandboxError(f"sandbox exec could not spawn {argv[0]!r}: {exc}") from exc
-
-    async def exec(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
         A host-side timeout kills the process and raises :class:`SandboxExecTimeoutError`; output past
-        ``output_max_bytes`` kills it and returns its result kept to the bound, marked truncated; any
-        other failure (a failed stdin write, a cancelled call) kills it and propagates.
+        ``max_output_bytes`` kills it and returns its result kept to the bound, marked truncated; any
+        other failure (a failed stdin write, a cancelled call, the compute's end) kills it and propagates.
         """
-        process = await self._spawn(
-            argv,
-            cwd=cwd,
-            env=self._build_env(env),
-            stdin=stdin is not None,
-        )
-        return await run_host_process(
-            process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
+        async def _run() -> ExecResult:
+            process = await self._spawn(argv, cwd=cwd, stdin=stdin is not None)
+            return await run_host_process(
+                process, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=max_output_bytes
+            )
+
+        return await self._execs.run(_run)
+
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
         """Start ``argv`` as a live interactive subprocess and return its :class:`SandboxExecHandle`.
 
         The exec's ``timeout_seconds`` deadline is fixed as it is spawned, so the handle's output
         is bounded by what is left of it whenever the caller first reads.
         """
         deadline = ExecDeadline.from_now(timeout_seconds)
-        process = await self._spawn(
-            argv,
-            cwd=cwd,
-            env=self._build_env(env),
-            stdin=True,
-        )
-        handle = HostExecHandle(process, deadline=deadline)
-        self._handles.append(handle)
-        return handle
 
-    # -- file transfer ------------------------------------------------------------
+        async def _launch() -> HostExecHandle:
+            process = await self._spawn(argv, cwd=cwd, stdin=True)
+            return HostExecHandle(process, deadline=deadline)
 
-    async def stat_path(self, path: str) -> PathEntry | None:
-        """What is at the host ``path``, its last component not followed."""
-        return stat_host_path(path)
+        return await self._execs.start(_launch)
 
-    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
-        """Write ``data`` to the regular file at the resolved host ``path``, its missing directories made."""
-        await write_host_file(path, data)
+    # -- files --------------------------------------------------------------------
 
-    async def get_file(self, path: str) -> bytes:
-        """Read the regular file at the resolved host ``path``."""
-        return await read_host_file(path)
+    async def _stat(self, path: str) -> PathEntry | None:
+        """What is at ``path``, its last component not followed, a link answered with its own target."""
+        return stat_host_path(self._host_path(path))
 
-    # -- teardown -----------------------------------------------------------------
+    async def _put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+        """Write ``data`` to the regular file at ``path``, its missing directories made."""
+        await write_host_file(self._host_path(path), data)
 
-    async def terminate_handles(self) -> None:
-        """Kill every interactive subprocess this session started, and whatever each left running in its process group.
+    async def _get_file(self, path: str) -> bytes:
+        """Read the regular file at ``path``."""
+        return await read_host_file(self._host_path(path))
 
-        Idempotent on an already-killed handle. Called by the provider teardown primitive.
-        """
-        for handle in self._handles:
-            await handle.kill()
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        """Land every member of ``tar_stream`` under the directory ``path`` as it is, ``path`` made where missing."""
+        await unpack_into_host_directory(path, tar_stream, root=WORKSPACE_MOUNT, host_path=self._host_path)
+
+    async def _get_directory(self, path: str) -> bytes:
+        """The directory ``path`` as a tar stream of every entry, its members ``.`` and ``./…``."""
+        return await pack_host_directory(self._host_path(path))
+
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
+        """Every entry of the directory ``path``, each read as it is."""
+        return list_host_directory(self._host_path(path))

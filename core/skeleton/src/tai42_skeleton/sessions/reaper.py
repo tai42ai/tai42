@@ -1,6 +1,7 @@
 """The sessions' walk: once per interval, every session not yet removed, acted on by a command its holder executes.
 
-One walk runs at a time (a Redis ``SET NX PX`` of the interval's length). Per session, in order: past
+A tick walks only while a sandbox provider and the skeleton store back sessions, read at the tick. One walk
+runs at a time (a Redis ``SET NX PX`` of the interval's length). Per session, in order: past
 its deadline, the ``expire``; idle with its compute up, the ``sleep``; held by nobody with something
 to hold, its take-over by this worker; past its ``removal_at``, ``closed`` or ``expired``, the
 ``remove``. A walk that wrote a command is a sender: it tries the hold after the write, as every sender does. A
@@ -16,10 +17,13 @@ import secrets
 from datetime import UTC, datetime
 from typing import Final
 
+from tai42_contract.app import tai42_app
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.db import component_store_configured
 
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.sessions.actor.compute import compute_state
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten
@@ -105,7 +109,9 @@ async def walk_session(record: SessionRecord, now: datetime) -> None:
 
 
 async def walk_once() -> None:
-    """One walk over every session not yet removed, where this worker took the walk's lock."""
+    """One walk over every session not yet removed, where sessions are backed and this worker took the walk's lock."""
+    if tai42_app.sandboxes.sandbox is None or not component_store_configured(SKELETON_COMPONENT):
+        return
     interval = sessions_settings().reap_interval_seconds
     if not await _walk_lock(interval):
         return

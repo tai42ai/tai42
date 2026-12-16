@@ -147,7 +147,7 @@ class WhatsAppChannel:
         message sent, the media first.
         """
         settings = whatsapp_settings()
-        address = self.resolve_address(delivery.recipient, None)
+        address = self.resolve_address(delivery.recipient, delivery.sender_identity)
         phone_number_id, target = address.our_identity, address.address
 
         # Display media rides ahead of the question — sent before any reservation, so
@@ -200,19 +200,17 @@ class WhatsAppChannel:
         The pair's pending reservation is dropped only while it is still held for
         ``settlement.interaction_id`` (a newer ask's hold on the same pair stays), and an
         endpoint-driven form's data-endpoint sidecar is deleted. The pair is resolved exactly as ``deliver``
-        resolved it: the configured default ``phone_number_id`` and the recipient ``wa_id``; a
-        settle with no recipient holds nothing, since ``deliver`` refuses a missing recipient
+        resolved it, by ``resolve_address`` over the settlement's recipient and sender identity; a
+        settlement with no recipient holds nothing, since ``deliver`` refuses a missing recipient
         before any reservation. Idempotent, and a no-op when nothing is held (a link-answered
         format never reserved). The medium shows no settled state: the question already in the
         chat is left as it is. A store fault raises a retryable :class:`ChannelDeliveryError`.
         """
         if settlement.recipient is None:
             return
-        phone_number_id = require_delivery_setting(
-            whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
-        )
+        address = self.resolve_address(settlement.recipient, settlement.sender_identity)
         try:
-            released = await release_pending_for(phone_number_id, settlement.recipient, settlement.interaction_id)
+            released = await release_pending_for(address.our_identity, address.address, settlement.interaction_id)
             await drop_endpoint_form(settlement.interaction_id)
         except RedisError as exc:
             raise ChannelDeliveryError(
@@ -279,16 +277,18 @@ class WhatsAppChannel:
         *,
         recipient: str,
         sender_identity: str | None = None,
-        provider_message_id: str | None = None,
+        medium_message_id: str | None = None,
         active: bool = True,
     ) -> None:
-        """Assert the "working-on-it" typing indicator against the inbound message.
+        """Assert the "working-on-it" typing indicator against the participant's newest message.
 
         Meta ties the typing indicator to the mark-as-read request for a specific
         inbound ``wamid`` and offers no explicit stop — it dismisses on the reply or
-        after 25 s — so ``active=False`` is a documented no-op. With no inbound
-        ``provider_message_id`` there is no message to attach typing to, so the call
-        returns quietly. Otherwise it resolves the sending ``phone_number_id`` exactly
+        after 25 s — so ``active=False`` is a documented no-op. ``medium_message_id`` is
+        the participant's newest WhatsApp message as the platform recorded it, whatever
+        resumed the run. With none (the participant wrote nothing within the retention,
+        as on a conversation the operator started) there is no message to attach typing
+        to, so the call returns quietly. Otherwise it resolves the sending ``phone_number_id`` exactly
         as ``notify`` does (``sender_identity`` else the configured default) and
         re-sends the combined read+typing body (re-marking read is idempotent). A send
         failure raises ``ChannelDeliveryError`` for the caller's refresh loop to log
@@ -296,7 +296,7 @@ class WhatsAppChannel:
         """
         if not active:
             return
-        if provider_message_id is None:
+        if medium_message_id is None:
             return
         if sender_identity is not None:
             phone_number_id = sender_identity
@@ -304,4 +304,4 @@ class WhatsAppChannel:
             phone_number_id = require_delivery_setting(
                 whatsapp_settings().default_phone_number_id, "CHANNEL_WHATSAPP_DEFAULT_PHONE_NUMBER_ID"
             )
-        await mark_read_typing(phone_number_id, provider_message_id)
+        await mark_read_typing(phone_number_id, medium_message_id)

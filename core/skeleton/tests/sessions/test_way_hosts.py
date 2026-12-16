@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterator
+import socket
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
+from ipaddress import ip_network
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -18,7 +20,11 @@ from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.store import LiveConnection
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_contract.sessions import AgentTemplate
-from tai42_kit.sandbox import ManagedSandboxSession
+from tai42_kit.net.name_lookup_testing import lookup_answering
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
+from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
+from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
@@ -234,12 +240,26 @@ class _RecordingSandbox(PreparingSandbox):
         super().__init__()
         self.specs: list[SandboxSessionSpec] = []
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+    async def _create_compute(
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
+    ) -> ProviderRef:
         self.specs.append(spec)
-        return await super()._create_session_resources(spec)
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
+
+
+# The way hosts a held session's create resolves, each to one public address; no other name resolves.
+_EXAMPLE_ADDRESSES = {name: ["93.184.216.34"] for name in ("api.eu.example.test", "eu-auth.example.test")}
 
 
 def _held(monkeypatch: pytest.MonkeyPatch, kind: ScriptedKind) -> tuple[HeldSession, _RecordingSandbox]:
+    engine_host = ReachEntry("engine.example.test", (ip_network("93.184.216.34/32"),))
+    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(engine_host,), unread_kinds=()))
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering(_EXAMPLE_ADDRESSES))
     sandbox = _RecordingSandbox()
     sandbox.bind_policy(SandboxPolicy(egress="egress", isolation="none", scrub_transcript=False, durable=True))
     monkeypatch.setattr(

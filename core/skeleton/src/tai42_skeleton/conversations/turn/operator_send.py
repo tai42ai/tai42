@@ -57,9 +57,12 @@ async def operator_send(
     any state is
     written.
 
+    The send is a transcript write and nothing else: a tool target reads the operator's line at its
+    next turn, in that turn's ``turn.unseen``.
+
     The create → spawn runs under the thread's per-thread FIFO (:meth:`TurnCaps.run_reserved`),
-    the same lock in-flight turns take, so the operator's write never interleaves a turn's record
-    writes; the HTTP call waits behind an in-flight turn. ``run_reserved`` holds the cross-worker
+    the same lock in-flight turns take, so the operator's record never lands inside a running turn;
+    the HTTP call waits behind an in-flight turn. ``run_reserved`` holds the cross-worker
     thread lease for its span, so an operator send and an in-flight turn on the same thread
     serialize across workers too. As a live-caller sync door the acquisition is bounded by
     ``sync_door_wait_seconds``: a wait past it — behind a turn possibly HITL-paused on another

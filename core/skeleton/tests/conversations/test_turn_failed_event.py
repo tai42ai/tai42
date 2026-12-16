@@ -189,6 +189,7 @@ async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(convers
         result=OUTCOME,
         status=PARK_COMPLETION_FAILED,
         inbound_kind="event",
+        target_name="echo-tool",
     )
     await _settle()
 
@@ -221,4 +222,4 @@ async def test_a_hooks_manager_fault_leaves_the_failed_turn_stored_as_it_was(con
     assert record.answer_status == "error"
     assert record.error == failed_outcome_detail(OUTCOME)
     assert [n.message for n in channel.sends] == [ROUTE_TEXT]
-    assert hooks.calls == 1
+    assert hooks.topics.count(TURN_FAILED_EVENT_TOPIC) == 1

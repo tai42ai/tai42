@@ -32,6 +32,21 @@ from .writes_base import AskTo, _StoreWritesBase
 PruneResult = Literal["pruned", "answered", "withdrawn", "gone"]
 
 
+def _settle_fields(request: InteractionRequest) -> dict[str, str]:
+    """The question's deadline, its channel, and the address and sending identity its delivery carries.
+
+    Denormalized so an end before the deadline writes the settle it owes from the claim's own read;
+    a value the request names none of is absent.
+    """
+    fields = {"timeout_at_ms": str(ttl._timeout_ms(request))}
+    delivery = {
+        "channel": request.channel,
+        "recipient": request.recipient,
+        "sender_identity": request.sender_identity,
+    }
+    return fields | {name: value for name, value in delivery.items() if value is not None}
+
+
 class AskWithdrawnError(Exception):
     """A session's ask was withdrawn before it was persisted: the store refuses its persist and writes nothing of it."""
 
@@ -218,7 +233,7 @@ class _StoreWrites(_StoreWritesBase):
         """Shape the durable state hash.
 
         Folds in the ``sensitive``/``audience``/``timeout_at_ms``/``channel``/``recipient``/
-        ``continuation_*``/``thread_id``/``media_ids`` denormalizations a terminal claim reads from
+        ``sender_identity``/``continuation_*``/``thread_id``/``media_ids`` denormalizations a terminal claim reads from
         one read without deserializing the request.
         """
         state = InteractionState(status="pending", group_id=request.group_id, request=request)
@@ -235,13 +250,7 @@ class _StoreWrites(_StoreWritesBase):
         # The ask's address, denormalized like ``sensitive`` so the answered/removed events carry
         # it from one read inside the claim's WATCH loop. An absent field is a None one.
         state_mapping.update(AskAddress.of_request(request).as_fields())
-        # The question's deadline and the channel that delivers it with the address its delivery
-        # carries, so an end before the deadline writes the settle it owes from the same read.
-        state_mapping["timeout_at_ms"] = str(ttl._timeout_ms(request))
-        if request.channel is not None:
-            state_mapping["channel"] = request.channel
-        if request.recipient is not None:
-            state_mapping["recipient"] = request.recipient
+        state_mapping.update(_settle_fields(request))
         if request.mode == "async":
             # An async request always carries a continuation tool + identity
             # (model-validated); the fingerprint is the captured fire key (``""`` for

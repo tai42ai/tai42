@@ -340,6 +340,9 @@ processes, so that is deliberate.
   name its producer used — so a change to either converges through a process
   recycle rather than in place: the recycled process exits and the deployment's
   supervisor starts it again.
+- A running worker or beat keeps the addresses its app was built on at boot, so
+  a change to `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` or
+  `CELERY_REDBEAT_REDIS_URL` converges through a process recycle too.
 - On macOS, prefer the `solo` or `threads` pool — forking around the system
   resolver deadlocks.
 - `backend_list_failed_tasks` raises `UnsupportedBackendTool`: Celery keeps no

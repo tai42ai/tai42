@@ -37,6 +37,7 @@ from tai42_contract.sandbox import (
     SandboxExecHandle,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxNotADirectoryError,
     SandboxNotATarStreamError,
     SandboxPathOutsideWorkspaceError,
     SandboxPolicy,
@@ -220,7 +221,7 @@ class FakeSessionSandbox(SessionSandbox):
     def _directory(self, path: str) -> dict[str, bytes]:
         resolved = self._resolved(path)
         if resolved in self.files:
-            raise SandboxRefusedError(f"path {path!r} is not a directory")
+            raise SandboxNotADirectoryError(path)
         if not self._is_directory(resolved):
             raise SandboxFileNotFoundError(path)
         return self._under(resolved)
@@ -264,7 +265,7 @@ class FakeSessionSandbox(SessionSandbox):
         return [
             SandboxDirEntry(
                 name=name,
-                kind="file" if name in under else "directory",
+                kind="file" if name in under else "dir",
                 bytes=len(under.get(name, b"")),
                 modified_at=NOW,
             )

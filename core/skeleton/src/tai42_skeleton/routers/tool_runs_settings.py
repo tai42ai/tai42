@@ -25,14 +25,30 @@ class ToolRunsRedisSettings(RedisConnectionSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_TOOL_RUNS_")
 
-    redis_url: str | None = None
-    redis_max_connections: int | None = 10
+    redis_url: str | None = Field(
+        default=None,
+        description=(
+            "Redis URL of the tool-run store; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set "
+            "background tool runs are switched off."
+        ),
+    )
+    redis_max_connections: int | None = Field(
+        default=10,
+        description=(
+            "Most open connections to the tool-run store Redis; TAI_DEFAULT_REDIS_MAX_CONNECTIONS applies when unset."
+        ),
+    )
 
-    # A black-holed Redis fails the tool-run store op loudly within 5s instead of
-    # hanging the request/loop task: the connect phase and each command read are
-    # both bounded. Must be positive.
-    socket_connect_timeout: float | None = Field(default=5, gt=0)
-    socket_timeout: float | None = Field(default=5, gt=0)
+    socket_connect_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds a connect to the tool-run store Redis may take before the operation fails.",
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds one tool-run store Redis command may wait for its reply before the operation fails.",
+    )
 
 
 class ToolRunsSettings(TaiBaseSettings):
@@ -44,29 +60,31 @@ class ToolRunsSettings(TaiBaseSettings):
     # so the feature config declares no connection fields of its own.
     redis: ToolRunsRedisSettings = Field(default_factory=ToolRunsRedisSettings)
 
-    # Namespace prefix for every tool-run key.
-    key_prefix: str = "tool_runs:"
+    key_prefix: str = Field(default="tool_runs:", description="Prefix of every Redis key the tool-run store writes.")
 
-    # Per-tool recent-runs index size: the ZSET is trimmed to the newest N runs
-    # on every submit. Must be positive.
-    recent_runs_limit: int = Field(default=50, gt=0)
+    recent_runs_limit: int = Field(default=50, gt=0, description="Most recent runs kept in each tool's run list.")
 
-    # TTL on a run record hash; a finished run's result/error is retrievable for
-    # this long after it started (24h). Must be positive — a non-positive TTL
-    # would delete the record on write.
-    result_ttl_seconds: int = Field(default=86400, gt=0)
+    result_ttl_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description="Seconds a background run's record, with its result or error, is kept after the run starts.",
+    )
 
-    # TTL on a run's liveness key; the supervisor re-sets it every
-    # ``liveness_ttl_seconds / 3`` while the tool runs. A still-``running`` record
-    # whose liveness key has expired is a dead run (its supervisor's terminal
-    # write never landed) and is reconciled to ``lost`` on the next read. Must be
-    # positive.
-    liveness_ttl_seconds: int = Field(default=30, gt=0)
+    liveness_ttl_seconds: int = Field(
+        default=30,
+        gt=0,
+        description=(
+            "Seconds a running tool run counts as alive without a heartbeat; a run silent longer is marked lost."
+        ),
+    )
 
-    # Per uvicorn worker cap on in-flight background runs; at capacity the submit
-    # door answers 503 rather than piling up unbounded detached run stacks. The
-    # cap is per-process (each worker counts its own runs). Must be positive.
-    max_concurrent_runs: int = Field(default=32, gt=0)
+    max_concurrent_runs: int = Field(
+        default=32,
+        gt=0,
+        description=(
+            "Most background tool runs one server worker process runs at once; past it a new run is refused with 503."
+        ),
+    )
 
     # The platform's declared drain budget, with three uses. How long the shutdown
     # handler waits for cancelled supervisors to write their terminal records before
@@ -77,7 +95,14 @@ class ToolRunsSettings(TaiBaseSettings):
     # ``epoch_retire`` sets out. The recycle orchestrator's per-step budget. The fleet
     # apply window (``TAI_BUS_APPLY_TIMEOUT``) stays at or above three of it — the boot
     # rules refuse a config where it does not. Must be positive.
-    shutdown_drain_seconds: float = Field(default=10, gt=0)
+    shutdown_drain_seconds: float = Field(
+        default=10,
+        gt=0,
+        description=(
+            "The platform's drain budget in seconds: how long shutdown and a settings reload wait for work in flight "
+            "to finish. The fleet apply window must stay at least three times this."
+        ),
+    )
 
 
 @settings_cache

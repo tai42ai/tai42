@@ -47,8 +47,8 @@ from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.interactions import CallbackUrlRefusedError, pin_callback_url
 
-from tai42_skeleton.channels.inbound_events import emit_event
 from tai42_skeleton.channels.participant_notice import send_participant_notice
+from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions.settings import callback_url_prefix
 from tai42_skeleton.settings.public_base_url import PUBLIC_BASE_URL_SETTING
 
@@ -299,7 +299,7 @@ async def _emit_answer_rejected(
         "notice_owner": notice_owner,
         "policy": policy,
     }
-    await emit_event(
+    await emit_platform_event(
         ANSWER_REJECTED_EVENT_TOPIC,
         payload,
         failure_desc=f"for the rejected answer on channel {bridge.channel_id!r} interaction {interaction_id}",
@@ -322,7 +322,7 @@ async def _emit_callback_discarded(bridge: InboundBridge, *, interaction_id: str
         "client_address": bridge.client_address,
         "reason": reason,
     }
-    await emit_event(
+    await emit_platform_event(
         CALLBACK_DISCARDED_EVENT_TOPIC,
         payload,
         failure_desc=f"for the discarded callback on channel {bridge.channel_id!r} interaction {interaction_id}",
@@ -343,7 +343,7 @@ async def _emit_inbound_unrouted(bridge: InboundBridge, *, reason: str) -> None:
         "client_address": bridge.client_address,
         "reason": reason,
     }
-    await emit_event(
+    await emit_platform_event(
         INBOUND_UNROUTED_EVENT_TOPIC,
         payload,
         failure_desc=f"for the unrouted reply on channel {bridge.channel_id!r}",

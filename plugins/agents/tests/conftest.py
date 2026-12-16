@@ -60,6 +60,7 @@ from tai42_contract.template import ImageReference, TemplatedText, TemplateNotFo
 from tai42_contract.tools import ClientTool
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import InMemoryOtelReader
+from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 
 from ._sandbox_fake import FakeSandbox, make_fake_sandbox, permissive_sandbox_policy
 
@@ -345,7 +346,7 @@ class RecordingSandboxes:
 
     def require_sandbox(self) -> Sandbox:
         if self.provider is None:
-            raise SandboxUnavailableError("no sandbox provider is registered (TAI_MCP_SANDBOX / sandbox_module)")
+            raise SandboxUnavailableError("no sandbox provider is registered (sandbox_module)")
         return self.provider
 
     def sandbox_policy(self) -> SandboxPolicy:
@@ -498,6 +499,13 @@ def _reset_sandbox_facets() -> Iterator[None]:
     provider = APP.sandboxes.provider
     if provider is not None:
         provider.dispose()
+
+
+@pytest.fixture(autouse=True)
+def open_reach() -> Iterator[None]:
+    """Every test runs with the open reach in force."""
+    with open_reach_in_force():
+        yield
 
 
 @pytest.fixture(autouse=True)

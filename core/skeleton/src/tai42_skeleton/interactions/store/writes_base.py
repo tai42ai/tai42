@@ -37,6 +37,7 @@ _PRUNE_FIELDS = (
     "run_delivery_id",
     "channel",
     "recipient",
+    "sender_identity",
     "timeout_at_ms",
 )
 
@@ -57,6 +58,7 @@ class _PruneFields:
     run_delivery_id: str | None
     channel: str | None
     recipient: str | None
+    sender_identity: str | None
     timeout_at_ms: int
     remaining: int | None
 
@@ -92,6 +94,7 @@ class _StoreWritesBase(_StoreKeys):
         *,
         channel: str | None,
         recipient: str | None,
+        sender_identity: str | None,
         to: AskTo,
         timeout_at_ms: int,
         end: SettlementEnd,
@@ -106,7 +109,7 @@ class _StoreWritesBase(_StoreKeys):
         if channel is None or to != "user" or now_ms >= timeout_at_ms:
             return
         key = self.settle_due_key(interaction_id)
-        pipe.hset(key, mapping=records._settle_due_mapping(channel, recipient, end, timeout_at_ms))
+        pipe.hset(key, mapping=records._settle_due_mapping(channel, recipient, sender_identity, end, timeout_at_ms))
         pipe.pexpireat(key, timeout_at_ms)
         pipe.zadd(self.settle_due_index_key, {interaction_id: now_ms})
 
@@ -145,6 +148,7 @@ class _StoreWritesBase(_StoreKeys):
             run_delivery_id=state["run_delivery_id"],
             channel=state["channel"],
             recipient=state["recipient"],
+            sender_identity=state["sender_identity"],
             timeout_at_ms=int(timeout_at_ms),
             remaining=remaining,
         )
@@ -189,6 +193,7 @@ class _StoreWritesBase(_StoreKeys):
             interaction_id,
             channel=prune.channel,
             recipient=prune.recipient,
+            sender_identity=prune.sender_identity,
             to=prune.to,
             timeout_at_ms=prune.timeout_at_ms,
             end="withdrawn",

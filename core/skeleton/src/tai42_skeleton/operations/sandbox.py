@@ -17,6 +17,7 @@ carries NO consumer concept — the platform's own resolved knobs only.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.sandbox import network_openness
 
 from tai42_skeleton.operations import operation
 from tai42_skeleton.operations.response_models.sandbox import SandboxInfo
@@ -26,10 +27,10 @@ from tai42_skeleton.operations.response_models.sandbox import SandboxInfo
 async def sandbox_info() -> dict:
     """Whether a provider is registered, the resolved policy, the session count, tiers and prepared environments.
 
-    The tiers and the prepared environments are the provider's, read through the contract; the
-    allow-list fact is the ``TAI_SANDBOX_`` settings group's.
+    The tiers enforced are the provider's capabilities; ``egress_allow_list`` is whether the public
+    reach in force is a list's; the two counts are of the ledger's rows.
     """
-    from tai42_kit.sandbox import sandbox_settings
+    from tai42_kit.sandbox import public_reach_in_force_is_list
 
     from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 
@@ -40,7 +41,6 @@ async def sandbox_info() -> dict:
         "scrub_transcript": policy.scrub_transcript,
         "durable": policy.durable,
     }
-    egress_allow_list = bool(sandbox_settings().egress_allow)
     sandbox = tai42_app.sandboxes.sandbox
     if sandbox is None:
         return {
@@ -49,20 +49,19 @@ async def sandbox_info() -> dict:
             "module": None,
             "sessions": 0,
             "policy": policy_view,
-            "network_tiers": [],
-            "egress_allow_list": egress_allow_list,
-            "prepared_environments": [],
+            "tiers_enforced": [],
+            "egress_allow_list": False,
+            "prepared_environments": 0,
         }
     cls = type(sandbox)
-    sessions = len(await sandbox.list_sessions())
-    prepared = await sandbox.list_prepared_environments()
+    capabilities = await sandbox.capabilities()
     return {
         "present": True,
         "provider": cls.__qualname__,
         "module": cls.__module__,
-        "sessions": sessions,
+        "sessions": len(await sandbox.list_sessions()),
         "policy": policy_view,
-        "network_tiers": list(sandbox.network_tiers),
-        "egress_allow_list": egress_allow_list,
-        "prepared_environments": [ref.model_dump() for ref in prepared],
+        "tiers_enforced": sorted(capabilities.tiers, key=network_openness),
+        "egress_allow_list": public_reach_in_force_is_list(),
+        "prepared_environments": len(await sandbox.list_prepared_environments()),
     }

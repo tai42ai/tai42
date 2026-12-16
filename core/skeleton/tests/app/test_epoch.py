@@ -232,15 +232,15 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
 async def test_a_failure_after_the_swap_is_not_a_discarded_build() -> None:
     app_state = install_boot("boot-app")
 
-    async def _loops() -> None:
-        raise RuntimeError("deliberate loop failure")
+    async def _failing_handlers() -> None:
+        raise RuntimeError("deliberate handler failure")
 
-    with pytest.raises(RuntimeError, match="deliberate loop failure") as raised:
+    with pytest.raises(RuntimeError, match="deliberate handler failure") as raised:
         await build_and_swap_epoch(
             {"K": "v"},
             rebuild=no_rebuild,
             build_serving_app=serve_sentinel("new-app"),
-            establish_background_loops=_loops,
+            run_post_swap_handlers=_failing_handlers,
             ownership=DeploymentOwnership(),
         )
 
@@ -1718,7 +1718,7 @@ async def test_a_door_driven_reload_starts_the_new_generations_tasks_outside_the
                     {"TAI_EPOCH_DOOR_RELOAD": "v"},
                     rebuild=no_rebuild,
                     build_serving_app=_build,
-                    establish_background_loops=_establish,
+                    run_post_swap_handlers=_establish,
                     drain_deadline=1.0,
                     ownership=DeploymentOwnership(),
                 )

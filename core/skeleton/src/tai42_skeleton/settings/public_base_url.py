@@ -17,7 +17,7 @@ import re
 from typing import ClassVar
 from urllib.parse import urlsplit
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.urls import is_loopback_host
 from tai42_kit.settings import TaiBaseSettings, settings_cache
@@ -81,7 +81,14 @@ class PublicBaseUrlSettings(TaiBaseSettings):
     # is refused at load too. Unset, nothing that needs an absolute URL of the
     # deployment is offered: external-format asks and channel deliveries refuse, the MCP
     # door advertises no sign-in.
-    base_url: str | None = None
+    base_url: str | None = Field(
+        default=None,
+        description=(
+            "Public address of this deployment, https (http only on a loopback host), with no query, fragment or user "
+            "info; absolute links such as callback URLs are built from it. Unset, features that need an absolute "
+            "address, such as channel deliveries and MCP sign-in, are not offered."
+        ),
+    )
 
     @field_validator("base_url")
     @classmethod

@@ -6,8 +6,8 @@ against execs that really run: each session here runs its execs in its own host 
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
+import fcntl
 import os
 import signal
 from collections.abc import Awaitable, Callable, Sequence
@@ -15,42 +15,50 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecHandle
 
 from tai42_kit.sandbox import (
-    ExecDeadline,
-    HostExecHandle,
     HostProcess,
     ManagedSandbox,
-    ManagedSandboxSession,
+    ProviderRef,
     SandboxConformanceConfig,
+    conformance_deadline,
+    conformance_group_stop,
+    conformance_output_holder,
 )
 from tai42_kit.sandbox.conformance_deadline import (
+    check_exec_timeout_counts_output,
     check_interactive_timeout_counts_large_output,
     check_interactive_timeout_counts_output,
     check_kill_after_deadline,
+    check_late_read_after_exit,
     check_late_read_of_large_output,
     check_output_closed_exec_killed_at_deadline,
-    check_output_holder_at_deadline_times_out,
-    check_signalled_exec_with_output_holder_times_out,
     check_slow_read_of_large_output,
     check_unread_exec_killed_at_deadline,
 )
+from tai42_kit.sandbox.conformance_exec import check_exec_and_env
 from tai42_kit.sandbox.conformance_group_stop import (
     check_interactive_deadline_kills_what_the_command_left_in_its_group,
     check_kill_kills_what_the_command_left_in_its_group,
+    check_one_shot_deadline_kills_what_the_command_left_in_its_group,
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.conformance_output_holder import (
+    check_output_held_after_exit_read_to_end,
+    check_output_holder_at_deadline_times_out,
+    check_signalled_exec_with_output_holder_times_out,
+)
 from tai42_kit.time_testing import poll_until
 
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession
+from .host_exec_session import HostExecSession
 
 _HOST_RUN_CONFIG = dataclasses.replace(FAKE_CONFORMANCE_CONFIG, image="host:run")
 
 
-class _HostRunSession(FakeSandboxSession):
-    """Runs every exec as a host process in :attr:`workdir`; its teardown kills each one, as a host session's does."""
+class _HostRunSession(HostExecSession):
+    """Runs every exec in :attr:`workdir`; its teardown kills each one, as a host session's does."""
 
     workdir: ClassVar[Path]
 
@@ -58,48 +66,87 @@ class _HostRunSession(FakeSandboxSession):
         super().__init__(*args, **kwargs)
         self.processes: list[HostProcess] = []
 
-    async def exec(
+    @property
+    def exec_dir(self) -> str:
+        return str(self.workdir)
+
+    async def _spawn(self, argv: Sequence[str], *, stdin: bool) -> HostProcess:
+        process = await super()._spawn(argv, stdin=stdin)
+        self.processes.append(process)
+        return process
+
+
+# How long the slow host takes to start each exec's command, the exec's deadline running.
+_SLOW_HOST_START_SECONDS = 1.5
+
+
+def _started_late(argv: Sequence[str]) -> list[str]:
+    """``argv`` as a loaded host runs it: :data:`_SLOW_HOST_START_SECONDS` after its exec starts."""
+    return ["sh", "-c", f'sleep {_SLOW_HOST_START_SECONDS}; exec "$@"', "sh", *argv]
+
+
+class _SlowStartHostRunSession(_HostRunSession):
+    """A loaded host: each exec's command, one-shot or interactive, starts late, its deadline running."""
+
+    async def _exec(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> ExecResult:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=self.workdir,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        return await super()._exec(
+            _started_late(argv),
+            cwd=cwd,
+            stdin=stdin,
+            timeout_seconds=timeout_seconds,
+            max_output_bytes=max_output_bytes,
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(stdin), timeout_seconds)
-        assert proc.returncode is not None
-        return ExecResult(exit_code=proc.returncode, stdout=stdout.decode(), stderr=stderr.decode())
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
-        process = await HostProcess.spawn(argv, cwd=str(self.workdir), env=dict(os.environ), stdin=True)
-        self.processes.append(process)
-        return HostExecHandle(process, deadline=ExecDeadline.from_now(timeout_seconds))
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+        return await super()._exec_start(_started_late(argv), cwd=cwd, timeout_seconds=timeout_seconds)
+
+
+# The smallest pipe: one its owner shrinks to a page (past a user's soft limit a host still gives two).
+_LIMITED_PIPE_BYTES = 4096
+
+
+class _LimitedPipeHostRunSession(_HostRunSession):
+    """A host whose interactive execs' stdout pipes are the smallest: each one's owner shrinks it to one page.
+
+    The command waits for a line on its stdin before it starts, so its pipe is sized before it writes.
+    """
+
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> SandboxExecHandle:
+        gated = ["sh", "-c", 'read -r _; exec "$@"', "sh", *argv]
+        handle = await super()._exec_start(gated, cwd=cwd, timeout_seconds=timeout_seconds)
+        process = self.processes[-1]
+        stdout = process._transport.get_pipe_transport(1)
+        assert stdout is not None
+        fcntl.fcntl(stdout.get_extra_info("pipe").fileno(), fcntl.F_SETPIPE_SZ, _LIMITED_PIPE_BYTES)
+        await process.write(b"\n")
+        return handle
 
 
 class _HostRunSandbox(FakeSandbox):
     session_cls: ClassVar[type[FakeSandboxSession]] = _HostRunSession
 
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        session = self.sessions[str(provider_ref["id"])]
         assert isinstance(session, _HostRunSession)
         for process in session.processes:
             await process.kill()
-        await super()._destroy_session_resources(session, remove_workspace=remove_workspace)
+        return await super()._destroy_compute(provider_ref)
+
+
+class _SlowStartHostRunSandbox(_HostRunSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _SlowStartHostRunSession
+
+
+class _LimitedPipeHostRunSandbox(_HostRunSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _LimitedPipeHostRunSession
 
 
 def _live_pids_in(workdir: Path) -> list[int]:
@@ -129,6 +176,9 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     workdir = (tmp_path / "workspace").resolve()
     workdir.mkdir()
     monkeypatch.setattr(_HostRunSession, "workdir", workdir, raising=False)
+    private_dir = tmp_path / "private"
+    private_dir.mkdir()
+    monkeypatch.setattr(_HostRunSession, "private_dir", private_dir, raising=False)
     return workdir
 
 
@@ -198,6 +248,7 @@ async def test_a_host_exec_whose_output_a_process_holds_passes_the_output_holder
 @pytest.mark.parametrize(
     "check",
     [
+        check_one_shot_deadline_kills_what_the_command_left_in_its_group,
         check_interactive_deadline_kills_what_the_command_left_in_its_group,
         check_kill_kills_what_the_command_left_in_its_group,
     ],
@@ -208,3 +259,51 @@ async def test_a_host_exec_whose_command_left_a_process_in_its_group_passes_the_
     check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]],
 ) -> None:
     await _passes_and_leaves_no_process(check, sandbox, workdir)
+
+
+# Every check whose verdict needs its exec to reach a point of its command (started, its output
+# given, ended) before its deadline.
+_HOST_PACED_CHECKS = [
+    check_late_read_after_exit,
+    check_late_read_of_large_output,
+    check_slow_read_of_large_output,
+    check_kill_after_deadline,
+    check_exec_timeout_counts_output,
+    check_interactive_timeout_counts_output,
+    check_interactive_timeout_counts_large_output,
+    check_unread_exec_killed_at_deadline,
+    check_output_closed_exec_killed_at_deadline,
+    check_output_held_after_exit_read_to_end,
+    check_output_holder_at_deadline_times_out,
+    check_signalled_exec_with_output_holder_times_out,
+    check_one_shot_deadline_kills_what_the_command_left_in_its_group,
+    check_interactive_deadline_kills_what_the_command_left_in_its_group,
+    check_kill_kills_what_the_command_left_in_its_group,
+]
+
+
+@pytest.mark.parametrize("check", _HOST_PACED_CHECKS)
+async def test_a_slow_host_passes_every_check_its_exec_must_reach_a_point_of_before_its_deadline(
+    workdir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]],
+) -> None:
+    # The late-read, read-to-end and group-stop kill cases' first deadlines brought within the slow host's delay.
+    monkeypatch.setattr(conformance_deadline, "_LATE_READ_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(conformance_output_holder, "_HELD_TO_END_TIMEOUT_SECONDS", 4.0)
+    monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_KILL_TIMEOUT_SECONDS", 1.0)
+    await _passes_and_leaves_no_process(check, with_permissive_policy(_SlowStartHostRunSandbox()), workdir)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [check_late_read_of_large_output, check_slow_read_of_large_output, check_interactive_timeout_counts_large_output],
+)
+async def test_a_host_whose_pipes_hold_one_page_passes_the_large_output_checks(
+    workdir: Path, check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]]
+) -> None:
+    await _passes_and_leaves_no_process(check, with_permissive_policy(_LimitedPipeHostRunSandbox()), workdir)
+
+
+async def test_a_host_exec_passes_the_exec_and_env_check(sandbox: _HostRunSandbox) -> None:
+    await check_exec_and_env(sandbox, _HOST_RUN_CONFIG)

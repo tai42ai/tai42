@@ -1,9 +1,16 @@
 """The per-kind save rules the versioned-document restore runs before it writes a document.
 
 The versioned-document store is body-opaque and kind-agnostic, so a kind that has save rules
-registers them here, keyed by its ``kind``; the restore runs the kind's check over the row and the
-ACTIVE version body of each document it is about to write. A kind with no registered check restores
-unchecked.
+registers a checker opener here, keyed by its ``kind``. The restore opens the checker of each
+kind it is about to write before it opens its own connection, runs it over the row and the ACTIVE
+version body of each document of that kind, and closes it after the import committed (or failed). A
+kind with no registered opener restores unchecked.
+
+The checker is opened around the import rather than called per document because what it judges
+must not change before the import commits: the preset kind's checker is one binding save region,
+which holds the states attachments its documents' bindings are judged against. A second kind that
+carries door bindings shares that region (one opener for the binding kinds) rather than opening
+its own: two regions cannot be held by one task, as the second would wait on the first's lock.
 
 A registered check runs only the rules whose verdict depends on the document itself (its row, its
 body, and the stores the sections restored before it fill): the restore's import loop registers
@@ -24,27 +31,31 @@ reading the configuration is the document's refusal.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
 
 #: A restore check: called with the document row and its active version body.
-RestoreCheck = Callable[[DocumentRecord, dict[str, Any]], Awaitable[None]]
+RestoreChecker = Callable[[DocumentRecord, dict[str, Any]], Awaitable[None]]
 
-_checks: dict[str, RestoreCheck] = {}
+#: Opens a kind's restore checker for one import; it closes after the import's commit.
+RestoreCheckOpener = Callable[[], AbstractAsyncContextManager[RestoreChecker]]
+
+_openers: dict[str, RestoreCheckOpener] = {}
 
 
-def register_restore_check(kind: str, check: RestoreCheck) -> None:
-    """Register ``check`` as the restore check of ``kind``; a second registration for one kind raises."""
-    if kind in _checks:
+def register_restore_check(kind: str, open_checker: RestoreCheckOpener) -> None:
+    """Register ``open_checker`` as the restore checker opener of ``kind``; a second one for a kind raises."""
+    if kind in _openers:
         raise ValueError(f"a restore check for versioned-document kind {kind!r} is already registered")
-    _checks[kind] = check
+    _openers[kind] = open_checker
 
 
-def restore_check(kind: str) -> RestoreCheck | None:
-    """The restore check registered for ``kind``, or ``None`` when the kind registers none."""
-    return _checks.get(kind)
+def restore_check_opener(kind: str) -> RestoreCheckOpener | None:
+    """The restore checker opener registered for ``kind``, or ``None`` when the kind registers none."""
+    return _openers.get(kind)
 
 
 #: A configuration read from a document row and its active version body: its name and the references it names.
@@ -67,9 +78,10 @@ def configuration_reader(kind: str) -> ConfigurationReader | None:
 
 __all__ = [
     "ConfigurationReader",
-    "RestoreCheck",
+    "RestoreCheckOpener",
+    "RestoreChecker",
     "configuration_reader",
     "register_configuration_reader",
     "register_restore_check",
-    "restore_check",
+    "restore_check_opener",
 ]

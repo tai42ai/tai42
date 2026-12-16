@@ -196,7 +196,7 @@ async def test_a_boot_whose_records_are_not_in_the_provider_writes_nothing_to_th
     provider = _WritesRecorded()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
 
-    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+    await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
     assert [call for call in provider.calls if call[0] in _WRITES] == []
 
@@ -207,7 +207,7 @@ async def test_a_boot_choosing_the_provider_for_the_records_with_no_provider_reg
     _process(monkeypatch, "1")
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
 
-    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+    await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
     assert isinstance(ownership_module._choice and ownership_module._choice.store, ProviderStoredFileOwnership)
 

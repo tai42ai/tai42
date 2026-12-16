@@ -42,6 +42,7 @@ from tai42_agents.claude_code.engine.protocol import (
     TurnDoneFrame,
     TurnFrame,
     TurnInput,
+    UnseenLine,
 )
 from tai42_agents.claude_code.kind.delivery import (
     Delivery,
@@ -352,16 +353,17 @@ class Hold:
 
 
 async def _turn_frame(rt: SessionRuntime, turn_input: ResolvedInput) -> TurnFrame:
-    """The ``turn`` frame of a new input: its text and files, and the reach as the bridge lists it."""
+    """The ``turn`` frame of a new input: its unseen lines, text and files, and the reach as the bridge lists it."""
     attachments = [
         Attachment(path=attachment.path, media_type=attachment.media_type, kind=attachment.kind.value)
         for attachment in turn_input.attachments
     ]
+    unseen = [UnseenLine(role=line.role, content=line.text, attachments=[]) for line in turn_input.unseen]
     reach = [ReachTool(name=tool.name, description=tool.description) for tool in await rt.bridge.list()]
     return TurnFrame(
         id=uuid4().hex,
         turn=turn_input.turn,
-        input=TurnInput(text=turn_input.text, attachments=attachments, unseen=[]),
+        input=TurnInput(text=turn_input.text, attachments=attachments, unseen=unseen),
         reach=reach,
     )
 

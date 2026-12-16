@@ -6,6 +6,7 @@ Each exactly-once transition is a single Lua step guarded on the record's curren
 
 from __future__ import annotations
 
+from tai42_skeleton.conversations.delivery_events import ANNOUNCED_STATUSES
 from tai42_skeleton.conversations.models import DeliveryStatus
 
 # Hash field names on a record key: ``data`` is the content JSON, the rest are the
@@ -18,6 +19,12 @@ _F_GRACE = "grace_deadline"
 _F_UPDATED = "updated_at"
 _F_INTAKE = "intake_claim"
 _F_ASK_REPLY = "ask_reply"
+# The handing of a record's message to the session that took it — ``{target, unseen_pending, memory_appended,
+# binding}`` — present from the write right before that session's turn runs; taken back where that turn ends with its
+# kind not known to have run on it: a lost holder's turn ended ``worker lost``, or one stopped before its kind ran.
+# While present the record reads ``target_action`` ``"started"`` and the handing's target, ``unseen_pending`` and
+# ``memory_appended`` over the ``data`` blob's.
+_F_TURN_HANDED = "turn_handed"
 
 # Every record-mutating script takes the same key layout: KEYS[1]=record key, then one
 # key per DeliveryStatus (the per-status indexes), then the index the transition moves the
@@ -146,6 +153,25 @@ end
 """
 
 
+# The answer of every write that can land a record in a delivery outcome: ``{code, detail, row}``.
+# ``landed`` carries ``row``, the record's hash as this script left it (``HGETALL`` flattened), when the
+# record now stands in a status the delivery-status event announces; ``answer`` and a landing in any
+# other status carry an empty ``row``. The event is built from that row, so it names the state this
+# write stored, never one a later writer moved the record to. ``detail`` is '' where a script has none.
+_ANNOUNCED_LUA_SET = ", ".join(
+    f"['{status.value}'] = true" for status in DeliveryStatus if status in ANNOUNCED_STATUSES
+)
+_LANDING_LIB = f"""
+local ANNOUNCED = {{{_ANNOUNCED_LUA_SET}}}
+local function answer(code, detail) return {{code, detail or '', {{}}}} end
+local function landed(code, detail)
+  local stored = redis.call('HGET', KEYS[1], 'delivery_status')
+  if stored and ANNOUNCED[stored] then return {{code, detail or '', redis.call('HGETALL', KEYS[1])}} end
+  return answer(code, detail)
+end
+"""
+
+
 def _reindex(member_argv: str, score_argv: str) -> str:
     """Lua moving the record's id into the target status index and out of every other.
 
@@ -184,12 +210,15 @@ return ARGV[1]
 # routing row, in this order and each only when its ARGV flag is set: the dedupe key (ARGV[12] = its
 # TTL seconds, '' for no claim), then the thread's mode key (ARGV[13] = the retention TTL seconds,
 # '' for no refresh), then, for a person thread (ARGV[14] = '1'), that person's row key, erase-mark
-# key and recorded-routes key. Last comes the inbound's message ref key (ARGV[16] = the retention TTL
-# in milliseconds, '' for none). The claim is the get-or-set of ``_CLAIM_INBOUND_LUA``, decided
-# FIRST: a pair another message owns writes nothing and answers ``{-1, owner}``. A person thread
-# whose person row is gone or carries the erase mark writes nothing either and answers ``{-2, ''}``.
+# key and recorded-routes key. Last come the inbound's message ref key and its conversation's
+# newest-inbound key (ARGV[16] = the retention TTL in milliseconds, '' for neither; ARGV[19] = the
+# inbound's medium id, which the newest-inbound key is set to). The claim is the get-or-set of
+# ``_CLAIM_INBOUND_LUA``, decided FIRST: a pair another message owns writes nothing and answers
+# ``{-1, owner}``. A person thread whose person row is gone or carries the erase mark writes nothing
+# either and answers ``{-2, ''}``.
 # Otherwise the record is written, the pair claimed, the mode refreshed (``EXPIRE`` never resurrects
-# an absent override), the ref appended once per record and named on the row, and the script answers
+# an absent override), the ref appended once per record and named on the row, the newest inbound set
+# with a fresh retention TTL (it is no record's own, so it lives by that TTL), and the script answers
 # ``{indexed, message_id}`` — indexed 1 when the thread indexes were written (and, for a person
 # thread, the route recorded among its routes), 0 when the route was gone. For a route-keyed thread
 # (ARGV[17], the record's door, set) the record stamps its writer on the thread in either case
@@ -197,27 +226,28 @@ return ARGV[1]
 # ARGV = content_json, delivery_status, sends_json, attempts, updated_at, ttl_ms ('' for a record
 # that must not expire yet), intake_claim ('' off the intake path), message_id, index_score,
 # thread_id, created_at, claim_ttl, mode_ttl, person_flag, route_name, ref_ttl_ms, door,
-# writer_prefixes.
+# writer_prefixes, medium_message_id.
 _CREATE_LUA = f"""
 -- conversations:record:create
 {_OWNED_LIB}
 {_WRITER_LIB}
+{_LANDING_LIB}
 local optional = {6 + len(_INDEXED_STATUSES)}
-local claim_key, mode_key, person_row, person_mark, person_routes, ref_key
+local claim_key, mode_key, person_row, person_mark, person_routes, ref_key, newest_key
 if ARGV[12] ~= '' then claim_key = KEYS[optional]; optional = optional + 1 end
 if ARGV[13] ~= '' then mode_key = KEYS[optional]; optional = optional + 1 end
 if ARGV[14] ~= '' then
   person_row = KEYS[optional]; person_mark = KEYS[optional + 1]; person_routes = KEYS[optional + 2]
   optional = optional + 3
 end
-if ARGV[16] ~= '' then ref_key = KEYS[optional] end
+if ARGV[16] ~= '' then ref_key = KEYS[optional]; newest_key = KEYS[optional + 1] end
 local owner
 if claim_key then
   owner = redis.call('GET', claim_key)
-  if owner and owner ~= ARGV[8] then return {{-1, owner}} end
+  if owner and owner ~= ARGV[8] then return answer(-1, owner) end
 end
 if person_row and (redis.call('EXISTS', person_row) == 0 or redis.call('EXISTS', person_mark) == 1) then
-  return {{-2, ''}}
+  return answer(-2)
 end
 redis.call('HSET', KEYS[1], 'data', ARGV[1], 'delivery_status', ARGV[2], '{_F_SENDS}', ARGV[3],
   'attempts', ARGV[4], 'claim', '', 'grace_deadline', '', 'updated_at', ARGV[5], 'intake_claim', ARGV[7])
@@ -232,14 +262,17 @@ else
   {_stamp_thread_activity("ARGV[11]", "ARGV[10]")}
   if person_routes then redis.call('SADD', person_routes, ARGV[15]) end
 end
-if ref_key then own_ref(KEYS[1], ref_key, ARGV[8], ARGV[16]) end
+if ref_key then
+  own_ref(KEYS[1], ref_key, ARGV[8], ARGV[16])
+  redis.call('SET', newest_key, ARGV[19], 'PX', ARGV[16])
+end
 if claim_key and not owner then redis.call('SET', claim_key, ARGV[8], 'EX', ARGV[12]) end
 if mode_key then redis.call('EXPIRE', mode_key, ARGV[13]) end
 if ARGV[17] ~= '' then
   W = cjson.decode(ARGV[18])
   w_stamp(ARGV[10], ARGV[17], KEYS[1])
 end
-return {{indexed, ARGV[8]}}
+return landed(indexed, ARGV[8])
 """
 
 # Re-stamp the thread's last-activity moment on the route index, but ONLY while the
@@ -277,16 +310,17 @@ return 1
 _COMPLETE_SILENT_LUA = f"""
 -- conversations:record:complete_silent
 {_OWNED_LIB}
+{_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if not status then return -1 end
-if status ~= 'accepted' then return 0 end
+if not status then return answer(-1) end
+if status ~= 'accepted' then return answer(0) end
 redis.call('HSET', KEYS[1], 'data', ARGV[1], 'delivery_status', 'silent', 'updated_at', ARGV[2],
   'intake_claim', '', 'claim', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 refresh_refs(KEYS[1], ARGV[3])
 {_reindex("ARGV[4]", "ARGV[5]")}
 {_RESTAMP_LIVE_THREAD.format(slot=6)}
-return 1
+return landed(1)
 """
 
 
@@ -304,16 +338,17 @@ def _accepted_to_overlap_terminal_lua(marker: str, status: str) -> str:
     return f"""
 -- {marker}
 {_OWNED_LIB}
+{_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if not status then return -1 end
-if status ~= 'accepted' then return 0 end
+if not status then return answer(-1) end
+if status ~= 'accepted' then return answer(0) end
 redis.call('HSET', KEYS[1], 'data', ARGV[1], 'delivery_status', '{status}', 'updated_at', ARGV[2],
   'intake_claim', '', 'claim', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 refresh_refs(KEYS[1], ARGV[3])
 {_reindex("ARGV[4]", "ARGV[5]")}
 {_RESTAMP_LIVE_THREAD.format(slot=6)}
-return 1
+return landed(1)
 """
 
 
@@ -349,6 +384,25 @@ redis.call('HSET', KEYS[1], 'intake_claim', ARGV[3] .. ':' .. tostring(now + ton
 return 1
 """
 
+
+# Record the handing of the record's message to the session that took it: its own hash field, outside the ``data``
+# blob, so every later write of the record keeps it. 1 written, -1 gone. KEYS[1]=record key; ARGV[1]=the JSON facts.
+_TURN_HANDED_LUA = f"""
+-- conversations:record:turn_handed
+if redis.call('HEXISTS', KEYS[1], '{_F_DATA}') == 0 then return -1 end
+redis.call('HSET', KEYS[1], '{_F_TURN_HANDED}', ARGV[1])
+return 1
+"""
+
+# Take back the handing of a turn whose kind is not known to have run on it: 1 taken back, -1 gone.
+# KEYS[1]=record key.
+_TURN_TAKEN_BACK_LUA = f"""
+-- conversations:record:turn_taken_back
+if redis.call('HEXISTS', KEYS[1], '{_F_DATA}') == 0 then return -1 end
+redis.call('HDEL', KEYS[1], '{_F_TURN_HANDED}')
+return 1
+"""
+
 # Take (or refresh) the exactly-once delivery lease under a worker token: 1 won, 0 the
 # record is already sent (provisional) or terminal or a DIFFERENT worker holds a live lease,
 # -1 gone, -2 still at intake and carrying no answer. Only a pending_delivery record is
@@ -375,7 +429,7 @@ return 1
 
 
 def _foreign_lease_guard(now_argv: str, token_argv: str) -> str:
-    """Lua that returns -3 when a DIFFERENT worker holds a live delivery lease.
+    """Lua that answers -3 (``_LANDING_LIB``) when a DIFFERENT worker holds a live delivery lease.
 
     The check every delivery-state write takes before it mutates, so a worker whose lease lapsed and
     was taken over cannot overwrite the holder's progress.
@@ -386,7 +440,7 @@ if claim and claim ~= '' then
   local sep = string.find(claim, ':')
   if string.sub(claim, 1, sep - 1) ~= {token_argv}
      and tonumber(string.sub(claim, sep + 1)) > tonumber({now_argv}) then
-    return -3
+    return answer(-3)
   end
 end
 """
@@ -402,9 +456,10 @@ end
 _PROVISIONAL_LUA = f"""
 -- conversations:record:provisional
 {_OWNED_LIB}
+{_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if not status then return -1 end
-if status == 'delivered' or status == 'failed' or status == 'shed' then return 0 end
+if not status then return answer(-1) end
+if status == 'delivered' or status == 'failed' or status == 'shed' then return answer(0) end
 {_foreign_lease_guard("ARGV[4]", "ARGV[5]")}
 local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
 if parked and parked ~= '' then
@@ -415,15 +470,15 @@ if parked and parked ~= '' then
   for i = 2, {1 + len(_INDEXED_STATUSES)} do redis.call('ZREM', KEYS[i], ARGV[6]) end
   if parked == 'delivered' then
     redis.call('ZADD', {_DELIVERED_INDEX_KEY}, ARGV[9], ARGV[6])
-    return 2
+    return landed(2)
   end
   redis.call('ZADD', {_FAILED_INDEX_KEY}, ARGV[9], ARGV[6])
-  return 3
+  return landed(3)
 end
 redis.call('HSET', KEYS[1], 'delivery_status', 'provisional', '{_F_SENDS}', ARGV[1],
   'attempts', ARGV[2], 'grace_deadline', ARGV[3], 'updated_at', ARGV[4], 'claim', '')
 {_reindex("ARGV[6]", "ARGV[7]")}
-return 1
+return landed(1)
 """
 
 # Terminal delivered write from the send path: 1 transitioned, 0 already delivered
@@ -433,17 +488,18 @@ return 1
 _DELIVERED_LUA = f"""
 -- conversations:record:delivered
 {_OWNED_LIB}
+{_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if not status then return -1 end
-if status == 'failed' or status == 'shed' then return -2 end
-if status == 'delivered' then return 0 end
+if not status then return answer(-1) end
+if status == 'failed' or status == 'shed' then return answer(-2) end
+if status == 'delivered' then return answer(0) end
 {_foreign_lease_guard("ARGV[3]", "ARGV[5]")}
 redis.call('HSET', KEYS[1], 'delivery_status', 'delivered', '{_F_SENDS}', ARGV[1],
   'attempts', ARGV[2], 'updated_at', ARGV[3], 'claim', '', 'grace_deadline', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[4])
 refresh_refs(KEYS[1], ARGV[4])
 {_reindex("ARGV[6]", "ARGV[7]")}
-return 1
+return landed(1)
 """
 
 # Terminal failed write from the send path (retries exhausted): 1 transitioned, 0 already
@@ -455,10 +511,11 @@ return 1
 _FAILED_LUA = f"""
 -- conversations:record:failed
 {_OWNED_LIB}
+{_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if not status then return -1 end
-if status == 'delivered' or status == 'shed' or status == 'provisional' then return -2 end
-if status == 'failed' then return 0 end
+if not status then return answer(-1) end
+if status == 'delivered' or status == 'shed' or status == 'provisional' then return answer(-2) end
+if status == 'failed' then return answer(0) end
 {_foreign_lease_guard("ARGV[2]", "ARGV[4]")}
 local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
 redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'attempts', ARGV[1], '{_F_SENDS}', ARGV[7],
@@ -466,8 +523,8 @@ redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'attempts', ARGV[1], '{
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 refresh_refs(KEYS[1], ARGV[3])
 {_reindex("ARGV[5]", "ARGV[6]")}
-if parked and parked ~= '' then return 2 end
-return 1
+if parked and parked ~= '' then return landed(2) end
+return landed(1)
 """
 
 # Ingest an out-of-band receipt: 1 transitioned (a ``provisional`` record settled), 2 parked
@@ -483,26 +540,27 @@ return 1
 _RECEIPT_LUA = f"""
 -- conversations:record:receipt
 {_OWNED_LIB}
+{_LANDING_LIB}
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if not status then return -1 end
+if not status then return answer(-1) end
 local target = ARGV[1]
-if status == target then return 0 end
-if status == 'delivered' or status == 'failed' or status == 'shed' then return -2 end
+if status == target then return answer(0) end
+if status == 'delivered' or status == 'failed' or status == 'shed' then return answer(-2) end
 if status == 'pending_delivery' then
   if {_RECEIPT_FLAG_KEY} then redis.call('PEXPIRE', {_RECEIPT_FLAG_KEY}, ARGV[3]) end
   local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
-  if parked == target then return 0 end
-  if parked and parked ~= '' then return -2 end
+  if parked == target then return answer(0) end
+  if parked and parked ~= '' then return answer(-2) end
   redis.call('HSET', KEYS[1], 'pending_receipt', target)
-  return 2
+  return answer(2)
 end
-if status ~= 'provisional' then return -3 end
+if status ~= 'provisional' then return answer(-3) end
 redis.call('HSET', KEYS[1], 'delivery_status', target, 'updated_at', ARGV[2],
   'claim', '', 'grace_deadline', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
 refresh_refs(KEYS[1], ARGV[3])
 {_reindex("ARGV[4]", "ARGV[5]")}
-return 1
+return landed(1)
 """
 
 # Move an unrecoverable sweep row to the terminal ``failed`` state. The sweep holds no
@@ -519,10 +577,11 @@ return 1
 _UNREADABLE_LUA = f"""
 -- conversations:record:unreadable
 {_OWNED_LIB}
-if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+{_LANDING_LIB}
+if redis.call('EXISTS', KEYS[1]) == 0 then return answer(-1) end
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if status == 'failed' then return 0 end
-if status == 'delivered' or status == 'shed' then return -2 end
+if status == 'failed' then return answer(0) end
+if status == 'delivered' or status == 'shed' then return answer(-2) end
 {_foreign_lease_guard("ARGV[1]", "''")}
 local parked = redis.call('HGET', KEYS[1], 'pending_receipt')
 redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'claim', '', 'grace_deadline', '',
@@ -530,8 +589,8 @@ redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'claim', '', 'grace_dea
 redis.call('PEXPIRE', KEYS[1], ARGV[2])
 refresh_refs(KEYS[1], ARGV[2])
 {_reindex("ARGV[3]", "ARGV[4]")}
-if parked and parked ~= '' then return 2 end
-return 1
+if parked and parked ~= '' then return landed(2) end
+return landed(1)
 """
 
 

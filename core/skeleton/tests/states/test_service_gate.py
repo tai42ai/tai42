@@ -145,7 +145,7 @@ async def test_attach_validator_runs_before_write(unbound_svc: StatesService) ->
     await unbound_svc.put_template(template_doc, replace=False)
     store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
 
-    async def refusing(state, doc, declarations, effective) -> None:
+    async def refusing(state, path, doc, declarations, effective) -> None:
         raise TemplateValidationError("consumer says no")
 
     unbound_svc.register_attach_validator(refusing)
@@ -155,6 +155,37 @@ async def test_attach_validator_runs_before_write(unbound_svc: StatesService) ->
     # the validator ran BEFORE the write — no attach row was stored
     assert store.upsert_attach_calls == before
     assert ("alerts", "tpl") not in store.attachments
+
+
+async def test_each_attach_validator_door_passes_the_attachments_own_path(unbound_svc: StatesService) -> None:
+    # An attach passes the path it places the template at; a declarations rewrite passes the
+    # stored attachment's path; a replace passes each live attachment's own path.
+    other = _STATE.model_copy(update={"name": "beacons"})
+    await unbound_svc.put_declaration(_STATE)
+    await unbound_svc.put_declaration(other)
+    template_doc = StateTemplateDocument.model_validate(
+        {
+            "kind": "state-template",
+            "name": "tpl",
+            "schema": {"type": "object", "properties": {"y": {"type": "integer"}}},
+        }
+    )
+    await unbound_svc.put_template(template_doc, replace=False)
+    seen: list[tuple[str, list[str]]] = []
+
+    async def recording(state, path, doc, declarations, effective) -> None:
+        seen.append((state, path))
+
+    unbound_svc.register_attach_validator(recording)
+    await unbound_svc.attach("alerts", "tpl", AttachBody(path=["sub"]))
+    await unbound_svc.attach("beacons", "tpl", AttachBody(path=["deep", "box"]))
+    assert seen == [("alerts", ["sub"]), ("beacons", ["deep", "box"])]
+    seen.clear()
+    await unbound_svc.update_attachment_declarations("beacons", "tpl", {})
+    assert seen == [("beacons", ["deep", "box"])]
+    seen.clear()
+    await unbound_svc.put_template(template_doc, replace=True)
+    assert sorted(seen) == [("alerts", ["sub"]), ("beacons", ["deep", "box"])]
 
 
 async def test_attach_and_detach_recompose_effective(unbound_svc: StatesService) -> None:
@@ -331,7 +362,7 @@ async def test_write_provenance_completed_per_door(
             _subject(),
             ops,
             op_id=None,
-            origin=WriteOrigin(consumer="consumer-x", meta={"node": "node1"}, run_id="run2"),
+            origin=WriteOrigin(consumer="consumer-x", meta={"source": "source1"}, run_id="run2"),
         )
     # the completed origin the ledger records: the door's context stamps door/actor/turn_id,
     # the consumer's own fields (consumer/meta/run_id) survive every door.
@@ -340,10 +371,10 @@ async def test_write_provenance_completed_per_door(
     assert origin.actor == exp_actor
     assert origin.turn_id == exp_turn
     assert origin.inbound_id == exp_inbound
-    assert (origin.consumer, origin.meta, origin.run_id) == ("consumer-x", {"node": "node1"}, "run2")
+    assert (origin.consumer, origin.meta, origin.run_id) == ("consumer-x", {"source": "source1"}, "run2")
     # a traced attach stamps ``_trace`` end to end carrying the SAME door's fields
     stamp = ops[0]["value"]["_trace"]
-    assert stamp["meta"] == {"node": "node1"}
+    assert stamp["meta"] == {"source": "source1"}
     assert stamp["run"] == "run2"
     assert stamp["turn"] == exp_turn
     assert stamp["inbound"] == exp_inbound

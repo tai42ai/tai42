@@ -11,6 +11,7 @@ from starlette.responses import PlainTextResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.net.request_body import RequestBodyTooLargeError
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_whatsapp.inbound.auth import (
@@ -58,7 +59,7 @@ async def whatsapp_inbound(request: Request) -> Response:
 
     try:
         raw = await authenticated_body(request)
-    except (ValueError, RequestBodyTooLargeError, SignatureRejectedError) as exc:
+    except (NotConfiguredError, RequestBodyTooLargeError, SignatureRejectedError) as exc:
         return auth_error_response(exc)
 
     try:

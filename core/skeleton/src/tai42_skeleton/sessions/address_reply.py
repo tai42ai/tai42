@@ -15,8 +15,10 @@ from typing import Literal
 class SessionReply:
     """One reply of a session to ``address`` on the route ``route_name``.
 
-    ``reply_id`` keys its record: one id per thing it answers. ``text`` is the session's text, ``None`` for the
-    catalogue's ``line``. ``engine_originated`` marks the reply of a turn its engine opened.
+    ``reply_id`` keys its record: one id per thing it answers. ``text`` is the words of the session ``session_id``,
+    ``None`` for the catalogue's ``line``, which names no session. ``engine_originated`` marks the reply of a turn its
+    engine opened. ``turn_message_id`` names the route's record of the message whose turn wrote this text; a line and
+    an engine's turn's reply name none.
     """
 
     reply_id: str
@@ -25,11 +27,17 @@ class SessionReply:
     text: str | None
     line: Literal["unavailable", "error"] | None = None
     engine_originated: bool = False
+    session_id: str | None = None
+    turn_message_id: str | None = None
 
     def __post_init__(self) -> None:
-        """A reply carries the session's text or a catalogue line, never both."""
+        """A reply carries the session's text, naming the session, or a catalogue line, naming none."""
         if (self.text is None) == (self.line is None):
             raise ValueError("a session reply carries its text or a catalogue line, exactly one")
+        if self.text is not None and self.session_id is None:
+            raise ValueError("a session's text names the session whose words it is")
+        if self.text is None and (self.session_id is not None or self.turn_message_id is not None):
+            raise ValueError("a catalogue line names no session and no turn")
 
 
 AddressReplySender = Callable[[SessionReply], Awaitable[None]]

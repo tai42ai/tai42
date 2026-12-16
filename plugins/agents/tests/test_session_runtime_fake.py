@@ -23,6 +23,7 @@ from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxNotADirectoryError,
     SandboxNotATarStreamError,
     SandboxPathOutsideWorkspaceError,
     SandboxRefusedError,
@@ -98,8 +99,8 @@ def test_the_workspaces_files_are_read_listed_and_packed_as_written() -> None:
             ("two", "file", 2),
         ]
         assert [(entry.name, entry.kind) for entry in await sandbox.list_dir(".")] == [
-            ("a", "directory"),
-            ("b", "directory"),
+            ("a", "dir"),
+            ("b", "dir"),
         ]
         copy = FakeSessionSandbox()
         await copy.put_file(".", await sandbox.get_file("b", directory=True), directory=True)
@@ -126,7 +127,7 @@ def test_the_files_verbs_refuse_what_the_contract_refuses() -> None:
             await sandbox.get_file("none")
         with pytest.raises(SandboxFileNotFoundError):
             await sandbox.list_dir("none")
-        with pytest.raises(SandboxRefusedError):
+        with pytest.raises(SandboxNotADirectoryError):
             await sandbox.list_dir("a/one")
         assert sandbox.files == {"a/one": b"1"}
 

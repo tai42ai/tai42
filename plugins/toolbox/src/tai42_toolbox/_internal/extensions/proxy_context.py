@@ -31,10 +31,20 @@ class ProxySettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="PROXY_")
 
-    pool: list[str] = Field(default_factory=list)
-    allow_caller_urls: bool = False
-    # A non-positive timeout would silently break every proxied connect.
-    connect_timeout: int = Field(default=30, gt=0)
+    pool: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Proxy URLs tool calls may route through; a call that names none rotates over them. These are trusted and "
+            "not checked against private addresses. JSON list."
+        ),
+    )
+    allow_caller_urls: bool = Field(
+        default=False,
+        description=(
+            "Whether a call may name proxy URLs outside the pool; such a URL is checked before use. False refuses them."
+        ),
+    )
+    connect_timeout: int = Field(default=30, gt=0, description="Seconds a connect through a proxy may take.")
 
 
 @settings_cache

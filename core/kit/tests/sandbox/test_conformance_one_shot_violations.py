@@ -11,15 +11,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError
 
-from tai42_kit.sandbox import conformance_deadline
-from tai42_kit.sandbox.conformance_deadline import (
-    check_exec_timeout_counts_output,
-    check_output_held_after_exit_read_to_end,
-)
+from tai42_kit.sandbox import conformance_deadline, conformance_output_holder
+from tai42_kit.sandbox.conformance_deadline import check_exec_timeout_counts_output
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.conformance_output_holder import check_output_held_after_exit_read_to_end
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -37,22 +34,19 @@ class _OneShotSession(FakeSandboxSession):
     async def one_shot(self, argv: tuple[str, ...], timeout_seconds: float) -> ExecResult | None:
         return None
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         result = await self.one_shot(tuple(argv), timeout_seconds)
         if result is not None:
             return result
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
     def record_written(self) -> None:
         self._files[self._resolve(conformance_deadline._WRITTEN_RECORD)] = str(_WRITTEN).encode()
@@ -86,17 +80,17 @@ class _WriterNotKilledSession(_OneShotSession):
 
 class _EndsAtCommandExitSession(_OneShotSession):
     async def one_shot(self, argv: tuple[str, ...], timeout_seconds: float) -> ExecResult | None:
-        if argv == conformance_deadline._HELD_TO_END_ARGV:
+        if argv == conformance_output_holder._HELD_TO_END_ARGV:
             # Ends the exec at its command's exit, the writer's later lines lost.
-            return ExecResult(exit_code=conformance_deadline._HELD_TO_END_EXIT_CODE, stdout="1\n", stderr="")
+            return ExecResult(exit_code=conformance_output_holder._HELD_TO_END_EXIT_CODE, stdout="1\n", stderr="")
         return None
 
 
 class _ReturnsBeforeTheWriterEndsSession(_OneShotSession):
     async def one_shot(self, argv: tuple[str, ...], timeout_seconds: float) -> ExecResult | None:
-        if argv == conformance_deadline._HELD_TO_END_ARGV:
-            lines = "".join(f"{i}\n" for i in range(1, conformance_deadline._HELD_TO_END_LINES + 1))
-            return ExecResult(exit_code=conformance_deadline._HELD_TO_END_EXIT_CODE, stdout=lines, stderr="")
+        if argv == conformance_output_holder._HELD_TO_END_ARGV:
+            lines = "".join(f"{i}\n" for i in range(1, conformance_output_holder._HELD_TO_END_LINES + 1))
+            return ExecResult(exit_code=conformance_output_holder._HELD_TO_END_EXIT_CODE, stdout=lines, stderr="")
         return None
 
 
@@ -121,7 +115,7 @@ async def test_a_timeout_that_miscounts_the_output_produced_is_caught(
 
 
 async def test_the_fake_passes_the_read_to_end_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(conformance_deadline, "_HELD_TO_END_SECONDS", 0.05)
+    monkeypatch.setattr(conformance_output_holder, "_HELD_TO_END_SECONDS", 0.05)
     await check_output_held_after_exit_read_to_end(with_permissive_policy(FakeSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 

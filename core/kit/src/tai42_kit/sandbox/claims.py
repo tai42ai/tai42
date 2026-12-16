@@ -1,14 +1,17 @@
-"""The ledger's claims: one shape for every hold a key or a prepared environment takes.
+"""A claim on a ledger row: its token and its silence bound, its end on the row, and the frame its work runs in.
 
-A claim is a token and an expiry, taken ``SET NX PX`` for the claim's timeout and renewed every
-third of it by its holder while it holds; every write of the holder is fenced by the token. A
-hold names what holds it — a create, a prepare, an act or the retention — and every hold is over
-work in flight, ended by its holder's fenced write or, where its work raised, its abort. The exit
-finishes though the holder is cancelled, for at most the claim's timeout from the work's end or,
-where the holder is cancelled while its work runs, from that cancel, the dying work and the exit
-sharing that time; past it what still runs is cancelled and the exit's outcome is unknown; the
-cancellation is then raised, the errors met noted on it. A caller that meets
-a hold it does not take waits and reads again; only a hold nobody renews lapses.
+A claim is two fields of the row it holds: ``claim``, its token, and ``claim_until``, the instant,
+by the ledger's own clock, past which it has lapsed. Its holder renews it every third of its
+timeout while its work runs, and every write of the holder is one script that compares the token
+(:data:`CLAIM_LUA`), so the timeout bounds the holder's silence, never its work: a lapsed claim
+nobody took is still its holder's, and one another worker took changes nothing for its former
+holder.
+
+The frame (:func:`run_under_claim`) ends in one exit. The exit finishes though the holder is
+cancelled, for at most the claim's timeout from the work's end or, where the holder is cancelled
+while its work runs, from that cancel, the dying work and the exit sharing that time; past it what
+still runs is cancelled and the exit's outcome is unknown; the cancellation is then raised, the
+errors met noted on it.
 """
 
 from __future__ import annotations
@@ -18,7 +21,6 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Any, Final
 
 from tai42_contract.sandbox import SandboxError
@@ -27,47 +29,48 @@ from tai42_kit.utils.uncancellable_wait import wait_through_cancellation
 
 logger = logging.getLogger(__name__)
 
-# The pause between two reads of a key a hold over work in flight is on.
-HOLD_WAIT_SECONDS: Final[float] = 0.05
+# The Lua a script over a claimed row starts with. ``holds`` is the fence of every write of a
+# claimant; ``lapsed`` reads a row that carries a claim.
+CLAIM_LUA: Final[str] = """
+local function now_ms()
+  local now = redis.call('time')
+  return tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+end
+local function set_claim(row, token, timeout_ms)
+  redis.call('hset', row, 'claim', token, 'claim_until', string.format('%.0f', now_ms() + tonumber(timeout_ms)))
+end
+local function end_claim(row) redis.call('hdel', row, 'claim', 'claim_until') end
+local function holds(row, token) return redis.call('hget', row, 'claim') == token end
+local function lapsed(row) return tonumber(redis.call('hget', row, 'claim_until')) <= now_ms() end
+"""
 
-
-class HoldKind(StrEnum):
-    """What holds a key or a prepared environment."""
-
-    CREATE = "create"
-    PREPARE = "prepare"
-    ACT = "act"
-    RETENTION = "retention"
+# The renewal of a claim: ``0`` where the row is gone or the claim is no longer the caller's.
+RENEW_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+if not holds(KEYS[1], ARGV[1]) then return 0 end
+set_claim(KEYS[1], ARGV[1], ARGV[2])
+return 1
+"""
+)
 
 
 @dataclass(frozen=True)
-class Hold:
-    """One hold as the ledger stores it: its kind and its token."""
+class Claim:
+    """One claim as its holder carries it: the token its writes are fenced by and the bound of its silence."""
 
-    kind: HoldKind
     token: str
-
-    def encode(self) -> str:
-        """The stored value, ``<kind>|<token>``."""
-        return f"{self.kind.value}|{self.token}"
+    timeout_seconds: float
 
     @classmethod
-    def decode(cls, value: str) -> Hold:
-        """Read a stored value back; a value of another shape is a corrupt ledger."""
-        kind, sep, token = value.partition("|")
-        if not sep or not token:
-            raise ValueError(f"sandbox ledger hold value {value!r} is not '<kind>|<token>'")
-        return cls(kind=HoldKind(kind), token=token)
+    def new(cls, timeout_seconds: float) -> Claim:
+        """A claim of a fresh token."""
+        return cls(token=uuid.uuid4().hex, timeout_seconds=timeout_seconds)
 
-
-def new_token() -> str:
-    """A fresh claim token."""
-    return uuid.uuid4().hex
-
-
-def timeout_ms(timeout_seconds: float) -> int:
-    """A claim's timeout in the milliseconds ``PX`` takes, at least one."""
-    return max(1, int(timeout_seconds * 1000))
+    @property
+    def timeout_ms(self) -> int:
+        """The timeout in milliseconds, at least one."""
+        return max(1, int(self.timeout_seconds * 1000))
 
 
 class ClaimLostError(SandboxError):
@@ -78,33 +81,44 @@ class ClaimExitUnansweredError(SandboxError):
     """A claim's exit did not end within the claim's timeout; what it wrote is not known."""
 
 
-async def run_held[T](
+type ClaimRenewal = Callable[[], Awaitable[None]]
+
+
+def raising_renewal(renew: Callable[[], Awaitable[bool]], *, what: str) -> ClaimRenewal:
+    """``renew`` as a provider calls it: a claim no longer its holder's raises :class:`ClaimLostError`."""
+
+    async def _renew() -> None:
+        if not await renew():
+            raise ClaimLostError(f"the claim of {what} was lost at its renewal")
+
+    return _renew
+
+
+async def run_under_claim[T](
     work: Callable[[], Awaitable[T]],
     *,
+    claim: Claim,
     renew: Callable[[], Awaitable[bool]],
     release: Callable[[T], Awaitable[bool]],
     abort: Callable[[], Awaitable[object]],
-    discard: Callable[[T], Awaitable[None]] | None = None,
-    timeout_seconds: float,
     what: str,
 ) -> T:
-    """Run ``work`` under its claim, renewed every third of ``timeout_seconds``, then one exit, and return its result.
+    """Run ``work`` under ``claim``, renewed every third of its timeout, then one exit, and return its result.
 
     The exit is ``release`` of the work's result or, where the work failed, was cancelled or its
-    claim was lost, ``abort``. A release that changed nothing ``discard``s the result and is a
-    :class:`ClaimLostError`. A cancellation of the caller cancels the work once; from that
-    cancellation, or with none from the work's end, to the exit's end every cancellation is held
-    back for at most ``timeout_seconds``, the dying work and the exit sharing that time, past which
-    what still runs is cancelled and the exit's outcome is unknown
-    (:class:`ClaimExitUnansweredError`). The first cancellation is then raised, the work's error and
-    the exit's noted on it; with none, the exit's error is raised, the work's as its context, or
-    else the work's error.
+    claim was lost, ``abort``. A release that changed nothing is a :class:`ClaimLostError`. A
+    cancellation of the caller cancels the work once; from that cancellation, or with none from the
+    work's end, to the exit's end every cancellation is held back for at most the claim's timeout,
+    the dying work and the exit sharing that time, past which what still runs is cancelled and the
+    exit's outcome is unknown (:class:`ClaimExitUnansweredError`). The first cancellation is then
+    raised, the work's error and the exit's noted on it; with none, the exit's error is raised, the
+    work's as its context, or else the work's error.
     """
     loop = asyncio.get_running_loop()
     lost = asyncio.Event()
     work_task = asyncio.ensure_future(work())
     renewal = asyncio.create_task(
-        _renew_while_running(renew, work_task, lost, timeout_seconds=timeout_seconds, what=what),
+        _renew_while_running(renew, work_task, lost, timeout_seconds=claim.timeout_seconds, what=what),
         name=f"tai-sandbox-claim-renewal:{what}",
     )
     cancelled: asyncio.CancelledError | None = None
@@ -115,7 +129,7 @@ async def run_held[T](
         # A second cancel would land inside the dying work's own cleanup.
         if not work_task.cancelling():
             work_task.cancel()
-    deadline = loop.time() + timeout_seconds
+    deadline = loop.time() + claim.timeout_seconds
     cancelled = _first(cancelled, await wait_through_cancellation(work_task, until=deadline))
     renewal.cancel()
     cancelled = _first(cancelled, await wait_through_cancellation(renewal, until=deadline))
@@ -123,7 +137,13 @@ async def run_held[T](
     succeeded = not work_task.cancelled() and work_task.exception() is None
     failure = None if succeeded else _work_failure(work_task, lost=lost.is_set(), cancelled=cancelled, what=what)
     exit_task = asyncio.ensure_future(
-        _release(work_task.result(), release, discard, what=what) if succeeded else abort()
+        _release(
+            work_task.result(),
+            release,
+            lost=f"the claim of {what} was lost before its release",
+        )
+        if succeeded
+        else abort()
     )
     cancelled = _first(cancelled, await wait_through_cancellation(exit_task, until=deadline))
     if exit_task.cancelled():
@@ -219,17 +239,9 @@ async def _renew_while_running(
 async def _release[T](
     result: T,
     release: Callable[[T], Awaitable[bool]],
-    discard: Callable[[T], Awaitable[None]] | None,
     *,
-    what: str,
+    lost: str,
 ) -> None:
-    if await release(result):
-        return
-    reason = f"the hold of {what} was lost before its release"
-    lost = ClaimLostError(reason)
-    if discard is not None:
-        try:
-            await discard(result)
-        except Exception as error:
-            lost = _lost_after(f"{reason}; the discard of its result failed: {error!r}", error)
-    raise lost
+    """Release ``result``; a release that changed nothing raises the claim ``lost``, by that text."""
+    if not await release(result):
+        raise ClaimLostError(lost)

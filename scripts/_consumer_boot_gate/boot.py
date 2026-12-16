@@ -197,8 +197,8 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
     A deployment supplies these credentials; the gate has no live messaging API, identity
     provider or container engine to point them at, so the endpoint is a black hole by design. The
     boot then exercises install -> import -> registration -> lifecycle up to the external
-    boundary and surfaces a connection-class error there — the signal (see
-    :func:`is_external_service_only`) that the plugin's startup needs an external service
+    boundary and surfaces a connection-class error there — the signal that the plugin's
+    startup needs an external service
     the gate cannot stand in for, distinct from a candidate-core break. This provisions
     config the same way :data:`_BOOT_PLACEHOLDER_ENV` and :func:`_slot_env` do; the
     install-only-vs-broken classification never keys on the distribution name, only on the
@@ -215,7 +215,10 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
             "CHANNEL_TELEGRAM_API_BASE_URL": blackhole_url,
         }
     if dist_name == "tai42-sandbox-docker":
-        return {"SANDBOX_DOCKER_HOST": f"tcp://{urlsplit(blackhole_url).netloc}"}
+        return {
+            "SANDBOX_DOCKER_HOST": f"tcp://{urlsplit(blackhole_url).netloc}",
+            "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:28-dind-rootless",
+        }
     if dist_name == "tai42-channel-slack":
         return {
             "CHANNEL_SLACK_BOT_USER_ID": "U0BOOTGATE",

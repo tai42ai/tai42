@@ -21,7 +21,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import ClassVar
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.config.manager import CONFIG_MODE_ENV, CONFIG_MODE_PATTERN, DEFAULT_CONFIG_DIR, FILE_CONFIG_MODE
 from tai42_kit.settings import ReloadClass, TaiBaseSettings, settings_cache
@@ -50,13 +50,17 @@ class ConfigModeSettings(TaiBaseSettings):
     # by a profile, so the whole group is excluded from the reload boundary.
     reload_class: ClassVar[ReloadClass] = "excluded"
 
-    config_mode: str = ConfigMode.file
+    config_mode: str = Field(
+        default=ConfigMode.file,
+        description=(
+            "Where settings profiles are read from: file, or the name of an installed tai42-config-<mode> provider."
+        ),
+    )
 
-    # ``TAI_CONFIG_DIR_PATH`` — the bootstrap config root. The file provider reads
-    # it directly (``file_manager.FileConfigManager.__init__``); this field exists
-    # only to register the key as an excluded boundary member, never to serve the read.
-    # Its default is the provider's own fallback dir, so the registered field states it.
-    config_dir_path: str = DEFAULT_CONFIG_DIR
+    config_dir_path: str = Field(
+        default=DEFAULT_CONFIG_DIR,
+        description="Directory holding the .env file and the manifest the file config provider reads.",
+    )
 
     @field_validator("config_mode", mode="before")
     @classmethod

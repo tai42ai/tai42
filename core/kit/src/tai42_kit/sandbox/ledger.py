@@ -2,23 +2,27 @@
 
 One namespace holds, on one Redis:
 
-* a ROW per session, keyed by the ledger id the kit mints: its workspace key, state
-  (``creating | running | asleep``), how an ``asleep`` row came to be so and what the recovery
-  found (``state_cause``, ``state_detail``), durability, spec digest, prepared-environment key,
-  TTL, expiry, labels, workspace path, holder (the token of the ``creating`` claim while the
-  row is ``creating``, empty in every other state), create id (the token of the create whose
-  fenced write last made the row ``running``, empty until one has) and object descriptor (the
-  provider's own id of the compute that create made, empty until one has);
-* an ENTRY per workspace key, naming the row that holds the key;
-* the key's HOLD (:mod:`~tai42_kit.sandbox.claims`): the ``creating`` claim or an act's take,
-  one at a time, each over work in flight.
+* a ROW per session, keyed by the ledger id the kit mints (:class:`SessionRow`);
+* an INDEX entry per workspace key a row holds, naming that row, and the set of every row's id;
+* a KEPT-DISKS entry per workspace key whose durable disks stand while no ``running`` or ``asleep``
+  row holds them. A ``creating`` row may stand beside it, since its creator may stop at any moment.
 
-Every change of a key's row is one server-side script conditional on the facts its actor read,
-fenced by the hold's token; a row is removed by nothing but the one release script, whose modes
-are ``write``, ``remove`` and ``keep``; a take's abort is any of them run with the replaced hold
-restored. The module
-imports no Redis client at import time: the client is reached lazily, so a consumer whose import
-graph excludes Redis may import it. Every Redis error propagates.
+Every change is one server-side script conditional on the facts it names. A ``creating`` row is
+its claimant's (:mod:`~tai42_kit.sandbox.claims`): each write of the claimant compares the claim's
+token, and only a lapsed claim is taken from it. A row with no claim is written on the row as read:
+its state unwritten since, or its TTL for a touch.
+
+Each end in flight of a ``running`` row's compute, a verb's or the create's that wrote the row, holds
+its own entry on the row, ``ending:<token>``, until its instant of the Redis server's clock: a write
+that takes the row out of ``running`` drops every entry, and an end that finishes without one ends
+its own. An entry its end could not end, or one a worker left as it died, passes at its instant. The
+entries refuse no verb; a write asked to heed them leaves the row alone while any is live, which is
+at most the bound the end gave. A row and its index entry come and go in one script, and the
+kept-disks entry changes in the script that makes it true or false. The prepared environments' rows
+are :mod:`~tai42_kit.sandbox.environment_ledger`'s, over the same :class:`LedgerStore`.
+
+The module imports no Redis client at import time: the client is reached lazily, so a consumer
+whose import graph excludes Redis may import it. Every Redis error propagates.
 """
 
 from __future__ import annotations
@@ -30,19 +34,22 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
-from tai42_contract.sandbox import SandboxDurability, SandboxSessionState, SandboxSleepCause
+from tai42_contract.sandbox import (
+    SandboxDurability,
+    SandboxIsolation,
+    SandboxNetwork,
+    SandboxSessionState,
+    SandboxSleepCause,
+)
 
-from tai42_kit.sandbox.claims import Hold, HoldKind
+from tai42_kit.sandbox.claims import CLAIM_LUA, RENEW_SCRIPT, Claim
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
 
     from tai42_kit.sandbox.settings import SandboxSettings
-
-# What a release does to the key's row: write its fields, remove it with the key's entry, or keep it.
-ReleaseMode = Literal["write", "remove", "keep"]
 
 # A factory of a connected async client with ``decode_responses`` on.
 LedgerClientFactory = Callable[[], AbstractAsyncContextManager["AsyncRedis"]]
@@ -56,154 +63,252 @@ def default_ledger_client(settings: SandboxSettings) -> AbstractAsyncContextMana
     return client_ctx(RedisClient, **{**settings.client_kwargs(), "decode_responses": True})
 
 
-# The create's take: on a free key it writes the ``creating`` row, the key's entry and the claim;
-# on a persistent ``asleep`` row a persistent create wakes it takes the claim and marks the row
-# ``creating``, returning the cause and detail it cleared, which an abort writes back. Otherwise
-# it reports the hold on the key, or the row's state.
-_CREATE_TAKE_SCRIPT: Final[str] = """
-local entry = redis.call('get', KEYS[1])
-local hold = redis.call('get', KEYS[2])
-if hold then return {'held', hold, entry or '', '', ''} end
-if not entry then
-  redis.call('set', KEYS[2], ARGV[3], 'PX', ARGV[4])
+# The create's take: on a key no row holds it writes the ``creating`` row, its index entry and its
+# claim; an ``asleep`` row it turns ``creating`` under the claim, recording the disks kept, and
+# returns as it was. A ``creating`` or ``running`` row holds the key, and an ephemeral create over
+# durable disks takes nothing.
+_TAKE_FOR_CREATE_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+local holder = redis.call('get', KEYS[1])
+local ephemeral = ARGV[5] == 'ephemeral'
+if not holder then
+  local kept = redis.call('exists', KEYS[2]) == 1
+  if kept and ephemeral then return {'durable_disks', {}} end
+  local row = ARGV[1] .. ARGV[2]
   redis.call('set', KEYS[1], ARGV[2])
-  redis.call('hset', ARGV[1] .. ARGV[2], unpack(ARGV, 7))
   redis.call('sadd', KEYS[3], ARGV[2])
-  return {'new', '', ARGV[2], '', ''}
+  redis.call('hset', row, 'updated_at', ARGV[6], unpack(ARGV, 7))
+  set_claim(row, ARGV[3], ARGV[4])
+  return {kept and 'adoption' or 'first', {}}
 end
-local rowkey = ARGV[1] .. entry
-local row = redis.call('hmget', rowkey, 'state', 'durability', 'state_cause', 'state_detail')
-if row[1] == 'asleep' and row[2] == 'persistent' and ARGV[6] == '1' then
-  redis.call('set', KEYS[2], ARGV[3], 'PX', ARGV[4])
-  redis.call('hset', rowkey, 'state', 'creating', 'holder', ARGV[5], 'state_cause', '', 'state_detail', '')
-  return {'wake', '', entry, row[3] or '', row[4] or ''}
-end
-return {'found', row[1] or '', entry, '', ''}
+local row = ARGV[1] .. holder
+if redis.call('hget', row, 'state') ~= 'asleep' then return {'held', {}} end
+if ephemeral then return {'durable_disks', {}} end
+local asleep = redis.call('hgetall', row)
+redis.call('hset', row, 'state', 'creating', 'state_cause', '', 'state_detail', '', 'updated_at', ARGV[6])
+set_claim(row, ARGV[3], ARGV[4])
+redis.call('set', KEYS[2], '1')
+return {'wake', asleep}
 """
+)
 
-# An act's take. On the bare key (no expected row) it holds a free key. On a row it holds the
-# key where the row still holds the state, holder, create id and (where asked) expiry the actor read, over
-# the hold kinds the act may take over (``none`` takes over none). It returns the hold it
-# replaced and that hold's absolute expiry, which an abort writes back.
-_TAKE_SCRIPT: Final[str] = """
-local entry = redis.call('get', KEYS[1])
-local hold = redis.call('get', KEYS[2])
-local now = redis.call('time')
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if ARGV[1] == '' then
-  if entry then return {'row', entry, ''} end
-  if hold then return {'held', hold, ''} end
-  redis.call('set', KEYS[2], ARGV[7], 'PX', ARGV[8])
-  return {'taken', '', '0'}
-end
-if entry ~= ARGV[1] then return {'changed', '', ''} end
-local row = redis.call('hmget', KEYS[3], 'state', 'holder', 'expires_at', 'create_id')
-if row[1] ~= ARGV[2] or row[2] ~= ARGV[3] or row[4] ~= ARGV[9] then return {'changed', '', ''} end
-if ARGV[4] == '1' and row[3] ~= ARGV[5] then return {'changed', '', ''} end
-local expire_at = '0'
-if hold then
-  local kind, token = string.match(hold, '^([^|]*)|(.*)$')
-  local allowed = false
-  for over in string.gmatch(ARGV[6], '[^,]+') do
-    if over == kind then allowed = true end
-  end
-  if not allowed then return {'held', hold, ''} end
-  if token ~= row[2] then return {'changed', '', ''} end
-  local pttl = redis.call('pttl', KEYS[2])
-  if pttl > 0 then expire_at = tostring(now_ms + pttl) end
-end
-redis.call('set', KEYS[2], ARGV[7], 'PX', ARGV[8])
-return {'taken', hold or '', expire_at}
+_TAKE_LAPSED_CREATE_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+if redis.call('hget', KEYS[1], 'state') ~= 'creating' then return 'not_creating' end
+if not lapsed(KEYS[1]) then return 'live' end
+set_claim(KEYS[1], ARGV[1], ARGV[2])
+return 'taken'
 """
+)
 
-# A release, fenced by the releaser's hold: ``write`` sets the row's fields, ``remove`` removes the
-# row and the key's entry, ``keep`` changes no state. The hold is then dropped — or, where the
-# release is a take's abort (any mode), the hold the take replaced is put back with its expiry, or
-# none where the take found none or that expiry has passed.
-_RELEASE_SCRIPT: Final[str] = """
-if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
-if ARGV[2] == 'write' then
-  redis.call('hset', KEYS[3], unpack(ARGV, 6))
-elseif ARGV[2] == 'remove' then
-  redis.call('del', KEYS[3])
-  if redis.call('get', KEYS[1]) == ARGV[3] then redis.call('del', KEYS[1]) end
-  redis.call('srem', KEYS[4], ARGV[3])
-end
-local now = redis.call('time')
-local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-local expire_at = tonumber(ARGV[5])
-if ARGV[4] ~= '' and expire_at > now_ms then
-  redis.call('set', KEYS[2], ARGV[4], 'PX', expire_at - now_ms)
-else
-  redis.call('del', KEYS[2])
-end
+# ``1`` where the row is ``creating`` under a claim that has not lapsed.
+_CREATE_IN_FLIGHT_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+if redis.call('hget', KEYS[1], 'state') ~= 'creating' or lapsed(KEYS[1]) then return 0 end
 return 1
 """
+)
 
-# The renewal of a holder's claim: its own hold is extended, else it is ``lost``.
-_RENEW_SCRIPT: Final[str] = """
-if redis.call('get', KEYS[1]) == ARGV[1] then
-  redis.call('pexpire', KEYS[1], ARGV[2])
-  return 'held'
+_RECORD_KEPT_DISKS_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+if not holds(KEYS[1], ARGV[1]) then return 0 end
+redis.call('set', KEYS[2], '1')
+set_claim(KEYS[1], ARGV[1], ARGV[2])
+return 1
+"""
+)
+
+# The claimant's write that leaves the row ``running`` or ``asleep``: the row holds its disks from
+# here, so the claim and the kept-disks entry go with it.
+_SETTLE_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+if not holds(KEYS[1], ARGV[1]) then return 0 end
+redis.call('hset', KEYS[1], unpack(ARGV, 2))
+end_claim(KEYS[1])
+redis.call('del', KEYS[2])
+return 1
+"""
+)
+
+_REMOVE_ROW_LUA: Final[str] = """
+local function remove_row(row, index, rows, id)
+  redis.call('del', row, index)
+  redis.call('srem', rows, id)
 end
-return 'lost'
 """
 
-# A write refreshing one field of a row, conditional on the facts a take is: the row in the
-# state the field serves with no holder, on the create id the writer read. A hold on the key makes
-# the writer wait.
-_REFRESH_SCRIPT: Final[str] = """
-if redis.call('get', KEYS[2]) then return 'wait' end
-local row = redis.call('hmget', KEYS[1], 'state', 'holder', 'create_id')
-if row[1] ~= ARGV[1] or (row[2] or '') ~= '' or row[3] ~= ARGV[4] then return 'gone' end
-redis.call('hset', KEYS[1], ARGV[2], ARGV[3])
-return 'ok'
+_REMOVE_CLAIMED_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + _REMOVE_ROW_LUA
+    + """
+if not holds(KEYS[1], ARGV[1]) then return 0 end
+remove_row(KEYS[1], KEYS[2], KEYS[3], ARGV[2])
+if ARGV[3] == '1' then redis.call('del', KEYS[4]) end
+return 1
+"""
+)
+
+_TOUCH_SCRIPT: Final[str] = """
+local ttl = redis.call('hget', KEYS[1], 'ttl_seconds')
+if not ttl then return 'gone' end
+if ttl ~= ARGV[1] then return 'changed' end
+redis.call('hset', KEYS[1], 'expires_at', ARGV[2])
+return 'written'
 """
 
+_BEGIN_END_SCRIPT: Final[str] = (
+    CLAIM_LUA
+    + """
+local row = redis.call('hmget', KEYS[1], 'state', 'updated_at')
+if not row[1] then return 'gone' end
+if row[1] ~= 'running' then return row[1] end
+if row[2] ~= ARGV[1] then return 'changed' end
+redis.call('hset', KEYS[1], 'ending:' .. ARGV[3], string.format('%.0f', now_ms() + tonumber(ARGV[2])))
+return 'written'
+"""
+)
 
-class TakeOutcome(StrEnum):
-    """What a take found."""
+_END_ENTRY_SCRIPT: Final[str] = """
+return redis.call('hdel', KEYS[1], 'ending:' .. ARGV[1])
+"""
 
-    TAKEN = "taken"
-    # The row no longer holds what the actor read: read again and decide again.
-    CHANGED = "changed"
-    # A hold over work in flight the act does not take: wait, then read again.
-    HELD = "held"
-    # A row holds a key the act asked free.
-    ROW = "row"
+# The entries of the ends in flight on a row: its fields named ``ending:<token>``, each its end's instant.
+_ENDING_LUA: Final[str] = (
+    CLAIM_LUA
+    + """
+local function is_entry(name) return string.sub(name, 1, 7) == 'ending:' end
+local function ending(row)
+  local now, fields = now_ms(), redis.call('hgetall', row)
+  for i = 1, #fields, 2 do
+    if is_entry(fields[i]) and tonumber(fields[i + 1]) > now then return true end
+  end
+  return false
+end
+local function drop_entries(row)
+  for _, name in ipairs(redis.call('hkeys', row)) do
+    if is_entry(name) then redis.call('hdel', row, name) end
+  end
+end
+"""
+)
+
+_WRITE_ASLEEP_SCRIPT: Final[str] = (
+    _ENDING_LUA
+    + """
+local row = redis.call('hmget', KEYS[1], 'state', 'updated_at')
+if not row[1] then return 'gone' end
+if row[1] ~= 'running' then return row[1] end
+if row[2] ~= ARGV[1] then return 'changed' end
+if ARGV[2] == '1' and ending(KEYS[1]) then return 'ending' end
+redis.call('hset', KEYS[1], unpack(ARGV, 3))
+drop_entries(KEYS[1])
+return 'written'
+"""
+)
+
+_REMOVE_ENDED_SCRIPT: Final[str] = (
+    _ENDING_LUA
+    + _REMOVE_ROW_LUA
+    + """
+local row = redis.call('hmget', KEYS[1], 'state', 'updated_at', 'durability')
+if not row[1] then return 'gone' end
+if row[1] == 'creating' then return 'creating' end
+if row[2] ~= ARGV[1] then return 'changed' end
+if ARGV[4] == '1' and ending(KEYS[1]) then return 'ending' end
+remove_row(KEYS[1], KEYS[2], KEYS[3], ARGV[2])
+if ARGV[3] == '1' then
+  redis.call('del', KEYS[4])
+elseif row[3] == 'persistent' then
+  redis.call('set', KEYS[4], '1')
+end
+return 'written'
+"""
+)
+
+_CLEAR_KEPT_DISKS_SCRIPT: Final[str] = """
+local holder = redis.call('get', KEYS[1])
+if holder then return holder end
+redis.call('del', KEYS[2])
+return ''
+"""
 
 
 class CreateOutcome(StrEnum):
-    """What a create's take found."""
+    """What a create's take found on its workspace key."""
 
-    NEW = "new"
+    # No row and no kept disks: the new row is written and the disks are to be made.
+    FIRST = "first"
+    # No row over kept disks: the new row is written and adopts them.
+    ADOPTION = "adoption"
+    # An ``asleep`` row, taken.
     WAKE = "wake"
+    # A ``running`` or ``creating`` row holds the key; nothing was written.
     HELD = "held"
-    FOUND = "found"
+    # An ephemeral create over an ``asleep`` row or kept disks; nothing was written.
+    DURABLE_DISKS = "durable_disks"
+
+
+class LapsedTakeOutcome(StrEnum):
+    """What the take of a ``creating`` row's lapsed claim found."""
+
+    TAKEN = "taken"
+    # The claim is live: a create in flight, or another worker's take.
+    LIVE = "live"
+    # The row is gone or no longer ``creating``.
+    NOT_CREATING = "not_creating"
+
+
+class ActOutcome(StrEnum):
+    """What the write of an act on a row with no claim found."""
+
+    WRITTEN = "written"
+    GONE = "gone"
+    # The row's state is not one the act writes on; nothing was written.
+    ASLEEP = "asleep"
+    CREATING = "creating"
+    # What the write goes by was written again since the act read the row: its state or, for a touch,
+    # its TTL; nothing was written.
+    CHANGED = "changed"
+    # An end of the row's compute is in flight; nothing was written.
+    ENDING = "ending"
 
 
 @dataclass(frozen=True)
 class SessionRow:
-    """One session row of the ledger."""
+    """One session row of the ledger: the session's facts, and its spec less its ``env``, which is a credential."""
 
     id: str
     workspace_key: str
     state: SandboxSessionState
     durability: SandboxDurability
+    # How an ``asleep`` row came to be so and what the recovery found; ``None`` in every other state.
     state_cause: SandboxSleepCause | None
     state_detail: str | None
     image: str | None
     cache_key: str | None
     spec_digest: str
+    network: SandboxNetwork
+    isolation: SandboxIsolation | None
+    cpu: float | None
+    memory_mb: int | None
+    home_path: str
     ttl_seconds: int | None
     expires_at: str | None
     created_at: str
     workspace_path: str | None
-    home_path: str | None
-    holder: str
-    create_id: str
-    object_descriptor: str
+    # The provider's own JSON object, which its handle is rebuilt from; ``None`` until a compute came up.
+    provider_ref: dict[str, Any] | None
     labels: dict[str, str] = field(default_factory=dict)
+    # Written by the ledger's scripts alone: the instant of the last write of the row's state, and the
+    # claim of a ``creating`` row, its end in milliseconds of the Redis server's clock.
+    updated_at: str | None = None
+    claim: str | None = None
+    claim_until: int | None = None
 
     def expires_at_datetime(self) -> datetime | None:
         """``expires_at`` as an instant, ``None`` with no TTL."""
@@ -212,59 +317,60 @@ class SessionRow:
     @classmethod
     def from_hash(cls, values: dict[str, str]) -> SessionRow:
         """Read a row from its stored hash."""
-
-        def _opt(name: str) -> str | None:
-            value = values.get(name, "")
-            return value or None
-
-        ttl = _opt("ttl_seconds")
+        cpu, memory_mb, ttl_seconds = values["cpu"], values["memory_mb"], values["ttl_seconds"]
+        provider_ref, claim_until = values["provider_ref"], values.get("claim_until")
         return cls(
             id=values["id"],
             workspace_key=values["workspace_key"],
             state=cast("SandboxSessionState", values["state"]),
             durability=cast("SandboxDurability", values["durability"]),
-            state_cause=cast("SandboxSleepCause | None", _opt("state_cause")),
-            state_detail=_opt("state_detail"),
-            image=_opt("image"),
-            cache_key=_opt("cache_key"),
-            spec_digest=values.get("spec_digest", ""),
-            ttl_seconds=None if ttl is None else int(ttl),
-            expires_at=_opt("expires_at"),
+            state_cause=cast("SandboxSleepCause | None", values["state_cause"] or None),
+            state_detail=values["state_detail"] or None,
+            image=values["image"] or None,
+            cache_key=values["cache_key"] or None,
+            spec_digest=values["spec_digest"],
+            network=cast("SandboxNetwork", values["network"]),
+            isolation=cast("SandboxIsolation | None", values["isolation"] or None),
+            cpu=float(cpu) if cpu else None,
+            memory_mb=int(memory_mb) if memory_mb else None,
+            home_path=values["home_path"],
+            ttl_seconds=int(ttl_seconds) if ttl_seconds else None,
+            expires_at=values["expires_at"] or None,
             created_at=values["created_at"],
-            workspace_path=_opt("workspace_path"),
-            home_path=_opt("home_path"),
-            holder=values.get("holder", ""),
-            create_id=values["create_id"],
-            object_descriptor=values["object_descriptor"],
-            labels=json.loads(values.get("labels") or "{}"),
+            workspace_path=values["workspace_path"] or None,
+            provider_ref=json.loads(provider_ref) if provider_ref else None,
+            labels=json.loads(values["labels"]),
+            updated_at=values["updated_at"],
+            claim=values.get("claim"),
+            claim_until=None if claim_until is None else int(claim_until),
         )
 
-    def to_hash(self) -> dict[str, object]:
-        """The row as the field map a release's ``write`` sets."""
-        return {
-            "id": self.id,
-            "workspace_key": self.workspace_key,
-            "state": self.state,
-            "durability": self.durability,
-            "state_cause": self.state_cause,
-            "state_detail": self.state_detail,
-            "image": self.image,
-            "cache_key": self.cache_key,
-            "spec_digest": self.spec_digest,
-            "ttl_seconds": self.ttl_seconds,
-            "expires_at": self.expires_at,
-            "created_at": self.created_at,
-            "workspace_path": self.workspace_path,
-            "home_path": self.home_path,
-            "holder": self.holder,
-            "create_id": self.create_id,
-            "object_descriptor": self.object_descriptor,
-            "labels": json.dumps(self.labels, sort_keys=True),
-        }
-
     def to_fields(self) -> list[str]:
-        """The row as the flat field/value list a script writes."""
-        return flat_fields(self.to_hash())
+        """The row as the field/value list a script writes, less the fields the scripts alone write."""
+        return flat_fields(
+            {
+                "id": self.id,
+                "workspace_key": self.workspace_key,
+                "state": self.state,
+                "durability": self.durability,
+                "state_cause": self.state_cause,
+                "state_detail": self.state_detail,
+                "image": self.image,
+                "cache_key": self.cache_key,
+                "spec_digest": self.spec_digest,
+                "network": self.network,
+                "isolation": self.isolation,
+                "cpu": self.cpu,
+                "memory_mb": self.memory_mb,
+                "home_path": self.home_path,
+                "ttl_seconds": self.ttl_seconds,
+                "expires_at": self.expires_at,
+                "created_at": self.created_at,
+                "workspace_path": self.workspace_path,
+                "provider_ref": None if self.provider_ref is None else json.dumps(self.provider_ref, sort_keys=True),
+                "labels": json.dumps(self.labels, sort_keys=True),
+            }
+        )
 
 
 def flat_fields(values: dict[str, object]) -> list[str]:
@@ -276,21 +382,15 @@ def flat_fields(values: dict[str, object]) -> list[str]:
 
 
 @dataclass(frozen=True)
-class TakeResult:
-    """A take's outcome and, where it took, the hold it replaced and that hold's absolute expiry in ms.
+class CreateTake:
+    """A create's take: its outcome and, where it took, the row as the take found it.
 
-    A create's take carries how it took (``new`` or ``wake``) and the row it took, and a wake the
-    ``state_cause`` and ``state_detail`` it cleared.
+    That is the new row as given or, at a wake, the ``asleep`` row :meth:`SessionLedger.put_back_asleep`
+    restores; ``None`` where nothing was taken.
     """
 
-    outcome: TakeOutcome
-    hold: Hold
-    replaced: str = ""
-    replaced_expire_at_ms: int = 0
-    found: str = ""
-    row_id: str = ""
-    cleared_cause: str = ""
-    cleared_detail: str = ""
+    outcome: CreateOutcome
+    row: SessionRow | None
 
 
 class LedgerStore:
@@ -318,6 +418,10 @@ class LedgerStore:
         async with self.client() as redis:
             return await cast("Any", redis.eval(script, len(keys), *keys, *args))
 
+    async def renew(self, row_key: str, claim: Claim) -> bool:
+        """Renew ``claim`` on the row stored at ``row_key``; whether it is still the caller's."""
+        return int(await self.eval(RENEW_SCRIPT, [row_key], [claim.token, str(claim.timeout_ms)])) == 1
+
     async def read_hashes(self, members_key: str, hash_key: Callable[[str], str]) -> list[tuple[str, dict[str, str]]]:
         """The hash of each member of the set ``members_key``, by member in sorted order; a member with none is skipped.
 
@@ -340,23 +444,36 @@ def _module_default_client(settings: SandboxSettings) -> AbstractAsyncContextMan
 
 
 class SessionLedger:
-    """The session rows, the key entries and the key holds."""
+    """The session rows, the workspace index and the kept-disks entries."""
 
-    def __init__(self, store: LedgerStore) -> None:
-        """Bind the ledger to its store."""
+    def __init__(self, store: LedgerStore, *, now: Callable[[], datetime]) -> None:
+        """Bind the ledger to its store and the kit's clock, which ``updated_at`` is written by."""
         self._store = store
+        self._now = now
 
     def _row_key(self, row_id: str) -> str:
-        return self._store.key("row", row_id)
+        return self._store.key("session", row_id)
 
-    def _entry_key(self, workspace_key: str) -> str:
-        return self._store.key("key", workspace_key)
+    def _index_key(self, workspace_key: str) -> str:
+        return self._store.key("workspace", workspace_key)
 
-    def _hold_key(self, workspace_key: str) -> str:
-        return self._store.key("hold", workspace_key)
+    def _kept_key(self, workspace_key: str) -> str:
+        return self._store.key("kept", workspace_key)
 
     def _rows_key(self) -> str:
-        return self._store.key("rows")
+        return self._store.key("sessions")
+
+    def _removal_keys(self, row: SessionRow) -> list[str]:
+        return [
+            self._row_key(row.id),
+            self._index_key(row.workspace_key),
+            self._rows_key(),
+            self._kept_key(row.workspace_key),
+        ]
+
+    def stamp(self) -> str:
+        """The instant of the kit's clock a write of a row's state records as its ``updated_at``."""
+        return self._now().isoformat()
 
     # -- reads ---------------------------------------------------------------
 
@@ -366,188 +483,167 @@ class SessionLedger:
             values = await cast("Any", redis.hgetall(self._row_key(row_id)))
         return SessionRow.from_hash(values) if values else None
 
-    async def read_key(self, workspace_key: str) -> tuple[SessionRow | None, Hold | None]:
-        """The row holding ``workspace_key`` and the key's hold, each ``None`` where absent."""
+    async def read_workspace_row(self, workspace_key: str) -> SessionRow | None:
+        """The row holding ``workspace_key``, or ``None`` where none does."""
         async with self._store.client() as redis:
-            async with redis.pipeline(transaction=False) as pipe:
-                pipe.get(self._entry_key(workspace_key))
-                pipe.get(self._hold_key(workspace_key))
-                row_id, hold_value = await pipe.execute()
-            values = await cast("Any", redis.hgetall(self._row_key(row_id))) if row_id else {}
-        row = SessionRow.from_hash(values) if values else None
-        return row, (Hold.decode(hold_value) if hold_value else None)
+            row_id = await cast("Any", redis.get(self._index_key(workspace_key)))
+        return None if row_id is None else await self.read_row(row_id)
 
-    async def read_hold(self, workspace_key: str) -> Hold | None:
-        """The hold on ``workspace_key``, or ``None``."""
-        return await read_hold_at(self._store, self._hold_key(workspace_key))
+    async def create_in_flight(self, row_id: str) -> bool:
+        """Whether the row ``row_id`` is ``creating`` under a claim that has not lapsed."""
+        return int(await self._store.eval(_CREATE_IN_FLIGHT_SCRIPT, [self._row_key(row_id)], [])) == 1
 
     async def list_rows(self) -> list[SessionRow]:
         """Every row of the ledger."""
         rows = await self._store.read_hashes(self._rows_key(), self._row_key)
         return [SessionRow.from_hash(values) for _row_id, values in rows]
 
-    # -- the create's take ---------------------------------------------------
+    # -- the takes -----------------------------------------------------------
 
-    async def take_for_create(self, row: SessionRow, hold: Hold, *, timeout_ms: int, may_wake: bool) -> TakeResult:
-        """Take ``row.workspace_key`` for a create: write ``row`` on a free key, or wake an ``asleep`` row."""
-        result = await self._store.eval(
-            _CREATE_TAKE_SCRIPT,
-            [self._entry_key(row.workspace_key), self._hold_key(row.workspace_key), self._rows_key()],
+    async def take_for_create(self, row: SessionRow, claim: Claim) -> CreateTake:
+        """Take ``row.workspace_key`` for a create of the ``creating`` ``row``: write it, or wake the ``asleep`` one."""
+        outcome, asleep = await self._store.eval(
+            _TAKE_FOR_CREATE_SCRIPT,
+            [self._index_key(row.workspace_key), self._kept_key(row.workspace_key), self._rows_key()],
             [
                 self._row_key(""),
                 row.id,
-                hold.encode(),
-                str(timeout_ms),
-                hold.token,
-                "1" if may_wake else "0",
+                claim.token,
+                str(claim.timeout_ms),
+                row.durability,
+                self.stamp(),
                 *row.to_fields(),
             ],
         )
-        outcome, held, row_id, cause, detail = (str(part) for part in result)
-        create_outcome = CreateOutcome(outcome)
-        if create_outcome in (CreateOutcome.NEW, CreateOutcome.WAKE):
-            return TakeResult(
-                TakeOutcome.TAKEN,
-                hold,
-                found=create_outcome.value,
-                row_id=row_id,
-                cleared_cause=cause,
-                cleared_detail=detail,
+        found = CreateOutcome(outcome)
+        if found is CreateOutcome.WAKE:
+            return CreateTake(found, SessionRow.from_hash(dict(zip(asleep[::2], asleep[1::2], strict=True))))
+        return CreateTake(found, row if found in (CreateOutcome.FIRST, CreateOutcome.ADOPTION) else None)
+
+    async def take_lapsed_create(self, row_id: str, claim: Claim) -> LapsedTakeOutcome:
+        """Take the ``creating`` row ``row_id`` from a claimant whose claim lapsed."""
+        return LapsedTakeOutcome(
+            await self._store.eval(
+                _TAKE_LAPSED_CREATE_SCRIPT, [self._row_key(row_id)], [claim.token, str(claim.timeout_ms)]
             )
-        if create_outcome is CreateOutcome.HELD:
-            return TakeResult(TakeOutcome.HELD, hold, replaced=held, row_id=row_id)
-        return TakeResult(TakeOutcome.CHANGED, hold, found=held, row_id=row_id)
-
-    # -- an act's take, release and abort -------------------------------------
-
-    async def take(
-        self,
-        workspace_key: str,
-        hold: Hold,
-        *,
-        timeout_ms: int,
-        row: SessionRow | None,
-        over: Sequence[HoldKind],
-        expires_at: str | None = None,
-        check_expires_at: bool = False,
-    ) -> TakeResult:
-        """Take ``workspace_key`` for an act.
-
-        With ``row`` ``None`` the take is on the bare key and needs it free. With a row, the take
-        needs the row still holding the state, holder and create id read (and ``expires_at`` where
-        ``check_expires_at``), and takes over a hold only of the kinds ``over`` names.
-        """
-        result = await self._store.eval(
-            _TAKE_SCRIPT,
-            [
-                self._entry_key(workspace_key),
-                self._hold_key(workspace_key),
-                self._row_key(row.id) if row is not None else self._row_key(""),
-            ],
-            [
-                row.id if row is not None else "",
-                row.state if row is not None else "",
-                row.holder if row is not None else "",
-                "1" if check_expires_at else "0",
-                expires_at or "",
-                ",".join(kind.value for kind in over) or "none",
-                hold.encode(),
-                str(timeout_ms),
-                row.create_id if row is not None else "",
-            ],
-        )
-        outcome, replaced, extra = (str(part) for part in result)
-        take_outcome = TakeOutcome(outcome)
-        if take_outcome is TakeOutcome.TAKEN:
-            return TakeResult(take_outcome, hold, replaced=replaced, replaced_expire_at_ms=int(extra or "0"))
-        return TakeResult(take_outcome, hold, replaced=replaced, found=extra)
-
-    async def release(
-        self,
-        workspace_key: str,
-        hold: Hold,
-        *,
-        row_id: str,
-        mode: ReleaseMode,
-        fields: dict[str, object] | None = None,
-    ) -> bool:
-        """Release ``hold`` fenced by its token: ``write`` the row's ``fields``, ``remove`` the row, or ``keep``.
-
-        Returns whether the release wrote, ``False`` where the hold was no longer the releaser's.
-        """
-        return await self._release(workspace_key, hold, row_id=row_id, mode=mode, fields=fields)
-
-    async def abort(
-        self,
-        workspace_key: str,
-        taken: TakeResult,
-        *,
-        row_id: str,
-        mode: ReleaseMode,
-        fields: dict[str, object] | None = None,
-    ) -> bool:
-        """Hand the key back as the take found it, the hold the take replaced put back with its expiry.
-
-        ``mode`` is the row's part: ``remove`` a row the take wrote, ``write`` its ``fields`` back, or ``keep`` it.
-        """
-        return await self._release(
-            workspace_key,
-            taken.hold,
-            row_id=row_id,
-            mode=mode,
-            fields=fields,
-            replaced=taken.replaced,
-            replaced_expire_at_ms=taken.replaced_expire_at_ms,
         )
 
-    async def _release(
-        self,
-        workspace_key: str,
-        hold: Hold,
-        *,
-        row_id: str,
-        mode: ReleaseMode,
-        fields: dict[str, object] | None,
-        replaced: str = "",
-        replaced_expire_at_ms: int = 0,
-    ) -> bool:
+    # -- a claimant's writes: each ``False``, nothing written, where the claim is no longer the caller's
+
+    async def renew(self, row_id: str, claim: Claim) -> bool:
+        """Renew ``claim`` on the row ``row_id``."""
+        return await self._store.renew(self._row_key(row_id), claim)
+
+    async def lapse(self, row_id: str, claim: Claim) -> bool:
+        """End ``claim`` on the ``creating`` row ``row_id`` now: the row stays, its claim lapsed."""
+        return int(await self._store.eval(RENEW_SCRIPT, [self._row_key(row_id)], [claim.token, "0"])) == 1
+
+    async def record_kept_disks(self, row: SessionRow, claim: Claim) -> bool:
+        """Record that the durable disks of ``row``'s key stand, and renew ``claim``."""
         result = await self._store.eval(
-            _RELEASE_SCRIPT,
-            [
-                self._entry_key(workspace_key),
-                self._hold_key(workspace_key),
-                self._row_key(row_id),
-                self._rows_key(),
-            ],
-            [hold.encode(), mode, row_id, replaced, str(replaced_expire_at_ms), *flat_fields(fields or {})],
+            _RECORD_KEPT_DISKS_SCRIPT,
+            [self._row_key(row.id), self._kept_key(row.workspace_key)],
+            [claim.token, str(claim.timeout_ms)],
         )
         return int(result) == 1
 
-    async def renew(self, workspace_key: str, hold: Hold, *, timeout_ms: int) -> str:
-        """Renew ``hold``: ``held`` or ``lost``."""
-        return await renew_hold(self._store, self._hold_key(workspace_key), hold, timeout_ms=timeout_ms)
+    async def write_running(self, row: SessionRow, claim: Claim, *, updated_at: str) -> bool:
+        """Write the ``running`` ``row`` whole at ``updated_at``, ending ``claim`` and the key's kept-disks entry.
 
-    async def refresh(self, row: SessionRow, *, state: str, name: str, value: str) -> str:
-        """Write one field of ``row`` in ``state`` on its create id as read, with no hold on its key.
-
-        Returns ``ok``, ``wait`` or ``gone``.
+        The caller makes ``updated_at`` (:meth:`stamp`) before the write, so it knows the row it wrote
+        though the write's answer is lost.
         """
-        return str(
+        return await self._settle(row, claim, row.to_fields(), updated_at=updated_at)
+
+    async def put_back_asleep(self, row: SessionRow, claim: Claim) -> bool:
+        """Put the row of a failed wake back as its take found it, ending ``claim`` and the key's kept-disks entry."""
+        return await self._settle(
+            row,
+            claim,
+            flat_fields({"state": "asleep", "state_cause": row.state_cause, "state_detail": row.state_detail}),
+            updated_at=self.stamp(),
+        )
+
+    async def _settle(self, row: SessionRow, claim: Claim, fields: list[str], *, updated_at: str) -> bool:
+        result = await self._store.eval(
+            _SETTLE_SCRIPT,
+            [self._row_key(row.id), self._kept_key(row.workspace_key)],
+            [claim.token, "updated_at", updated_at, *fields],
+        )
+        return int(result) == 1
+
+    async def remove_claimed(self, row: SessionRow, claim: Claim, *, disks_removed: bool) -> bool:
+        """Remove the ``creating`` ``row``; the kept-disks entry goes where ``disks_removed``, else it is left as is."""
+        result = await self._store.eval(
+            _REMOVE_CLAIMED_SCRIPT, self._removal_keys(row), [claim.token, row.id, "1" if disks_removed else "0"]
+        )
+        return int(result) == 1
+
+    # -- the writes on a row with no claim -----------------------------------
+
+    async def touch(self, row: SessionRow, *, expires_at: str) -> ActOutcome:
+        """Write the expiry of ``row``, which has a TTL, in any state, where its TTL is still the one read."""
+        return ActOutcome(
+            await self._store.eval(_TOUCH_SCRIPT, [self._row_key(row.id)], [str(row.ttl_seconds), expires_at])
+        )
+
+    async def begin_end(self, row: SessionRow, *, token: str, timeout_seconds: float) -> ActOutcome:
+        """Write the entry ``token`` of an end of the ``running`` ``row``'s compute, live for ``timeout_seconds``.
+
+        Written where the row's state is unwritten since ``row`` was read. The caller makes ``token``
+        before the write, so it can end its entry though the write's answer is lost.
+        """
+        return ActOutcome(
             await self._store.eval(
-                _REFRESH_SCRIPT,
-                [self._row_key(row.id), self._hold_key(row.workspace_key)],
-                [state, name, value, row.create_id],
+                _BEGIN_END_SCRIPT,
+                [self._row_key(row.id)],
+                [str(row.updated_at), str(int(timeout_seconds * 1000)), token],
             )
         )
 
+    async def end_entry(self, row_id: str, token: str) -> bool:
+        """End the entry ``token`` of the row ``row_id`` and nothing else; ``False`` where the row holds none.
 
-async def read_hold_at(store: LedgerStore, hold_key: str) -> Hold | None:
-    """The hold stored at ``hold_key``, or ``None``."""
-    async with store.client() as redis:
-        value = await cast("Any", redis.get(hold_key))
-    return Hold.decode(value) if value else None
+        The row's state, its ``updated_at`` and every other end's entry stay as they are.
+        """
+        return int(await self._store.eval(_END_ENTRY_SCRIPT, [self._row_key(row_id)], [token])) == 1
 
+    async def write_asleep(
+        self, row: SessionRow, *, cause: SandboxSleepCause, detail: str | None = None, unless_ending: bool = False
+    ) -> ActOutcome:
+        """Write the ``running`` ``row`` ``asleep`` with its ``cause`` and ``detail``.
 
-async def renew_hold(store: LedgerStore, hold_key: str, hold: Hold, *, timeout_ms: int) -> str:
-    """Renew ``hold`` stored at ``hold_key``: ``held`` or ``lost``."""
-    return str(await store.eval(_RENEW_SCRIPT, [hold_key], [hold.encode(), str(timeout_ms)]))
+        Written where the row's state is unwritten since ``row`` was read, so a session slept and
+        woken in between is :attr:`ActOutcome.CHANGED`; a touch is no such write. With
+        ``unless_ending`` a row with a live entry of an end is :attr:`ActOutcome.ENDING`. Every
+        end's entry goes with the write.
+        """
+        fields = {"state": "asleep", "state_cause": cause, "state_detail": detail, "updated_at": self.stamp()}
+        return ActOutcome(
+            await self._store.eval(
+                _WRITE_ASLEEP_SCRIPT,
+                [self._row_key(row.id)],
+                [str(row.updated_at), "1" if unless_ending else "0", *flat_fields(fields)],
+            )
+        )
+
+    async def remove_ended(self, row: SessionRow, *, disks_removed: bool, unless_ending: bool = False) -> ActOutcome:
+        """Remove the ``running`` or ``asleep`` ``row`` whose compute ended, on the conditions of :meth:`write_asleep`.
+
+        The key's kept-disks entry goes where ``disks_removed``; else a persistent row's disks are
+        recorded kept.
+        """
+        return ActOutcome(
+            await self._store.eval(
+                _REMOVE_ENDED_SCRIPT,
+                self._removal_keys(row),
+                [str(row.updated_at), row.id, "1" if disks_removed else "0", "1" if unless_ending else "0"],
+            )
+        )
+
+    async def clear_kept_disks(self, workspace_key: str) -> str | None:
+        """Clear the kept-disks entry of a key no row holds; else leave it and return the holding row's id."""
+        holder = await self._store.eval(
+            _CLEAR_KEPT_DISKS_SCRIPT, [self._index_key(workspace_key), self._kept_key(workspace_key)], []
+        )
+        return holder or None

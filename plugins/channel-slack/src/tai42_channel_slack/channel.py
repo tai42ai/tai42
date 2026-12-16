@@ -36,7 +36,7 @@ from tai42_contract.channels import (
     SendOutcome,
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
-from tai42_kit.settings import require
+from tai42_kit.settings import NotConfiguredError, require
 
 from tai42_channel_slack.blocks import (
     build_flat_option_blocks,
@@ -223,7 +223,7 @@ def _default_recipient(settings: SlackSettings) -> str:
     """``CHANNEL_SLACK_DEFAULT_RECIPIENT``, or :class:`ChannelAddressError` naming it when unset."""
     try:
         return require(settings.default_recipient, "the slack channel", "CHANNEL_SLACK_DEFAULT_RECIPIENT")
-    except ValueError as exc:
+    except NotConfiguredError as exc:
         raise ChannelAddressError(str(exc)) from exc
 
 
@@ -271,10 +271,10 @@ def _form_data_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
 def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
     """The form's step layout as plain JSON, or ``None`` when the ask carried one page.
 
-    Each page is ``{"title", "fields", "kind", "display", "button_label"?}`` — the input/review
-    kind, the ordered display blocks (heading/body/image, each static or slotted) and the page's
-    primary-button label ride alongside the field list, so the modal draws display elements, a
-    review step, and the form's terminal ``submit`` from the LAST page's label.
+    Each page is ``{"title", "elements", "kind", "button_label"?}`` — the ordered elements (each
+    field and each display block, heading/body/image, static or slotted), the input/review kind
+    and the page's primary-button label, so the modal draws every element in its place, a review
+    step, and the form's terminal ``submit`` from the LAST page's label.
     """
     if delivery.pages is None:
         return None
@@ -282,9 +282,8 @@ def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
     for page in delivery.pages:
         entry: dict[str, Any] = {
             "title": page.title,
-            "fields": list(page.fields),
+            "elements": [element.model_dump(exclude_none=True) for element in page.elements],
             "kind": page.kind,
-            "display": [block.model_dump(exclude_none=True) for block in page.display],
         }
         if page.button_label is not None:
             entry["button_label"] = page.button_label
@@ -503,7 +502,7 @@ class SlackChannel:
         # failure: ChannelDeliveryError naming the env var, before any network call.
         settings = slack_settings()
         token = require_secret_for_delivery(settings.bot_token, "CHANNEL_SLACK_BOT_TOKEN")
-        pair = self.resolve_address(delivery.recipient, None)
+        pair = self.resolve_address(delivery.recipient, delivery.sender_identity)
         target = pair.address
         if delivery.answer_format == "form":
             return _sent_outcome(pair.our_identity, await _deliver_form(token, target, delivery), ts_required=False)

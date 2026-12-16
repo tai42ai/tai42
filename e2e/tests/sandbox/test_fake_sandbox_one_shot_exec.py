@@ -12,34 +12,32 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
+from tai42_contract.sandbox import SandboxError, SandboxRefusedError
 from tai42_kit.sandbox import HostProcess, KitSandboxSession
-from tai42_kit.sandbox.conformance_harness import held_runtime
+
+from .conftest import fake_spec, fixture_module
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
 
 async def _session(sandbox: Any) -> KitSandboxSession:
-    spec = SandboxSessionSpec(image="host", workspace_key="one-shot", durability="ephemeral", ttl_seconds=60)
-    return await sandbox.create_session(spec)
+    return await sandbox.create_session(fake_spec("one-shot"))
 
 
-def _record_spawns(
-    session: KitSandboxSession, monkeypatch: pytest.MonkeyPatch
-) -> tuple[list[HostProcess], asyncio.Event]:
-    """The processes ``session``'s runtime spawns from now on, and an event set once the first is spawned."""
+def _record_spawns(monkeypatch: pytest.MonkeyPatch) -> tuple[list[HostProcess], asyncio.Event]:
+    """The processes the fake's sessions spawn from now on, and an event set once the first is spawned."""
     spawned: list[HostProcess] = []
     first_spawned = asyncio.Event()
-    runtime = held_runtime(session)
-    spawn = runtime._spawn  # type: ignore[attr-defined]
+    runtime_class = fixture_module().FakeSandboxSession
+    spawn = runtime_class._spawn
 
-    async def _recording_spawn(*args: Any, **kwargs: Any) -> HostProcess:
-        process = await spawn(*args, **kwargs)
+    async def _recording_spawn(self: Any, *args: Any, **kwargs: Any) -> HostProcess:
+        process = await spawn(self, *args, **kwargs)
         spawned.append(process)
         first_spawned.set()
         return process
 
-    monkeypatch.setattr(runtime, "_spawn", _recording_spawn)
+    monkeypatch.setattr(runtime_class, "_spawn", _recording_spawn)
     return spawned, first_spawned
 
 
@@ -58,7 +56,7 @@ async def test_a_one_shot_exec_whose_stdin_write_fails_kills_its_process(
     fake_sandbox: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session = await _session(fake_sandbox)
-    spawned, _ = _record_spawns(session, monkeypatch)
+    spawned, _ = _record_spawns(monkeypatch)
 
     async def _failed_write(self: HostProcess, data: bytes) -> None:
         raise SandboxError("sandbox exec stdin write failed: the host refused it")
@@ -77,7 +75,7 @@ async def test_a_one_shot_exec_whose_stdin_write_fails_kills_its_process(
 
 async def test_a_cancelled_one_shot_exec_kills_its_process(fake_sandbox: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     session = await _session(fake_sandbox)
-    spawned, first_spawned = _record_spawns(session, monkeypatch)
+    spawned, first_spawned = _record_spawns(monkeypatch)
     try:
         call = asyncio.ensure_future(session.exec(["sleep", "30"], timeout_seconds=30))
         async with asyncio.timeout(5):
@@ -94,13 +92,16 @@ async def test_a_cancelled_one_shot_exec_kills_its_process(fake_sandbox: Any, mo
 
 
 @pytest.mark.parametrize("door", ["exec", "exec_start"])
-async def test_an_env_the_host_cannot_hold_raises_a_typed_error_naming_no_value(fake_sandbox: Any, door: str) -> None:
+async def test_an_env_no_shell_can_hold_is_refused_naming_no_value(
+    fake_sandbox: Any, door: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     session = await _session(fake_sandbox)
+    spawned, _ = _record_spawns(monkeypatch)
     try:
         start = session.exec if door == "exec" else session.exec_start
-        with pytest.raises(SandboxError) as raised:
+        with pytest.raises(SandboxRefusedError) as raised:
             await start(["true"], env={"ACME": SecretStr("secret\0value")}, timeout_seconds=30)
-        assert str(raised.value) == "sandbox exec could not spawn 'true': embedded null byte"
-        assert isinstance(raised.value.__cause__, ValueError)
+        assert str(raised.value) == "the value of env name ACME is not UTF-8 text free of NUL bytes"
+        assert spawned == []
     finally:
         await session.destroy()

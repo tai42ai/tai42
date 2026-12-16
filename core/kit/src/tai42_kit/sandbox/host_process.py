@@ -298,7 +298,9 @@ class HostProcess:
         self._stdin_closed_here = False
 
     @classmethod
-    async def spawn(cls, argv: Sequence[str], *, cwd: str, env: dict[str, str], stdin: bool) -> HostProcess:
+    async def spawn(
+        cls, argv: Sequence[str], *, cwd: str, env: dict[str, str], stdin: bool, pass_fds: Sequence[int] = ()
+    ) -> HostProcess:
         """Start ``argv`` in its own session with the kit's group anchor beside it.
 
         stdout and stderr are always piped, stdin when asked. The command runs with exactly
@@ -313,7 +315,8 @@ class HostProcess:
         ``PATH`` in ``env``, each entry from ``cwd``); an anchor that could not be started
         raises :class:`SandboxError`. Either way the command never runs. A child started
         without stdin reads EOF from ``/dev/null``, never the host's own stdin. The command
-        sees its own argv and the exec's three pipes, nothing of the anchor.
+        sees its own argv, the exec's three pipes and ``pass_fds``, open under the same numbers,
+        nothing of the anchor; the caller's own copies of ``pass_fds`` stay its own to close.
         """
         if not argv:
             raise ValueError("a host exec needs a program: argv is empty")
@@ -335,14 +338,16 @@ class HostProcess:
                 ours.setblocking(False)
                 transport, protocol = await loop.subprocess_exec(
                     lambda: _PipeProtocol(loop),
-                    *bootstrap_argv(argv, hold_fd=theirs.fileno(), report_fd=report_end, env_fd=env_end),
+                    *bootstrap_argv(
+                        argv, hold_fd=theirs.fileno(), report_fd=report_end, env_fd=env_end, passed_fds=pass_fds
+                    ),
                     cwd=cwd,
                     env={},
                     stdin=asyncio.subprocess.PIPE if stdin else asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=True,
-                    pass_fds=(theirs.fileno(), report_end, env_end),
+                    pass_fds=(theirs.fileno(), report_end, env_end, *pass_fds),
                 )
             kit_ends.pop_all()
         process = cls(transport, protocol, ours)

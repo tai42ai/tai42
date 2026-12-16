@@ -2,14 +2,14 @@ spec_version: 1
 namespace: tai42
 name: sandbox-local
 package: tai42-sandbox-local
-version: 3.0.13
+version: 3.0.23
 description: >-
-  Direct/host sandbox provider for the TAI ecosystem — runs a session's code as
-  a plain host subprocess, no container and no isolation.
+  Host sandbox provider for the TAI ecosystem — runs each session on the host in
+  namespaces of its own, its network tier enforced; no container, isolation none.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/sandbox-local
-contract: '>=31.4,<32'
+contract: '>=35.1,<36'
 categories:
   - execution
 tags:
@@ -26,8 +26,8 @@ provides:
     name: local
     module: tai42_sandbox_local.provider
     description: >-
-      Direct/host sandbox — runs the session's code as a host subprocess, no
-      isolation.
+      Host sandbox — runs the session's code on the host in namespaces of its
+      own, its network tier enforced; isolation none.
     tags:
       - sandbox
       - local

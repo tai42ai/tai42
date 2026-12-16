@@ -124,6 +124,13 @@ def test_an_invalid_engine_hosts_declaration_is_refused_naming_the_kind(hosts: o
     assert str(raised.value) == f"agent kind neutral declares no valid engine hosts: {text}"
 
 
+def test_an_engine_hosts_declaration_that_raises_is_refused_with_its_raise_as_the_cause() -> None:
+    raised_by_kind = RuntimeError("no config")
+    with pytest.raises(KindDeclarationError) as raised:
+        read_engine_hosts(_Kind(hosts=raised_by_kind))  # type: ignore[arg-type]
+    assert raised.value.__cause__ is raised_by_kind
+
+
 def test_a_kind_declaring_no_state_lifetime_answers_none() -> None:
     assert read_state_lifetime(_Kind()) is None  # type: ignore[arg-type]
     assert read_state_lifetime(_Kind(lifetime=3600)) == 3600  # type: ignore[arg-type]

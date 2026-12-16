@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 from tai42_contract.storage import ObjectStat, Storage, StoredObject
+from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_s3 import S3Storage
 
@@ -76,7 +77,7 @@ async def test_unset_bucket_raises_config_error(
 
     monkeypatch.setattr(storage_module, "s3_settings", lambda: SimpleNamespace(bucket=None))
 
-    with pytest.raises(RuntimeError, match="STORAGE_S3_BUCKET"):
+    with pytest.raises(NotConfiguredError, match="STORAGE_S3_BUCKET"):
         await operation(S3Storage())
 
     assert not s3_client.method_calls

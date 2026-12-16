@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
 # The scalar ``sandbox_module`` slots: the process-based fake (every deterministic sandbox
-# suite) and the REAL direct/host provider (the sandbox-local suites). A stack names EXACTLY
+# suite) and the REAL local provider (the sandbox-local suites). A stack names EXACTLY
 # ONE — the sandbox slot is a scalar single-instance holder, never both.
 _SANDBOX_FAKE_MODULE = "tai42_e2e_fixtures.sandbox_provider"
 
@@ -58,6 +58,10 @@ _CLAUDE_CODE_MODULE = "tai42_agents.claude_code"
 _CLAUDE_CODE_PLUGIN = "agents"
 
 
+# The platform's lookups answering the engine and way hosts of the headless set, so a session's create resolves them.
+_CLAUDE_CODE_HOSTS_RESOLVING_MODULE = "tai42_e2e_fixtures.claude_code_hosts_resolving"
+
+
 # The hosts of the set's own servers (the scripted model server, a case's own server), exempt from the refusing proxy.
 _LOOPBACK_HOSTS = "127.0.0.1,localhost"
 
@@ -68,8 +72,7 @@ def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
     Bare core plus the fake ``sandbox_module`` and, in ``tools``, the ``e2e_sandbox_probe`` pack
     and the ``sandbox_exec`` base tool — the two consumer doors the sandbox-kind / sessions /
     ``sandbox_exec`` / policy suites drive. No agents entry: the sandbox surface is
-    backend-invariant, so this is the single-worker home the probe needs: a session's runtime
-    acts run on the worker that created it, and every probe call lands in that server process."""
+    backend-invariant, so a single worker serves every probe call."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -96,24 +99,21 @@ def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
 
 
 def _sandbox_local_env(res: StackResources) -> dict[str, str]:
-    """The settings of a stack on the direct/host provider: its workspace root on a per-stack dir,
-    and the operator policy pinned at the floor the host provider can satisfy —
-    isolation ``none`` and egress ``egress``. A tighter floor makes the provider reject every
-    create (the isolation/egress rejection legs assert exactly that)."""
+    """The settings of a stack on the ``sandbox-local`` provider: its root on a per-stack dir, and the
+    egress ceiling at ``egress``, the open tier, beside the base env's isolation floor ``none``, the
+    one isolation the provider gives."""
     return {
         "SANDBOX_LOCAL_ROOT": os.path.join(res.storage_root, "sandbox-local"),
-        "TAI_MCP_SANDBOX_ISOLATION": "none",
         "TAI_MCP_SANDBOX_EGRESS": "egress",
     }
 
 
 def build_sandbox_local_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The ``build_sandbox_stack`` shape wiring the REAL direct/host provider instead of the fake.
+    """The ``build_sandbox_stack`` shape wiring the REAL local provider instead of the fake.
 
-    Host-subprocess exec over host-dir workspaces (no docker, no container image). The direct
-    provider satisfies isolation ``none`` only and network ``egress`` only, so the operator
-    policy sits at that floor for the run/durability legs; the isolation/egress suites drive a
-    tighter floor to assert the loud capability mismatch."""
+    A namespace per session on the host over host-directory disks (no docker, no container
+    image). The operator policy sits at the provider's isolation ``none`` under the open egress
+    ceiling."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -141,7 +141,7 @@ def build_sandbox_local_stack(res: StackResources, variants: Variants) -> StackC
 
 def build_sandbox_local_deep_stack(res: StackResources, variants: Variants) -> StackConfig:
     """``build_sandbox_local_stack`` plus the ``langchain_deep_agent`` entry — the deep agent runs
-    end to end under the direct/host provider (its ``SandboxBackend`` reaches the same sandbox
+    end to end under the local provider (its ``SandboxBackend`` reaches the same sandbox
     contract), proving it is provider-agnostic. Deterministic: needs no extra host runtime."""
     manifest = {
         "default_routers": "none",
@@ -187,8 +187,8 @@ def _build_claude_code_sessions_stack(res: StackResources, variants: Variants) -
 
 
 def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The sessions stack with the ``claude_code`` kind over the direct/host provider: a session's engine is the
-    real one, run as host processes. Access control is on (``seed_auth=True``)."""
+    """The sessions stack with the ``claude_code`` kind over the ``sandbox-local`` provider: a session's engine is
+    the real one. Access control is on (``seed_auth=True``)."""
     base = _build_claude_code_sessions_stack(res, variants)
     return replace(
         base,
@@ -202,7 +202,8 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
     """The sessions stack with the ``claude_code`` kind over the fake provider: a session runs the engine and
     Claude Code as they ship, their model calls reaching the scripted model server (``res.anthropic_base_url``)
     through the deployment's Claude Code settings. Every command of a session runs behind the harness's refusing
-    proxy (``res.refusing_proxy_url``), the loopback hosts exempted, so no process reaches a host but the set's own.
+    proxy (``res.refusing_proxy_url``), the loopback hosts exempted, so no process reaches a host but the set's own,
+    and the platform's lookups answer the kind's engine and way hosts.
     A case's credential is its owner's connection, of any value, and its input's files come through the media door, on
     the redis conversations backend. Access control is on (``seed_auth=True``)."""
     if res.anthropic_base_url is None:
@@ -219,7 +220,11 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
         PROXY_SETTING: res.refusing_proxy_url,
         NO_PROXY_SETTING: _LOOPBACK_HOSTS,
     }
-    return replace(base, name="claude-agent", env=env)
+    manifest = {
+        **base.manifest,
+        "lifecycle_modules": [*base.manifest["lifecycle_modules"], _CLAUDE_CODE_HOSTS_RESOLVING_MODULE],
+    }
+    return replace(base, name="claude-agent", manifest=manifest, env=env)
 
 
 def build_deep_agent_durable_stack(res: StackResources, variants: Variants) -> StackConfig:

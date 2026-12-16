@@ -94,7 +94,7 @@ def _sync_req(store, iid: str, *, sensitive: bool = False) -> InteractionRequest
 async def _answered_sync(wired, iid: str, response: InteractionResponse, *, sensitive: bool = False):
     await wired.store.add(wired.fake, _sync_req(wired.store, iid, sensitive=sensitive), idle_ttl=100)
     assert await wired.store.record_answer(wired.fake, response, "sg", reply_ttl=60) is True
-    received = await wait_module.await_answer(
+    return await wait_module.await_answer(
         wired.store,
         delivery_window(5),
         interaction_id=iid,
@@ -103,7 +103,6 @@ async def _answered_sync(wired, iid: str, response: InteractionResponse, *, sens
         question="proceed?",
         sensitive=sensitive,
     )
-    return received.answer
 
 
 # --- a waiting (sync) ask -------------------------------------------------------------------

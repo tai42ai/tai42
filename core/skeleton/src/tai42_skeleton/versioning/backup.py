@@ -36,8 +36,8 @@ from tai42_kit.db import component_store_settings
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone_per_configuration
-from tai42_skeleton.tools.state_binding import is_binding_refusal
-from tai42_skeleton.versioning.restore_checks import configuration_reader, restore_check
+from tai42_skeleton.tools.binding_save import is_binding_refusal
+from tai42_skeleton.versioning.restore_checks import RestoreChecker, configuration_reader, restore_check_opener
 
 
 def _empty_report() -> BackupSectionReport:
@@ -98,16 +98,18 @@ class _Checked:
     configuration: tuple[str, list[TemplateRef]] | None = None
 
 
-async def _check_document(document: dict[str, Any], bodies: dict[tuple[Any, Any], Any]) -> _Checked:
-    """The document kind's restore check over its row and active body, and the configuration it is.
+async def _check_document(
+    document: dict[str, Any], bodies: dict[tuple[Any, Any], Any], checkers: dict[str, RestoreChecker]
+) -> _Checked:
+    """The document kind's restore checker over its row and active body, and the configuration it is.
 
-    A kind registering neither a check nor a configuration reader, and a soft-deleted document
+    A kind registering neither a checker nor a configuration reader, and a soft-deleted document
     (history, never live), pass unchecked. An active document whose active version row is absent
     from the backup cannot be judged and is refused. A row that does not parse as a document
-    record, a check's or the configuration's ``ValueError`` or a states binding refusal is the
+    record, a checker's or the configuration's ``ValueError`` or a states binding refusal is the
     document's refusal; any other error propagates and fails the section.
     """
-    check = restore_check(document["kind"])
+    check = checkers.get(document["kind"])
     reader = configuration_reader(document["kind"])
     if (check is None and reader is None) or not document["is_active"]:
         return _Checked()
@@ -130,6 +132,16 @@ async def _check_document(document: dict[str, Any], bodies: dict[tuple[Any, Any]
         return _Checked(refusal=str(exc))
 
 
+async def _open_checkers(stack: AsyncExitStack, documents: list[dict[str, Any]]) -> dict[str, RestoreChecker]:
+    """Open on ``stack`` the restore checker of every kind among ``documents`` that registers one."""
+    checkers: dict[str, RestoreChecker] = {}
+    for kind in sorted({document["kind"] for document in documents}):
+        opener = restore_check_opener(kind)
+        if opener is not None:
+            checkers[kind] = await stack.enter_async_context(opener())
+    return checkers
+
+
 async def import_versioned_documents(
     payload: dict[str, Any], mode: Literal["skip", "overwrite"] = "skip"
 ) -> BackupSectionReport:
@@ -139,12 +151,14 @@ async def import_versioned_documents(
     ``overwrite`` every row is an ``ON CONFLICT (id) DO UPDATE`` (idempotent); under
     ``skip`` an already-present id is left untouched (documents counted
     ``skipped_existing``) while new rows still restore. Before any document is written, each
-    one's kind's restore check (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its
+    one's kind's restore checker (:mod:`tai42_skeleton.versioning.restore_checks`) runs over its
     active version body, and the stored files the documents' configurations name are held, in
     one hold, through the import's commit: a refused document and its version rows are skipped
     and reported as ``"<kind> <name>: <reason>"``, and a check's or the hold's store or transport
-    failure fails the section. The check reads its stores on connections of its own while this
-    import holds one, so a restore needs two connections of the database's pool at once.
+    failure fails the section. Each kind's checker is opened before this import's connection and
+    closed after its commit, so what it judges is held until the rows are stored. A check reads its
+    stores on connections of its own while this import holds one, so a restore needs two
+    connections of the database's pool at once.
     Documents are written before versions so the ``document_id`` foreign key is satisfied;
     afterward both ``BIGSERIAL`` sequences are advanced past the largest restored id so a later
     insert cannot collide with a restored row.
@@ -153,8 +167,25 @@ async def import_versioned_documents(
     documents = payload.get("documents") or []
     versions = payload.get("versions") or []
 
+    async with AsyncExitStack() as holds:
+        checkers = await _open_checkers(holds, documents)
+        await _import_rows(report, documents, versions, mode, checkers, holds)
+    return report
+
+
+async def _import_rows(
+    report: BackupSectionReport,
+    documents: list[dict[str, Any]],
+    versions: list[dict[str, Any]],
+    mode: Literal["skip", "overwrite"],
+    checkers: dict[str, RestoreChecker],
+    holds: AsyncExitStack,
+) -> None:
+    """Write the document and version rows on one connection, committed when it closes.
+
+    The hold of the files the configurations name is entered on ``holds``, which outlives the commit.
+    """
     async with (
-        AsyncExitStack() as file_hold,
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
         pool.connection() as conn,
         conn.cursor() as cur,
@@ -172,10 +203,10 @@ async def import_versioned_documents(
                 report.details["skipped_existing"] += 1
                 continue
             written.append(document)
-        checked = [await _check_document(document, bodies) for document in written]
+        checked = [await _check_document(document, bodies, checkers) for document in written]
         # Taken before the first row lock and released after the connection's commit: the
         # record-then-row order every hold of a role's files takes.
-        file_refusals = await file_hold.enter_async_context(
+        file_refusals = await holds.enter_async_context(
             hold_files_shared_with_everyone_per_configuration(
                 {
                     index: verdict.configuration
@@ -244,8 +275,6 @@ async def import_versioned_documents(
             )
 
         await _advance_sequences(cur, restored_documents=bool(documents), restored_versions=bool(versions))
-
-    return report
 
 
 async def _advance_sequences(cur: AsyncCursor[TupleRow], *, restored_documents: bool, restored_versions: bool) -> None:

@@ -246,7 +246,7 @@ async def test_an_ask_of_open_work_its_acknowledgement_and_its_end_carry_the_wor
     world.kind.start_work = "w1"
     session_id = await world.opened()
     await world.send(session_id, "work")
-    await world.until_event(session_id, "background.started")
+    await world.until_work_open(session_id, "w1")
     ask_id = await world.runtime.work("w1").ask("go on?", AnswerFormat.CONFIRM, on_expiry="resume", frame_id="fw")
     await asks_stored(world, session_id)
 

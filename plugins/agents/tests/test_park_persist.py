@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from fakeredis import aioredis
-from tai42_kit.interactions.park_index import ENTRY_TTL_FLOOR_SECONDS, superstep_id
+from tai42_kit.interactions.park_index import ENTRY_TTL_FLOOR_SECONDS, step_id
 
 from tai42_agents._internal.park import ParkIdentity, persist_park
 from tai42_agents._internal.park import persist as persist_mod
@@ -230,7 +230,7 @@ def test_park_persist_records_multiple_parks_as_one_superstep(fake_park_redis: A
         assert entry_a["interrupt_id"] == "intA"
         assert entry_b["interrupt_id"] == "intB"
         assert entry_a["superstep_id"] == entry_b["superstep_id"]
-        step = superstep_id(["iA", "iB"])
+        step = step_id(["iA", "iB"])
         assert entry_a["superstep_id"] == step
         barrier = await agents_park_index().read_barrier("t-gate", step)
         assert barrier is not None
@@ -269,7 +269,7 @@ def test_park_persist_is_atomic_all_or_nothing(fake_park_redis: Any) -> None:
             return pipe
 
         index = agents_park_index()
-        step = superstep_id(["iA", "iB"])
+        step = step_id(["iA", "iB"])
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(fake_park_redis, "pipeline", crashing_pipeline)
             with pytest.raises(RuntimeError, match="crash before EXEC"):
@@ -308,7 +308,7 @@ def test_park_entry_ttl_scales_to_the_ask_deadline(fake_park_redis: Any) -> None
         # A short-horizon entry keeps the 30-day backstop floor.
         assert near_ttl == ENTRY_TTL_FLOOR_SECONDS
         # The barrier floors at or above every entry it coordinates.
-        barrier_ttl = await fake_park_redis.ttl(index.barrier_key("t-gate", superstep_id(["i_far", "i_near"])))
+        barrier_ttl = await fake_park_redis.ttl(index.barrier_key("t-gate", step_id(["i_far", "i_near"])))
         assert barrier_ttl >= far_ttl
 
     asyncio.run(go())

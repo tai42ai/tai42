@@ -97,9 +97,10 @@ with warnings.catch_warnings():
         sender_identity: str | None = Field(
             default=None,
             description=(
-                "Reserved: the sending identity a channel message leaves FROM, set by the conversation "
-                "bridge on the notification it builds to answer a route. Callers MUST NOT supply it here — "
-                "a set value is rejected with a 400, never forwarded."
+                "Reserved: the sending identity a channel message leaves FROM, set by the platform to the "
+                "conversation's identity when the message goes to the participant of the conversation the "
+                "running turn answers. Callers MUST NOT supply it here — a set value is rejected with a 400, "
+                "never forwarded."
             ),
         )
         media: list[MediaItem] | None = Field(
@@ -185,8 +186,9 @@ with warnings.catch_warnings():
         pages: list[FormPage] | None = Field(
             default=None,
             description=(
-                "Optional stepped layout over schema: each page names the top-level properties shown on one "
-                "step, and across the pages every property appears exactly once. Rides ONLY a form send — "
+                "Optional stepped layout over schema: each page's ordered elements are the fields (top-level "
+                "properties) and display blocks drawn on one step, in that order, and across the pages every "
+                "property appears as a field exactly once. Rides ONLY a form send — "
                 "present without schema is a 400. A page that omits, duplicates, or names an unknown property "
                 "is a 400."
             ),
@@ -385,8 +387,9 @@ async def notify_user(
     channel also delivers the message (channel push AND in-app record). An ``audience`` naming
     no principal is a 400 ``audience <id> names no principal``.
     ``sender_identity`` is the sending identity a channel message leaves FROM, which the
-    conversation bridge sets on the notification it builds to answer a route; a caller may
-    not supply it here and a set value is rejected loudly, never forwarded to the channel.
+    platform sets to the conversation's identity when the message goes to the participant of
+    the conversation the running turn answers; a caller may not supply it here and a set value
+    is rejected loudly, never forwarded to the channel.
 
     Returns a short confirmation string — ``"notification sent via '<channel>'"``
     for a channel send, ``"notification recorded to the internal sink"`` otherwise.
@@ -396,7 +399,8 @@ async def notify_user(
             # Rejected BEFORE any send: a caller must not choose which operator identity a
             # message leaves from.
             raise SenderIdentityNotAllowedError(  # noqa: TRY301 raised to funnel through this function's own translate path (→ BadRequestError), unifying with _notify_user's identical rejection
-                "sender_identity is set internally by the conversation bridge and cannot be supplied by a caller"
+                "sender_identity is set by the platform from the conversation a send goes into and "
+                "cannot be supplied by a caller"
             )
         notification = validate_body(
             ChannelNotification,

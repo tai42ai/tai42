@@ -2,12 +2,13 @@
 session property it certifies.
 
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_session` against deliberately
-non-conformant fakes: one that lets an ephemeral workspace outlive its session or starts a
-persistent one fresh, keeps a reaped session resolvable, answers a file where nothing is, alters a
+non-conformant fakes: one that offers other facets than its config says, lets an
+ephemeral workspace outlive its session, destroys a persistent one at its reap or brings it up
+without what its disks held, keeps a reaped session resolvable, answers a file where nothing is, alters a
 stored one or fails its read, answers a file as a directory and fails the path under it, makes no
 symbolic link, answers a link as a file, reads or writes another file than the resolved path names,
 answers a directory as a file, accepts a spec it should reject, runs two sessions in one workspace,
-drops its sessions' expiry, lists, gets or puts a directory wrongly, reaps nothing, fails a
+drops its sessions' expiry, reaps nothing, fails a
 command, its ``pwd`` among them, or answers nothing at a file just put.
 """
 
@@ -18,19 +19,20 @@ from collections.abc import Sequence
 from typing import ClassVar
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
     ExecResult,
     SandboxError,
     SandboxFileNotFoundError,
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import KitSandboxSession, ManagedSandboxSession
+from tai42_kit.sandbox import ClaimRenewal, KitSandboxSession, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.conformance_session import (
+    check_capabilities,
+    check_ephemeral_dies_with_its_session,
     check_file_transfer,
-    check_list_dir_and_directory_transfer,
     check_persistent_survives_reap,
     check_reap_and_destroy,
     check_spec_rejection,
@@ -38,33 +40,34 @@ from tai42_kit.sandbox.conformance_session import (
     check_two_sessions_at_once,
     check_workspace_path,
 )
+from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.session import PathEntry
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
     AlteringFileSandbox,
     CommandFailingSandbox,
-    EmptyDirectorySandbox,
-    EmptyListingSandbox,
+    EveryRowReapingSandbox,
     ExpiryDroppingSandbox,
     FakeSandbox,
     FakeSandboxSession,
     NothingReapingSandbox,
     PhantomFileSandbox,
     ReadFailingSandbox,
+    fake_config,
     session_spec,
 )
 
 
 class _FileOnlySession(FakeSandboxSession):
-    async def stat_path(self, path: str) -> PathEntry | None:
-        entry = await super().stat_path(path)
+    async def _stat(self, path: str) -> PathEntry | None:
+        entry = await super()._stat(path)
         return PathEntry("file", None) if entry == PathEntry("directory", None) else entry  # a directory as a file
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         if any(name.startswith(f"{path}/") for name in self._files):
             raise SandboxError(f"{path} is not a readable file")  # a directory that should be refused by its class
-        return await super().get_file(path)
+        return await super()._get_file(path)
 
 
 class _FileOnlySandbox(FakeSandbox):
@@ -72,12 +75,12 @@ class _FileOnlySandbox(FakeSandbox):
 
 
 class _UnderAFileFaultSession(FakeSandboxSession):
-    async def stat_path(self, path: str) -> PathEntry | None:
+    async def _stat(self, path: str) -> PathEntry | None:
         if path.endswith("/afile") and path in self._files:
             return PathEntry("directory", None)  # a file answered as a directory
         if path.endswith("/afile/inner.txt"):
             raise SandboxError(f"stat of {path!r} failed: Not a directory")  # so the path under it fails
-        return await super().stat_path(path)
+        return await super()._stat(path)
 
 
 class _UnderAFileFaultSandbox(FakeSandbox):
@@ -85,26 +88,18 @@ class _UnderAFileFaultSandbox(FakeSandbox):
 
 
 class _UnlinkableSession(FakeSandboxSession):
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if list(argv[:2]) == ["ln", "-s"]:
             return ExecResult(exit_code=1, stdout="", stderr="ln: refused")  # no symbolic link can be made
-        return await super().exec(
-            argv,
-            cwd=cwd,
-            env=env,
-            stdin=stdin,
-            timeout_seconds=timeout_seconds,
-            output_max_bytes=output_max_bytes,
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _UnlinkableSandbox(FakeSandbox):
@@ -112,15 +107,15 @@ class _UnlinkableSandbox(FakeSandbox):
 
 
 class _LinkReadAsItselfSession(FakeSandboxSession):
-    async def stat_path(self, path: str) -> PathEntry | None:
+    async def _stat(self, path: str) -> PathEntry | None:
         if path.endswith("/link.txt"):
             return PathEntry("file", None)  # a link answered as a file
-        return await super().stat_path(path)
+        return await super()._stat(path)
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         if path.endswith("/link.txt"):
             return b"link.txt"  # the link's own text, not what it resolves to
-        return await super().get_file(path)
+        return await super()._get_file(path)
 
 
 class _LinkReadAsItselfSandbox(FakeSandbox):
@@ -128,10 +123,10 @@ class _LinkReadAsItselfSandbox(FakeSandbox):
 
 
 class _LinkOnThePathNotFollowedOnGetSession(FakeSandboxSession):
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         if path.endswith("/held/b.txt"):
             return b""  # a get at the resolved path that reads another file than it names
-        return await super().get_file(path)
+        return await super()._get_file(path)
 
 
 class _LinkOnThePathNotFollowedOnGetSandbox(FakeSandbox):
@@ -139,12 +134,12 @@ class _LinkOnThePathNotFollowedOnGetSandbox(FakeSandbox):
 
 
 class _LinkOnThePathNotFollowedOnPutSession(FakeSandboxSession):
-    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+    async def _put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
         if path.endswith("/held/c.txt"):
             # A put at the resolved path that writes nothing of its data.
-            await super().put_file(path, b"", existing_directory=existing_directory)
+            await super()._put_file(path, b"", existing_directory=existing_directory)
             return
-        await super().put_file(path, data, existing_directory=existing_directory)
+        await super()._put_file(path, data, existing_directory=existing_directory)
 
 
 class _LinkOnThePathNotFollowedOnPutSandbox(FakeSandbox):
@@ -152,16 +147,16 @@ class _LinkOnThePathNotFollowedOnPutSandbox(FakeSandbox):
 
 
 class _DirectoryReadAsAFileSession(FakeSandboxSession):
-    async def stat_path(self, path: str) -> PathEntry | None:
-        entry = await super().stat_path(path)
+    async def _stat(self, path: str) -> PathEntry | None:
+        entry = await super()._stat(path)
         if path.endswith("/held") and entry is not None:
             return PathEntry("file", None)  # a directory answered as a file
         return entry
 
-    async def get_file(self, path: str) -> bytes:
+    async def _get_file(self, path: str) -> bytes:
         if path.endswith("/held"):
             return b""  # a directory read as an empty file
-        return await super().get_file(path)
+        return await super()._get_file(path)
 
 
 class _DirectoryReadAsAFileSandbox(FakeSandbox):
@@ -229,11 +224,28 @@ async def test_a_file_read_or_written_not_as_its_path_resolves_is_caught(
         await check_file_transfer(with_permissive_policy(sandbox_cls()), FAKE_CONFORMANCE_CONFIG)
 
 
+async def test_a_provider_that_does_not_offer_what_its_config_supports_is_caught() -> None:
+    sandbox = FakeSandbox()
+    config = fake_config(FakeSandbox(reject_caps=False))
+    with pytest.raises(AssertionError, match="not what its config supports"):
+        await check_capabilities(with_permissive_policy(sandbox), config)
+
+
 async def test_an_ephemeral_workspace_that_outlives_its_session_is_caught() -> None:
     with pytest.raises(AssertionError, match="ephemeral workspace outlived"):
-        await check_persistent_survives_reap(
+        await check_ephemeral_dies_with_its_session(
             with_permissive_policy(FakeSandbox(ephemeral_persists=True)), FAKE_CONFORMANCE_CONFIG
         )
+
+
+async def test_a_reap_that_destroys_a_persistent_session_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a persistent session's reap did not leave it asleep"):
+        await check_persistent_survives_reap(with_permissive_policy(EveryRowReapingSandbox()), FAKE_CONFORMANCE_CONFIG)
+
+
+async def test_a_persistent_home_that_does_not_survive_reap_is_caught() -> None:
+    with pytest.raises(AssertionError, match="a persistent home did not survive reap"):
+        await check_persistent_survives_reap(with_permissive_policy(_FreshDiskSandbox(1)), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_a_reaped_session_still_resolvable_is_caught() -> None:
@@ -247,26 +259,26 @@ async def test_a_spec_the_provider_should_reject_but_accepts_is_caught() -> None
         await check_spec_rejection(with_permissive_policy(FakeSandbox(reject_caps=False)), config)
 
 
-class _DirectoryAlteringSession(FakeSandboxSession):
-    """A session whose directory put lands each file with a byte appended."""
+class _FreshDiskSandbox(FakeSandbox):
+    """A provider whose every compute comes up with the key's ``freshened`` disk emptied but for its marker."""
 
-    async def put_directory(self, path: str, tar_stream: bytes) -> None:
-        await super().put_directory(path, tar_stream)
-        prefix = path.rstrip("/") + "/"
-        for name in [name for name in self._files if name.startswith(prefix)]:
-            self._files[name] += b"~"
+    def __init__(self, freshened: int) -> None:
+        super().__init__()
+        self._freshened = freshened
 
-
-class _DirectoryAlteringSandbox(FakeSandbox):
-    session_cls: ClassVar[type[FakeSandboxSession]] = _DirectoryAlteringSession
-
-
-class _FreshWorkspaceSandbox(FakeSandbox):
-    """A provider whose every create starts its key from a fresh workspace, a persistent one included."""
-
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        self._persistent.pop(str(spec.workspace_key), None)
-        return await super()._create_session_resources(spec)
+    async def _create_compute(
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
+    ) -> ProviderRef:
+        if spec.durability == "persistent":
+            disk = self.disks_of(row.workspace_key)[self._freshened]
+            for name in [name for name in disk if not name.endswith(SESSION_MARKER_NAME)]:
+                del disk[name]
+        return await super()._create_compute(row, spec, way_host_addresses, environment, renew)
 
 
 class _SharedWorkspaceSession(FakeSandboxSession):
@@ -286,18 +298,24 @@ class _SharedWorkspaceSandbox(FakeSandbox):
         super().__init__()
         self._shared_files: dict[str, bytes] = {}
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        session = await super()._create_session_resources(spec)
-        assert isinstance(session, FakeSandboxSession)
-        session._files = self._shared_files
-        return session
+    async def _create_compute(
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
+    ) -> ProviderRef:
+        ref = await super()._create_compute(row, spec, way_host_addresses, environment, renew)
+        self.sessions[str(ref["id"])]._files = self._shared_files
+        return ref
 
 
 class _PutFileUnseenSession(FakeSandboxSession):
-    async def stat_path(self, path: str) -> PathEntry | None:
+    async def _stat(self, path: str) -> PathEntry | None:
         if path in self._files:
             return None  # a file just put answered as nothing
-        return await super().stat_path(path)
+        return await super()._stat(path)
 
 
 class _PutFileUnseenSandbox(FakeSandbox):
@@ -316,7 +334,7 @@ async def test_a_file_that_does_not_come_back_as_put_is_caught() -> None:
 
 async def test_a_persistent_workspace_that_does_not_survive_reap_is_caught() -> None:
     with pytest.raises(AssertionError, match="a persistent workspace did not survive reap") as caught:
-        await check_persistent_survives_reap(with_permissive_policy(_FreshWorkspaceSandbox()), FAKE_CONFORMANCE_CONFIG)
+        await check_persistent_survives_reap(with_permissive_policy(_FreshDiskSandbox(0)), FAKE_CONFORMANCE_CONFIG)
     assert isinstance(caught.value.__cause__, SandboxFileNotFoundError)
 
 
@@ -339,27 +357,6 @@ async def test_two_sessions_at_once_whose_command_fails_are_caught() -> None:
     sandbox = with_permissive_policy(CommandFailingSandbox("sleep"))
     with pytest.raises(AssertionError, match="two sessions executing at once did not both run"):
         await check_two_sessions_at_once(sandbox, FAKE_CONFORMANCE_CONFIG)
-
-
-async def test_a_list_dir_that_does_not_report_the_directory_s_file_is_caught() -> None:
-    with pytest.raises(AssertionError, match="list_dir did not report the directory's file"):
-        await check_list_dir_and_directory_transfer(
-            with_permissive_policy(EmptyListingSandbox()), FAKE_CONFORMANCE_CONFIG
-        )
-
-
-async def test_a_directory_get_that_does_not_carry_its_file_is_caught() -> None:
-    with pytest.raises(AssertionError, match="a directory's tar stream did not carry its file"):
-        await check_list_dir_and_directory_transfer(
-            with_permissive_policy(EmptyDirectorySandbox()), FAKE_CONFORMANCE_CONFIG
-        )
-
-
-async def test_a_directory_put_that_does_not_land_is_caught() -> None:
-    with pytest.raises(AssertionError, match="a directory put as a tar stream did not land"):
-        await check_list_dir_and_directory_transfer(
-            with_permissive_policy(_DirectoryAlteringSandbox()), FAKE_CONFORMANCE_CONFIG
-        )
 
 
 async def test_an_expired_session_the_reap_does_not_end_is_caught() -> None:

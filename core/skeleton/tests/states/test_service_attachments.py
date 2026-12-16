@@ -20,7 +20,9 @@ from tai42_kit.utils.data import JqBudgetExceededError
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import attachments as attachments_mod
 from tai42_skeleton.states.templates import validate_template
+from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
+from ..tools._binding_save_fixtures import TEMPLATE, Stored, binding, guarded_service, template
 from . import fake_service_store
 from .fake_service_store import _STATE, FakeStatesStore, _template_doc
 
@@ -159,6 +161,42 @@ async def test_detach_missing_raises(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     with pytest.raises(StateNotFoundError, match="not attached"):
         await svc.detach("alerts", "absent")
+
+
+_OPEN_STATE = StateDeclaration(
+    name="alerts", schema={"type": "object"}, subject_kinds=["thread"], default_subject_kind="thread"
+)
+
+
+async def test_declare_with_no_own_property_then_attach_at_root_and_detach(svc: StatesService) -> None:
+    """A state whose whole shape is a template attached at its root: declared on a bare object
+    root, shaped by the root attach, and open again once the template is detached."""
+    await svc.put_declaration(_OPEN_STATE)
+    assert await svc.effective_schema_for("alerts") == {"type": "object"}
+    await svc.put_template(_template_doc("m"), replace=False)
+    await svc.attach("alerts", "m", AttachBody(path=[]))
+    assert (await svc.effective_schema_for("alerts"))["properties"] == {"y": {"type": "integer"}}
+    await svc.detach("alerts", "m")
+    assert await svc.effective_schema_for("alerts") == {"type": "object"}
+
+
+async def test_a_root_programs_attach_on_a_state_with_no_own_property_keeps_the_custom_slot_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The platform attach validator judges a ``programs`` template at the root of a state with no
+    own property as it judges one anywhere: refused while a stored binding holds a custom slot on
+    the state, accepted once none does."""
+    with guarded_service(monkeypatch) as service:
+        stored = Stored(monkeypatch, [(preset_holder("echo-run"), binding(custom="update"))])
+        await service.put_declaration(_OPEN_STATE)
+        await service.put_template(template("programs"), replace=False)
+        refusal = "preset 'echo-run' state binding update jq on state 'alerts'"
+        with pytest.raises(TemplateValidationError, match=refusal):
+            await service.attach("alerts", TEMPLATE, AttachBody(path=[]))
+        assert await service.list_attachments("alerts") == []
+        stored.bindings = [(preset_holder("echo-run"), binding())]
+        await service.attach("alerts", TEMPLATE, AttachBody(path=[]))
+        assert sorted((await service.effective_schema_for("alerts"))["properties"]) == ["rows"]
 
 
 async def test_validate_attach_values_parameter_branches(svc: StatesService) -> None:

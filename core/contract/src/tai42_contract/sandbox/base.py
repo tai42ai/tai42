@@ -13,6 +13,11 @@ names and contained in the workspace; each verb acts on the resolved path.
 The ``cwd`` of ``exec`` / ``exec_start`` is WORKSPACE-RELATIVE by default (resolved
 against ``workspace_path`` with containment; unset defaults to ``workspace_path``); an
 absolute ``cwd`` is the caller's own responsibility.
+
+FAILURE CONTRACT: every error a verb raises is a :class:`SandboxError`. An exception of any other
+class a verb meets, the provider's runtime's or the ledger store's, is raised as a bare
+:class:`SandboxError`, a failure, with that exception as its ``__cause__``. A cancellation is
+raised as it is.
 """
 
 from __future__ import annotations
@@ -22,12 +27,12 @@ from collections.abc import AsyncIterator, Sequence
 
 from pydantic import SecretStr
 
+from tai42_contract.sandbox.capabilities import ProviderCapabilities
 from tai42_contract.sandbox.models import (
     ExecResult,
     PreparedEnvironment,
     PreparedEnvironmentRef,
     SandboxDirEntry,
-    SandboxNetwork,
     SandboxSessionInfo,
     SandboxSessionSpec,
     SandboxStreamChunk,
@@ -101,6 +106,9 @@ class SandboxExecHandle(ABC):
 class SessionSandbox(ABC):
     """The narrowed handle a kind receives: it runs code and moves files, and nothing else.
 
+    Every exec and every files verb on a session that is not ``running`` is refused with
+    :class:`SandboxSessionNotRunningError`.
+
     It carries none of the session's lifecycle (``touch``, ``destroy``, ``info``, ``id``):
     those are the platform's acts.
     """
@@ -162,12 +170,19 @@ class SessionSandbox(ABC):
         Refused before the transfer starts: past the put-file bound with
         :class:`SandboxPutFileBoundError`, a path outside the workspace with
         :class:`SandboxPathOutsideWorkspaceError`, and a path at the platform's marker — alone or
-        as a tar entry — with :class:`SandboxPlatformPathError`. With ``directory``, ``data`` that
-        is no tar stream is refused with :class:`SandboxNotATarStreamError` before anything is
-        unpacked. A put at a directory is refused with
+        as a tar member — with :class:`SandboxPlatformPathError`. A put at a directory is refused with
         :class:`SandboxIsADirectoryError`; a path under a file, or at something that is not a regular
-        file — with ``directory``, not a directory — with :class:`SandboxRefusedError`. A put at a
-        symbolic link writes what it resolves to.
+        file, with :class:`SandboxRefusedError`. A put at a symbolic link writes what it resolves to.
+
+        With ``directory``, a path at something that is not a directory is refused with
+        :class:`SandboxNotADirectoryError`, ``data`` that is no tar stream with
+        :class:`SandboxNotATarStreamError`, a member that lands outside the workspace or is named by
+        an absolute path with :class:`SandboxTarMemberOutsideWorkspaceError`, and one that is no
+        directory, regular file, symbolic link or fifo, a hard link among them, with
+        :class:`SandboxRefusedError`, each before anything is unpacked. A symbolic-link member is
+        written with its target as given; one whose own name ends in ``.`` or ``..``, and one named
+        where a directory stands, is refused with :class:`SandboxRefusedError` before anything is
+        unpacked.
         """
 
     @abstractmethod
@@ -178,7 +193,8 @@ class SessionSandbox(ABC):
         exist, and :class:`~tai42_contract.sandbox.SandboxIsADirectoryError` when, without
         ``directory``, ``path`` is a directory; any other read failure raises the base
         :class:`SandboxError` with the real message. A ``path`` at something that is not a regular
-        file — with ``directory``, not a directory — is refused with :class:`SandboxRefusedError`.
+        file is refused with :class:`SandboxRefusedError`; with ``directory``, one at something that is
+        not a directory with :class:`SandboxNotADirectoryError`.
         A symbolic link at or on ``path`` is read as what it resolves to. The containment and marker
         refusals are :meth:`put_file`'s; a directory's tar never carries the marker.
         """
@@ -188,7 +204,7 @@ class SessionSandbox(ABC):
         """The entries of the workspace directory ``path``, the platform's marker never among them.
 
         Raise :class:`SandboxFileNotFoundError` when ``path`` does not exist, and
-        :class:`SandboxRefusedError` when it is not a directory.
+        :class:`SandboxNotADirectoryError` when it is not a directory.
         """
 
 
@@ -208,12 +224,9 @@ class SandboxSession(SessionSandbox):
     async def touch(self) -> None:
         """Refresh ``expires_at`` by the session's ttl — a keep-alive turn.
 
-        Refused with :class:`SandboxSessionHasNoTtlError` on a session with no TTL, with
-        :class:`SandboxSessionNotFoundError` on a row that is not ``running``, and with
-        :class:`SandboxSessionNotHeldError` on a handle whose runtime session this worker does not
-        hold — one :meth:`Sandbox.get_session` built from the row alone, or a held session its row
-        no longer serves, which is then ended; a failed kill of its execs raises
-        :class:`SandboxActsFailedError`.
+        Refused with :class:`SandboxSessionHasNoTtlError` on a session with no TTL and with
+        :class:`SandboxSessionNotFoundError` on a session whose row is gone, which the call never
+        writes back.
         """
 
     @abstractmethod
@@ -229,31 +242,35 @@ class Sandbox(ABC):
     core depends only on this interface and stays sandbox-agnostic; concrete providers
     implement it and register via ``@tai42_app.sandboxes.register_sandbox``.
 
-    The provider owns the lifetime of every session object it returns: on the worker that
-    created it, it holds a strong reference to each one from :meth:`create_session` until the
-    session ends (:meth:`sleep_session`, :meth:`destroy_session`, :meth:`reap` or
-    :meth:`recover_orphans`), and :meth:`get_session` there returns that same object. A consumer
-    may therefore hold a returned session by weak reference and rely on the provider keeping it
-    alive until the session ends.
+    A session belongs to its ledger row, never to the worker that created it: a handle on any
+    worker is built from the row, every act of it works there, and each act reads the row anew.
     """
 
     @abstractmethod
     async def create_session(self, spec: SandboxSessionSpec) -> SandboxSession:
         """Create a session from ``spec`` or REJECT it with :class:`SandboxSpecRejectedError`.
 
-        Over a key whose row is ``asleep`` the create is the wake, the new spec applied; over a
-        ``creating`` or ``running`` row it is refused with :class:`SandboxWorkspaceHeldError`,
-        whatever the row's durability, and an ephemeral spec over a persistent row is refused in
-        every state. The provider holds the returned object until the session ends.
+        A spec the operator's policy refuses, or one that needs a facet the provider does not
+        offer, is rejected first, whatever holds its key. The key then decides what the create is.
+        Over a ``creating`` or ``running`` row it is refused at once with
+        :class:`SandboxWorkspaceHeldError`, whatever its spec asks. Over an ``asleep`` row it is
+        the wake: the compute comes up over the kept disks with the new spec applied. Over no row
+        it is a new session, over the key's kept disks where they stand. An ephemeral spec over an
+        ``asleep`` row or kept disks is refused with :class:`SandboxDurabilityChangeError`, and kept
+        disks that are not the session's own with :class:`SandboxDiskLostError`.
+
+        A spec naming a prepared environment that is not ready is refused at once with
+        :class:`SandboxEnvironmentNotReadyError`. A create another worker took over raises
+        :class:`SandboxCreateTakenOverError`. A create that raises keeps the disks.
         """
 
     @abstractmethod
     async def get_session(self, session_id: str) -> SandboxSession:
-        """Fetch a session by its ledger id: on the worker holding it, the object :meth:`create_session` returned.
+        """The handle of the session ``session_id``, rebuilt from its ledger row on any worker.
 
-        Raise :class:`SandboxSessionNotFoundError` if the ledger holds no such row. A held session
-        the read finds its row no longer serves is ended; a failed kill of its execs raises
-        :class:`SandboxActsFailedError`.
+        Raise :class:`SandboxSessionNotFoundError` if the ledger holds no such row, and a
+        :class:`SandboxError` naming the row where the provider cannot read what the row records
+        of its compute.
         """
 
     @abstractmethod
@@ -265,29 +282,33 @@ class Sandbox(ABC):
         """Stop the session's compute and keep its disks; the row becomes ``asleep``.
 
         Idempotent on an ``asleep`` row; a gone row raises :class:`SandboxSessionNotFoundError`.
+        An ephemeral session is refused with :class:`SandboxEphemeralSleepError`, a ``creating``
+        row with :class:`SandboxSessionBeingCreatedError`.
         """
 
     @abstractmethod
     async def destroy_session(self, session_id: str, remove_workspace: bool = True) -> None:
-        """End the session's compute and every exec in it, releasing its object.
+        """End the session's compute and every exec in it, and remove its row.
 
-        With ``remove_workspace`` its disks go too; without, they are kept (the reaper's form). Idempotent on an
-        already-gone session.
+        With ``remove_workspace`` its disks go too; without, a persistent session's are kept.
+        Idempotent on an already-gone session; a create still under way is refused with
+        :class:`SandboxSessionBeingCreatedError`. A destroy that removed the disks while another
+        worker woke the session raises, and can be run again.
         """
 
     @abstractmethod
     async def remove_workspace(self, workspace_key: str) -> None:
         """Remove the kept disks of a key no ledger row holds.
 
-        Idempotent; refused with :class:`SandboxWorkspaceHeldError` while a row holds the key.
+        Idempotent; refused with :class:`SandboxWorkspaceHeldBySessionError` while a row holds the key.
         """
 
     @abstractmethod
     async def reap(self) -> list[str]:
-        """End every session whose ``ttl_seconds`` is a number and whose ``expires_at`` passed.
+        """Sleep or destroy every ``running`` session whose ``expires_at`` passed.
 
-        The disks are kept and each ended session's object released; a session with no TTL is
-        never reaped. Returns the ended ids. A failed act raises :class:`SandboxActsFailedError`
+        A persistent session is slept, an ephemeral one destroyed; a session with no TTL is never
+        reaped. Returns the ids acted on. A failed act raises :class:`SandboxActsFailedError`
         after the last item, every act tried.
         """
 
@@ -295,13 +316,13 @@ class Sandbox(ABC):
     async def recover_orphans(self) -> list[str]:
         """Reconcile the ledger's rows with the provider's labelled objects, each case one act.
 
-        Returns a descriptor of each act; it logs none. A failed act raises
-        :class:`SandboxActsFailedError` after the last item, every act tried.
+        Each act is logged at warning, naming its object; returns a descriptor of each. A failed act
+        raises :class:`SandboxActsFailedError` after the last item, every act tried.
         """
 
     @abstractmethod
     async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Prepare ``environment`` once and return its ref; a second call with its key returns the cached ref."""
+        """Prepare ``environment`` once and return its name; a second call with its key prepares nothing."""
 
     @abstractmethod
     async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:
@@ -314,15 +335,9 @@ class Sandbox(ABC):
         A failed act raises :class:`SandboxActsFailedError` after the last item, every act tried.
         """
 
-    @property
     @abstractmethod
-    def network_tiers(self) -> list[SandboxNetwork]:
-        """The network tiers this provider enforces as the contract means them."""
-
-    @property
-    @abstractmethod
-    def enforces_egress_allow_list(self) -> bool:
-        """Whether this provider enforces the deployment's egress allow-list on an ``egress`` session."""
+    async def capabilities(self) -> ProviderCapabilities:
+        """The facets this provider offers as they stand now; a create refuses a spec asking for another."""
 
     @property
     @abstractmethod

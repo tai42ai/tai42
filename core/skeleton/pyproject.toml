@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-skeleton"
-version = "47.0.1"
+version = "54.0.0"
 description = "Open-source implementation of tai42-contract: the extended MCP server hosting tools, agents, extensions, connectors, hooks, and storage for the TAI ecosystem."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract this package implements.
     # The contract floor is rewritten by scripts/range_sync.py at release.
-    "tai42-contract>=31.4,<32",
+    "tai42-contract>=35.1,<36",
     # Generic leaf helpers + pooled-client framework. Extras: the LLM stack
     # (agent facets, checkpoint/store registries), jq (hooks + policy
     # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. The floor
@@ -35,10 +35,10 @@ dependencies = [
     # `tai42_kit.backend` (signal_chain, BackendDispatchSettings), which the backend
     # CLI and the dispatch settings use, and `tai42_kit.states.apply`, the op apply
     # the states store and service run.
-    "tai42-kit[llm,jq,uvicorn,redis,postgres]>=24.1,<25",
+    "tai42-kit[llm,jq,uvicorn,redis,postgres]>=30.1,<31",
     # The `tai` command client. The server owns no console script; it contributes
     # its local/runtime commands to the CLI through the `tai.commands` entry point.
-    "tai42-cli>=24.0,<25",
+    "tai42-cli>=28.0,<29",
     # Direct third-party deps imported by the orchestrator + copied-in impl.
     "click>=8.3",
     # The local commands the skeleton contributes are Typer apps. Typer builds on
@@ -120,7 +120,7 @@ skeleton = "tai42_skeleton.cli.local:register"
 # (chain, batch) and a collection of generic tools — loaded from the manifest,
 # never imported by skeleton code. Toolbox's own extras still gate its heavier
 # modules. Loose pin: track compatibility, don't pin the patch.
-toolbox = ["tai42-toolbox>=6.1,<7"]
+toolbox = ["tai42-toolbox>=7.0,<8"]
 
 # File loading + media: opt-in backing deps for the ResourceManager type-detect
 # registry (``load_file``) and the ``file_loader`` builtin. A module whose dep is
@@ -153,10 +153,10 @@ dev = [
     # The local-filesystem storage provider plugin. Not a runtime dep of the skeleton (which
     # ships NO concrete storage provider), but the stored files' provider-backed records store
     # is tested over it on a temporary root.
-    "tai42-storage-local>=5.0,<6",
+    "tai42-storage-local>=6.0,<7",
     # The monitoring feature's OpenTelemetry writer: the masking and counting tests
     # record through it over an in-memory exporter.
-    "tai42-kit[monitoring]>=24.1,<25",
+    "tai42-kit[monitoring]>=30.1,<31",
     # The LangGraph Postgres checkpoint saver, for the checkpoint-retention integration
     # tests that run the sweep against a real Postgres store.
     "tai42-kit[langgraph-checkpoint-postgres]",
@@ -202,6 +202,7 @@ timeout = 120
 timeout_method = "thread"
 markers = [
     "integration: exercises a real external service (e.g. a live Postgres); skips VISIBLY with a clear reason when the service is not configured, never a silent skip",
+    "module_isolation: imports every tai42_skeleton module first in a fresh process of its own, minutes of CPU, so the test runs on its own; skips VISIBLY with the reason when TAI42_SKELETON_MODULE_ISOLATION is not set; not run in the unit gate",
 ]
 # Warnings are errors so a real bug (e.g. an un-awaited coroutine) fails the
 # suite instead of scrolling past. The one ignore is a third-party test-infra

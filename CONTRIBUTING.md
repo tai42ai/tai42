@@ -33,12 +33,18 @@ hundreds of false positives. Always run it per package so that member's
 `[tool.pyright]` binds; `scripts/pyright-all.sh` sweeps every member the way CI
 does.
 
+The kit's sandbox tests run the exec wrapper and the directory listing under
+busybox as well as the host's own commands, and the exec wrapper under each
+`sh` an image may carry, so they need `busybox`, `dash` and `bash` on the host;
+without one of them its cases fail.
+
 The tests marked `process_namespace` (in `core/kit` and `plugins/sandbox-docker`)
 run the sandbox exec scripts under a real shell. The scripts' `/proc` scan must
 see only the test's own processes, so these tests skip on the host and run in a
 container of their own. The container needs `busybox` and `strace`, as in CI:
 the tests run every scan under busybox `ls` as well as coreutils `ls`, and
-hold the kill's opens with `strace`; without them those cases skip. After the
+hold the kill's opens with `strace`; without `busybox` or `strace` those cases
+fail. After the
 member's `uv sync`, this builds that image and runs the tests with the checkout
 and the uv-managed interpreter mounted read-only (for `plugins/sandbox-docker`,
 set `SANDBOX_DOCKER_PROCESS_NAMESPACE=1` and its directory instead):
@@ -54,6 +60,15 @@ docker run --init --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$REPO:$REPO:ro" -v "$(uv python dir):$(uv python dir):ro" \
   -w "$REPO/core/kit" process-namespace-tests \
   "$REPO/.venv/bin/python" -m pytest -m process_namespace -p no:cacheprovider --basetemp=/tmp/pt
+```
+
+The test marked `module_isolation` (in `core/skeleton`) imports every skeleton
+module first in a fresh process of its own, which takes minutes of CPU, so it
+skips unless `TAI42_SKELETON_MODULE_ISOLATION=1` is set, and CI runs it in a job
+of its own. From `core/skeleton`, this runs it alone:
+
+```bash
+TAI42_SKELETON_MODULE_ISOLATION=1 uv run --package tai42-skeleton pytest -m module_isolation
 ```
 
 ## Dependency resolution

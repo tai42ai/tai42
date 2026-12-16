@@ -2,7 +2,9 @@
 
 A run's validated writes and deferred calls are saved durably before the reply and applied after
 it, in per-subject order. A save that failed holds its subjects until an operator retries or
-discards it; the scans that keep serving over committed data name the held saves they skipped.
+discards it, and one held for its reply's outcome holds them until the outcome releases it or an
+operator discards it; the scans that keep serving over committed data name the held saves they
+skipped.
 """
 
 from __future__ import annotations
@@ -14,10 +16,12 @@ from tai42_contract.states.validation import RecordCheckItem
 
 
 class HeldPendingSave(BaseModel):
-    """One outstanding save whose subjects are held by a failed save.
+    """One outstanding save whose subjects are held, by a failed save or one awaiting a reply's outcome.
 
-    ``save_id`` names the held save, ``held_by`` the failed save holding it (equal to ``save_id``
-    for the failed save itself), and ``subjects`` the subjects it writes. Frozen.
+    A save is held when it has failed, when it awaits its reply's outcome past the deadline the scan
+    waits, or when it is held behind an older save that did either. ``save_id`` names the held save,
+    ``held_by`` the save holding it (equal to ``save_id`` for a save that holds its subjects itself),
+    and ``subjects`` the subjects it writes. Frozen.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -51,8 +55,8 @@ class RecordCheckPage(BaseModel):
     ``checked`` is how many records the page read; ``items`` are ONLY the records that do not fit
     (each a :class:`~tai42_contract.states.RecordCheckItem`), so a fully-fitting page has an empty
     ``items`` and a non-zero ``checked``. ``next_cursor`` is the cursor the next page reads from
-    (``None`` on the last page), paging like ``list_subjects``/``search``; ``held`` names the saves
-    held by a failed pending save whose subjects the page did not read over their uncommitted
+    (``None`` on the last page), paging like ``list_subjects``/``search``; ``held`` names the held
+    saves (:class:`HeldPendingSave`) whose subjects the page did not read over their uncommitted
     writes. Beside :class:`PruneResult` and :class:`StateDeclarationSaved`: a scan answer that
     names the held saves it skipped.
     """

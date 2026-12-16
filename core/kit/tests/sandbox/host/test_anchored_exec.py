@@ -228,11 +228,7 @@ async def test_the_anchor_holds_no_directory_of_the_exec(tmp_path: Path) -> None
     SPAWNED.append(process)
     pid = process._transport.get_pid()
     [anchor] = group_members(pid) - {pid}
-    try:
-        anchor_cwd = os.readlink(f"/proc/{anchor}/cwd")
-    except FileNotFoundError:
-        pytest.skip("reading a process's cwd needs /proc")
-    assert anchor_cwd == "/"
+    assert os.readlink(f"/proc/{anchor}/cwd") == "/"
 
 
 async def test_the_anchor_holds_its_hold_and_dev_null_and_no_other_fd() -> None:
@@ -243,6 +239,48 @@ async def test_the_anchor_holds_its_hold_and_dev_null_and_no_other_fd() -> None:
     assert sorted(fds) == [0, 1, 2]
     assert fds[0].startswith("socket:")
     assert fds[1] == fds[2] == os.devnull
+
+
+async def test_a_passed_fd_is_open_in_the_command_under_its_number_and_the_caller_keeps_its_own(
+    tmp_path: Path,
+) -> None:
+    passed_file = tmp_path / "passed"
+    passed_file.write_text("")
+    passed = os.open(passed_file, os.O_RDONLY)
+    try:
+        show = (
+            f"import json, os; print(json.dumps([os.readlink('/proc/self/fd/{passed}'), len(os.listdir('/dev/fd'))]))"
+        )
+        process = await HostProcess.spawn(
+            [sys.executable, "-c", show],
+            cwd=os.getcwd(),
+            env={"PATH": os.environ["PATH"]},
+            stdin=False,
+            pass_fds=(passed,),
+        )
+        result = await run_host_process(
+            process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
+        )
+        assert _is_open(passed)
+    finally:
+        os.close(passed)
+    # The three pipes, the passed fd and the listing's own.
+    assert json.loads(result.stdout) == [str(passed_file), 5]
+
+
+async def test_the_anchor_holds_no_passed_fd(tmp_path: Path) -> None:
+    passed = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        process = await HostProcess.spawn(
+            ["sleep", "30"], cwd=os.getcwd(), env={"PATH": os.environ["PATH"]}, stdin=False, pass_fds=(passed,)
+        )
+    finally:
+        os.close(passed)
+    SPAWNED.append(process)
+    pid = process._transport.get_pid()
+    [anchor] = group_members(pid) - {pid}
+    assert sorted(int(fd) for fd in os.listdir(f"/proc/{anchor}/fd")) == [0, 1, 2]
+    assert os.readlink(f"/proc/{pid}/fd/{passed}") == str(tmp_path)
 
 
 async def test_the_command_starts_with_no_child_of_its_own() -> None:

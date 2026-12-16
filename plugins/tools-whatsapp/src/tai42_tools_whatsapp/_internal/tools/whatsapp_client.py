@@ -39,14 +39,23 @@ class WhatsAppToolsSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WHATSAPP_")
 
-    # Graph API bearer token (one token serves the business account's numbers).
-    access_token: SecretStr | None = None
-    # WhatsApp Business Account id the template and subscribe endpoints hang under.
-    waba_id: str | None = None
-    # Graph API origin with a pinned version; overridable so a stub can stand in (e2e).
-    api_base_url: str = "https://graph.facebook.com/v23.0"
-    # Per-request HTTP timeout in seconds (same name/default the channel plugin uses).
-    http_timeout_seconds: float = Field(default=30.0, gt=0)
+    access_token: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Meta Graph API access token the WhatsApp tools call the API with; shared with the WhatsApp channel."
+        ),
+    )
+    waba_id: str | None = Field(
+        default=None,
+        description="WhatsApp Business Account id the message templates and webhook subscription belong to.",
+    )
+    api_base_url: str = Field(
+        default="https://graph.facebook.com/v23.0",
+        description="Origin of the Meta Graph API, with its version; change it only to point at a test stand-in.",
+    )
+    http_timeout_seconds: float = Field(
+        default=30.0, gt=0, description="Longest one call to the Graph API may take, in seconds."
+    )
 
 
 @settings_cache

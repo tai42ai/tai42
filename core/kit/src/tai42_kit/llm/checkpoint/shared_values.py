@@ -15,6 +15,7 @@ per version (``per_version``) is handed each changed channel encoded once.
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import AsyncGenerator, AsyncIterator, Collection, Coroutine, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -162,6 +163,20 @@ class SharedValuesSaver(BaseCheckpointSaver):
     def get_next_version(self, current: Any, channel: None) -> Any:
         """The inner saver's next channel version."""
         return self.inner.get_next_version(current, channel)
+
+    def with_allowlist(self, extra_allowlist: Collection[tuple[str, ...]]) -> SharedValuesSaver:
+        """This saver over a copy of the inner saver whose serializer also allows ``extra_allowlist``.
+
+        The shared values are encoded through that serializer too.
+        """
+        serde = self.serde.with_msgpack_allowlist(extra_allowlist)
+        if serde is self.serde:
+            return self
+        clone = copy.copy(self)
+        clone.inner = copy.copy(self.inner)
+        clone.inner.serde = serde
+        clone.encoding = self.encoding.with_serializer(serde)
+        return clone
 
     # -- writes --------------------------------------------------------------- #
     def _write(self, config: RunnableConfig, threshold: int) -> CheckpointWrite:

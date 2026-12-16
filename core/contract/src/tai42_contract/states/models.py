@@ -79,6 +79,9 @@ MAX_ORIGIN_META_BYTES = 4096
 #: A write regime: ``single`` (one writer), ``composing`` (keyed ops or appends only) or ``free``.
 RegimeName = Literal["single", "composing", "free"]
 
+#: A template's read regime: ``programs`` (its record subtree is read only by its own programs) or ``free``.
+ReadsRegime = Literal["programs", "free"]
+
 #: One record-path segment of a template-relative path: an object key or the ``"*"`` wildcard.
 PathSegment = Annotated[str, StringConstraints(min_length=1)]
 
@@ -488,13 +491,21 @@ class StateTemplateReconcile(BaseModel):
 class StateTemplateDocument(BaseModel):
     """A state-template document: a reusable schema fragment and the programs that give records meaning.
 
-    It carries the reusable schema fragment plus the parameters, write regimes, attach-time
-    ``declarations`` and ``trace`` switch the platform owns, plus ``template_jq`` (named jq
-    programs — ``input``-purpose reads and ``update``-purpose record operations) and ``reconcile``
-    (how a declarations edit settles open records) that give the record its meaning. A template is
-    data end to end: the states API serves an input-purpose result for a subject and applies an
-    update-purpose program to a subject generically, so a template is usable through the API with no
-    other engine. ``extra="forbid"`` refuses any key outside these.
+    It carries the reusable schema fragment plus the parameters, write regimes, read regime
+    (``reads``), attach-time ``declarations`` and ``trace`` switch the platform owns, plus
+    ``template_jq`` (named jq programs — ``input``-purpose reads and ``update``-purpose record
+    operations) and ``reconcile`` (how a declarations edit settles open records) that give the
+    record its meaning. A template is data end to end: the states API serves an input-purpose
+    result for a subject and applies an update-purpose program to a subject generically, so a
+    template is usable through the API with no other engine. ``extra="forbid"`` refuses any key
+    outside these.
+
+    ``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree
+    under each attachment of the template is read only by the template's own ``input`` programs
+    (the platform evaluates them over the record) and changed only by its ``update`` programs
+    (applied through the platform's apply chokepoint): a consumer's own jq never holds that
+    subtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads
+    the subtree. The model carries the value; the doors that admit consumer jq enforce it.
 
     The wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,
     ``template_jq`` and ``reconcile`` sections carry their served sub-shapes
@@ -511,6 +522,7 @@ class StateTemplateDocument(BaseModel):
     parameters: dict[str, StateTemplateParameter] = Field(default_factory=dict[str, StateTemplateParameter])
     schema_: TemplatedText | dict[str, Any] = Field(default_factory=dict, alias="schema")
     regimes: list[StateRegimeRule] = Field(default_factory=list[StateRegimeRule])
+    reads: ReadsRegime = "free"
     declarations: StateTemplateDeclarations | None = None
     trace: StateTemplateTrace = Field(default_factory=StateTemplateTrace)
     #: ``name -> program`` — each a named jq program keyed by its handle.
@@ -624,6 +636,20 @@ class TemplateJqResult(BaseModel):
     value: Any = None
 
 
+class TemplateJqCall(BaseModel):
+    """One call of an ``input``-purpose ``template_jq`` program in a batch evaluation.
+
+    ``name`` is the program reference (``name`` or ``<template>.<name>``) and ``args`` the
+    program's single ``$params`` object (every declared key present — a value may be null — and
+    no other key). Frozen.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    args: dict[str, Any] = Field(default_factory=dict[str, Any])
+
+
 class TemplateJqApplyResult(BaseModel):
     """The outcome of applying an ``update``-purpose ``template_jq`` program to a subject.
 
@@ -647,9 +673,10 @@ class UnitCommitResult(BaseModel):
 
     ``results`` is the provisional per-staged-write :class:`ApplyResult` in staged order, the
     answers the scope was served; ``outbox_id`` names the pending save the commit wrote (``None``
-    when nothing was staged and no call was deferred) and ``deferred_calls`` counts the calls it
-    carries. The save is applied after the caller returns, in per-subject order, and every later
-    reader of its subjects waits for it.
+    when nothing was staged and no call was deferred), ``deferred_calls`` counts the calls it
+    carries, and ``outcome_writes`` and ``outcome_calls`` the writes and calls it holds for the
+    reply's outcome. The save is applied after the caller returns, in per-subject order, and every
+    later reader of its subjects waits for it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -657,6 +684,8 @@ class UnitCommitResult(BaseModel):
     results: list[ApplyResult] = Field(default_factory=list[ApplyResult])
     outbox_id: str | None = None
     deferred_calls: int = 0
+    outcome_writes: int = 0
+    outcome_calls: int = 0
 
 
 class WriteEntry(BaseModel):

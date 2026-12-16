@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tai42_kit.interactions.park_adoption import attach_chained_park, is_chained_park_key
-from tai42_kit.interactions.park_index import barrier_ttl_seconds, entry_ttl_seconds, superstep_id
+from tai42_kit.interactions.park_index import barrier_ttl_seconds, entry_ttl_seconds, step_id
 
 from tai42_agents._internal.park.capability import ParkIdentity
 from tai42_agents._internal.park.errors import ParkExpiryExceedsRetentionError
@@ -121,7 +121,7 @@ async def persist_park(identity: ParkIdentity, parks: list[tuple[str, dict[str, 
             )
             interrupt_by_interaction[interaction_id] = interrupt_id
     _gate_expiry_within_retention(identity.retention_bound, union)
-    step = superstep_id(union.keys())
+    step = step_id(union.keys())
     entries: dict[str, dict[str, Any]] = {}
     for interaction_id in union:
         entries[interaction_id] = {
@@ -152,7 +152,7 @@ async def persist_park(identity: ParkIdentity, parks: list[tuple[str, dict[str, 
     }
     await agents_park_index().persist(
         thread_id=identity.thread_id,
-        superstep=step,
+        step=step,
         entries=entries,
         expected=expected,
         entry_ttl={interaction_id: entry_ttl_seconds(expiry) for interaction_id, expiry in expiries.items()},

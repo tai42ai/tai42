@@ -19,12 +19,26 @@ class MediaIngestCapSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="MEDIA_INGEST_")
 
-    # Per-kind byte caps. Video and document take the largest bound; image and audio take their own
-    # tighter bounds, well above typical payloads. Must be positive.
-    max_image_bytes: int = Field(default=8 * 1024 * 1024, gt=0)
-    max_audio_bytes: int = Field(default=16 * 1024 * 1024, gt=0)
-    max_video_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
-    max_document_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
+    max_image_bytes: int = Field(
+        default=8 * 1024 * 1024,
+        gt=0,
+        description="Largest image, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
+    )
+    max_audio_bytes: int = Field(
+        default=16 * 1024 * 1024,
+        gt=0,
+        description="Largest audio file, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
+    )
+    max_video_bytes: int = Field(
+        default=25 * 1024 * 1024,
+        gt=0,
+        description="Largest video, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
+    )
+    max_document_bytes: int = Field(
+        default=25 * 1024 * 1024,
+        gt=0,
+        description="Largest document, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
+    )
 
     def cap_for(self, kind: MediaKind) -> int:
         """The per-kind byte cap for a sniffed ``kind`` (image/audio/video/document)."""

@@ -1,17 +1,15 @@
 """The Docker session and its interactive exec handle — the provider's runtime I/O.
 
-A :class:`DockerSandboxSession` runs ``exec`` / ``exec_start`` and file transfers
-against ONE engine container; the kit :class:`~tai42_kit.sandbox.ManagedSandboxSession`
-base it extends owns ``id`` / ``info()`` / ``touch()`` / ``destroy()`` (all routed
-through the owning sandbox's ledger), so this module carries only the container I/O.
+A :class:`DockerSandboxSession` implements the kit's runtime primitives, execs, file and directory transfers and
+the directory listing, against ONE engine container.
 
 Every ``timeout_seconds`` is enforced HOST-SIDE (an ``asyncio`` deadline around the
 attach/drain), never by trusting the engine: on expiry the exec's command is killed
 and a :class:`SandboxExecTimeoutError` is raised carrying the partial-output LENGTHS
-only. Every exec runs under the wrapper of :mod:`~tai42_sandbox_docker.exec_control`,
-which runs the command in a process group of its own and records it, so a sibling exec can
-kill that group. A ``spec.env`` value is a :class:`~pydantic.SecretStr` unwrapped ONLY at
-the engine call and never placed in a repr, log, or error message.
+only. Every exec runs under the provider's exec wrapper, which runs the command in a
+process group of its own and records it, so a sibling exec can
+kill that group. The engine is asked to run every exec under the container's own environment;
+what else a command runs under is the kit's, through the exec's own channels.
 """
 
 from __future__ import annotations
@@ -25,38 +23,39 @@ import json
 import posixpath
 import tarfile
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Sequence
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
-    SandboxDirEntryKind,
-    SandboxDurability,
+    SandboxDirEntry,
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxNotADirectoryError,
     SandboxRefusedError,
     SandboxStreamChunk,
 )
 from tai42_kit.sandbox import ExecDeadline, ManagedSandboxSession, read_while_feeding
+from tai42_kit.sandbox.dir_listing import list_dir_command, listed_entries
 from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import KillResult, kill_on_failure
-from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.session import PathEntry, PathEntryKind
 from tai42_kit.sandbox.sibling_kill_handle import SiblingKillExecHandle
 from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
 
-from tai42_sandbox_docker.exec_control import kill_exec_group, wrap_command
+from tai42_sandbox_docker.engine_connection import engine_response
+from tai42_sandbox_docker.exec_control import PRIVATE_DIR_PATH, kill_exec_group, wrap_command
 from tai42_sandbox_docker.exec_status import EngineErrorMapper, read_exit_code
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox import ManagedSandbox
 
     from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
-    from tai42_sandbox_docker.provider import DockerSandbox
+    from tai42_sandbox_docker.engine_connection import EngineConnection
 
 # The absolute container path the session workspace mounts at.
 WORKSPACE_PATH = "/workspace"
@@ -79,27 +78,6 @@ _ENGINE_STREAM_CLOSE_SECONDS = 2.0
 # an exited exec's stream, with as much again for the close to reach the attach. A stream still
 # open after that, the exec over, is the engine failing to end it.
 _STREAM_END_GRACE_SECONDS = 2 * _ENGINE_STREAM_CLOSE_SECONDS
-
-
-def engine_error(exc: DockerError) -> SandboxError:
-    """Wrap an engine :class:`DockerError` as a typed :class:`SandboxError`.
-
-    Carries the engine's own status and message (never any ``spec.env`` value — the
-    engine message describes the API failure, not the credential channel).
-    """
-    return SandboxError(f"docker engine error [{exc.status}]: {exc.message}")
-
-
-def merge_env(base: Mapping[str, SecretStr], overlay: Mapping[str, SecretStr] | None) -> dict[str, str]:
-    """Merge the session's base ``spec.env`` with a per-exec overlay, secrets unwrapped only here.
-
-    Each secret is unwrapped ONLY here at the engine call. Per-exec keys override the base
-    on collision.
-    """
-    merged = {key: value.get_secret_value() for key, value in base.items()}
-    if overlay:
-        merged.update({key: value.get_secret_value() for key, value in overlay.items()})
-    return merged
 
 
 class DockerSandboxExecHandle(SiblingKillExecHandle):
@@ -209,53 +187,64 @@ class DockerSandboxExecHandle(SiblingKillExecHandle):
 class DockerSandboxSession(ManagedSandboxSession):
     """One live session bound to a single engine container."""
 
-    # A Docker session's owner is always the Docker provider; the narrowed type lets a
-    # session route an engine disconnect back through it (resetting the readiness flag).
-    _sandbox: DockerSandbox
-
     def __init__(
         self,
         *,
         sandbox: ManagedSandbox,
+        engine: EngineConnection,
         session_id: str,
         container: Any,
-        workspace_key: str,
-        durability: SandboxDurability,
-        base_env: Mapping[str, SecretStr],
+        home_path: str,
     ) -> None:
-        """Bind the session to its engine ``container`` and workspace, carrying the base ``spec.env`` and durability."""
+        """Bind the session to its ``container`` on ``engine``, its home at ``home_path`` there."""
         super().__init__(sandbox=sandbox, session_id=session_id)
+        self._engine = engine
         self._container = container
-        self._workspace_key = workspace_key
-        self._durability: SandboxDurability = durability
-        self._base_env = dict(base_env)
+        self._home_path = home_path
 
     @property
     def workspace_path(self) -> str:
         """The absolute container path the session workspace mounts at."""
         return WORKSPACE_PATH
 
-    async def exec(
+    @property
+    def home_path(self) -> str:
+        """The absolute container path of the session's home."""
+        return self._home_path
+
+    @property
+    def private_dir_path(self) -> str:
+        """The container's own ``/tmp``."""
+        return PRIVATE_DIR_PATH
+
+    async def _exec(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
         stdin: bytes | None = None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
-        A host-side timeout kills the exec and raises :class:`SandboxExecTimeoutError`, its
-        counts taken as the kit's :func:`~tai42_kit.sandbox.sibling_kill_one_shot.run_one_shot`
-        states; output past ``output_max_bytes`` kills it the same way and returns its result
-        kept to the bound, marked truncated; any other failure (an engine error, a stdin it
-        cannot close, a cancelled call) kills it and propagates. A kill that fails, or finds a
-        process still holding the exec's output, then is logged and noted on the raised error.
+        A host-side timeout, or output past ``max_output_bytes``, kills the exec. After a kill that
+        leaves nothing holding the exec's output, the read goes on to the output's end for at most
+        the grace, and a grace that passes first is noted as output the counts may miss; a kill that
+        fails, or finds a process still holding the output, cuts the read at once and is logged and
+        noted. A read that fails after the kill is noted as output the counts may miss too.
+
+        The timeout raises :class:`SandboxExecTimeoutError` with those notes, its counts every byte
+        the exec produced where the read reached the output's end, else the bytes received. Past the
+        bound it returns the result kept to the bound, marked truncated, with the exit status the
+        read or else the kill found, and logs the notes as warnings; where neither found one, it
+        raises :class:`SandboxError` with the notes. Any other failure of the exec it started (an
+        engine error, a stdin it cannot close), or a cancelled call, kills the exec and propagates;
+        a cancellation while a timeout or the bound stops the exec raises once the kill is done, with
+        the timeout as its cause at a timeout.
         """
         exit_code, output = await self._run_to_completion(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
+            argv, cwd=cwd, stdin=stdin, timeout_seconds=timeout_seconds, max_output_bytes=max_output_bytes
         )
         return output.result(exit_code)
 
@@ -264,20 +253,19 @@ class DockerSandboxSession(ManagedSandboxSession):
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None,
         stdin: bytes | None,
         timeout_seconds: float,
-        output_max_bytes: int,
+        max_output_bytes: int,
     ) -> tuple[int, OneShotOutput]:
-        """Run ``argv`` to completion as :meth:`exec` states; returns its exit code and its output's bytes."""
-        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, env=env, stdin=stdin is not None)
-        output = OneShotOutput(max_bytes=output_max_bytes)
+        """Run ``argv`` to completion; returns its exit code and its output's bytes."""
+        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, stdin=stdin is not None)
+        output = OneShotOutput(max_bytes=max_output_bytes)
         exit_code = await run_one_shot(
             self._drain(exec_obj, stdin, output),
             output,
             timeout_seconds=timeout_seconds,
             kill=lambda: kill_exec_group(
-                self._container, exec_obj, exec_id, self._sandbox._engine_error, self._sandbox._attach_exec
+                self._container, exec_obj, exec_id, self._engine.engine_error, self._engine.attach_exec
             ),
             exec_id=exec_id,
             grace_seconds=_STREAM_END_GRACE_SECONDS,
@@ -287,14 +275,7 @@ class DockerSandboxSession(ManagedSandboxSession):
         )
         return exit_code, output
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> DockerSandboxExecHandle:
+    async def _exec_start(self, argv: Sequence[str], *, cwd: str, timeout_seconds: float) -> DockerSandboxExecHandle:
         """Start ``argv`` as a live interactive exec and return its :class:`DockerSandboxExecHandle`.
 
         Attaching starts the exec, so an attach that fails or is cancelled kills it, aborts the
@@ -304,12 +285,12 @@ class DockerSandboxSession(ManagedSandboxSession):
         is bounded by what is left of it. A kill that fails, or finds a process still holding the exec's output, then is
         logged and noted on the raised error.
         """
-        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, env=env, stdin=True)
+        exec_id, exec_obj = await self._make_exec(argv, cwd=cwd, stdin=True)
         # Attaching starts the exec, so it runs, and its deadline with it, from here on.
         deadline = ExecDeadline.from_now(timeout_seconds)
 
         def failure_of(exc: BaseException) -> BaseException:
-            # The only TimeoutError the block can raise is the passed deadline's: _attach_exec
+            # The only TimeoutError the block can raise is the passed deadline's: attach_exec
             # re-types every error of the attach, a TimeoutError (an OSError) included, as
             # SandboxError. A caller's cancel landing in the deadline's own tick leaves the
             # deadline's scope as the CancelledError it is, so it stays the caller's cancellation.
@@ -320,25 +301,25 @@ class DockerSandboxSession(ManagedSandboxSession):
         async with (
             kill_on_failure(
                 lambda: kill_exec_group(
-                    self._container, exec_obj, exec_id, self._sandbox._engine_error, self._sandbox._attach_exec
+                    self._container, exec_obj, exec_id, self._engine.engine_error, self._engine.attach_exec
                 ),
                 exec_id,
                 failure_of=failure_of,
             ),
             asyncio.timeout_at(deadline.at),
         ):
-            attachment = await self._sandbox._attach_exec(exec_obj.id)
+            attachment = await self._engine.attach_exec(exec_obj.id)
         return DockerSandboxExecHandle(
             container=self._container,
             exec_obj=exec_obj,
             exec_id=exec_id,
             attachment=attachment,
             deadline=deadline,
-            retype=self._sandbox._engine_error,
-            attach=self._sandbox._attach_exec,
+            retype=self._engine.engine_error,
+            attach=self._engine.attach_exec,
         )
 
-    async def stat_path(self, path: str) -> PathEntry | None:
+    async def _stat(self, path: str) -> PathEntry | None:
         """What is at the container ``path``: the engine's stat of its archive, the archive closed unread but a link's.
 
         A link's target is its own, read from its entry in the archive. The engine archives a link only once its
@@ -357,19 +338,67 @@ class DockerSandboxSession(ManagedSandboxSession):
             response.close()
             return PathEntry(kind, None)
 
-    async def put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
+    async def _put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
         """Write ``data`` to the resolved ``path``, its missing directories made under ``existing_directory``.
 
         The archive is extracted at ``existing_directory``, carrying entries for the directories still missing, so
         no directory that exists takes a tar entry's owner or mode.
         """
-        archive = _tar_single_member(posixpath.relpath(path, existing_directory), data)
-        try:
-            await self._container.put_archive(existing_directory, archive)
-        except DockerError as exc:
-            raise self._sandbox._engine_error(exc) from exc
+        await self._put_archive(
+            existing_directory, _tar_single_member(posixpath.relpath(path, existing_directory), data)
+        )
 
-    async def get_file(self, path: str) -> bytes:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        """Unpack ``tar_stream`` as it is into the resolved directory ``path``, made first where it is missing.
+
+        A missing directory is made, as a file put makes it, by an archive of the directories still missing extracted
+        at ``existing_directory``; ``path`` itself is made as the stream's own ``.`` entry describes it, since the
+        engine applies no ``.`` entry to a directory that stands.
+        """
+        if existing_directory != path:
+            await self._put_archive(
+                existing_directory,
+                _tar_directories(posixpath.relpath(path, existing_directory), _own_directory_entry(tar_stream)),
+            )
+        await self._put_archive(path, tar_stream)
+
+    async def _get_directory(self, path: str) -> bytes:
+        """The resolved directory ``path`` as a tar stream of its entries, named ``.`` and ``./…``.
+
+        The engine names an archive's members under the last component of the path it is asked for, so it is asked
+        for the directory's ``.``. A workspace changed since the kit read it is refused as :meth:`_read_archive`
+        refuses it, anything but a directory there now :class:`SandboxNotADirectoryError`.
+        """
+        async with self._archive(posixpath.join(path, ".")) as archive:
+            if archive is _FailedEvaluation.TOO_MANY_LINKS:
+                raise _a_link_again(path)
+            if archive is None or isinstance(archive, _FailedEvaluation):
+                raise SandboxFileNotFoundError(path)
+            mode, response = archive
+            if not mode & _GO_MODE_DIR:
+                response.close()
+                raise SandboxNotADirectoryError(path)
+            return await response.read()
+
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
+        """Every entry of the resolved directory ``path``, by the kit's one listing command run in the container."""
+        settings = self._sandbox.sandbox_settings()
+        result = await self._exec(
+            list_dir_command(path),
+            cwd=WORKSPACE_PATH,
+            timeout_seconds=settings.file_transfer_timeout_seconds,
+            max_output_bytes=settings.exec_output_max_bytes,
+        )
+        return listed_entries(result, path=path)
+
+    async def _put_archive(self, directory: str, archive: bytes) -> None:
+        """Extract ``archive`` at the container's ``directory``."""
+        try:
+            await self._container.put_archive(directory, archive)
+        except DockerError as exc:
+            raise self._engine.engine_error(exc) from exc
+
+    async def _get_file(self, path: str) -> bytes:
         """The bytes of the regular file at the resolved ``path``."""
         archive = await self._read_archive(path)
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -384,10 +413,9 @@ class DockerSandboxSession(ManagedSandboxSession):
         exit_code, output = await self._run_to_completion(
             ["readlink", path],
             cwd=WORKSPACE_PATH,
-            env=None,
             stdin=None,
             timeout_seconds=settings.file_transfer_timeout_seconds,
-            output_max_bytes=settings.exec_output_max_bytes,
+            max_output_bytes=settings.exec_output_max_bytes,
         )
         if exit_code != 0 or output.bound_passed.is_set() or not output.stdout.endswith(b"\n"):
             result = output.result(exit_code)
@@ -404,8 +432,10 @@ class DockerSandboxSession(ManagedSandboxSession):
         async with contextlib.AsyncExitStack() as stack:
             try:
                 response = await stack.enter_async_context(
-                    self._container.docker._query(
-                        f"containers/{self._container.id}/archive", method="GET", params={"path": target}
+                    engine_response(
+                        self._container.docker,
+                        f"containers/{self._container.id}/archive",
+                        params={"path": target},
                     )
                 )
             except DockerError as exc:
@@ -421,9 +451,8 @@ class DockerSandboxSession(ManagedSandboxSession):
                 elif exc.status == 500 and exc.message.startswith("evalSymlinksInScope: too many links in "):
                     yield _FailedEvaluation.TOO_MANY_LINKS
                 else:
-                    raise self._sandbox._engine_error(exc) from exc
+                    raise self._engine.engine_error(exc) from exc
                 return
-            await stack.enter_async_context(response)
             stat = json.loads(base64.b64decode(response.headers[PATH_STAT_HEADER]))
             yield int(stat["mode"]), response
 
@@ -447,16 +476,8 @@ class DockerSandboxSession(ManagedSandboxSession):
                 raise _a_link_again(target)
             return await response.read()
 
-    async def _make_exec(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None,
-        stdin: bool,
-    ) -> tuple[str, Any]:
+    async def _make_exec(self, argv: Sequence[str], *, cwd: str, stdin: bool) -> tuple[str, Any]:
         """Create the engine exec running ``argv`` in ``cwd`` under the exec wrapper; returns its id and the exec."""
-        environment = merge_env(self._base_env, env)
         exec_id = uuid.uuid4().hex
         try:
             exec_obj = await self._container.exec(
@@ -466,10 +487,9 @@ class DockerSandboxSession(ManagedSandboxSession):
                 stderr=True,
                 tty=False,
                 workdir=cwd,
-                environment=environment,
             )
         except DockerError as exc:
-            raise self._sandbox._engine_error(exc) from exc
+            raise self._engine.engine_error(exc) from exc
         return exec_id, exec_obj
 
     async def _drain(self, exec_obj: Any, stdin: bytes | None, output: OneShotOutput) -> int:
@@ -482,7 +502,7 @@ class DockerSandboxSession(ManagedSandboxSession):
         before it closes. An engine error, from the attach to the exit code, raises as
         :class:`SandboxError`.
         """
-        attachment = await self._sandbox._attach_exec(exec_obj.id)
+        attachment = await self._engine.attach_exec(exec_obj.id)
 
         async def read() -> None:
             while (chunk := await attachment.read()) is not None:
@@ -495,7 +515,7 @@ class DockerSandboxSession(ManagedSandboxSession):
             for chunk in attachment.take_received():
                 output.add(chunk)
             attachment.close()
-        return await read_exit_code(exec_obj, self._sandbox._engine_error)
+        return await read_exit_code(exec_obj, self._engine.engine_error)
 
 
 async def _feed_stdin(attachment: ExecAttachment, data: bytes) -> None:
@@ -522,7 +542,7 @@ def _a_link_again(target: str) -> SandboxError:
     return SandboxError(f"sandbox path {target!r} is a symbolic link again: the workspace changed under the read")
 
 
-def _entry_kind(mode: int) -> SandboxDirEntryKind:
+def _entry_kind(mode: int) -> PathEntryKind:
     """The kind of entry the engine's stat of a path's Go ``mode`` names."""
     if mode & _GO_MODE_DIR:
         return "directory"
@@ -561,21 +581,46 @@ def _utf8_link_target(target: bytes, path: str) -> str:
 
 
 def _tar_single_member(name: str, data: bytes) -> bytes:
+    """A tar of the regular file ``name`` holding ``data``, after an entry for each directory on its way."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        # Parent-directory entries first, so extracting a nested member creates its
-        # intermediate dirs (``sub/`` for ``sub/nested.txt``).
-        prefix = ""
-        for part in name.split("/")[:-1]:
-            if not part:
-                continue
-            prefix = f"{prefix}{part}/"
-            directory = tarfile.TarInfo(name=prefix)
-            directory.type = tarfile.DIRTYPE
-            directory.mode = 0o755
-            tar.addfile(directory)
+        _add_directories(tar, posixpath.dirname(name))
         info = tarfile.TarInfo(name=name)
         info.size = len(data)
         info.mode = 0o644
         tar.addfile(info, io.BytesIO(data))
     return buffer.getvalue()
+
+
+def _tar_directories(name: str, own_entry: tarfile.TarInfo | None) -> bytes:
+    """A tar of the directory ``name`` after an entry for each directory on its way, ``name`` made as ``own_entry``."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        if own_entry is None:
+            _add_directories(tar, name)
+        else:
+            _add_directories(tar, posixpath.dirname(name))
+            tar.addfile(own_entry.replace(name=f"{name}/"))
+    return buffer.getvalue()
+
+
+def _own_directory_entry(tar_stream: bytes) -> tarfile.TarInfo | None:
+    """The entry ``tar_stream`` gives the directory it is unpacked into, its ``.``; ``None`` where it has none."""
+    with tarfile.open(fileobj=io.BytesIO(tar_stream)) as tar:
+        for member in tar:
+            if posixpath.normpath(member.name) == "." and member.isdir():
+                return member
+    return None
+
+
+def _add_directories(tar: tarfile.TarFile, name: str) -> None:
+    """Add an entry for each directory of the relative path ``name``, outermost first, so the engine makes each."""
+    prefix = ""
+    for part in name.split("/"):
+        if not part:
+            continue
+        prefix = f"{prefix}{part}/"
+        directory = tarfile.TarInfo(name=prefix)
+        directory.type = tarfile.DIRTYPE
+        directory.mode = 0o755
+        tar.addfile(directory)

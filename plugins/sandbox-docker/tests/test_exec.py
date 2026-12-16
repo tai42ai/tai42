@@ -10,7 +10,6 @@ from typing import Any
 import anyio
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
@@ -29,8 +28,6 @@ from tai42_sandbox_docker.exec_status import read_exit_code
 from tai42_sandbox_docker.sessions import (
     WORKSPACE_PATH,
     DockerSandboxSession,
-    engine_error,
-    merge_env,
 )
 
 from .attach.engine_peer import EnginePeer, PeerConnection
@@ -40,6 +37,7 @@ from .conftest import (
     FakeExec,
     bare_container,
     container_session,
+    engine_error,
     is_kill_exec,
     wrapped_exec_id,
 )
@@ -57,8 +55,8 @@ async def test_exec_runs_to_completion() -> None:
     container.exec_exit_code = 3
     session = container_session(container)
 
-    result = await session.exec(
-        ["echo", "hello"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=OUTPUT_UNBOUNDED
+    result = await session._exec(
+        ["echo", "hello"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED
     )
 
     assert result.exit_code == 3
@@ -74,8 +72,8 @@ async def test_exec_with_stdin_is_written_and_ended() -> None:
     container.exec_frames = [(1, b"ok\n")]
     session = container_session(container)
 
-    await session.exec(
-        ["cat"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=OUTPUT_UNBOUNDED
+    await session._exec(
+        ["cat"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED
     )
 
     attachment = container.execs[0].attachment
@@ -90,7 +88,7 @@ async def test_exec_create_error_is_typed() -> None:
     session = container_session(container)
 
     with pytest.raises(SandboxError, match="docker engine error"):
-        await session.exec(["echo"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["echo"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
 
 
 async def test_exec_timeout_kills_the_process() -> None:
@@ -99,7 +97,7 @@ async def test_exec_timeout_kills_the_process() -> None:
     session = container_session(container)
 
     with pytest.raises(SandboxExecTimeoutError):
-        await session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1, max_output_bytes=OUTPUT_UNBOUNDED)
 
     target, killer = container.execs
     assert is_kill_exec(killer.cmd)
@@ -113,7 +111,7 @@ async def test_a_cancelled_one_shot_exec_kills_its_process() -> None:
     session = container_session(container)
 
     call = asyncio.ensure_future(
-        session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED)
+        session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED)
     )
     while not container.execs or not container.execs[0].started:
         await asyncio.sleep(0)
@@ -134,7 +132,7 @@ async def test_a_one_shot_exec_cancelled_once_its_container_is_gone_notes_no_kil
     session = container_session(container)
 
     call = asyncio.ensure_future(
-        session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED)
+        session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED)
     )
     while not container.execs or not container.execs[0].started:
         await asyncio.sleep(0)
@@ -152,7 +150,7 @@ async def test_reading_the_output_after_the_session_is_destroyed_raises_a_sandbo
     # The engine forgets the exec with its container: its exit code cannot be read.
     container = bare_container()
     session = container_session(container)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     container.deleted = True
     await handle.kill()
     with pytest.raises(SandboxError, match=r"docker engine error \[404\]") as raised:
@@ -165,7 +163,7 @@ async def test_a_one_shot_exec_whose_attach_fails_raises_a_sandbox_error() -> No
     session = container_session(container)
     container.attach_error = DockerError(500, "attach failed")
     with pytest.raises(SandboxError, match=r"docker engine error \[500\]: attach failed"):
-        await session.exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
 
 
 async def test_a_one_shot_exec_whose_attach_fails_before_it_starts_raises_without_a_kill_note(
@@ -178,7 +176,7 @@ async def test_a_one_shot_exec_whose_attach_fails_before_it_starts_raises_withou
     session = container_session(container)
     container.attach_error = DockerError(500, "attach failed")
     with pytest.raises(SandboxError, match=r"docker engine error \[500\]: attach failed") as raised:
-        await session.exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
     assert getattr(raised.value, "__notes__", []) == []
     assert not [r for r in caplog.records if r.name.startswith(_EXEC_LOGGERS)]
     assert [is_kill_exec(exec_obj.cmd) for exec_obj in container.execs] == [False, True]
@@ -194,7 +192,7 @@ async def test_a_one_shot_exec_the_engine_never_started_whose_kill_fails_raises_
     container.attach_error = DockerError(500, "attach failed")
     container.kill_failure = b"sh: can't create /tmp/tai-exec.x.kill: Read-only file system\n"
     with pytest.raises(SandboxError, match=r"docker engine error \[500\]: attach failed") as raised:
-        await session.exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
     assert getattr(raised.value, "__notes__", []) == []
     assert not [r for r in caplog.records if r.name.startswith(_EXEC_LOGGERS)]
 
@@ -206,7 +204,7 @@ async def test_an_interactive_start_whose_attach_fails_before_it_starts_raises_w
     session = container_session(container)
     container.attach_error = DockerError(500, "attach failed")
     with pytest.raises(SandboxError, match=r"docker engine error \[500\]: attach failed") as raised:
-        await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+        await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     assert getattr(raised.value, "__notes__", []) == []
     assert not [r for r in caplog.records if r.name.startswith(_EXEC_LOGGERS)]
     assert [is_kill_exec(exec_obj.cmd) for exec_obj in container.execs] == [False, True]
@@ -222,7 +220,7 @@ async def test_a_one_shot_exec_whose_exit_code_cannot_be_read_raises_a_sandbox_e
     container.inspect_failures = 1
     session = container_session(container)
     with pytest.raises(SandboxError, match=r"docker engine error \[500\]: exec inspect failed") as raised:
-        await session.exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
     assert getattr(raised.value, "__notes__", []) == []
     assert not [r for r in caplog.records if r.name.startswith(_EXEC_LOGGERS)]
 
@@ -231,7 +229,7 @@ async def test_kill_after_the_container_stopped_is_a_no_op() -> None:
     # A stopped container refuses every new exec with a 409, and its exec has ended with it.
     container = bare_container()
     session = container_session(container)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     target = container.execs[0]
     target.running = False
     target._exit_code = 137
@@ -247,7 +245,7 @@ async def test_an_exec_ended_within_the_deadline_gives_its_output_and_exit_howev
     container.exec_frames = [(1, b"done")]
     container.exec_exit_code = 3
     session = container_session(container)
-    handle = await session.exec_start(["sh", "-c", "printf done; exit 3"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
+    handle = await session._exec_start(["sh", "-c", "printf done; exit 3"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
     (command,) = container.execs
     assert command.attachment is not None
     # The exec ends at once, its output sent; the output is first read well after its deadline.
@@ -268,7 +266,7 @@ async def test_an_exec_ended_within_the_deadline_whose_stream_is_still_open_give
     container.exec_frames = [(1, b"a" * 4096), (1, b"b" * 4096)]
     container.exec_exit_code = 3
     session = container_session(container)
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
     (command,) = container.execs
     command.running = False
     await asyncio.sleep(0.15)
@@ -284,7 +282,7 @@ async def test_an_exec_whose_stream_is_lost_before_its_deadline_is_killed_at_it_
     container = bare_container()
     container.exec_frames = [(1, b"partial")]
     session = container_session(container)
-    handle = await session.exec_start(["sleep", "100"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
+    handle = await session._exec_start(["sleep", "100"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
     (command,) = container.execs
     assert command.attachment is not None
     # The engine connection is lost while the command runs on; nothing reads the output.
@@ -300,7 +298,7 @@ async def test_an_exec_whose_stream_is_lost_before_its_deadline_is_killed_at_it_
 async def test_a_stop_after_the_output_ended_reports_the_exec_ended_without_a_kill() -> None:
     container = bare_container()
     session = container_session(container)
-    handle = await session.exec_start(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["true"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     await _drain(handle)
     assert await handle._stop() == KillResult(KillOutcome.EXEC_ENDED)
     assert not [exec_obj for exec_obj in container.execs if is_kill_exec(exec_obj.cmd)]
@@ -310,7 +308,7 @@ async def test_kill_in_a_paused_container_raises() -> None:
     # A paused container refuses the kill with a 409 too, yet its exec is still running.
     container = bare_container()
     session = container_session(container)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     container.exec_error = 409
     with pytest.raises(SandboxError, match=r"docker engine error \[409\]"):
         await handle.kill()
@@ -320,7 +318,7 @@ async def test_kill_in_a_paused_container_raises() -> None:
 async def test_kill_whose_follow_up_inspect_fails_raises_the_kill_error() -> None:
     container = bare_container()
     session = container_session(container)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     container.exec_error = 409
     container.execs[0].inspect_raises = True
     with pytest.raises(SandboxError, match=r"docker engine error \[409\]") as raised:
@@ -337,7 +335,7 @@ async def test_a_kill_the_engine_never_answers_fails_once_its_time_limit_passes(
     container = bare_container()
     container.kill_round_trip = 3600  # the engine accepts the kill and never answers
     session = container_session(container)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     async with asyncio.timeout(2):
         with pytest.raises(SandboxError, match=r"sandbox exec kill did not finish within 0.05s"):
             await handle.kill()
@@ -354,7 +352,7 @@ async def test_a_one_shot_exec_cancelled_twice_while_its_kill_hangs_still_ends(
     container.kill_round_trip = 3600  # the engine accepts the kill and never answers
     session = container_session(container)
     call = asyncio.ensure_future(
-        session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED)
+        session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED)
     )
     while not container.execs or not container.execs[0].started:
         await asyncio.sleep(0)
@@ -384,7 +382,7 @@ async def test_a_one_shot_exec_cancelled_by_an_anyio_scope_still_kills_its_proce
     session = container_session(container)
 
     with anyio.move_on_after(0.05) as scope:
-        await session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED)
 
     assert scope.cancelled_caught
     target, killer = container.execs
@@ -398,7 +396,7 @@ async def test_a_one_shot_exec_cancelled_again_and_again_still_kills_its_process
     container.kill_round_trip = _KILL_ROUND_TRIP
     session = container_session(container)
     call = asyncio.ensure_future(
-        session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED)
+        session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED)
     )
     while not container.execs or not container.execs[0].started:
         await asyncio.sleep(0)
@@ -424,7 +422,7 @@ async def test_a_one_shot_exec_cancelled_while_its_timeout_kill_runs_kills_it_an
     session = container_session(container)
 
     call = asyncio.ensure_future(
-        session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, output_max_bytes=OUTPUT_UNBOUNDED)
+        session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, max_output_bytes=OUTPUT_UNBOUNDED)
     )
     await container.kill_requested.wait()
     call.cancel()
@@ -443,7 +441,7 @@ async def test_an_exec_start_cancelled_by_an_anyio_scope_while_it_attaches_kills
     session = container_session(container)
     container.attach_hook = _hang
     with anyio.move_on_after(0.05) as scope:
-        await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+        await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
 
     assert scope.cancelled_caught
     target, killer = container.execs
@@ -458,7 +456,7 @@ async def test_an_exec_start_whose_attach_is_never_answered_times_out_and_kills_
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
         # The outer bound only keeps a broken deadline from hanging the test.
-        await asyncio.wait_for(session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1), 5)
+        await asyncio.wait_for(session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1), 5)
 
     assert (raised.value.timeout_seconds, raised.value.stdout_len, raised.value.stderr_len) == (0.1, 0, 0)
     target, killer = container.execs
@@ -481,7 +479,7 @@ async def test_an_exec_start_cancelled_in_the_same_tick_its_deadline_passes_rais
         return timeout_at(when)
 
     monkeypatch.setattr(asyncio, "timeout_at", recording_timeout_at)
-    start = asyncio.ensure_future(session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1))
+    start = asyncio.ensure_future(session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1))
 
     async def cancel_at_the_deadline(attachment: FakeAttachment) -> None:
         # The caller's cancel is timed for the deadline's own loop time, so both reach the
@@ -511,7 +509,7 @@ async def test_an_exec_start_whose_attach_raises_a_timeout_of_its_own_raises_an_
     container.attach_hook = timed_out_dial
 
     with pytest.raises(SandboxError, match="cannot reach the Docker engine") as raised:
-        await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+        await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
 
     # The attach's own timeout, well before the exec's deadline, is the engine being unreachable.
     assert not isinstance(raised.value, SandboxExecTimeoutError)
@@ -543,7 +541,7 @@ async def test_an_exec_start_whose_engine_takes_the_connection_but_never_answers
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
         # The outer bound only keeps a broken deadline from hanging the test.
-        await asyncio.wait_for(session.exec_start(["sleep", "100"], cwd=WORKSPACE_PATH, timeout_seconds=0.5), 5)
+        await asyncio.wait_for(session._exec_start(["sleep", "100"], cwd=WORKSPACE_PATH, timeout_seconds=0.5), 5)
 
     assert (raised.value.timeout_seconds, raised.value.stdout_len, raised.value.stderr_len) == (0.5, 0, 0)
     assert container.kill_requested.is_set()
@@ -562,7 +560,7 @@ async def test_an_exec_start_has_one_deadline_its_slow_attach_and_its_output_sha
     container.attach_hook = slow_answer
     loop = asyncio.get_running_loop()
     started = loop.time()
-    handle = await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=1.0)
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=1.0)
     with pytest.raises(SandboxExecTimeoutError):
         await _drain(handle)
 
@@ -591,7 +589,7 @@ async def test_a_cancelled_one_shot_exec_whose_kill_fails_still_raises_the_cance
     session = container_session(container)
 
     call = asyncio.ensure_future(
-        session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED)
+        session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED)
     )
     while not container.execs or not container.execs[0].started:
         await asyncio.sleep(0)
@@ -611,8 +609,8 @@ async def test_a_one_shot_exec_under_a_timeout_scope_whose_kill_fails_still_time
 
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.05):
-            await session.exec(
-                ["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED
+            await session._exec(
+                ["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED
             )
     [record] = [record for record in caplog.records if record.levelname == "ERROR"]
     assert record.exc_info is not None
@@ -628,7 +626,7 @@ async def test_a_one_shot_exec_past_its_timeout_whose_kill_fails_still_raises_th
     session = container_session(container)
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, output_max_bytes=OUTPUT_UNBOUNDED)
+        await session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, max_output_bytes=OUTPUT_UNBOUNDED)
     _assert_the_failed_kill_was_kept(raised.value, caplog)
 
 
@@ -640,7 +638,7 @@ async def test_an_interactive_exec_past_its_deadline_whose_kill_fails_still_rais
     container.kill_failure = b"sh: can't kill pid -7: Operation not permitted\n"
     session = container_session(container)
 
-    handle = await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await _drain(handle)
     _assert_the_failed_kill_was_kept(raised.value, caplog)
@@ -670,7 +668,7 @@ async def test_a_deadline_kill_whose_scan_fails_on_an_exec_that_has_ended_times_
     container.kill_failure = _UNREADABLE_HOLDER
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
     container.execs[0].running = False  # the command ended, a process it started left behind
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await asyncio.wait_for(_drain(handle), 5)
@@ -684,7 +682,7 @@ async def test_a_callers_kill_whose_scan_fails_on_an_exec_that_has_ended_raises_
     container.kill_failure = _UNREADABLE_HOLDER
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     container.execs[0].running = False
     with pytest.raises(SandboxError, match=r"^sandbox exec kill failed: cannot read the open files of process 19"):
         await handle.kill()
@@ -706,8 +704,8 @@ async def test_a_one_shot_exec_whose_connection_is_lost_under_its_stdin_write_wh
     session = container_session(container)
 
     with pytest.raises(SandboxError, match=r"^sandbox exec stream ended, but the engine reported no exit code"):
-        await session.exec(
-            ["cat"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED
+        await session._exec(
+            ["cat"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED
         )
 
     target, killer = container.execs
@@ -722,8 +720,8 @@ async def test_a_one_shot_exec_whose_connection_the_engine_drops_under_its_stdin
 
     # The command exited without reading its stdin and the engine dropped the connection.
     container.stdin_ends_stream = True
-    result = await session.exec(
-        ["head", "-c", "1"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED
+    result = await session._exec(
+        ["head", "-c", "1"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="p", stderr="")
     assert [is_kill_exec(exec_obj.cmd) for exec_obj in container.execs] == [False]
@@ -739,8 +737,8 @@ async def test_a_one_shot_exec_whose_attach_connection_the_engine_released_retur
         attachment.engine_ends()
 
     container.attach_hook = _release
-    result = await session.exec(
-        ["head", "-c", "1"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=30, output_max_bytes=OUTPUT_UNBOUNDED
+    result = await session._exec(
+        ["head", "-c", "1"], stdin=b"payload", cwd=WORKSPACE_PATH, timeout_seconds=30, max_output_bytes=OUTPUT_UNBOUNDED
     )
     assert result == ExecResult(exit_code=0, stdout="p", stderr="")
     target = container.execs[0]
@@ -755,12 +753,12 @@ async def test_a_one_shot_exec_whose_output_the_engine_ends_under_its_stdin_writ
     container.stdin_ends_stream = True
     session = container_session(container)
 
-    result = await session.exec(
+    result = await session._exec(
         ["head", "-c", "1"],
         stdin=b"y" * 2_000_000,
         cwd=WORKSPACE_PATH,
         timeout_seconds=30,
-        output_max_bytes=OUTPUT_UNBOUNDED,
+        max_output_bytes=OUTPUT_UNBOUNDED,
     )
     assert result == ExecResult(exit_code=0, stdout="y", stderr="")
     attachment = container.execs[0].attachment
@@ -777,7 +775,7 @@ async def test_an_interactive_write_whose_output_the_engine_ends_raises_and_the_
     container.exec_frames = [(1, b"y")]
     session = container_session(container)
 
-    handle = await session.exec_start(["head", "-c", "1"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["head", "-c", "1"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     container.stdin_ends_stream = True
     with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec stream is closed$"):
         await handle.write_stdin(b"y" * 2_000_000)
@@ -794,8 +792,8 @@ async def test_put_and_get_file_round_trip() -> None:
     container = bare_container()
     session = container_session(container)
 
-    await session.put_file("/workspace/note.txt", b"bytes", existing_directory=WORKSPACE_PATH)
-    assert await session.get_file("/workspace/note.txt") == b"bytes"
+    await session._put_file("/workspace/note.txt", b"bytes", existing_directory=WORKSPACE_PATH)
+    assert await session._get_file("/workspace/note.txt") == b"bytes"
 
 
 async def test_put_file_creates_parent_dirs_for_nested_path() -> None:
@@ -805,8 +803,8 @@ async def test_put_file_creates_parent_dirs_for_nested_path() -> None:
     # A nested workspace path: the archive carries its parent-dir entries and is
     # extracted at the workspace root, so `sub/deep/` is created instead of docker's
     # put_archive 404-ing on the missing parent dir.
-    await session.put_file("/workspace/sub/deep/nested.txt", b"bytes", existing_directory=WORKSPACE_PATH)
-    assert await session.get_file("/workspace/sub/deep/nested.txt") == b"bytes"
+    await session._put_file("/workspace/sub/deep/nested.txt", b"bytes", existing_directory=WORKSPACE_PATH)
+    assert await session._get_file("/workspace/sub/deep/nested.txt") == b"bytes"
     # The intermediate directories were materialized as archive members.
     assert "/workspace/sub" in container.files
     assert "/workspace/sub/deep" in container.files
@@ -831,7 +829,7 @@ async def test_put_file_into_an_existing_directory_extracts_there_with_the_file_
     container.files["/workspace/dir"] = None
     extracts = _recorded_extracts(container)
     session = container_session(container)
-    await session.put_file("/workspace/dir/new.txt", b"new", existing_directory="/workspace/dir")
+    await session._put_file("/workspace/dir/new.txt", b"new", existing_directory="/workspace/dir")
     assert extracts == [("/workspace/dir", ["new.txt"])]
     assert container.files["/workspace/dir/new.txt"] == b"new"
 
@@ -841,7 +839,7 @@ async def test_put_file_under_its_deepest_existing_directory_extracts_there_with
     container.files["/workspace/dir"] = None
     extracts = _recorded_extracts(container)
     session = container_session(container)
-    await session.put_file("/workspace/dir/a/b/x", b"x", existing_directory="/workspace/dir")
+    await session._put_file("/workspace/dir/a/b/x", b"x", existing_directory="/workspace/dir")
     assert extracts == [("/workspace/dir", ["a", "a/b", "a/b/x"])]
     assert container.files["/workspace/dir/a/b/x"] == b"x"
 
@@ -851,7 +849,7 @@ async def test_put_file_at_the_target_of_a_dangling_link_creates_it_and_keeps_th
     container.links["/workspace/dang"] = "/workspace/missing"
     extracts = _recorded_extracts(container)
     session = container_session(container)
-    await session.put_file("/workspace/missing/x", b"x", existing_directory=WORKSPACE_PATH)
+    await session._put_file("/workspace/missing/x", b"x", existing_directory=WORKSPACE_PATH)
     assert extracts == [("/workspace", ["missing", "missing/x"])]
     assert container.files["/workspace/missing/x"] == b"x"
     assert container.links["/workspace/dang"] == "/workspace/missing"
@@ -861,7 +859,7 @@ async def test_get_missing_file_raises() -> None:
     container = bare_container()
     session = container_session(container)
     with pytest.raises(SandboxError, match="not found"):
-        await session.get_file("/workspace/absent.txt")
+        await session._get_file("/workspace/absent.txt")
 
 
 async def test_interactive_stream_write_iterate_exit() -> None:
@@ -869,7 +867,7 @@ async def test_interactive_stream_write_iterate_exit() -> None:
     container.exec_frames = [(1, b"conf-ping\n")]
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     await handle.write_stdin(b"conf-ping\n")
     await handle.close_stdin()
 
@@ -898,7 +896,7 @@ async def test_interactive_timeout_raises_on_iterator() -> None:
     container.block_reads = True
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
     with pytest.raises(SandboxExecTimeoutError):
         async for _ in handle.output:
             pass
@@ -913,7 +911,7 @@ async def test_an_interactive_timeout_counts_the_output_the_attachment_held_when
     ]
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
     await asyncio.sleep(0.3)  # nothing reads: the deadline's kill closes the stream
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await _drain(handle)
@@ -930,7 +928,7 @@ async def test_a_deadline_kill_whose_stream_stays_open_notes_the_count_may_miss_
     container.killed_stream_stays_open = True  # the engine is slow to end the stream
     session = container_session(container)
 
-    handle = await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await asyncio.wait_for(_drain(handle), 5)
     assert raised.value.__notes__ == [
@@ -945,7 +943,7 @@ async def test_an_exec_killed_past_its_deadline_ends_with_its_exit() -> None:
     container.exec_frames = [(1, b"ready\n"), (1, b"last\n")]
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
     output = handle.output
     first = await anext(output)
     await asyncio.sleep(0.2)
@@ -963,7 +961,7 @@ async def test_a_killed_exec_whose_stream_stays_open_ends_at_once() -> None:
     container.block_reads = True  # the attach stream never ends on its own
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     reader = asyncio.ensure_future(_drain(handle))
     await asyncio.sleep(0)
     await handle.kill()
@@ -983,7 +981,7 @@ async def test_a_kill_that_races_the_commands_own_exit_ends_with_the_commands_re
     container.kill_races_exit = True
     session = container_session(container)
 
-    handle = await session.exec_start(["true"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["true"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     reader = asyncio.ensure_future(_drain(handle))
     await asyncio.sleep(0)
     await handle.kill()
@@ -1001,7 +999,7 @@ async def test_a_signalled_exec_ends_with_the_status_its_kill_reported_though_th
     container.killed_exit_unrecorded = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     target = container.execs[0]
     inspected = target.inspect_calls
     reader = asyncio.ensure_future(_drain(handle))
@@ -1028,7 +1026,7 @@ async def test_a_kill_while_an_output_frame_is_arriving_ends_the_output_with_the
     container = bare_container()
     session = _peer_session(container, peer)
 
-    handle = await session.exec_start(["yes"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["yes"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     output = handle.output
     async with asyncio.timeout(5):
         first = await anext(output)
@@ -1063,7 +1061,7 @@ async def test_a_callers_kill_joining_the_deadlines_kill_ends_with_the_exit_not_
         return await kill_exec_group(target, exec_obj, exec_id, retype, attach)
 
     monkeypatch.setattr(sessions, "kill_exec_group", _held_kill_exec_group)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
     reader = asyncio.ensure_future(_drain(handle))
     async with asyncio.timeout(1):
         await deadline_kill_started.wait()
@@ -1083,7 +1081,7 @@ async def test_overlapping_kills_of_one_exec_run_one_sibling_kill_and_share_its_
     container.block_reads = True
     container.kill_round_trip = 0.05  # both kills are in flight together
     session = container_session(container)
-    handle = await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     async with asyncio.timeout(1):
         await asyncio.gather(handle.kill(), handle.kill())
         items = await _drain(handle)
@@ -1097,7 +1095,7 @@ async def test_a_failed_shared_kill_raises_for_every_stop_that_awaited_it() -> N
     container.kill_round_trip = 0.05
     container.kill_failure = b"kill: permission denied"
     session = container_session(container)
-    handle = await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     results = await asyncio.gather(handle.kill(), handle.kill(), return_exceptions=True)
     assert [str(result) for result in results] == ["sandbox exec kill failed: kill: permission denied"] * 2
     assert [is_kill_exec(exec_obj.cmd) for exec_obj in container.execs] == [False, True]
@@ -1108,7 +1106,7 @@ async def test_a_write_whose_connection_is_lost_raises_and_every_later_write_doe
     container.block_reads = True
     session = container_session(container)
 
-    handle = await session.exec_start(["head", "-c", "1"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["head", "-c", "1"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     container.stdin_ends_stream = True  # the connection is lost under the write
     for _ in range(3):
         with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec stream is closed$"):
@@ -1121,7 +1119,7 @@ async def test_a_write_after_the_engine_released_the_attach_connection_raises() 
     container.block_reads = True
     session = container_session(container)
 
-    handle = await session.exec_start(["head", "-c", "1"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["head", "-c", "1"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     attachment = container.execs[0].attachment
     assert attachment is not None
     attachment.engine_ends()  # the command exited and the engine closed the attach connection
@@ -1136,7 +1134,7 @@ async def test_a_kill_after_a_failed_stdin_write_still_kills_the_process() -> No
     container.block_reads = True  # the command keeps running after its stdin breaks
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     container.stdin_ends_stream = True  # the connection is lost under the write
     with pytest.raises(SandboxError, match="stream is closed"):
         await handle.write_stdin(b"x")
@@ -1152,7 +1150,7 @@ async def test_a_kill_that_fails_raises_and_ends_nothing() -> None:
     container.kill_failure = b"sh: can't kill pid -7: Operation not permitted\n"
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     with pytest.raises(SandboxError, match=r"kill failed: .*Operation not permitted"):
         await handle.kill()
 
@@ -1181,7 +1179,8 @@ async def test_a_one_shot_exec_past_its_timeout_counts_the_output_that_reached_i
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await asyncio.wait_for(
-            session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, output_max_bytes=OUTPUT_UNBOUNDED), 5
+            session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, max_output_bytes=OUTPUT_UNBOUNDED),
+            5,
         )
     assert (raised.value.stdout_len, raised.value.stderr_len) == (5 + 300, 7)
     assert getattr(raised.value, "__notes__", []) == []
@@ -1199,7 +1198,8 @@ async def test_a_one_shot_exec_past_its_timeout_whose_stream_stays_open_after_it
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await asyncio.wait_for(
-            session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, output_max_bytes=OUTPUT_UNBOUNDED), 5
+            session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, max_output_bytes=OUTPUT_UNBOUNDED),
+            5,
         )
     assert (raised.value.stdout_len, raised.value.stderr_len) == (300, 0)
     assert raised.value.__notes__ == [
@@ -1219,7 +1219,8 @@ async def test_a_one_shot_exec_past_its_timeout_whose_output_a_process_still_hol
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await asyncio.wait_for(
-            session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, output_max_bytes=OUTPUT_UNBOUNDED), 5
+            session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, max_output_bytes=OUTPUT_UNBOUNDED),
+            5,
         )
     _assert_the_held_output_was_noted(raised.value, caplog)
 
@@ -1234,7 +1235,7 @@ async def test_an_interactive_exec_past_its_deadline_whose_output_a_process_stil
     container.kill_leaves_output_held = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
+    handle = await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.1)
     with pytest.raises(SandboxExecTimeoutError) as raised:
         await asyncio.wait_for(_drain(handle), 1)
     _assert_the_held_output_was_noted(raised.value, caplog)
@@ -1254,7 +1255,7 @@ async def test_a_kill_that_finds_nothing_running_takes_the_end_that_comes_within
     container.kill_finds_nothing = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     await handle.kill()
     async with asyncio.timeout(_FAR_BELOW_THE_GRACE):
         items = await _drain(handle)
@@ -1271,7 +1272,7 @@ async def test_a_kill_that_finds_nothing_running_raises_when_the_engine_keeps_th
     container.kill_finds_nothing = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
     await handle.kill()
     with pytest.raises(
         SandboxError,
@@ -1300,7 +1301,7 @@ async def test_a_signalled_kill_that_leaves_the_output_held_ends_the_output_at_o
     container.kill_races_exit = races_exit
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
     target = container.execs[0]
     inspected = target.inspect_calls
     await handle.kill()
@@ -1321,7 +1322,7 @@ async def test_a_signalled_kill_yields_the_output_received_before_it_then_the_ki
     ]
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
     await handle.kill()
     async with asyncio.timeout(_FAR_BELOW_THE_GRACE):
         items = await _drain(handle)
@@ -1342,7 +1343,7 @@ async def test_a_kill_finding_nothing_running_while_the_output_is_held_ends_the_
     container.kill_leaves_output_held = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
     target = container.execs[0]
     inspected = target.inspect_calls
     await handle.kill()
@@ -1369,7 +1370,7 @@ async def test_a_kill_that_finds_nothing_running_ends_a_reader_already_waiting(
     container.kill_finds_nothing = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
     reader = asyncio.ensure_future(_drain(handle))
     await asyncio.sleep(0.05)  # the reader is waiting for the output
     assert not reader.done()
@@ -1390,7 +1391,7 @@ async def test_a_kill_that_finds_nothing_running_arms_the_grace_at_the_first_rea
     container.kill_finds_nothing = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     await handle.kill()
     await asyncio.sleep(0.2)  # past the grace before any read: the buffered output still counts
     async with asyncio.timeout(_FAR_BELOW_THE_GRACE):
@@ -1411,7 +1412,7 @@ async def test_an_exec_ended_in_time_gives_all_its_output_to_a_reader_slower_tha
     container.kill_finds_nothing = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05 if deadline_kill else 60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05 if deadline_kill else 60)
     # The engine shows the exec ended; its output waits for the reader.
     container.execs[0].running = False
     if deadline_kill:
@@ -1436,7 +1437,7 @@ async def test_a_kill_that_finds_nothing_running_leaves_stdin_open_to_writes_and
     container.kill_finds_nothing = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
     await handle.kill()
     await handle.write_stdin(b"still read\n")
     await handle.close_stdin()
@@ -1456,7 +1457,7 @@ async def test_a_write_past_the_grace_of_a_kill_that_found_nothing_running_repor
     container.kill_finds_nothing = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=60)
     await handle.kill()
     with pytest.raises(SandboxError, match="of the exec's end: the engine did not close the stream"):
         async with asyncio.timeout(_FAR_BELOW_THE_GRACE):
@@ -1477,7 +1478,7 @@ async def test_an_exec_start_cancelled_while_it_attaches_kills_the_started_exec(
         await asyncio.Event().wait()
 
     container.attach_hook = _attach_then_hang
-    call = asyncio.ensure_future(session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30))
+    call = asyncio.ensure_future(session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30))
     await attached.wait()
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1500,7 +1501,7 @@ async def test_an_exec_start_whose_attach_fails_kills_the_exec() -> None:
 
     container.attach_hook = _attach_fails
     with pytest.raises(SandboxError, match=r"\[500\]: attach failed"):
-        await session.exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+        await session._exec_start(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=30)
 
     target, killer = container.execs
     assert is_kill_exec(killer.cmd)
@@ -1513,7 +1514,7 @@ async def test_exec_start_starts_the_exec() -> None:
     container = bare_container()
     session = container_session(container)
 
-    await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
 
     assert container.execs[0].started is True
     assert container.execs[0].attachment is not None
@@ -1530,7 +1531,7 @@ async def test_interactive_immediate_deadline_kills_before_reading() -> None:
 
     # A non-positive timeout makes the very first ``remaining`` non-positive, so the
     # iterator kills and raises before ever reading a frame.
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=0)
     with pytest.raises(SandboxExecTimeoutError):
         async for _ in handle.output:
             pass
@@ -1543,7 +1544,7 @@ async def test_interactive_stream_surfaces_stderr() -> None:
     container.exec_frames = [(2, b"boom on stderr\n")]
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     chunks: list[SandboxStreamChunk] = []
     async for item in handle.output:
         if isinstance(item, SandboxStreamChunk):
@@ -1563,14 +1564,7 @@ async def test_put_file_engine_error_is_typed() -> None:
     container.put_archive = _boom  # type: ignore[method-assign]
     session = container_session(container)
     with pytest.raises(SandboxError, match="docker engine error"):
-        await session.put_file("/workspace/note.txt", b"bytes", existing_directory=WORKSPACE_PATH)
-
-
-def test_merge_env_unwraps_and_overlays() -> None:
-    base = {"A": SecretStr("1"), "B": SecretStr("2")}
-    overlay = {"B": SecretStr("9"), "C": SecretStr("3")}
-    assert merge_env(base, overlay) == {"A": "1", "B": "9", "C": "3"}
-    assert merge_env(base, None) == {"A": "1", "B": "2"}
+        await session._put_file("/workspace/note.txt", b"bytes", existing_directory=WORKSPACE_PATH)
 
 
 def test_engine_error_carries_status_and_message() -> None:
@@ -1584,7 +1578,7 @@ def test_engine_error_carries_status_and_message() -> None:
 async def test_kill_exec_group_reports_whether_it_signalled() -> None:
     container = bare_container()
     session = container_session(container)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     exec_id = wrapped_exec_id(container.execs[0].cmd)
     assert exec_id is not None
     assert handle is not None
@@ -1690,7 +1684,7 @@ async def test_a_one_shot_timeout_whose_kill_times_out_after_failing_keeps_the_k
     container.kill_failure = b"sh: can't kill pid -7: Operation not permitted\n"
     session = container_session(container)
     call = asyncio.ensure_future(
-        session.exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, output_max_bytes=OUTPUT_UNBOUNDED)
+        session._exec(["sleep", "9"], cwd=WORKSPACE_PATH, timeout_seconds=0.05, max_output_bytes=OUTPUT_UNBOUNDED)
     )
     while not container.execs or not container.execs[0].started:
         await asyncio.sleep(0)
@@ -1806,7 +1800,7 @@ async def test_a_deadline_kill_whose_end_the_engine_holds_times_out_at_once_coun
     container.received = [SandboxStreamChunk(stream="stdout", data=b"y" * 4096) for _ in range(32)]
     session = container_session(container)
 
-    handle = await session.exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
+    handle = await session._exec_start(["sh"], cwd=WORKSPACE_PATH, timeout_seconds=0.05)
     await asyncio.sleep(0.3)  # past the deadline, nothing reading
     async with asyncio.timeout(_FAR_BELOW_THE_KILL_TIMEOUT):
         with pytest.raises(SandboxExecTimeoutError) as raised:
@@ -1842,7 +1836,7 @@ async def test_a_kill_reads_its_output_over_the_providers_exec_attachment_and_cl
         return attachment
 
     session = container_session(container, attach=attach)
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=5)
     async with asyncio.timeout(1):
         await handle.kill()
         items = await _drain(handle)
@@ -1889,7 +1883,7 @@ async def test_a_close_stdin_of_a_stream_the_engine_closed_raises_and_leaves_std
     container.block_reads = True
     session = container_session(container)
 
-    handle = await session.exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["cat"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     attachment = container.execs[0].attachment
     assert attachment is not None
     attachment.engine_ends()  # the engine dropped the attach connection
@@ -1905,7 +1899,7 @@ async def test_an_interactive_exec_whose_attach_drops_is_still_stopped_by_a_kill
     container.attach_drops = True
     session = container_session(container)
 
-    handle = await session.exec_start(["sleep", "100"], cwd=WORKSPACE_PATH, timeout_seconds=30)
+    handle = await session._exec_start(["sleep", "100"], cwd=WORKSPACE_PATH, timeout_seconds=30)
     with pytest.raises(SandboxError, match=r"^sandbox exec stream ended, but the engine reported no exit code"):
         await _drain(handle)
     with pytest.raises(SandboxError, match=r"^cannot write stdin: the sandbox exec stream is closed$"):

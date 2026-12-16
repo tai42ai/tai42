@@ -183,6 +183,23 @@ def test_delivery_recipient_rejects_empty_when_present(empty: str):
         ChannelDelivery(**_delivery_kwargs(recipient=empty))
 
 
+def test_delivery_sender_identity_defaults_to_none_and_accepts_an_identity():
+    from tai42_contract.channels import ChannelDelivery
+
+    assert ChannelDelivery(**_delivery_kwargs()).sender_identity is None
+    assert ChannelDelivery(**_delivery_kwargs(sender_identity="acme")).sender_identity == "acme"
+
+
+@pytest.mark.parametrize("empty", ["", "   ", "\t\n"])
+def test_delivery_sender_identity_rejects_empty_when_present(empty: str):
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import ChannelDelivery
+
+    with pytest.raises(ValidationError, match=r"non-empty address"):
+        ChannelDelivery(**_delivery_kwargs(sender_identity=empty))
+
+
 def test_delivery_timeout_must_be_tz_aware():
     from pydantic import ValidationError
 
@@ -202,6 +219,7 @@ def test_channel_delivery_shape():
     assert set(ChannelDelivery.model_fields) == {
         "interaction_id",
         "recipient",
+        "sender_identity",
         "question",
         "answer_format",
         "schema",
@@ -223,7 +241,7 @@ def test_channel_delivery_carries_form_data_and_pages():
     from datetime import UTC, datetime
 
     from tai42_contract.channels import ChannelDelivery
-    from tai42_contract.interactions import FormData, FormOption, FormPage
+    from tai42_contract.interactions import FieldElement, FormData, FormOption, FormPage
 
     schema = {"type": "object", "properties": {"color": {"type": "string"}}}
     delivery = ChannelDelivery(
@@ -232,7 +250,7 @@ def test_channel_delivery_carries_form_data_and_pages():
         answer_format="form",
         schema=schema,
         data=FormData(values={"color": "red"}, options={"color": [FormOption(value="red", label="Red")]}),
-        pages=[FormPage(title="Step", fields=["color"])],
+        pages=[FormPage(title="Step", elements=[FieldElement(kind="field", name="color")])],
         callback_url="https://x/api/interactions/callback/t",
         timeout_at=datetime.now(UTC),
         sensitive=False,
@@ -241,7 +259,7 @@ def test_channel_delivery_carries_form_data_and_pages():
     assert delivery.data.values == {"color": "red"}
     assert delivery.data.options["color"][0].label == "Red"
     assert delivery.pages is not None
-    assert delivery.pages[0].fields == ["color"]
+    assert delivery.pages[0].field_names == ("color",)
 
 
 def test_channel_delivery_carries_reactions_on_form():

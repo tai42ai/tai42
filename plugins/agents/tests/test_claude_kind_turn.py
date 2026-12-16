@@ -23,6 +23,7 @@ from tai42_contract.agent_kinds import (
     ErrorEvent,
     FailureText,
     KindEvent,
+    MemoryLine,
     ResolvedAttachment,
     ResolvedInput,
     WorkStarted,
@@ -88,7 +89,11 @@ def test_a_turn_sends_its_input_and_gives_its_events_each_acknowledged_once_the_
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(kind, rt)
         image = ResolvedAttachment(path=".inbox/3/a.png", media_type="image/png", kind=MediaKind.IMAGE)
-        events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Look", attachments=[image])))
+        unseen = [
+            MemoryLine(record_id="record-1", role="user", text="Is it up?"),
+            MemoryLine(record_id="record-2", role="assistant", text="It is."),
+        ]
+        events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Look", attachments=[image], unseen=unseen)))
         first = asyncio.ensure_future(anext(events))
         frame = await read(relay)
         assert frame == {
@@ -98,7 +103,10 @@ def test_a_turn_sends_its_input_and_gives_its_events_each_acknowledged_once_the_
             "input": {
                 "text": "Look",
                 "attachments": [{"path": ".inbox/3/a.png", "media_type": "image/png", "kind": "image"}],
-                "unseen": [],
+                "unseen": [
+                    {"role": "user", "content": "Is it up?", "attachments": []},
+                    {"role": "assistant", "content": "It is.", "attachments": []},
+                ],
             },
             "reach": [{"name": "relay_send", "description": "Send an event"}],
         }

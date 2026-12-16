@@ -25,7 +25,7 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_kit.interactions.park_adoption import fire_terminal_chain
-from tai42_kit.interactions.park_index import entry_ttl_seconds, superstep_id
+from tai42_kit.interactions.park_index import entry_ttl_seconds, step_id
 
 from tai42_agents._internal.park.chain import CHAINED_PARK_DELIVERY_TOOL_NAME, deliver_chained_park
 from tai42_agents._internal.park.park_binding import agents_park_index
@@ -110,10 +110,10 @@ def resumer_tool(app_tools: Any) -> _ChainTool:
 
 async def _park(interaction_id: str) -> None:
     """Park one super-step of the probe agent on ``interaction_id``, chained to the caller's routing."""
-    step = superstep_id([interaction_id])
+    step = step_id([interaction_id])
     await agents_park_index().persist(
         thread_id=THREAD,
-        superstep=step,
+        step=step,
         entries={
             interaction_id: {
                 "agent_name": AGENT,

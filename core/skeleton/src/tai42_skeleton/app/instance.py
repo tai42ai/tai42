@@ -55,7 +55,9 @@ from tai42_skeleton.middleware.rate_limit import check_rate_limit_families
 from tai42_skeleton.plugins.registry import rebuild_studio_plugin_registry
 from tai42_skeleton.plugins.settings import check_hosted_ui_settings
 from tai42_skeleton.routers import tool_runs_settings
+from tai42_skeleton.sandbox import recover_and_reach_registered_sandbox
 from tai42_skeleton.sessions.address_reply import set_address_reply_sender
+from tai42_skeleton.sessions.route_turn import set_route_turn_hooks
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.settings import rate_limit
 from tai42_skeleton.states import db as states_readiness
@@ -294,9 +296,12 @@ def _register_feature_lifecycles(app: TaiMCP) -> None:
     """Register the feature lifecycles that run whatever routers ``default_routers`` mounts.
 
     The conversation completion tools, the ``session_answer`` continuation and the re-drive run every epoch
-    build, the delivery sweep on the serving loop after every swap; the advisory poll starts only where the
-    ``marketplace_advisories`` operation is served; the hook-run sweep starts after every swap.
+    build. On the serving loop, at boot and after every swap, the registered sandbox provider's recovery and its
+    network reach's build and apply run, then its reap loop, the delivery sweep, the advisory poll (only where the
+    ``marketplace_advisories`` operation is served) and the hook-run sweep start.
     """
+    app.lifecycle.on_post_swap(recover_and_reach_registered_sandbox)
+    app.lifecycle.on_post_swap(app._spawn_sandbox_reaper)
     app.lifecycle.on_startup(register_conversation_completion_tools)
     app.lifecycle.on_startup(_register_session_answer_tool)
     app.lifecycle.on_startup(redrive_pending_conversations)
@@ -385,15 +390,7 @@ def _register_platform_registry_entries(app: TaiMCP) -> None:
 
     app.lifecycle.on_startup(register_platform_owned_kinds)
     app.lifecycle.on_reload(register_platform_owned_kinds)
-    # The platform's own state-consumer listers (hooks/schedules/agents) re-arm the
-    # same way: the consumer-lister registry is reset on each start(), so these
-    # platform-owned families re-register here (the public register_consumer_lister
-    # seam is for plugins, which register their own consumer kinds). A state bound only by a hook or a
-    # schedule is thus shown as a consumer and refused deletion.
-    from tai42_skeleton.states.consumers import register_platform_consumer_listers
-
-    app.lifecycle.on_startup(register_platform_consumer_listers)
-    app.lifecycle.on_reload(register_platform_consumer_listers)
+    _register_platform_state_seams(app)
 
 
 def _register_storage_lifecycles(app: TaiMCP) -> None:
@@ -407,6 +404,24 @@ def _register_storage_lifecycles(app: TaiMCP) -> None:
 
     app.lifecycle.on_startup(register_platform_template_delete_referees)
     app.lifecycle.on_reload(register_platform_template_delete_referees)
+
+
+def _register_platform_state_seams(app: TaiMCP) -> None:
+    """Register the platform's own state-store seams each epoch's fresh registries need.
+
+    The consumer-lister and attach-validator registries are reset on each start(), so the
+    platform-owned entries re-register at boot and on every reload (the public seams are for
+    plugins, which register their own). The consumer listers (hooks/schedules/agents/presets) show a
+    state bound only by one of them as a consumer and refuse its deletion; the attach validator
+    keeps a programs template off a state a stored door binding reads or changes through a custom jq.
+    """
+    from tai42_skeleton.states.consumers import register_platform_consumer_listers
+    from tai42_skeleton.tools.programs_attach_guard import register_platform_attach_validators
+
+    app.lifecycle.on_startup(register_platform_consumer_listers)
+    app.lifecycle.on_reload(register_platform_consumer_listers)
+    app.lifecycle.on_startup(register_platform_attach_validators)
+    app.lifecycle.on_reload(register_platform_attach_validators)
 
 
 def _install_connector_log_redaction() -> None:
@@ -547,11 +562,14 @@ def build_app() -> TaiMCP:
         # Registered LAST in the startup order: a re-driven conversation turn may call a
         # preset or a sub-MCP tool rehydrated above.
         _register_feature_lifecycles(app)
-        # Every session's reply to a route goes out through the bridge. Local import: the bridge's turn engine
-        # imports the session operations, whose tools' reach imports this module, so a top-level import would cycle.
+        # Every session's reply to a route goes out through the bridge, and the route's side of a session's turn on a
+        # route's message is the bridge's. Local import: the bridge's turn engine imports the session operations,
+        # whose tools' reach imports this module, so a top-level import would cycle.
+        from tai42_skeleton.conversations.route_turn import RouteTurns
         from tai42_skeleton.conversations.session_replies import send_session_reply
 
         set_address_reply_sender(send_session_reply)
+        set_route_turn_hooks(RouteTurns())
         # A mount is a reachable surface, so a mount change must invalidate cached
         # capability projections exactly as a route-table edit does: the sub-MCP write
         # chokepoint notifies this listener after every durable mount change.

@@ -18,24 +18,33 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import pytest
-from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxSessionSpec
+from tai42_contract.sandbox import SandboxDurability, SandboxError
 
 from tai42_kit.sandbox import (
-    LABEL_SESSION,
     ComputeHolder,
+    ComputeMarkers,
     ComputeState,
-    LabelledObject,
+    EnvironmentMarkers,
+    ListedCompute,
+    ListedEnvironment,
+    ProviderRef,
     StandingCompute,
-    destroy_compute_object,
+    compute_directory_of,
+    compute_key_of,
+    destroy_recorded_compute,
     host_compute_record,
     list_compute_directories,
+    list_compute_directories_of_key,
     list_compute_objects,
     make_compute_directory,
+    mint_compute_directory,
     read_standing_computes,
     remove_compute_directory,
+    remove_computes_left_on_key,
     write_compute_record,
 )
-from tai42_kit.sandbox.claims import run_held
+from tai42_kit.sandbox.claims import Claim, ClaimLostError, run_under_claim
+from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.host_compute_record import RECORD_NAME, current_boot_id
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
@@ -43,6 +52,10 @@ from .proc_stat import stat_start_time
 
 _FIELDS = {"image": "img:1", "parts": [1, "two", None], "nested": {"ok": True}}
 _SESSION_ID = "sbx-record"
+
+
+def _markers(key: str, durability: SandboxDurability) -> ComputeMarkers:
+    return ComputeMarkers(workspace_key=key, row_id=_SESSION_ID, durability=durability, network="none")
 
 
 class _Ends:
@@ -79,9 +92,7 @@ def _compute_dir(root: Path, name: str = "c1") -> Path:
 def _raw_record(directory: Path, *, boot_id: str, holder: dict[str, int] | None, key: str = "ws-1") -> None:
     """Write a record's bytes as another writer leaves them."""
     payload = {
-        "workspace_key": key,
-        "session_id": _SESSION_ID,
-        "durability": "persistent",
+        "markers": _markers(key, "persistent").model_dump(mode="json"),
         "boot_id": boot_id,
         "holder": holder,
         "fields": {},
@@ -133,9 +144,7 @@ async def test_a_record_of_this_boot_not_yet_held_lists_as_its_object_with_no_ho
     tmp_path: Path, ends: _Ends
 ) -> None:
     directory = _compute_dir(tmp_path)
-    await write_compute_record(
-        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None, fields=_FIELDS
-    )
+    await write_compute_record(directory, markers=_markers("ws-1", "ephemeral"), holder=None, fields=_FIELDS)
 
     [compute] = await read_standing_computes([directory], end_holder=ends)
 
@@ -143,9 +152,10 @@ async def test_a_record_of_this_boot_not_yet_held_lists_as_its_object_with_no_ho
     assert compute.record.holder is None
     assert compute.record.boot_id == current_boot_id()
     assert compute.record.fields == _FIELDS
-    assert compute.record.session_id == _SESSION_ID
-    assert (compute.labelled_object.workspace_key, compute.labelled_object.durability) == ("ws-1", "ephemeral")
-    assert compute.labelled_object.descriptor == str(directory)
+    assert compute.record.markers == _markers("ws-1", "ephemeral")
+    assert compute.listed_object == ListedCompute(
+        workspace_key="ws-1", durability="ephemeral", row_id=_SESSION_ID, provider_ref={"dir": str(directory)}
+    )
     assert ends.ended == []
 
 
@@ -154,17 +164,64 @@ async def test_a_record_whose_holder_stands_lists_as_held_with_the_provider_s_fi
 ) -> None:
     directory = _compute_dir(tmp_path)
     holder = ComputeHolder.of_process(sleeper.pid)
-    await write_compute_record(
-        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="persistent", holder=holder, fields=_FIELDS
-    )
+    await write_compute_record(directory, markers=_markers("ws-1", "persistent"), holder=holder, fields=_FIELDS)
 
     [compute] = await read_standing_computes([directory], end_holder=ends)
 
     assert compute.state is ComputeState.HELD
     assert compute.record.holder == ComputeHolder(pid=sleeper.pid, start_time=stat_start_time(sleeper.pid))
     assert compute.record.fields == _FIELDS
-    assert compute.record.session_id == _SESSION_ID
+    assert compute.record.markers == _markers("ws-1", "persistent")
+    assert compute.provider_ref == {
+        "dir": str(directory),
+        "holder_pid": holder.pid,
+        "holder_start": holder.start_time,
+        "boot_id": current_boot_id(),
+    }
     assert directory.is_dir()
+
+
+async def test_a_record_carries_every_marker_of_its_compute(tmp_path: Path, ends: _Ends) -> None:
+    directory = _compute_dir(tmp_path)
+    markers = ComputeMarkers(
+        workspace_key="ws-1",
+        row_id=None,
+        durability="ephemeral",
+        network="egress",
+        way_hosts=("192.0.2.1", "2001:db8::1"),
+    )
+    written = await write_compute_record(directory, markers=markers, holder=None, fields=_FIELDS)
+
+    [compute] = await read_standing_computes([directory], end_holder=ends)
+
+    assert compute.record == written
+    assert compute.record.markers == markers
+
+
+async def test_the_compute_of_a_preparation_lists_as_its_environment(tmp_path: Path, ends: _Ends) -> None:
+    markers = EnvironmentMarkers(cache_key="sha256:abc")
+
+    made = await make_compute_directory(tmp_path, markers, end_holder=ends)
+
+    assert made.scratch is None
+    assert made.directory.name.rpartition(".")[0] == "sha256:abc"
+    [compute] = await read_standing_computes([made.directory], end_holder=ends)
+    assert compute.record.markers == markers
+    assert await list_compute_objects(tmp_path, end_holder=ends) == [ListedEnvironment(cache_key="sha256:abc")]
+
+
+async def test_a_dead_compute_of_a_preparation_is_removed_naming_its_environment(
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+) -> None:
+    directory = _compute_dir(tmp_path)
+    await write_compute_record(directory, markers=EnvironmentMarkers(cache_key="sha256:abc"), holder=_dead_holder())
+
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
+        assert await list_compute_objects(tmp_path, end_holder=ends) == []
+
+    assert not directory.exists()
+    [message] = caplog.messages
+    assert f"the compute {directory} of prepared environment sha256:abc" in message
 
 
 async def test_a_record_naming_a_dead_pid_lists_nothing_and_its_directory_is_removed(
@@ -174,9 +231,7 @@ async def test_a_record_naming_a_dead_pid_lists_nothing_and_its_directory_is_rem
     directory = _compute_dir(tmp_path)
     await write_compute_record(
         directory,
-        workspace_key="ws-dead",
-        session_id=_SESSION_ID,
-        durability="persistent",
+        markers=_markers("ws-dead", "persistent"),
         holder=ComputeHolder.of_process(child.pid),
     )
     child.kill()
@@ -195,9 +250,7 @@ async def test_a_record_whose_holder_ended_unreaped_is_dead(tmp_path: Path, ends
     directory = _compute_dir(tmp_path)
     await write_compute_record(
         directory,
-        workspace_key="ws-1",
-        session_id=_SESSION_ID,
-        durability="persistent",
+        markers=_markers("ws-1", "persistent"),
         holder=ComputeHolder.of_process(child.pid),
     )
     os.kill(child.pid, signal.SIGKILL)
@@ -238,9 +291,7 @@ async def test_a_write_interrupted_before_its_rename_leaves_the_record_as_it_was
     tmp_path: Path, ends: _Ends, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     directory = _compute_dir(tmp_path)
-    await write_compute_record(
-        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="persistent", holder=None, fields=_FIELDS
-    )
+    await write_compute_record(directory, markers=_markers("ws-1", "persistent"), holder=None, fields=_FIELDS)
     before = (directory / RECORD_NAME).read_bytes()
 
     def interrupted(*args: object, **kwargs: object) -> None:
@@ -251,9 +302,7 @@ async def test_a_write_interrupted_before_its_rename_leaves_the_record_as_it_was
         with pytest.raises(SandboxError, match="cannot be written"):
             await write_compute_record(
                 directory,
-                workspace_key="ws-1",
-                session_id=_SESSION_ID,
-                durability="persistent",
+                markers=_markers("ws-1", "persistent"),
                 holder=ComputeHolder.of_process(os.getpid()),
             )
 
@@ -261,7 +310,7 @@ async def test_a_write_interrupted_before_its_rename_leaves_the_record_as_it_was
     [compute] = await read_standing_computes([directory], end_holder=ends)
     assert compute.state is ComputeState.NOT_YET_HELD
     assert compute.record.fields == _FIELDS
-    assert compute.record.session_id == _SESSION_ID
+    assert compute.record.markers == _markers("ws-1", "persistent")
 
 
 async def test_a_compute_directory_with_no_record_is_passed_over(tmp_path: Path, ends: _Ends) -> None:
@@ -295,18 +344,14 @@ async def test_a_record_whose_bytes_are_no_record_fails_the_listing(
 
 async def test_a_write_into_a_directory_gone_fails(tmp_path: Path) -> None:
     with pytest.raises(SandboxError, match="is gone"):
-        await write_compute_record(
-            tmp_path / "gone", workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
-        )
+        await write_compute_record(tmp_path / "gone", markers=_markers("ws-1", "ephemeral"), holder=None)
 
 
 async def test_the_holder_write_first_then_the_removal_ends_the_holder_before_the_directory_goes(
     tmp_path: Path, ends: _Ends
 ) -> None:
     directory = _compute_dir(tmp_path)
-    await write_compute_record(
-        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
-    )
+    await write_compute_record(directory, markers=_markers("ws-1", "ephemeral"), holder=None)
     [listed] = await read_standing_computes([directory], end_holder=ends)
     assert listed.state is ComputeState.NOT_YET_HELD
     # The holder's write holds the lock; the removal of the not-yet-held listing waits on it.
@@ -328,18 +373,14 @@ async def test_the_holder_write_first_then_the_removal_ends_the_holder_before_th
 
 async def test_the_removal_first_then_the_holder_write_fails_as_a_directory_gone(tmp_path: Path, ends: _Ends) -> None:
     directory = _compute_dir(tmp_path)
-    await write_compute_record(
-        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
-    )
+    await write_compute_record(directory, markers=_markers("ws-1", "ephemeral"), holder=None)
     # The removal holds the lock; the write of the holder waits on it and finds the directory gone.
     removal_lock = _hold_lock(directory)
     try:
         write = asyncio.create_task(
             write_compute_record(
                 directory,
-                workspace_key="ws-1",
-                session_id=_SESSION_ID,
-                durability="ephemeral",
+                markers=_markers("ws-1", "ephemeral"),
                 holder=ComputeHolder.of_process(os.getpid()),
             )
         )
@@ -357,9 +398,7 @@ async def test_the_removal_first_then_the_holder_write_fails_as_a_directory_gone
 
 async def test_the_lock_is_released_by_a_writer_that_dies_holding_it(tmp_path: Path, ends: _Ends) -> None:
     directory = _compute_dir(tmp_path)
-    await write_compute_record(
-        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
-    )
+    await write_compute_record(directory, markers=_markers("ws-1", "ephemeral"), holder=None)
     holder = subprocess.Popen(
         [
             sys.executable,
@@ -390,9 +429,7 @@ async def test_the_lock_is_released_by_a_writer_that_dies_holding_it(tmp_path: P
 @in_virtual_time
 async def test_a_cancelled_wait_on_the_lock_releases_it(tmp_path: Path, ends: _Ends) -> None:
     directory = _compute_dir(tmp_path)
-    await write_compute_record(
-        directory, workspace_key="ws-1", session_id=_SESSION_ID, durability="ephemeral", holder=None
-    )
+    await write_compute_record(directory, markers=_markers("ws-1", "ephemeral"), holder=None)
     other = _hold_lock(directory)
     removal = asyncio.create_task(remove_compute_directory(directory, end_holder=ends))
     await asyncio.sleep(0.2)
@@ -430,9 +467,7 @@ async def test_the_destroy_s_removal_of_a_held_compute_ends_its_holder_first(
     (directory / "scratch" / "file").write_text("x")
     await write_compute_record(
         directory,
-        workspace_key="ws-1",
-        session_id=_SESSION_ID,
-        durability="ephemeral",
+        markers=_markers("ws-1", "ephemeral"),
         holder=ComputeHolder.of_process(sleeper.pid),
     )
 
@@ -447,9 +482,7 @@ async def test_a_removal_whose_holder_end_raises_keeps_the_directory(tmp_path: P
     directory = _compute_dir(tmp_path)
     await write_compute_record(
         directory,
-        workspace_key="ws-1",
-        session_id=_SESSION_ID,
-        durability="ephemeral",
+        markers=_markers("ws-1", "ephemeral"),
         holder=ComputeHolder.of_process(os.getpid()),
     )
 
@@ -505,12 +538,12 @@ async def test_a_held_removal_cancelled_while_another_process_holds_its_lock_end
     loop = asyncio.get_running_loop()
     started = loop.time()
     held = asyncio.create_task(
-        run_held(
+        run_under_claim(
             lambda: remove_compute_directory(directory, end_holder=ends),
+            claim=Claim.new(0.3),
             renew=renew,
             release=release,
             abort=abort,
-            timeout_seconds=0.3,
             what="the destroy",
         )
     )
@@ -534,9 +567,7 @@ def _dead_holder() -> ComputeHolder:
 async def _dead_compute(root: Path) -> Path:
     """A compute directory whose record names a dead holder, with a scratch directory holding a file."""
     directory = _compute_dir(root)
-    await write_compute_record(
-        directory, workspace_key="ws-dead", session_id=_SESSION_ID, durability="ephemeral", holder=_dead_holder()
-    )
+    await write_compute_record(directory, markers=_markers("ws-dead", "ephemeral"), holder=_dead_holder())
     (directory / "scratch").mkdir()
     (directory / "scratch" / "f").write_text("x")
     return directory
@@ -556,6 +587,17 @@ def _busy_at(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         rmdir(path, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "rmdir", busy_rmdir)
+
+
+async def test_a_dead_compute_whose_scratch_holds_a_directory_its_owner_cannot_write_is_removed(
+    tmp_path: Path, ends: _Ends
+) -> None:
+    directory = await _dead_compute(tmp_path)
+    make_unwritable_directory(directory / "scratch" / "home" / "go" / "pkg" / "mod" / "m@v1")
+
+    assert await read_standing_computes([directory], end_holder=ends) == []
+
+    assert not directory.exists()
 
 
 async def test_a_removal_failing_in_the_entries_leaves_the_record_standing_for_the_next_reading(
@@ -608,22 +650,10 @@ async def test_a_removal_whose_directory_cannot_go_and_whose_record_cannot_be_wr
     assert await read_standing_computes([directory], end_holder=ends) == []
 
 
-def _create_spec(workspace_key: str, durability: SandboxDurability) -> SandboxSessionSpec:
-    """A policy-resolved spec as a provider's create receives it, its row named by its label."""
-    return SandboxSessionSpec(
-        image="img:1",
-        workspace_key=workspace_key,
-        durability=durability,
-        network="egress",
-        ttl_seconds=300,
-        labels={LABEL_SESSION: _SESSION_ID},
-    )
-
-
 async def test_a_made_compute_directory_holds_its_record_this_process_its_holder(tmp_path: Path) -> None:
-    spec = _create_spec("ws-made", "ephemeral")
+    markers = _markers("ws-made", "ephemeral")
 
-    made = await make_compute_directory(tmp_path / "computes", spec, end_holder=_Ends())
+    made = await make_compute_directory(tmp_path / "computes", markers, end_holder=_Ends())
 
     assert made.directory.parent == tmp_path / "computes"
     assert made.directory.name.partition(".")[0] == "ws-made"
@@ -633,67 +663,59 @@ async def test_a_made_compute_directory_holds_its_record_this_process_its_holder
     [compute] = await read_standing_computes([made.directory], end_holder=_Ends())
     assert compute.state is ComputeState.HELD
     assert compute.record.holder == ComputeHolder.of_process(os.getpid())
-    assert compute.record.session_id == _SESSION_ID
+    assert compute.record.markers == markers
 
 
 async def test_the_create_door_s_fields_reach_the_record(tmp_path: Path) -> None:
-    spec = _create_spec("ws-fields", "persistent")
+    markers = _markers("ws-fields", "persistent")
     fields = {"way_hosts": ["api.eu.example.test"], "engine_hosts": []}
 
-    made = await make_compute_directory(tmp_path, spec, end_holder=_Ends(), fields=fields)
+    made = await make_compute_directory(tmp_path, markers, end_holder=_Ends(), fields=fields)
 
     [compute] = await read_standing_computes([made.directory], end_holder=_Ends())
     assert compute.record.fields == fields
 
 
 async def test_a_made_compute_directory_with_no_fields_records_none(tmp_path: Path) -> None:
-    made = await make_compute_directory(tmp_path, _create_spec("ws-bare", "persistent"), end_holder=_Ends())
+    made = await make_compute_directory(tmp_path, _markers("ws-bare", "persistent"), end_holder=_Ends())
 
     [compute] = await read_standing_computes([made.directory], end_holder=_Ends())
     assert compute.record.fields == {}
 
 
 async def test_a_made_persistent_compute_directory_has_no_scratch(tmp_path: Path) -> None:
-    spec = _create_spec("ws-kept", "persistent")
+    markers = _markers("ws-kept", "persistent")
 
-    made = await make_compute_directory(tmp_path, spec, end_holder=_Ends())
+    made = await make_compute_directory(tmp_path, markers, end_holder=_Ends())
 
     assert made.scratch is None
     assert sorted(path.name for path in made.directory.iterdir()) == [RECORD_NAME]
 
 
-async def test_a_spec_with_no_row_label_makes_no_compute_directory(tmp_path: Path) -> None:
-    spec = _create_spec("ws-unlabelled", "ephemeral").model_copy(update={"labels": {}})
-
-    with pytest.raises(SandboxError, match=r"no 'tai42\.sandbox\.session' label"):
-        await make_compute_directory(tmp_path, spec, end_holder=_Ends())
-    assert list_compute_directories(tmp_path) == []
-
-
 async def test_a_compute_directory_whose_record_cannot_be_written_is_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    spec = _create_spec("ws-1", "ephemeral")
+    markers = _markers("ws-1", "ephemeral")
 
     def interrupted(*args: object, **kwargs: object) -> None:
         raise OSError("interrupted before the rename")
 
     monkeypatch.setattr(os, "replace", interrupted)
     with pytest.raises(SandboxError, match="cannot be written"):
-        await make_compute_directory(tmp_path, spec, end_holder=_Ends())
+        await make_compute_directory(tmp_path, markers, end_holder=_Ends())
     assert list_compute_directories(tmp_path) == []
 
 
 async def test_a_compute_directory_whose_record_cannot_be_written_nor_its_directory_removed_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    spec = _create_spec("ws-1", "ephemeral")
+    markers = _markers("ws-1", "ephemeral")
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "replace", _busy)
         patch.setattr(shutil, "rmtree", _busy)
         with pytest.raises(SandboxError, match="cannot be written") as raised:
-            await make_compute_directory(tmp_path, spec, end_holder=_Ends())
+            await make_compute_directory(tmp_path, markers, end_holder=_Ends())
 
     [directory] = list_compute_directories(tmp_path)
     assert raised.value.__notes__ == [f"the compute directory {directory} could not be removed: [Errno 16] busy"]
@@ -703,32 +725,140 @@ def test_the_compute_directories_of_a_parent_not_there_are_none(tmp_path: Path) 
     assert list_compute_directories(tmp_path / "absent") == []
 
 
+async def test_the_compute_directories_of_a_key_are_those_made_for_it_alone(tmp_path: Path) -> None:
+    first = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=_Ends())
+    second = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=_Ends())
+    await make_compute_directory(tmp_path, _markers("ws-2", "persistent"), end_holder=_Ends())
+    (tmp_path / "ws").mkdir()
+
+    assert list_compute_directories_of_key(tmp_path, "ws") == sorted([first.directory, second.directory])
+    assert list_compute_directories_of_key(tmp_path / "absent", "ws") == []
+
+
+def test_a_minted_name_that_stands_mints_again_each_name_carrying_its_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    minted = iter(["aaaaaaaa", "aaaaaaaa", "bbbbbbbb"])
+    monkeypatch.setattr(host_compute_record.secrets, "token_hex", lambda _size: next(minted))
+
+    first, second = mint_compute_directory(tmp_path / "parent", "ws"), mint_compute_directory(tmp_path / "parent", "ws")
+
+    assert [first.name, second.name] == ["ws.aaaaaaaa", "ws.bbbbbbbb"]
+    assert sorted(os.listdir(tmp_path / "parent")) == ["ws.aaaaaaaa", "ws.bbbbbbbb"]
+    assert [compute_key_of(first), compute_key_of(second)] == ["ws", "ws"]
+
+
+async def test_the_computes_left_on_a_key_are_removed_after_the_renewal_another_key_s_kept(
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+) -> None:
+    left = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=ends)
+    other = await make_compute_directory(tmp_path, _markers("ws-2", "persistent"), end_holder=ends)
+    standing_at_the_renewal: list[bool] = []
+
+    async def _renew() -> None:
+        standing_at_the_renewal.append(left.directory.is_dir())
+
+    with caplog.at_level(logging.WARNING, logger=host_compute_record.__name__):
+        await remove_computes_left_on_key(tmp_path, "ws", renew=_renew, end_holder=ends)
+
+    assert standing_at_the_renewal == [True]
+    assert not left.directory.exists()
+    assert other.directory.is_dir()
+    assert [compute.directory for compute in ends.ended] == [left.directory]
+    assert [r.getMessage() for r in caplog.records if r.name == host_compute_record.__name__] == [
+        f"removed the compute {left.directory} left on key ws"
+    ]
+
+
+async def test_a_key_where_nothing_stands_takes_no_renewal(tmp_path: Path, ends: _Ends) -> None:
+    other = await make_compute_directory(tmp_path, _markers("ws-2", "persistent"), end_holder=ends)
+
+    async def _lost() -> None:
+        raise ClaimLostError("the claim of the create was lost at its renewal")
+
+    await remove_computes_left_on_key(tmp_path, "ws", renew=_lost, end_holder=ends)
+
+    assert other.directory.is_dir()
+
+
+async def test_a_leftover_this_call_did_not_remove_is_not_reported(
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+) -> None:
+    recordless = tmp_path / "ws.0123"
+    recordless.mkdir()
+    renewals: list[None] = []
+
+    async def _renew() -> None:
+        renewals.append(None)
+
+    with caplog.at_level(logging.WARNING, logger=host_compute_record.__name__):
+        await remove_computes_left_on_key(tmp_path, "ws", renew=_renew, end_holder=ends)
+
+    assert renewals == [None]
+    assert recordless.is_dir()
+    assert [r for r in caplog.records if r.name == host_compute_record.__name__] == []
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        ClaimLostError("the claim of the create was lost at its renewal"),
+        SandboxError("the ledger did not answer"),
+        asyncio.CancelledError(),
+    ],
+    ids=["claim-taken", "renewal-failed", "cancelled"],
+)
+async def test_a_renewal_that_raises_removes_nothing_and_its_error_propagates(
+    tmp_path: Path, ends: _Ends, stop: BaseException
+) -> None:
+    standing = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=ends)
+
+    async def _renew() -> None:
+        raise stop
+
+    with pytest.raises(type(stop)) as stopped:
+        await remove_computes_left_on_key(tmp_path, "ws", renew=_renew, end_holder=ends)
+
+    assert stopped.value is stop
+    assert standing.directory.is_dir()
+    assert ends.ended == []
+
+
 async def test_the_compute_objects_of_a_parent_are_its_standing_computes_its_dead_one_removed(
     tmp_path: Path, ends: _Ends, sleeper: subprocess.Popen[bytes]
 ) -> None:
     held = _compute_dir(tmp_path, "held")
     await write_compute_record(
         held,
-        workspace_key="ws-held",
-        session_id=_SESSION_ID,
-        durability="persistent",
+        markers=_markers("ws-held", "persistent"),
         holder=ComputeHolder.of_process(sleeper.pid),
     )
     not_yet_held = _compute_dir(tmp_path, "not-yet-held")
-    await write_compute_record(
-        not_yet_held, workspace_key="ws-new", session_id=_SESSION_ID, durability="ephemeral", holder=None
-    )
+    await write_compute_record(not_yet_held, markers=_markers("ws-new", "ephemeral"), holder=None)
     dead = _compute_dir(tmp_path, "dead")
-    await write_compute_record(
-        dead, workspace_key="ws-dead", session_id=_SESSION_ID, durability="ephemeral", holder=_dead_holder()
-    )
+    await write_compute_record(dead, markers=_markers("ws-dead", "ephemeral"), holder=_dead_holder())
     recordless = _compute_dir(tmp_path, "recordless")
 
     listed = await list_compute_objects(tmp_path, end_holder=ends)
 
     assert listed == [
-        LabelledObject(workspace_key="ws-held", durability="persistent", descriptor=str(held)),
-        LabelledObject(workspace_key="ws-new", durability="ephemeral", descriptor=str(not_yet_held)),
+        ListedCompute(
+            workspace_key="ws-held",
+            durability="persistent",
+            row_id=_SESSION_ID,
+            provider_ref={
+                "dir": str(held),
+                "holder_pid": sleeper.pid,
+                "holder_start": stat_start_time(sleeper.pid),
+                "boot_id": current_boot_id(),
+            },
+        ),
+        ListedCompute(
+            workspace_key="ws-new",
+            durability="ephemeral",
+            row_id=_SESSION_ID,
+            provider_ref={"dir": str(not_yet_held)},
+        ),
     ]
     assert not dead.exists()
     assert recordless.is_dir()
@@ -757,12 +887,14 @@ async def test_a_compute_made_under_another_spelling_of_its_parent_has_one_name_
     root.mkdir()
     spelled = spell(root)
 
-    made = await make_compute_directory(spelled / "computes", _create_spec("ws-1", "persistent"), end_holder=ends)
+    made = await make_compute_directory(spelled / "computes", _markers("ws-1", "persistent"), end_holder=ends)
 
     assert made.directory.parent == root / "computes"
     for parent in (root / "computes", spelled / "computes"):
         [obj] = await list_compute_objects(parent, end_holder=ends)
-        assert obj.descriptor == str(made.directory)
+        assert isinstance(obj, ListedCompute)
+        assert obj.provider_ref == made.provider_ref
+        assert compute_directory_of(obj.provider_ref) == made.directory
 
 
 async def test_the_destroy_of_a_listed_held_compute_ends_its_holder_and_removes_it_and_again_is_a_no_op(
@@ -773,20 +905,26 @@ async def test_the_destroy_of_a_listed_held_compute_ends_its_holder_and_removes_
     (directory / "scratch" / "file").write_text("x")
     await write_compute_record(
         directory,
-        workspace_key="ws-1",
-        session_id=_SESSION_ID,
-        durability="ephemeral",
+        markers=_markers("ws-1", "ephemeral"),
         holder=ComputeHolder.of_process(sleeper.pid),
     )
     [obj] = await list_compute_objects(tmp_path, end_holder=ends)
+    assert isinstance(obj, ListedCompute)
 
-    assert await destroy_compute_object(obj, end_holder=ends) is True
+    assert await destroy_recorded_compute(obj.provider_ref, end_holder=ends) is True
 
     assert [compute.directory for compute in ends.ended] == [directory]
     assert ends.directory_there == [True]
     assert not directory.exists()
-    assert await destroy_compute_object(obj, end_holder=ends) is False
+    assert await destroy_recorded_compute(obj.provider_ref, end_holder=ends) is False
     assert len(ends.ended) == 1
+
+
+@pytest.mark.parametrize("ref", [{}, {"dir": 7}, {"dir": "relative/c1"}, {"dir": None}])
+async def test_a_ref_naming_no_compute_directory_destroys_nothing(ends: _Ends, ref: ProviderRef) -> None:
+    with pytest.raises(SandboxError, match="names no compute directory"):
+        await destroy_recorded_compute(ref, end_holder=ends)
+    assert ends.ended == []
 
 
 def test_a_boot_id_the_host_does_not_give_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -801,7 +939,7 @@ async def test_a_compute_directory_under_a_parent_that_is_a_file_cannot_be_made(
     parent.write_text("x")
 
     with pytest.raises(SandboxError, match="cannot be made"):
-        await make_compute_directory(parent, _create_spec("ws-1", "ephemeral"), end_holder=_Ends())
+        await make_compute_directory(parent, _markers("ws-1", "ephemeral"), end_holder=_Ends())
 
 
 async def test_a_compute_directory_whose_workspace_cannot_be_made_is_removed(
@@ -810,7 +948,7 @@ async def test_a_compute_directory_whose_workspace_cannot_be_made_is_removed(
     monkeypatch.setattr(tempfile, "mkdtemp", _busy)
 
     with pytest.raises(SandboxError, match=r"the workspace in the compute directory .* cannot be made: \[Errno 16\]"):
-        await make_compute_directory(tmp_path, _create_spec("ws-1", "ephemeral"), end_holder=_Ends())
+        await make_compute_directory(tmp_path, _markers("ws-1", "ephemeral"), end_holder=_Ends())
     assert list_compute_directories(tmp_path) == []
 
 

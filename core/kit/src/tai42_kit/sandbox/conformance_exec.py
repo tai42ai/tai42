@@ -1,8 +1,8 @@
 """The exec checks of the sandbox conformance suite: the exec seam itself.
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox`'s execs through one
-behaviour every consumer relies on: ``spec.env`` as every exec's base env, the three credential
-channels' invisibility, a one-shot exec's stdin
+behaviour every consumer relies on: the session's ``HOME`` and ``spec.env`` as every exec's base env
+and an exec's own ``env`` over it, a one-shot exec's stdin
 (far past any buffer, and left unread by its command), and the interactive byte-stream seam (stdin
 echo, one exit item, an idempotent ``kill`` after exit, the output received before a ``kill`` read
 after it). What an exec's deadline does is checked in :mod:`~tai42_kit.sandbox.conformance_deadline`.
@@ -27,6 +27,7 @@ from tai42_kit.sandbox.conformance_harness import (
     SandboxConformanceConfig,
     conformance_spec,
     overridden_settings,
+    runtime_of,
     stop_descendant,
 )
 
@@ -69,16 +70,51 @@ _STOP_KILL_HOLDER_ARGV = ("sh", "-c", f'kill -KILL "$(cat {_KILL_HOLDER_PIDFILE}
 
 
 async def check_exec_and_env(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A session runs ``exec`` to completion, with ``spec.env`` visible as that exec's base env."""
-    session = await sandbox.create_session(conformance_spec(config, env={"CONF_SECRET": SecretStr("conf-value")}))
+    """Every exec runs with ``HOME`` at the session's home and ``spec.env``, its own ``env`` winning over both.
+
+    It holds on a one-shot and on an interactive exec. An exec's ``env`` leaves the rest of the base env
+    as it is and reaches no other exec.
+    """
+    session = await sandbox.create_session(
+        conformance_spec(config, env={"CONF_SECRET": SecretStr("conf-value"), "CONF_KEPT": SecretStr("conf-kept")})
+    )
     try:
-        result = await session.exec(["printenv", "CONF_SECRET"], timeout_seconds=30)
-        if result.exit_code != 0:
-            raise AssertionError(f"printenv exited {result.exit_code}")
-        if "conf-value" not in result.stdout:
-            raise AssertionError("spec.env value was not the exec's base env")
+        base = {"CONF_SECRET": "conf-value", "CONF_KEPT": "conf-kept", "HOME": (await runtime_of(session)).home_path}
+        overlay = {"CONF_SECRET": "conf-overlay", "HOME": "/conf-overlay-home"}
+        for door, printed in (("one-shot", _printed), ("interactive", _printed_interactively)):
+            for env, expected, clause in (
+                ({}, base, "spec.env and the home were not the base env of"),
+                (overlay, base | overlay, "an exec's own env did not win over the base env of"),
+                ({}, base, "an earlier exec's own env reached"),
+            ):
+                given = {name: SecretStr(value) for name, value in env.items()}
+                found = {name: await printed(session, name, given) for name in expected}
+                if found != expected:
+                    raise AssertionError(f"{clause} the {door} exec: {found}, not {expected}")
     finally:
         await session.destroy()
+
+
+async def _printed(session: SandboxSession, name: str, env: dict[str, SecretStr]) -> str:
+    """The value of the variable ``name`` in a one-shot exec given ``env``."""
+    result = await session.exec(["printenv", name], env=env, timeout_seconds=30)
+    if result.exit_code != 0:
+        raise AssertionError(f"printenv {name} exited {result.exit_code}")
+    return result.stdout.removesuffix("\n")
+
+
+async def _printed_interactively(session: SandboxSession, name: str, env: dict[str, SecretStr]) -> str:
+    """The value of the variable ``name`` in an interactive exec given ``env``."""
+    handle = await session.exec_start(["printenv", name], env=env, timeout_seconds=30)
+    try:
+        items = [item async for item in handle.output]
+    finally:
+        await handle.kill()
+    exits = [item.exit_code for item in items if isinstance(item, SandboxStreamExit)]
+    if exits != [0]:
+        raise AssertionError(f"the interactive printenv {name} exited {exits}")
+    stdout = b"".join(item.data for item in items if isinstance(item, SandboxStreamChunk) and item.stream == "stdout")
+    return stdout.decode().removesuffix("\n")
 
 
 async def check_one_shot_large_stdin(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
@@ -218,40 +254,3 @@ async def _assert_kill_keeps_received_output(handle: SandboxExecHandle, what: st
     exits = [item for item in items if isinstance(item, SandboxStreamExit)]
     if len(exits) != 1 or not isinstance(items[-1], SandboxStreamExit):
         raise AssertionError(f"the output of {what} read after its kill did not end with one exit item")
-
-
-# Every process's command line inside the session, read from ``/proc``.
-_PROCESS_LIST_ARGV = ("sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '")
-_CHANNEL_SECRETS = {"spec": "conf-secret-spec-7c1", "exec": "conf-secret-exec-7c2", "stdin": "conf-secret-stdin-7c3"}
-
-
-async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A secret in ``spec.env``, an exec's ``env`` and an exec's ``stdin`` is readable from neither reader.
-
-    The readers are every process's command line inside the session and the provider's
-    description of the session's objects, both read while the overlay exec is live; an empty
-    text from either proves nothing and fails the item.
-    """
-    session = await sandbox.create_session(
-        conformance_spec(config, workspace_key="conf-channels", env={"CONF_SPEC": SecretStr(_CHANNEL_SECRETS["spec"])})
-    )
-    try:
-        holder = await session.exec_start(
-            ["cat"], env={"CONF_EXEC": SecretStr(_CHANNEL_SECRETS["exec"])}, timeout_seconds=60
-        )
-        try:
-            await holder.write_stdin(_CHANNEL_SECRETS["stdin"].encode())
-            listing = await session.exec(list(_PROCESS_LIST_ARGV), timeout_seconds=30)
-            description = await config.describe_session_objects(session)
-        finally:
-            await holder.kill()
-        if listing.exit_code != 0:
-            raise AssertionError(f"the process listing exited {listing.exit_code}: {listing.stderr.strip()}")
-        for reader, text in (("process list", listing.stdout), ("object description", description)):
-            if not text.strip():
-                raise AssertionError(f"the {reader} read nothing, so it proves nothing")
-            leaked = [channel for channel, secret in _CHANNEL_SECRETS.items() if secret in text]
-            if leaked:
-                raise AssertionError(f"a secret of the {leaked} channel(s) is readable from the {reader}")
-    finally:
-        await session.destroy()

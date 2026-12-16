@@ -81,13 +81,13 @@ async def test_an_input_sent_to_the_worker_whose_holder_opens_the_session_is_ans
     from tai42_skeleton.operations.sessions import open_session
 
     compute_created = asyncio.Event()
-    create = world.sandbox._create_session_resources
+    create = world.sandbox._create_compute
 
-    async def held_create(spec: Any) -> Any:
+    async def held_create(*args: Any) -> Any:
         await park_until(compute_created)
-        return await create(spec)
+        return await create(*args)
 
-    monkeypatch.setattr(world.sandbox, "_create_session_resources", held_create)
+    monkeypatch.setattr(world.sandbox, "_create_compute", held_create)
     view = await open_session(agent=world.agent)
     session_id = str(view["id"])
     assert view["state"] == "opening"

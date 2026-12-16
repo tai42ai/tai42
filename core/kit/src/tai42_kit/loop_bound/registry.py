@@ -11,7 +11,8 @@ A loop's current-epoch registry serves until the client epoch advances;
 :func:`close_retired_registries` closes a retired epoch's registries on the
 running loop (the serving loop's retire of a generation);
 :func:`_release_registries` closes every epoch's registries of the running loop
-(the loop's end, or an application's shutdown on a loop that lives on).
+(the loop's end, or an application's shutdown on a loop that lives on). A map
+made ``across_epochs`` keeps one registry per loop that no retire closes.
 """
 
 import asyncio
@@ -27,6 +28,9 @@ from tai42_kit.loop_closing import refuse_lease_on_closing_loop
 
 logger = logging.getLogger(__name__)
 
+# The key of a map's one registry per loop where it spans every epoch; no client epoch is negative.
+_EVERY_EPOCH = -1
+
 CleanupFn = Callable[[], Awaitable[None]]
 ResourceFactory = Callable[[], Awaitable[tuple[Any, CleanupFn | None]]]
 
@@ -40,8 +44,8 @@ class ResourceRegistry:
     under a double-checked per-key lock and cached for the registry's lifetime.
     A factory that finishes after :meth:`close_all` has run closes the freshly
     opened resource and fails the get loudly rather than leaking an unmanaged
-    resource past shutdown. On a loop its end has marked closing
-    (:mod:`tai42_kit.loop_closing`) a get raises ``RuntimeError`` before it
+    resource past shutdown. On a loop its end has marked closing, a get raises
+    ``RuntimeError`` before it
     serves or opens anything. :meth:`close_all` closes every cached resource,
     collecting failures into an ``ExceptionGroup`` so none is dropped silently.
     """
@@ -115,17 +119,20 @@ class LoopRegistryMap[R: ResourceRegistry]:
     when the next use builds a fresh one; a retired epoch's registry stays open,
     for old-epoch work on that loop still using it, until the retire closes it on
     its loop (:func:`close_retired_registries`) or the loop's release closes it
-    (:func:`_release_registries`). On a loop its end has marked closing
-    (:mod:`tai42_kit.loop_closing`) :meth:`current` refuses with ``RuntimeError``
+    (:func:`_release_registries`). On a loop its end has marked closing,
+    :meth:`current` refuses with ``RuntimeError``
     rather than build a registry nothing would release; on a loop that lives on,
-    the next use after a release builds afresh. The map can be reached
+    the next use after a release builds afresh. A map made ``across_epochs``
+    holds one registry per loop through every epoch: no retire closes it, only
+    the loop's release. The map can be reached
     from multiple threads (each running its own loop), so every explicit access
     is serialized under a ``threading.Lock``.
     """
 
-    def __init__(self, factory: Callable[[], R]) -> None:
+    def __init__(self, factory: Callable[[], R], *, across_epochs: bool = False) -> None:
         """Map each loop's epochs to registries ``factory`` builds, and join the maps a release closes."""
         self._factory = factory
+        self._across_epochs = across_epochs
         self._registries: WeakKeyDictionary[AbstractEventLoop, dict[int, R]] = WeakKeyDictionary()
         self._lock = threading.Lock()
         _LOOP_REGISTRY_MAPS.add(self)
@@ -155,7 +162,7 @@ class LoopRegistryMap[R: ResourceRegistry]:
         """
         loop = asyncio.get_running_loop()
         refuse_lease_on_closing_loop(loop, type(self).__name__, "serve a registry")
-        epoch = current_client_epoch()
+        epoch = _EVERY_EPOCH if self._across_epochs else current_client_epoch()
         with self._lock:
             per_epoch = self._registries.get(loop)
             if per_epoch is None:
@@ -188,10 +195,13 @@ async def _release_registries() -> None:
     """Close every epoch's registry of every loop-bound registry map on the running loop.
 
     The running loop's end, and an application's shutdown on a loop that lives on, call it
-    (through :func:`~tai42_kit.loop_bound.release_loop_bound_resources`). Every registry is tried
-    even after a failure; the failures are raised together as one ``ExceptionGroup``.
+    through the release of the loop-bound resources. The epochs' registries
+    close before the registries kept across epochs, so a resource built on one of those closes
+    first. Every registry is tried even after a failure; the failures are raised together as one
+    ``ExceptionGroup``.
     """
-    registries = [registry for rmap in list(_LOOP_REGISTRY_MAPS) for registry in rmap._every_epoch_for_running_loop()]
+    maps = sorted(_LOOP_REGISTRY_MAPS, key=lambda rmap: rmap._across_epochs)
+    registries = [registry for rmap in maps for registry in rmap._every_epoch_for_running_loop()]
     await _close_each(registries, "errors releasing the loop's loop-bound registries")
 
 

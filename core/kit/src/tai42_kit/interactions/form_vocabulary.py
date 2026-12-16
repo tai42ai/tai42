@@ -1,15 +1,19 @@
 """The platform's form vocabulary: the ``visibleWhen`` evaluator, the drawing order, slot text and the form constants.
 
 Every surface that validates, renders or evaluates a channel form reads these names, so a form draws,
-orders and hides its fields, and writes its display slots' values, the same way on every channel. The
+orders and hides its fields, places its display elements among them, and writes its display slots'
+values, the same way on every channel. A page's elements are its wire dicts: ``{"kind": "field",
+"name": ...}`` for a field, a display block's dict for every other ``kind``. The
 date-key names are defined once in the contract, beside the build-time date rules, and listed here with
 the rest of the vocabulary.
 """
 
 from __future__ import annotations
 
+import datetime
 import math
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -24,12 +28,19 @@ __all__ = [
     "RADIO_OPTION_THRESHOLD",
     "TIME_OF_KEY",
     "VISIBLE_WHEN_OPS",
+    "display_blocks_of",
     "display_slot_text",
     "drawing_order",
     "drawn_number_bounds",
+    "element_drawing_order",
     "evaluate_visible_when",
+    "field_names_of",
     "hidden_fields",
+    "range_end_floors",
 ]
+
+#: The ``kind`` of a page element that is an input field; every other kind is a display block.
+_FIELD_KIND: Final = "field"
 
 #: The ``visibleWhen`` operators; exactly one of them rides a predicate.
 VISIBLE_WHEN_OPS: Final = ("equals", "in", "notEmpty")
@@ -103,6 +114,44 @@ def drawn_number_bounds(prop: Mapping[str, Any]) -> tuple[int | float | None, in
     return low, high
 
 
+def _written_date(value: Any) -> str | None:
+    # A ``format: date`` value that names a real calendar day, else None.
+    if not isinstance(value, str) or re.fullmatch(FORMAT_PATTERNS["date"], value) is None:
+        return None
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def range_end_floors(properties: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, str]:
+    """The lower bound each date-range END draws from its START's current value, by END name.
+
+    An END (a ``format: date`` property whose ``rangeStart`` names a declared ``format: date``
+    property) gets an entry while its START is shown for ``values`` and holds a real calendar date,
+    and its own ``minDate`` is absent or earlier than that date: the entry is the START's date, so
+    the END's date control draws no day before the START. The bound shapes only what a surface
+    draws; the answer's check keeps reading the declared schema and judges the order itself.
+    """
+    hidden = hidden_fields(properties, values)
+    floors: dict[str, str] = {}
+    for name, end in properties.items():
+        if not isinstance(end, Mapping) or end.get("format") != "date":
+            continue
+        start_name = end.get("rangeStart")
+        if not isinstance(start_name, str) or start_name in hidden:
+            continue
+        start = properties.get(start_name)
+        if not isinstance(start, Mapping) or start.get("format") != "date":
+            continue
+        date = _written_date(values.get(start_name))
+        own_min = end.get("minDate")
+        if date is not None and not (isinstance(own_min, str) and own_min >= date):
+            floors[str(name)] = date
+    return floors
+
+
 def evaluate_visible_when(predicate: Mapping[str, Any], values: Mapping[str, Any]) -> bool:
     """Whether a property with ``predicate`` is VISIBLE given the submitted ``values``.
 
@@ -136,32 +185,57 @@ def hidden_fields(properties: Mapping[str, Any], values: Mapping[str, Any]) -> s
     return hidden
 
 
-def drawing_order(names: list[str], properties: Mapping[str, Any]) -> list[str]:
-    """``names`` in drawing order: each ``timeOf`` time moved to sit right after the date it names.
+def _is_field(element: Mapping[str, Any]) -> bool:
+    return element.get("kind") == _FIELD_KIND
 
-    ``names`` is one page's fields, or every property of a page-less form or a readback, in their
-    given order. A time moves only when the name it points at is in ``names`` and does not itself
-    point at another listed name; any other time (its date not listed, a chain of times, a cycle)
-    keeps its place. Every name appears exactly once and every other name keeps its relative
-    order. Pure and idempotent, so every walker that orders the same list draws it the same way.
+
+def field_names_of(elements: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The names of a page's field elements, in page order."""
+    return [str(element["name"]) for element in elements if _is_field(element)]
+
+
+def display_blocks_of[E: Mapping[str, Any]](elements: Sequence[E]) -> list[E]:
+    """A page's display elements, in page order."""
+    return [element for element in elements if not _is_field(element)]
+
+
+def element_drawing_order[E: Mapping[str, Any]](elements: Sequence[E], properties: Mapping[str, Any]) -> list[E]:
+    """A page's ``elements`` in drawing order: each ``timeOf`` time's field moved right after its date's.
+
+    A field element's time moves only when the date it points at is a field element of the page and
+    does not itself point at another listed field; any other time (its date not listed, a chain of
+    times, a cycle) keeps its place. Every other element, display elements included, keeps its
+    relative place, so a display element declared between a date and its time draws after the time.
+    Every element appears exactly once. Pure and idempotent, so every walker that orders the same
+    page draws it the same way.
     """
-    listed = set(names)
+    listed = set(field_names_of(elements))
     target_of: dict[str, str] = {}
-    for name in names:
+    for name in listed:
         prop = properties.get(name)
         date_name = prop.get(TIME_OF_KEY) if isinstance(prop, Mapping) else None
         if isinstance(date_name, str) and date_name != name and date_name in listed:
             target_of[name] = date_name
-    times_of: dict[str, list[str]] = {}
-    for name in names:
-        date_name = target_of.get(name)
+    times_of: dict[str, list[E]] = {}
+    for element in elements:
+        date_name = target_of.get(element["name"]) if _is_field(element) else None
         if date_name is not None and date_name not in target_of:
-            times_of.setdefault(date_name, []).append(name)
-    moved = {time_name for time_names in times_of.values() for time_name in time_names}
-    ordered: list[str] = []
-    for name in names:
-        if name in moved:
+            times_of.setdefault(date_name, []).append(element)
+    moved = {id(time) for times in times_of.values() for time in times}
+    ordered: list[E] = []
+    for element in elements:
+        if id(element) in moved:
             continue
-        ordered.append(name)
-        ordered.extend(times_of.get(name, ()))
+        ordered.append(element)
+        if _is_field(element):
+            ordered.extend(times_of.get(element["name"], ()))
     return ordered
+
+
+def drawing_order(names: list[str], properties: Mapping[str, Any]) -> list[str]:
+    """``names`` in drawing order: :func:`element_drawing_order` over a page of field elements only.
+
+    ``names`` is a list of fields with no display elements among them — every property of a
+    page-less form, or a readback — in their given order.
+    """
+    return field_names_of(element_drawing_order([{"kind": _FIELD_KIND, "name": name} for name in names], properties))

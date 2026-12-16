@@ -41,7 +41,8 @@ from tai42_skeleton.runs.connections_used import connection_used_record, noting_
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.settings import tool_search_settings
-from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts, nested_in_open_run
+from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts
+from tai42_skeleton.tools.door_run import nested_in_open_run
 
 #: Writes one bridge event of the acting turn: ``(event, data)``.
 BridgeEventWriter = Callable[[str, dict[str, Any]], Awaitable[None]]

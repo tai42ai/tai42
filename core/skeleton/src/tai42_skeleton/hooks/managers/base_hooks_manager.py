@@ -15,7 +15,7 @@ from tai42_contract.errors import ErrorKind, OperationError
 if TYPE_CHECKING:
     from tai42_kit.interactions import DoorContractOutcome
 
-    from tai42_skeleton.tools.state_binding import BindingCheck
+    from tai42_skeleton.tools.binding_save import BindingRegion
 
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks.models import HookParams, HookSubject, TopicVerifierBinding
@@ -249,37 +249,41 @@ class BaseHooksManager(ABC):
         """Register the hook described by ``params``, the register door's write; return whether it was newly added.
 
         Each stored template id it and its binding name is the writer's use of that file; then
-        :meth:`_write`.
+        :meth:`_write`, which attaches the binding's templates.
         """
-        from tai42_skeleton.tools import state_binding
+        from tai42_skeleton.tools import binding_save
 
         await assert_templates_usable(hook_template_refs(params), ValueError)
-        return await self._write(params, state_binding.validate_and_attach_binding)
+        return await self._write(params, binding_save.saved_binding)
 
     async def restore(self, params: HookParams) -> bool:
         """Store the restored hook ``params``, the backup restore's write; return whether it was newly added.
 
         A restore is no principal's use: each stored template id it and its binding name must be
-        a stored file the records hold, and none is rendered; then :meth:`_write`.
+        a stored file the records hold, none is rendered and no template is attached; then
+        :meth:`_write`.
         """
-        from tai42_skeleton.tools import state_binding
+        from tai42_skeleton.tools import binding_save
 
         await assert_templates_recorded(hook_template_refs(params), ValueError)
-        return await self._write(params, state_binding.validate_restored_binding)
+        return await self._write(params, binding_save.restored_binding)
 
-    async def _write(self, params: HookParams, check_binding: BindingCheck) -> bool:
+    async def _write(self, params: HookParams, binding_region: BindingRegion) -> bool:
         """Store ``params`` once its references are checked; return whether it was newly added.
 
-        The inline expressions render and compile, then a carried state binding passes the
-        entry's ``check_binding`` and its templates are attached, then the backend stores the
-        hook. A refusal raises before anything is stored.
+        The inline expressions render and compile, then a carried state binding opens the entry's
+        ``binding_region`` and the backend stores the hook inside it. A refusal raises before
+        anything is stored; a store failure detaches what the region attached.
         """
         from tai42_skeleton.app import instance
 
         await self.validate_jq_fields(params)
-        if params.state_binding is not None:
-            await check_binding(instance.app, params.state_binding)
-        return await self._store_hook(params)
+        if params.state_binding is None:
+            return await self._store_hook(params)
+        from tai42_skeleton.tools.programs_attach_guard import hook_holder
+
+        async with binding_region(instance.app, params.state_binding, holder=hook_holder(params.name)):
+            return await self._store_hook(params)
 
     @abstractmethod
     async def _store_hook(self, params: HookParams) -> bool:

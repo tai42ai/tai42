@@ -27,7 +27,7 @@ from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 if TYPE_CHECKING:
-    from tai42_skeleton.tools.state_binding import BindingCheck
+    from tai42_skeleton.tools.binding_save import BindingRegion
 
 logger = logging.getLogger(__name__)
 
@@ -201,32 +201,39 @@ async def write_target_config(config: TargetConversationConfig, *, store: Conver
 
     A carried state binding's stored ids are the writer's use of them; then :func:`_store_target_config`.
     """
-    from tai42_skeleton.tools import state_binding
+    from tai42_skeleton.tools import binding_save
 
-    return await _store_target_config(config, store, state_binding.validate_and_attach_binding)
+    return await _store_target_config(config, store, binding_save.saved_binding)
 
 
 async def restore_target_config(config: TargetConversationConfig, *, store: ConversationTargetConfigStore) -> bool:
     """Write the restored ``config``; return whether the row is newly created.
 
-    A carried state binding's stored ids must be stored files the records hold, none rendered;
-    then :func:`_store_target_config`.
+    A carried state binding's templates must already be attached and its stored ids must be stored
+    files the records hold, none rendered; then :func:`_store_target_config`.
     """
-    from tai42_skeleton.tools import state_binding
+    from tai42_skeleton.tools import binding_save
 
-    return await _store_target_config(config, store, state_binding.validate_restored_binding)
+    return await _store_target_config(config, store, binding_save.restored_binding)
 
 
 async def _store_target_config(
-    config: TargetConversationConfig, store: ConversationTargetConfigStore, check_binding: BindingCheck
+    config: TargetConversationConfig, store: ConversationTargetConfigStore, region: BindingRegion
 ) -> bool:
-    """A carried state binding passes ``check_binding`` and its templates are attached, then the row is stored.
+    """A carried state binding opens its save ``region`` and the row is stored inside it.
 
-    The target's existence is NOT judged here: it is the door's rule against the live registries,
-    so a restored config may name a target a later section restores or a later registration provides.
+    A failed store so detaches what the region attached. The target's existence is NOT judged
+    here: it is the door's rule against the live registries, so a restored config may name a target
+    a later section restores or a later registration provides.
     """
-    if config.state_binding is not None:
-        from tai42_skeleton.app import instance
+    if config.state_binding is None:
+        return await store.upsert(config)
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.tools.programs_attach_guard import conversation_config_holder
 
-        await check_binding(instance.app, config.state_binding)
-    return await store.upsert(config)
+    async with region(
+        instance.app,
+        config.state_binding,
+        holder=conversation_config_holder(config.target_kind, config.target_name),
+    ):
+        return await store.upsert(config)

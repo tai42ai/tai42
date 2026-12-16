@@ -1,7 +1,7 @@
 """The delivery-state machine over an answer record.
 
 The exactly-once send lease and the provisional / delivered / failed / receipt transitions,
-plus the outbound reverse index (keyspace 3) and the message refs.
+plus the outbound reverse index (keyspace 3), the message refs and each conversation's newest inbound.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from tai42_skeleton.conversations.record_scripts import (
 from tai42_skeleton.conversations.record_send_scripts import (
     _INDEX_OUTBOUND_LUA,
 )
-from tai42_skeleton.conversations.record_store_base import RecordStoreBase
+from tai42_skeleton.conversations.record_store_base import RecordStoreBase, decode_landing
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         grace_deadline = now + self.settings.delivery_grace_seconds
         keys = self._record_keys(message_id, DeliveryStatus.PROVISIONAL)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     _PROVISIONAL_LUA,
@@ -96,6 +96,8 @@ class RecordDeliveryMixin(RecordStoreBase):
                     self._index_score(DeliveryStatus.DELIVERED, now),
                 )
             )
+        await self._announce_landed(message_id, landing)
+        return landing.code
 
     async def mark_delivered(
         self, message_id: str, sends: list[SentMessage], attempts: int, now: float, token: str
@@ -107,7 +109,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         """
         keys = self._record_keys(message_id, DeliveryStatus.DELIVERED)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     _DELIVERED_LUA,
@@ -122,6 +124,8 @@ class RecordDeliveryMixin(RecordStoreBase):
                     self._index_score(DeliveryStatus.DELIVERED, now),
                 )
             )
+        await self._announce_landed(message_id, landing)
+        return landing.code
 
     async def mark_failed(
         self, message_id: str, attempts: int, now: float, token: str, *, sends: list[SentMessage]
@@ -140,7 +144,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         """
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            result = int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     _FAILED_LUA,
@@ -155,6 +159,8 @@ class RecordDeliveryMixin(RecordStoreBase):
                     _sends_json(sends),
                 )
             )
+        await self._announce_landed(message_id, landing)
+        result = landing.code
         if result == 2:
             logger.warning(
                 "conversations: record %r failed while a receipt was parked; the parked receipt is dropped "
@@ -180,7 +186,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         """
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            result = int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     _UNREADABLE_LUA,
@@ -192,6 +198,8 @@ class RecordDeliveryMixin(RecordStoreBase):
                     self._index_score(DeliveryStatus.FAILED, now),
                 )
             )
+        await self._announce_landed(message_id, landing)
+        result = landing.code
         if result == 2:
             logger.warning(
                 "conversations: record %r unreadable while a receipt was parked; the parked receipt is dropped "
@@ -235,7 +243,7 @@ class RecordDeliveryMixin(RecordStoreBase):
 
     async def _apply_receipt(self, keys: list[str], message_id: str, target: DeliveryStatus, now: float) -> int:
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
+            landing = decode_landing(
                 await eval_script(
                     r,
                     _RECEIPT_LUA,
@@ -248,6 +256,8 @@ class RecordDeliveryMixin(RecordStoreBase):
                     self._index_score(target, now),
                 )
             )
+        await self._announce_landed(message_id, landing)
+        return landing.code
 
     # -- outbound reverse index (keyspace 3) ---------------------------------
 
@@ -298,6 +308,34 @@ class RecordDeliveryMixin(RecordStoreBase):
                 for message_id in members
                 if await awaited(r.exists(self.settings.keyspace.record_key(message_id)))
             ]
+
+    async def newest_inbound_message_id(
+        self, channel: str, our_identity: str | None, client_address: str
+    ) -> str | None:
+        """The medium id of the newest message the participant sent on this conversation, or ``None``.
+
+        ``None`` when no such message was recorded within the answer retention. A conversation keyed
+        without our identity holds no message ref, so it has no newest inbound either.
+        """
+        if our_identity is None:
+            return None
+        key = self.settings.keyspace.newest_inbound_key(channel, our_identity, client_address)
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            raw = await awaited(r.get(key))
+        if raw is None:
+            return None
+        return raw.decode() if isinstance(raw, bytes) else raw
+
+    async def record_newest_inbound(
+        self, channel: str, our_identity: str, client_address: str, medium_message_id: str
+    ) -> None:
+        """Set ``medium_message_id`` as the newest message the participant sent on this conversation.
+
+        Kept for the answer retention from this write. A store fault raises.
+        """
+        key = self.settings.keyspace.newest_inbound_key(channel, our_identity, client_address)
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            await awaited(r.set(key, medium_message_id, px=self.settings.answer_retention_ttl_seconds * 1000))
 
     async def resolve_outbound(self, channel: str, outbound_id: str) -> str | None:
         """The ``message_id`` an outbound provider id maps to, or ``None`` when the index holds no such id.

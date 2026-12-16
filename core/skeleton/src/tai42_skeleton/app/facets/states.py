@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         StateTemplateDocument,
         StateUnit,
         TemplateJqApplyResult,
+        TemplateJqCall,
         TemplateJqReference,
         TemplateJqResult,
         UnitCommitResult,
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
         WritesPage,
     )
 
-    from tai42_skeleton.states.outbox.models import OutboxRow
+    from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
     from tai42_skeleton.states.service.pending_saves import RetryOutcome
     from tai42_skeleton.states.service.template_jq import ResolvedProgram
 
@@ -169,9 +170,13 @@ class StatesFacet(_Facet):
     async def attach(self, state: str, template: str, body: AttachBody) -> list[HeldPendingSave]:
         """Attach ``template`` to ``state`` with ``body``.
 
-        Returns the saves held by a failed save the validators and reconcilers read past.
+        Returns the saves held by a failed save or by a reply's outcome the validators and reconcilers read past.
         """
         return await self._app._states_service.attach(state, template, body)
+
+    async def check_attach(self, state: str, template: str, body: AttachBody) -> None:
+        """Admit the attach ``attach`` would perform, without writing; raises its refusal."""
+        await self._app._states_service.check_attach(state, template, body)
 
     async def update_attachment_declarations(
         self,
@@ -183,7 +188,7 @@ class StatesFacet(_Facet):
     ) -> list[HeldPendingSave]:
         """Update the per-template ``declarations`` of ``template``'s attachment on ``state``.
 
-        Returns the saves held by a failed save the validators and reconcilers read past.
+        Returns the saves held by a failed save or by a reply's outcome the validators and reconcilers read past.
         """
         return await self._app._states_service.update_attachment_declarations(
             state, template, declarations, options=options
@@ -194,22 +199,32 @@ class StatesFacet(_Facet):
         return await self._app._states_service.detach(state, template)
 
     # -- backup restore --
+    def attachments_lock(self) -> AbstractAsyncContextManager[None]:
+        """Hold the fleet-wide attachments lock for the body; a nested hold in the same task is a no-op.
+
+        Skeleton-only (a door binding's save region), off the ``AppStates`` protocol.
+        """
+        return self._app._states_service.attachments_lock()
+
     async def drain_pending_saves(
         self, state: str, *, held: Literal["raise", "skip", "count"], scan: str
     ) -> list[HeldPendingSave]:
-        """Apply ``state``'s pending saves first; a save held by a failed one is raised on, skipped or counted.
+        """Apply ``state``'s pending saves first; a held save is raised on, skipped or counted.
 
         Skeleton-only (the backup section's export/restore and other whole-state scans), off the
         ``AppStates`` protocol.
         """
         return await self._app._states_service.drain_pending_saves(state, held=held, scan=scan)
 
-    async def drain_target_saves(self, target_kind: str, target_name: str) -> list[str]:
-        """Finish the pending saves under one conversation target; the lines naming the saves that cannot finish.
+    async def drain_saves_for_erase(
+        self, target_kind: str, target_name: str, subjects: Sequence[tuple[str, str]]
+    ) -> list[str]:
+        """Finish the pending saves on the ``(kind, key)`` subjects an erase under one target clears.
 
-        Skeleton-only (the conversation reset's forget), off the ``AppStates`` protocol.
+        The lines naming the saves that cannot finish. Skeleton-only (the conversation reset's
+        forget), off the ``AppStates`` protocol.
         """
-        return await self._app._states_service.drain_target_saves(target_kind, target_name)
+        return await self._app._states_service.drain_saves_for_erase(target_kind, target_name, subjects)
 
     async def settle_person_writes(self, target_kind: str, target_name: str, person_id: str) -> None:
         """Wait out every write on a ``person`` subject that took its person gate before this call.
@@ -221,9 +236,9 @@ class StatesFacet(_Facet):
 
     # -- pending saves (skeleton-only operator doors, off the ``AppStates`` protocol) --
     async def list_pending_saves(
-        self, *, status: Literal["outstanding", "failed"] | None, limit: int, before: int | None
+        self, *, status: PendingSavesFilter | None, limit: int, before: int | None
     ) -> tuple[list[OutboxRow], dict[str, int]]:
-        """One page of outstanding pending saves newest first, and the per-status row counts."""
+        """One page of outstanding pending saves and the row counts per status."""
         return await self._app._states_service.list_pending_saves(status=status, limit=limit, before=before)
 
     async def get_pending_save(self, row_id: int) -> OutboxRow | None:
@@ -235,7 +250,7 @@ class StatesFacet(_Facet):
         return await self._app._states_service.retry_pending_save(row_id)
 
     async def discard_pending_save(self, row_id: int, *, principal: str | None) -> OutboxRow | None:
-        """Drop the failed save ``row_id`` for good; ``None`` when it is not failed."""
+        """Drop the failed save, or the one awaiting its reply's outcome, ``row_id`` for good; ``None`` when neither."""
         return await self._app._states_service.discard_pending_save(row_id, principal=principal)
 
     async def restore_configuration(self, payload: dict[str, Any], report: dict[str, Any]) -> None:
@@ -304,6 +319,12 @@ class StatesFacet(_Facet):
     ) -> TemplateJqResult:
         """Evaluate template ``name``'s jq program against ``subject`` under ``state`` without writing."""
         return await self._app._states_service.eval_template_jq(state, subject, name, params)
+
+    async def eval_template_jq_batch(
+        self, state: str, subject: StateSubject, calls: Sequence[TemplateJqCall]
+    ) -> list[TemplateJqResult]:
+        """Evaluate every input program call in ``calls`` against ``subject`` under ``state`` in one pass, in order."""
+        return await self._app._states_service.eval_template_jq_batch(state, subject, calls)
 
     async def apply_template_jq(
         self,

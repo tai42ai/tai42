@@ -1,53 +1,57 @@
-"""The kit sandbox conformance suite, run against a REAL ``LocalSandbox``.
+"""The kit sandbox conformance suite, run against a ``LocalSandbox`` on the stand-in tools of :mod:`fake_host`.
 
-Unlike a container provider (whose conformance needs a live engine and is an
-e2e-only leg), the direct/host provider needs no external dependency — a host
-subprocess is always available — so this runs as a normal local gate. Every spec
-the suite builds pins ``network="egress"`` (the only tier this provider accepts),
-and the provider-appropriate reject case is an unenforceable cap.
+Each item of the suite is its own test, on a sandbox of its own. The network items probe a session's reach
+by real dials from inside its namespaces, so they run where the host makes those namespaces; here the
+config gives no network probe and the suite leaves them out. A session's ``PATH`` starts with the stand-in
+tools, so a command reading its directory or its temporary directory reads the session's.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxSession, SandboxSessionSpec
-from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
+from tai42_contract.sandbox import (
+    PreparedEnvironment,
+    PreparedEnvironmentPackages,
+    ProviderCapabilities,
+    SandboxEnvironmentCapability,
+    SandboxSessionSpec,
+)
+from tai42_kit.sandbox import SANDBOX_CONFORMANCE_ITEMS, SandboxConformanceConfig, SandboxConformanceItem
+from tai42_kit.sandbox.conformance_harness import EnvironmentTemplate
 
-import tai42_sandbox_local
+from tai42_sandbox_local.provider import LocalSandbox
+from tai42_sandbox_local.testing import session_objects_reader
 
-# The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset(
-    {"sleep_session", "remove_workspace", "list_dir", "directory_transfer", "prepare_environment"}
+# What this provider's capabilities offer: the three tiers and their reach, isolation none, a session's env and
+# a directory environment.
+_SUPPORTS = ProviderCapabilities(
+    tiers=frozenset({"none", "internal", "egress"}),
+    egress_allow_list=True,
+    internal_cidrs=True,
+    isolation=frozenset({"none"}),
+    create_env=True,
+    environment=SandboxEnvironmentCapability(form="directory"),
 )
 
+# A package per list, each installed by the stand-in ``pip`` or ``npm`` as a command of its name.
+_ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
+    definition=PreparedEnvironment(
+        base_image="host",
+        packages=PreparedEnvironmentPackages(pip=["conf-pip-tool"], npm=["conf-npm-tool"]),
+        home_path="/home/user",
+    ),
+    probes=(("conf-pip-tool",), ("conf-npm-tool",)),
+)
 
-def _session_objects_reader(root: Path) -> Callable[[SandboxSession], Awaitable[str]]:
-    """The host's account of a session's objects: its key's compute directories and records, its disk and sidecar.
-
-    A session's processes are host processes, whose records the suite's process-list reader
-    already covers.
-    """
-
-    async def describe(session: SandboxSession) -> str:
-        key = (await session.info()).workspace_key
-        control = root / ".tai-sandbox"
-        computes = sorted(path for path in control.glob(f"{key}.*") if path.is_dir())
-        places = [*computes, *([root / key] if (root / key).is_dir() else [])]
-        if not places:
-            raise AssertionError(f"the host shows no object for workspace {key}")
-        listing = [str(path) for place in places for path in [place, *sorted(place.rglob("*"))]]
-        files = [*(compute / "compute.json" for compute in computes), control / f"{key}.json"]
-        return "\n".join([*listing, *(path.read_text(encoding="utf-8") for path in files if path.is_file())])
-
-    return describe
+# The ledger is the in-process Redis every sandbox of a test is given; nothing dials this address.
+_LEDGER_URL = "redis://ledger.test:6379/0"
 
 
 def _cap_reject_spec() -> SandboxSessionSpec:
-    """A spec this provider must reject: a resource cap it cannot enforce. Pinned to
-    ``network="egress"`` so only the cap — never the network tier — is the cause."""
+    """A spec this provider must reject: a resource cap it cannot enforce, on a tier it offers."""
     return SandboxSessionSpec(
         image="host",
         workspace_key="conf-cap",
@@ -55,22 +59,25 @@ def _cap_reject_spec() -> SandboxSessionSpec:
         network="egress",
         cpu=1.0,
         memory_mb=256,
+        home_path="/home/user",
         ttl_seconds=300,
         env={"IGNORED": SecretStr("x")},
     )
 
 
-async def test_local_sandbox_passes_kit_conformance(
-    sandbox: tai42_sandbox_local.LocalSandbox, local_root: Path
+@pytest.mark.parametrize("item", SANDBOX_CONFORMANCE_ITEMS, ids=lambda item: item.name)
+async def test_local_sandbox_passes_kit_conformance_item(
+    item: SandboxConformanceItem, sandbox: LocalSandbox, local_root: Path, stand_in_path: str
 ) -> None:
     config = SandboxConformanceConfig(
         image="host",
-        make_peer=tai42_sandbox_local.LocalSandbox,
-        describe_session_objects=_session_objects_reader(local_root),
+        make_peer=LocalSandbox,
+        describe=session_objects_reader(local_root),
+        redis_url=_LEDGER_URL,
+        supports=_SUPPORTS,
         reject_specs=(_cap_reject_spec(),),
-        refused_verbs=_REFUSED_VERBS,
-        # This provider supports persistent workspaces via its writable root, so the
-        # persistent-survives-reap case runs (it is NOT listed as a reject).
         check_persistent_survives=True,
+        environment_template=_ENVIRONMENT_TEMPLATE,
     )
-    await run_sandbox_conformance(sandbox, config)
+    line = await item.run(sandbox, config)
+    assert line in (None, f"{item.name} left out: the config gives no network probe")

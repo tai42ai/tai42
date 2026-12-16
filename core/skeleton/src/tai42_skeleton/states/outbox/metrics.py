@@ -29,6 +29,8 @@ class OutboxMetrics:
     notify_failures: Counter
     notice_reader_lookup_failures: Counter
     sweep_errors: Counter
+    outcome_release_failures: Counter
+    outcome_unmade: Counter
     drain_waits: Counter
     drain_wait_seconds: Histogram
     apply_latency_seconds: Histogram
@@ -61,7 +63,10 @@ def outbox_metrics() -> OutboxMetrics:
                 divergences=Counter(
                     "tai42_state_outbox_divergences", "Pending state saves whose apply diverged from the projection."
                 ),
-                discarded=Counter("tai42_state_outbox_discarded", "Failed pending state saves discarded."),
+                discarded=Counter(
+                    "tai42_state_outbox_discarded",
+                    "Pending state saves discarded: failed ones and ones held for their reply.",
+                ),
                 retried=Counter("tai42_state_outbox_retried", "Failed pending state saves retried."),
                 lock_waits=Counter(
                     "tai42_state_outbox_lock_waits", "Applies that found a subject lock held past the lock timeout."
@@ -75,6 +80,15 @@ def outbox_metrics() -> OutboxMetrics:
                     "whether or not the notice was then written.",
                 ),
                 sweep_errors=Counter("tai42_state_outbox_sweep_errors", "Outbox sweep passes that raised."),
+                outcome_release_failures=Counter(
+                    "tai42_state_outbox_outcome_release_failures",
+                    "Releases of what a turn holds for its reply's outcome, or deletions of it unmade, "
+                    "that failed when the turn landed.",
+                ),
+                outcome_unmade=Counter(
+                    "tai42_state_outbox_outcome_unmade",
+                    "Rows awaiting a reply's outcome, deleted unmade because the turn landed without it.",
+                ),
                 drain_waits=Counter(
                     "tai42_state_outbox_drain_waits",
                     "Reads and run entries that waited for a subject's pending save.",
@@ -87,7 +101,8 @@ def outbox_metrics() -> OutboxMetrics:
                 ),
                 apply_latency_seconds=Histogram(
                     "tai42_state_outbox_apply_latency_seconds",
-                    "Time from a pending save's enqueue to its records applied.",
+                    "Time from a pending save becoming applicable (enqueued, released by its turn's reply, or "
+                    "retried by an operator) to its records applied.",
                 ),
                 rows=Gauge(
                     "tai42_state_outbox_rows",
@@ -97,7 +112,8 @@ def outbox_metrics() -> OutboxMetrics:
                 ),
                 oldest_age_seconds=Gauge(
                     "tai42_state_outbox_oldest_age_seconds",
-                    "Age of the oldest outstanding pending state save.",
+                    "Time since the oldest pending state save became applicable (enqueued, released by its turn's "
+                    "reply, or retried by an operator); rows still held for a turn's reply are left out.",
                     multiprocess_mode="livemax",
                 ),
             )

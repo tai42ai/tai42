@@ -21,6 +21,13 @@ carries none there. :func:`date_bound_keys` is the one answer to "which bounds a
 binding, a declaration, a forward and a send value goes through it. A merged ``rangeStart`` pair
 draws one range control under its START, so its carriers sit under the START's component name and
 hold the pair's merged bounds, never looser than either end.
+
+A date-range END drawn as its own ``CalendarPicker`` beside a ``format: date`` START
+(:func:`floor_ends`) binds ``min-date`` to ``<cname>__floor`` instead: the lower bound the picker
+draws, which follows the START (:func:`floor_carriers`, the platform rule
+``tai42_kit.interactions.range_end_floors``) and falls back to the END's own ``minDate``. It is
+no declared bound: the declared ``minDate`` stays the schema's, read back by an ask-less form's
+endpoint from ``__min``, which such an END then sends unbound; an ask's END sends no ``__min``.
 """
 
 from __future__ import annotations
@@ -33,7 +40,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.channels import ChannelInputError
-from tai42_kit.interactions import FORM_WEEKDAYS
+from tai42_kit.interactions import FORM_WEEKDAYS, range_end_floors
 
 from tai42_channel_whatsapp.flows_choices import is_choice_field
 
@@ -61,10 +68,9 @@ DATE_BOUND_KEYS = tuple(_BOUND_KEY_TYPES)
 
 @dataclass(frozen=True)
 class _Carrier:
-    """One per-send bound carrier: its suffix, schema key, bound control member, and whether it holds a list."""
+    """One per-send carrier of a ``CalendarPicker`` bound: its suffix, bound member, and whether it holds a list."""
 
     suffix: str
-    key: str
     member: str
     holds_list: bool
 
@@ -78,12 +84,21 @@ class _Carrier:
         return {"type": "string", "__example__": ""}
 
 
-_MIN = _Carrier("__min", "minDate", "min-date", holds_list=False)
-_MAX = _Carrier("__max", "maxDate", "max-date", holds_list=False)
-_UNAVAILABLE = _Carrier("__unavailable", "unavailableDates", "unavailable-dates", holds_list=True)
-_DAYS = _Carrier("__days", "unavailableDates", "include-days", holds_list=True)
+@dataclass(frozen=True)
+class _BoundCarrier(_Carrier):
+    """A carrier of a declared schema bound: the schema key whose value it carries."""
+
+    key: str
+
+
+_MIN = _BoundCarrier("__min", "min-date", holds_list=False, key="minDate")
+_MAX = _BoundCarrier("__max", "max-date", holds_list=False, key="maxDate")
+_UNAVAILABLE = _BoundCarrier("__unavailable", "unavailable-dates", holds_list=True, key="unavailableDates")
+_DAYS = _BoundCarrier("__days", "include-days", holds_list=True, key="unavailableDates")
 _CARRIERS = (_MIN, _MAX, _UNAVAILABLE, _DAYS)
-DATE_BOUND_SUFFIXES = tuple(carrier.suffix for carrier in _CARRIERS)
+# The lower bound a date-range END's picker draws from its START: no schema key, never read back.
+_FLOOR = _Carrier("__floor", "min-date", holds_list=False)
+DATE_BOUND_SUFFIXES = (*(carrier.suffix for carrier in _CARRIERS), _FLOOR.suffix)
 
 
 def carries_date_bounds(prop: Any) -> bool:
@@ -140,10 +155,61 @@ def date_bound_keys(prop: Any, range_end: Any = None) -> frozenset[str]:
     )
 
 
-def _declared_carriers(prop: Any, range_end: Any) -> list[_Carrier]:
+def _declared_carriers(prop: Any, range_end: Any) -> list[_BoundCarrier]:
     # The carriers of the bounds a date field declares (:func:`date_bound_keys`), in table order.
     keys = date_bound_keys(prop, range_end)
     return [carrier for carrier in _CARRIERS if carrier.key in keys]
+
+
+def _field_carriers(prop: Any, range_end: Any, *, floored: bool, every_screen: bool) -> list[_Carrier]:
+    # A date field's carriers: its declared ones, and for a floored END (:func:`floor_ends`) its floor,
+    # which takes ``min-date`` from ``__min``; ``__min`` stays only where the endpoint reads every
+    # screen's bounds back (``every_screen``, an ask-less form).
+    declared: list[_Carrier] = list(_declared_carriers(prop, range_end))
+    if not floored:
+        return declared
+    return [carrier for carrier in declared if every_screen or carrier is not _MIN] + [_FLOOR]
+
+
+def floor_ends(properties: dict[str, Any], option_fields: set[str], range_merges: dict[str, str]) -> frozenset[str]:
+    """The date-range ENDs whose picker draws a floor carrier: each draws its own ``CalendarPicker``.
+
+    An END not merged into a range control (``range_merges``, the form's ``END -> START`` map) and
+    drawn as a ``CalendarPicker`` (:func:`draws_calendar_picker`) whose ``rangeStart`` names a date
+    field (:func:`is_date_field`).
+    """
+    ends: set[str] = set()
+    for name, prop in properties.items():
+        if name in range_merges or not draws_calendar_picker(name, prop, option_fields):
+            continue
+        start = prop.get("rangeStart")
+        if isinstance(start, str) and is_date_field(properties.get(start)):
+            ends.add(name)
+    return frozenset(ends)
+
+
+def floor_carriers(
+    properties: dict[str, Any],
+    names: dict[str, str],
+    option_fields: set[str],
+    range_merges: dict[str, str],
+    fields: list[str],
+    values: dict[str, Any],
+) -> dict[str, str]:
+    """The floor carrier of each floored END among ``fields`` (:func:`floor_ends`) for the answer ``values``.
+
+    The floor is the START's date while the platform rule gives one
+    (``tai42_kit.interactions.range_end_floors``), else the END's own ``minDate``, else ``""``,
+    the vendor's absent bound.
+    """
+    floors = range_end_floors(properties, values)
+    ends = floor_ends(properties, option_fields, range_merges)
+    carriers: dict[str, str] = {}
+    for name in fields:
+        if name in ends:
+            own_min = properties[name].get(_MIN.key)
+            carriers[_FLOOR.name(names[name])] = floors.get(name) or (own_min if isinstance(own_min, str) else "")
+    return carriers
 
 
 def reads_bound_carriers(name: str, prop: Any, option_fields: set[str], *, every_screen: bool) -> bool:
@@ -159,48 +225,62 @@ def reads_bound_carriers(name: str, prop: Any, option_fields: set[str], *, every
     return every_screen or draws_calendar_picker(name, prop, option_fields)
 
 
-def _control_carriers(name: str, prop: Any, option_fields: set[str], range_end: Any) -> list[_Carrier]:
-    # The declared carriers a field's own control reads: a CalendarPicker's, none for any other control.
+def _control_carriers(
+    name: str, prop: Any, option_fields: set[str], range_end: Any, *, floored: bool
+) -> list[_Carrier]:
+    # The carriers a field's own control reads: a CalendarPicker's, none for any other control.
     if not reads_bound_carriers(name, prop, option_fields, every_screen=False):
         return []
-    return _declared_carriers(prop, range_end)
+    return _field_carriers(prop, range_end, floored=floored, every_screen=False)
 
 
-def date_bound_bindings(cname: str, prop: Any, range_end: Any = None) -> dict[str, str]:
-    """The ``CalendarPicker`` members binding each declared bound to its carrier (``"${data.<carrier>}"``).
+def date_bound_bindings(cname: str, prop: Any, range_end: Any = None, *, floored: bool) -> dict[str, str]:
+    """The ``CalendarPicker`` members binding each of its carriers (``"${data.<carrier>}"``).
 
     Called only for a field drawn as a ``CalendarPicker`` (a merged range START with its END's
-    definition as ``range_end``).
+    definition as ``range_end``); a ``floored`` END (:func:`floor_ends`) binds ``min-date`` to its floor.
     """
-    return {carrier.member: f"${{data.{carrier.name(cname)}}}" for carrier in _declared_carriers(prop, range_end)}
+    carriers = _field_carriers(prop, range_end, floored=floored, every_screen=False)
+    return {carrier.member: f"${{data.{carrier.name(cname)}}}" for carrier in carriers}
 
 
 def control_bound_decls(
-    name: str, cname: str, prop: Any, option_fields: set[str], range_end: Any = None
+    name: str, cname: str, prop: Any, option_fields: set[str], range_end: Any = None, *, floored: bool
 ) -> dict[str, Any]:
-    """The screen-``data`` declarations of the bound carriers a date field's ``CalendarPicker`` binds (else none)."""
-    return {carrier.name(cname): carrier.decl() for carrier in _control_carriers(name, prop, option_fields, range_end)}
-
-
-def control_bound_forwards(
-    name: str, cname: str, prop: Any, option_fields: set[str], range_end: Any = None
-) -> dict[str, str]:
-    """The navigate-payload entries carrying the bound carriers a date field's control binds to the next screen."""
+    """The screen-``data`` declarations of the carriers a date field's ``CalendarPicker`` binds (else none)."""
     return {
-        carrier.name(cname): f"${{data.{carrier.name(cname)}}}"
-        for carrier in _control_carriers(name, prop, option_fields, range_end)
+        carrier.name(cname): carrier.decl()
+        for carrier in _control_carriers(name, prop, option_fields, range_end, floored=floored)
     }
 
 
-def date_bound_decls(cname: str, prop: Any, range_end: Any = None) -> dict[str, Any]:
-    """The screen-``data`` declarations of every bound carrier a date field declares: a string or a string array."""
-    return {carrier.name(cname): carrier.decl() for carrier in _declared_carriers(prop, range_end)}
+def control_bound_forwards(
+    name: str, cname: str, prop: Any, option_fields: set[str], range_end: Any = None, *, floored: bool
+) -> dict[str, str]:
+    """The navigate-payload entries carrying the carriers a date field's control binds to the next screen."""
+    return {
+        carrier.name(cname): f"${{data.{carrier.name(cname)}}}"
+        for carrier in _control_carriers(name, prop, option_fields, range_end, floored=floored)
+    }
 
 
-def date_bound_values(cname: str, prop: Any, range_end: Any = None) -> dict[str, Any]:
-    """The per-send values of a date field's bound carriers.
+def date_bound_decls(cname: str, prop: Any, range_end: Any = None, *, floored: bool) -> dict[str, Any]:
+    """The screen-``data`` declarations of every carrier the data endpoint reads on each screen of an ask-less form.
 
-    For a merged range START (``range_end`` given) the values are never looser than either end:
+    Every bound carrier a date field declares, a ``floored`` END's floor beside them: a string or a string array.
+    """
+    carriers = _field_carriers(prop, range_end, floored=floored, every_screen=True)
+    return {carrier.name(cname): carrier.decl() for carrier in carriers}
+
+
+def date_bound_values(
+    cname: str, prop: Any, range_end: Any = None, *, floored: bool, every_screen: bool
+) -> dict[str, Any]:
+    """The per-send values of a date field's declared bound carriers the screen data holds.
+
+    The carriers are those :func:`date_bound_keys` names, less the ``__min`` a ``floored`` END
+    (:func:`floor_ends`) sends only with ``every_screen``; the floor's own value is
+    :func:`floor_carriers`'. For a merged range START (``range_end`` given) the values are never looser than either end:
     ``__min`` is the later ``minDate``, ``__max`` the earlier ``maxDate`` (ISO dates sort lexically),
     and the exclusions are the union of both ends'. ``__unavailable`` holds the excluded explicit
     dates (order kept, de-duplicated); ``__days`` the codes of every weekday not excluded, all seven
@@ -217,7 +297,10 @@ def date_bound_values(cname: str, prop: Any, range_end: Any = None) -> dict[str,
         dates, days = _union_exclusions(ends)
         values[_UNAVAILABLE.name(cname)] = dates
         values[_DAYS.name(cname)] = [_WEEKDAY_CODES[day] for day in FORM_WEEKDAYS if day not in days]
-    return values
+    sent = {
+        carrier.name(cname) for carrier in _field_carriers(prop, range_end, floored=floored, every_screen=every_screen)
+    }
+    return {name: value for name, value in values.items() if name in sent}
 
 
 def merged_range_bound_values(cname: str, start: str, end: str, properties: dict[str, Any]) -> dict[str, Any]:
@@ -230,7 +313,7 @@ def merged_range_bound_values(cname: str, start: str, end: str, properties: dict
     :func:`~tai42_channel_whatsapp.flows_components.range_pairs`, which reads no bound key, so the
     pair cannot fall back to two controls here.
     """
-    values = date_bound_values(cname, properties[start], properties[end])
+    values = date_bound_values(cname, properties[start], properties[end], floored=False, every_screen=False)
     earliest, latest = values.get(_MIN.name(cname)), values.get(_MAX.name(cname))
     if earliest is not None and latest is not None and earliest > latest:
         raise ChannelInputError(
@@ -283,18 +366,25 @@ def forwarded_bound_carriers(
     *,
     every_screen: bool,
 ) -> list[str]:
-    """The bound carriers a step answer forwards to the next screen.
+    """The carriers a step answer forwards to the next screen.
 
-    With ``every_screen`` every date field's declared carriers (the data endpoint reads them at each
-    step); else those of each field among ``later_fields`` whose carriers are read
+    With ``every_screen`` every date field's carriers (the data endpoint reads them at each step);
+    else those of each field among ``later_fields`` whose carriers are read
     (:func:`reads_bound_carriers`), which only the next screens' ``CalendarPicker`` controls bind.
+    A floored END's floor is among them (:func:`floor_ends`).
     """
     fields = list(properties) if every_screen else later_fields
+    floored = floor_ends(properties, option_fields, range_merges)
     return [
         carrier.name(names[name])
         for name, end in date_field_ends(fields, properties, range_merges)
         if reads_bound_carriers(name, properties[name], option_fields, every_screen=every_screen)
-        for carrier in _declared_carriers(properties[name], properties.get(end) if end else None)
+        for carrier in _field_carriers(
+            properties[name],
+            properties.get(end) if end else None,
+            floored=name in floored,
+            every_screen=every_screen,
+        )
     ]
 
 

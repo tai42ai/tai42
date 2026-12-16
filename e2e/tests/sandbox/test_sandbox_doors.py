@@ -60,6 +60,7 @@ async def test_identity_door_absent_is_honest_and_carries_policy(bare_stack: Tai
     assert info["module"] is None, info
     assert info["sessions"] == 0, info
     assert info["policy"].keys() >= _POLICY_FIELDS, info
+    assert (info["tiers_enforced"], info["egress_allow_list"], info["prepared_environments"]) == ([], False, 0), info
 
 
 @pytest.mark.needs("setting:tai42_e2e_fixtures.sandbox_provider")
@@ -71,6 +72,10 @@ async def test_identity_door_present_names_the_provider_and_carries_policy(sandb
     assert info["module"] == _FAKE_PROVIDER_MODULE, info
     assert info["provider"], info
     assert info["policy"].keys() >= _POLICY_FIELDS, info
+    assert info["tiers_enforced"] == ["none", "internal", "egress"], info
+    assert info["egress_allow_list"] is False, info
+    assert isinstance(info["prepared_environments"], int), info
+    assert isinstance(info["sessions"], int), info
 
 
 # ---- kind-status row, both states ----------------------------------------

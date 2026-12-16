@@ -36,6 +36,9 @@ RECORDING_CHANNEL_MODULE = "tai42_e2e_fixtures.recording_channel"
 #: The fake connect-ask step, registered on the connections facade at the module's import.
 CONNECT_ASK_STEP_MODULE = "tai42_e2e_fixtures.connect_ask_step"
 
+#: The platform's lookups answering the sign-in kind's way-host names, so a session's create resolves them.
+SIGNIN_WAY_HOSTS_RESOLVING_MODULE = "tai42_e2e_fixtures.signin_way_hosts_resolving"
+
 #: The title of the outside MCP server the sessions stack mounts: its tools are named ``<title>_<tool>``.
 SESSIONS_MOUNTED_MCP_TITLE = "mounted"
 
@@ -86,11 +89,16 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     ``session_input_schedule_task`` so a schedule's fire writes an input, and the builtin ``session_wait`` and
     ``connection_request`` load. The connections
     and marketplace routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
-    through the stack's stub sign-in service where it has one; the fake connect-ask step is registered."""
+    through the stack's stub sign-in service where it has one; the fake connect-ask step is registered, and the
+    platform's lookups answer the sign-in kind's way-host names."""
     base = build_agent_templates_stack(res, variants)
     manifest = {
         **base.manifest,
-        "lifecycle_modules": [*base.manifest.get("lifecycle_modules", []), CONNECT_ASK_STEP_MODULE],
+        "lifecycle_modules": [
+            *base.manifest.get("lifecycle_modules", []),
+            CONNECT_ASK_STEP_MODULE,
+            SIGNIN_WAY_HOSTS_RESOLVING_MODULE,
+        ],
         "routers_modules": [
             *base.manifest["routers_modules"],
             "tai42_skeleton.routers.sessions",

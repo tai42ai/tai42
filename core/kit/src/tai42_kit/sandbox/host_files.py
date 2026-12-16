@@ -1,21 +1,35 @@
-"""How a host provider answers the kit about a workspace directory's entries and moves its regular files.
+"""How a host provider answers the kit about a workspace directory's entries and moves its files and directories.
 
-An entry's answer is the host's ``lstat`` of the path, a link's target its own text. A transfer moves regular files
-alone, at the path the kit resolved. The path is opened without blocking and its kind read on the open descriptor,
-so a FIFO, a device or a socket is refused at once and no thread waits on it; the blocking part runs off the loop.
+An entry's answer is the host's ``lstat`` of the path, a link's target its own text. A file transfer moves regular
+files alone, at the path the kit resolved. A read opens the path without blocking and reads its kind on the open
+descriptor, and a write reads its kind before writing, so a FIFO, a device or a socket is refused at once and no
+thread waits on it; the blocking part runs off the loop. A write lands whole by a new entry in the file's directory
+renamed over it, or not at all; a directory that takes no new entry refuses the write. A directory transfer is a tar
+stream of every entry as it is, its members named from inside the directory, each member of a put laid where the
+session sees its name.
 """
 
 from __future__ import annotations
 
 import asyncio
 import errno
+import functools
+import io
 import os
+import secrets
 import stat
+import tarfile
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
-from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxIsADirectoryError
+from tai42_contract.sandbox import SandboxDirEntry, SandboxError, SandboxFileNotFoundError, SandboxIsADirectoryError
 
+from tai42_kit.sandbox.dir_listing import dir_entry_kind
 from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.tar_members import walk_member_landing
 
 
 def stat_host_path(path: str) -> PathEntry | None:
@@ -53,18 +67,22 @@ async def read_host_file(path: str) -> bytes:
 
 
 async def write_host_file(path: str, data: bytes) -> None:
-    """Write ``data`` to the regular file at the host ``path``.
+    """Write ``data`` to the regular file at the host ``path``, a link there writing its target.
 
     Its missing directories are made; a path that is no regular file, or cannot be one, raises the base
-    :class:`SandboxError` naming ``path``.
+    :class:`SandboxError` naming ``path``. The write lands by a new entry in the file's directory, so a directory that
+    takes none (no write permission on it, another user's file in a sticky directory, a file that is a mount point)
+    raises the base :class:`SandboxError` naming ``path`` and leaves the file as it was. A write whose caller is
+    cancelled before it lands never lands: the file is as it was, then and after the write's thread ends.
     """
+    landing = _Landing()
     try:
-        await asyncio.to_thread(_write_regular_file, path, data)
+        await asyncio.to_thread(_write_regular_file, path, data, landing)
+    except asyncio.CancelledError:
+        landing.abandon()
+        raise
     except OSError as exc:
-        # A FIFO with no reader, or a socket, refuses a non-blocking writer's open.
-        if exc.errno == errno.ENXIO:
-            raise _not_a_regular_file(path) from exc
-        raise SandboxError(f"sandbox put_file failed for {path!r}: {exc}") from exc
+        raise SandboxError(f"sandbox put_file failed for {path!r}: {exc.strerror}") from exc
 
 
 def _read_regular_file(path: str) -> bytes:
@@ -81,18 +99,181 @@ def _read_regular_file(path: str) -> bytes:
         os.close(fd)
 
 
-def _write_regular_file(path: str, data: bytes) -> None:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | os.O_CLOEXEC, 0o666)
+class _Landing:
+    """A write's one landing, which its caller's cancel and its rename decide under one lock, whichever comes first.
+
+    The lock is held for a rename at most, so the loop's cancel waits on no write.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._abandoned = False
+
+    def abandon(self) -> None:
+        with self._lock:
+            self._abandoned = True
+
+    def land(self, written: str, path: str) -> bool:
+        """Rename ``written`` over ``path``, unless the write was abandoned; whether it landed."""
+        with self._lock:
+            if self._abandoned:
+                return False
+            os.replace(written, path)
+            return True
+
+
+def _write_regular_file(path: str, data: bytes, landing: _Landing) -> None:
+    target = os.path.realpath(path)
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    mode = _regular_file_mode(target, named=path)
+    fd, written = _open_beside(target)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise _not_a_regular_file(path)
-        os.ftruncate(fd, 0)
-        with open(fd, "wb", closefd=False) as file:
-            file.write(data)
-    finally:
-        os.close(fd)
+        try:
+            if mode is not None:
+                os.fchmod(fd, mode)
+            with open(fd, "wb", closefd=False) as file:
+                file.write(data)
+        finally:
+            os.close(fd)
+        landed = landing.land(written, target)
+    except BaseException:
+        os.unlink(written)
+        raise
+    if not landed:
+        os.unlink(written)
+
+
+def _regular_file_mode(path: str, *, named: str) -> int | None:
+    """The permission bits of the regular file at ``path``; ``None`` where nothing is there, anything else refused."""
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return None
+    if stat.S_ISDIR(mode):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), named)
+    if not stat.S_ISREG(mode):
+        raise _not_a_regular_file(named)
+    return stat.S_IMODE(mode)
+
+
+def _open_beside(path: str) -> tuple[int, str]:
+    """A new file, open for writing, of a short random name in ``path``'s directory: its descriptor and its path."""
+    written = os.path.join(os.path.dirname(path), f".put-{secrets.token_hex(8)}")
+    return os.open(written, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666), written
 
 
 def _not_a_regular_file(path: str) -> SandboxError:
     return SandboxError(f"sandbox path {path!r} is not a regular file")
+
+
+def list_host_directory(path: str) -> list[SandboxDirEntry]:
+    """Every entry of the host directory ``path``, by name, each read as it is and not followed.
+
+    A path that names nothing is :class:`SandboxFileNotFoundError`; any other failure the base :class:`SandboxError`.
+    """
+    try:
+        with os.scandir(path) as scan:
+            entries = sorted(scan, key=lambda entry: entry.name)
+            return [_listed(entry) for entry in entries]
+    except FileNotFoundError as exc:
+        raise SandboxFileNotFoundError(path) from exc
+    except OSError as exc:
+        raise SandboxError(f"sandbox list_dir failed for {path!r}: {exc}") from exc
+
+
+def _listed(entry: os.DirEntry[str]) -> SandboxDirEntry:
+    found = entry.stat(follow_symlinks=False)
+    return SandboxDirEntry(
+        name=entry.name,
+        kind=dir_entry_kind(found.st_mode),
+        bytes=found.st_size if entry.is_file() else 0,
+        modified_at=datetime.fromtimestamp(found.st_mtime, tz=UTC),
+    )
+
+
+async def pack_host_directory(path: str) -> bytes:
+    """The host directory ``path`` as a tar stream of every entry, its members ``.`` and ``./…``."""
+    return await asyncio.to_thread(_pack, path)
+
+
+def _pack(path: str) -> bytes:
+    buffer = io.BytesIO()
+    try:
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            archive.add(path, arcname=".")
+    except OSError as exc:
+        raise SandboxError(f"sandbox get_file(directory=True) failed for {path!r}: {exc}") from exc
+    return buffer.getvalue()
+
+
+async def unpack_into_host_directory(
+    path: str, tar_stream: bytes, *, root: str, host_path: Callable[[str], str]
+) -> None:
+    """Land every member of ``tar_stream`` under the workspace directory ``path``, made where missing, as it is.
+
+    ``path`` and the workspace ``root`` are the session's paths, ``host_path`` the host path of one under ``root``.
+    Each member lands where the kit's landing rule puts it, walked in the session's view through what stands as the
+    members before it left it: the landing the kit judged. Each keeps its mode and its kind, a link its target as
+    given. A member that is no directory takes the place of the file, link or fifo standing at its name; a directory
+    there stays.
+    """
+    landings = _SessionLandings(path=path, root=root, host_path=host_path)
+    await asyncio.to_thread(_unpack, host_path(path), tar_stream, landings)
+
+
+def _unpack(path: str, tar_stream: bytes, landings: _SessionLandings) -> None:
+    try:
+        # errorlevel 2: a member tarfile lays only in part (a link it cannot make, a mode or time it cannot set)
+        # raises, where the default logs it and goes on.
+        with (
+            asyncio.Runner() as walks,
+            tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:", errorlevel=2) as archive,
+        ):
+            os.makedirs(path, exist_ok=True)
+            laid = functools.partial(landings.laid, walks)
+            archive.extractall(path, filter=laid)  # noqa: S202 - every member's landing was judged
+    except (tarfile.TarError, OSError) as exc:
+        raise SandboxError(f"sandbox put_file(directory=True) failed for {path!r}: {exc}") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class _SessionLandings:
+    """Where a member of a tar unpacked in the session's directory ``path`` lands on the host."""
+
+    path: str
+    root: str
+    host_path: Callable[[str], str]
+    _host_landings: dict[tarfile.TarInfo, str] = field(default_factory=dict, init=False)
+
+    def laid(self, walks: asyncio.Runner, member: tarfile.TarInfo, _directory: str) -> tarfile.TarInfo:
+        """``member`` named by the host path of its landing, the entry there removed first where both are no directory.
+
+        Its landing is where the kit's landing rule puts it, the one the kit judged. Extraction itself would open a
+        standing fifo or write through a standing link for a file, and refuse a fifo over anything that stands.
+        tarfile hands each directory back once every member is laid, and it lands where it was laid.
+        """
+        host_landing = self._host_landings.get(member)
+        if host_landing is None:
+            landing, _ = walks.run(
+                walk_member_landing(
+                    member.name, directory=member.isdir(), path=self.path, root=self.root, stat=self._stat
+                )
+            )
+            host_landing = self.host_path(landing)
+            if not member.isdir():
+                _remove_what_stands(host_landing)
+            self._host_landings[member] = host_landing
+        return member.replace(name=host_landing, deep=False)
+
+    async def _stat(self, path: str) -> PathEntry | None:
+        return stat_host_path(self.host_path(path))
+
+
+def _remove_what_stands(landing: str) -> None:
+    """Remove the entry at the host path ``landing`` where it is no directory."""
+    try:
+        standing = os.lstat(landing).st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(standing):
+        os.unlink(landing)

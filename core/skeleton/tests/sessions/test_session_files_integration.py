@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from tai42_contract.errors import UnavailableError
 from tai42_contract.sandbox import SandboxError
-from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.session import PathEntry
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -29,7 +28,7 @@ from tai42_skeleton.sessions.actor.compute import ComputeState, compute_state
 from tai42_skeleton.sessions.reaper import walk_session
 from tai42_skeleton.sessions.store import read_record
 
-from ..sandbox.in_memory_provider import InMemorySandbox
+from ..sandbox.in_memory_provider import InMemorySession
 from .conftest import PreparingSandbox, SessionWorld, TarringSession, moment_past, walked
 
 pytestmark = pytest.mark.integration
@@ -100,7 +99,7 @@ async def test_a_put_on_a_failed_session_wakes_its_compute_and_the_compute_stays
     record = await read_record(session_id)
     assert record is not None
     assert (record.state, await compute_state(record.sandbox_session_id)) == ("failed", "running")
-    assert world.sandbox.destroyed == [(session_id, False)]
+    assert (world.sandbox.destroyed, world.sandbox.removed) == ([session_id], [])
     assert (await world.event_names(session_id)).count("session.woke") == 1
     assert await get_session_file(session_id, "woken.txt") == WorkspaceRead(content=b"y", directory=False)
 
@@ -176,12 +175,12 @@ async def test_the_door_answers_every_other_refusal_by_its_kind_with_its_own_tex
 async def test_the_door_refuses_a_file_verb_at_another_kind_than_a_regular_file(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answered = TarringSession.stat_path
+    answered = TarringSession._stat
 
     async def a_pipe(self: TarringSession, path: str) -> PathEntry | None:
         return PathEntry("other", None) if path.endswith("/pipe") else await answered(self, path)
 
-    monkeypatch.setattr(TarringSession, "stat_path", a_pipe)
+    monkeypatch.setattr(TarringSession, "_stat", a_pipe)
     session_id = await world.opened()
     with pytest.raises(ConflictError, match=r"^path 'pipe' is not a regular file$"):
         await get_session_file(session_id, "pipe")
@@ -192,10 +191,7 @@ async def test_the_door_refuses_a_file_verb_at_another_kind_than_a_regular_file(
 async def test_the_door_answers_a_directory_verb_the_provider_lacks_as_not_supported(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def a_runtime_without_directory_verbs(self: PreparingSandbox, spec: Any) -> ManagedSandboxSession:
-        return await InMemorySandbox._create_session_resources(self, spec)
-
-    monkeypatch.setattr(PreparingSandbox, "_create_session_resources", a_runtime_without_directory_verbs)
+    monkeypatch.setattr(PreparingSandbox, "session_cls", InMemorySession)
     session_id = await world.opened()
     await put_session_file(session_id, "skills/a.md", b"a", directory=False)
     with pytest.raises(NotSupportedError, match=r"^get_file\(directory=True\): not supported by "):
@@ -212,7 +208,7 @@ async def test_a_failure_of_the_runtime_is_the_interrupted_transfer(
     async def a_failing_read(self: TarringSession, path: str) -> bytes:
         raise SandboxError("boom")
 
-    monkeypatch.setattr(TarringSession, "get_file", a_failing_read)
+    monkeypatch.setattr(TarringSession, "_get_file", a_failing_read)
     session_id = await world.opened()
     await put_session_file(session_id, "notes.txt", b"n", directory=False)
     with pytest.raises(UnavailableError, match=r"^the transfer was interrupted: boom$"):
@@ -241,7 +237,7 @@ async def test_a_get_of_a_directory_with_no_accept_answers_its_tar(world: Sessio
     response = await router.get_session_file(make_request("GET", path_params=params))
     assert (response.status_code, response.media_type) == (200, "application/x-tar")
     with tarfile.open(fileobj=io.BytesIO(bytes(response.body))) as archive:
-        member = archive.extractfile("a.md")
+        member = archive.extractfile("./a.md")
         assert member is not None
         assert member.read() == b"a"
     file_response = await router.get_session_file(make_request("GET", path_params={**params, "path": "skills/a.md"}))

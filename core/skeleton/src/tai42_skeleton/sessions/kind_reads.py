@@ -7,6 +7,7 @@ both read it here, so the text is one.
 from __future__ import annotations
 
 from tai42_contract.agent_kinds import AgentKind
+from tai42_kit.sandbox.network import EngineHostsDeclarationError, declared_engine_hosts
 
 
 class KindDeclarationError(Exception):
@@ -16,12 +17,9 @@ class KindDeclarationError(Exception):
 def read_engine_hosts(kind: AgentKind) -> list[str]:
     """The host names ``kind`` declares now; a raise or anything but a list of strings is refused."""
     try:
-        hosts: object = kind.engine_hosts()
-    except Exception as exc:
-        raise KindDeclarationError(f"agent kind {kind.name} declares no valid engine hosts: {exc}") from exc
-    if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
-        raise KindDeclarationError(f"agent kind {kind.name} declares no valid engine hosts: {hosts!r}")
-    return list(hosts)
+        return list(declared_engine_hosts(kind.name, kind.engine_hosts))
+    except EngineHostsDeclarationError as exc:
+        raise KindDeclarationError(str(exc)) from exc.__cause__
 
 
 def read_state_lifetime(kind: AgentKind) -> int | None:

@@ -21,6 +21,7 @@ from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.states.outbox.keys import record_key
+from tai42_skeleton.states.outbox.predicates import UNAPPLIED
 from tai42_skeleton.states.schema import validate_document
 
 from .base import ApplyEntry, ApplyEntrySource, _StoreBase
@@ -630,8 +631,8 @@ class _RecordWriteStore(_StoreBase):
             # The declaration ``FOR UPDATE`` blocks every apply; a pending save enqueued since the
             # caller drained both subjects would apply under keys this fold rewrites.
             await cur.execute(
-                "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "
-                "AND (status = 'pending' OR (status = 'failed' AND records_applied_at IS NULL))) AS pending",
+                "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 constant status predicates, no input
+                f"AND {UNAPPLIED}) AS pending",
                 ([record_key(state, s) for s in (subject, into, canonical_into)],),
             )
             pending_row = await cur.fetchone()

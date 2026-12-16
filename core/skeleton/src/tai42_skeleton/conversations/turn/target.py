@@ -6,10 +6,11 @@ Builds the completed record the transition persists. The target kinds fork here:
   nothing for a designed silence, a parked run delivering later through the tool completion; a bind refusal (the key,
   the route disabled) owes the sender the ``unavailable`` line, as every kind's does.
 * ``agent`` (an agent template) and ``session`` — the turn delivers the message as an input of a session (the
-  address's, opened on its first message, for a template; the one named, for a session) and the record takes no
-  reply: the session's holder sends its replies, its dropped input's line and a turn with no reply's line to the
-  address in its one send order. A refusal before the session took the message is the record's failed turn,
-  answered from the catalogue.
+  address's, opened on its first message, for a template; the one named, for a session) and the record names that
+  session and takes no reply: the session's holder runs the route's turn around its own
+  (:mod:`~tai42_skeleton.conversations.route_turn`) and sends its replies, its dropped input's line and a turn with
+  no reply's line to the address in its one send order. A refusal before the session took the message is the
+  record's failed turn, answered from the catalogue.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from tai42_contract.conversations import (
     ConversationRoute,
@@ -42,13 +43,33 @@ from tai42_skeleton.conversations.turn.outcome import _SilentOutcome, _tool_erro
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.routing import _Multichannel
+from tai42_skeleton.conversations.turn.unseen import read_unseen
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.attribution import run_attribution
 
 if TYPE_CHECKING:
+    from tai42_skeleton.conversations.models import TargetAction, TurnTarget
     from tai42_skeleton.conversations.turn.overlap import Batch
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
+
+
+class _TargetTurn(NamedTuple):
+    """A target turn's outcome and the facts its record keeps.
+
+    What its visit did with the target, the ids its unseen read left pending (``None`` when it
+    made no unseen read), and the target it ran against: the route's, or the session that took
+    the message.
+    """
+
+    outcome: _ToolOutcome
+    target_action: TargetAction
+    unseen_pending: list[str] | None
+    target: TurnTarget
+
+
+def _route_target(route: ConversationRoute) -> TurnTarget:
+    return route.target_kind, route.target_name
 
 
 @contextmanager
@@ -72,8 +93,12 @@ async def _target_outcome(
     form_tag: str | None = None,
     attachments: list[MediaItem] | None = None,
     location: LocationElement | None = None,
-) -> _ToolOutcome:
+) -> _TargetTurn:
     """The route's TARGET turn as an outcome: a tool dispatch (which may be silent) or a session's input.
+
+    Returned with what the turn's visit did with the target — the record's ``target_action``
+    (``"none"`` on every return here that runs no target) — and the ids the unseen read listed still
+    pending, the record's ``unseen_pending`` (``None`` when no read was made or it failed).
 
     The single dispatch both the plain and the multichannel paths route ordinary text to. ``person``, ``params``,
     ``form`` (the structured inbound submission), ``form_tag`` (the caller-set opaque per-send tag that rode back with
@@ -83,7 +108,8 @@ async def _target_outcome(
     A thread whose effective mode is ``manual`` runs NO target turn — no tool dispatch, no session input — and
     produces no reply: the outcome is silent (terminal on the channel door, a delivered marker on the api door). This
     is where the suppression lives, so a pairing turn — dispatched on its own path, never through here — stays live
-    and a first-contact greeting still prepends onto the silent outcome.
+    and a first-contact greeting still prepends onto the silent outcome. The suppressed turn records
+    ``target_action="none"``, so the next turn a tool target runs reads it in its ``turn.unseen``.
 
     The run's generic attribution is deposited HERE — the single seam every target turn routes
     through — so the run chokepoint the target reaches stamps its trace with this
@@ -96,23 +122,50 @@ async def _target_outcome(
     (contextvars propagate into the engine's fan-out), can learn which turn it serves and read
     the pending seam with the turn's lead ``message_id``.
 
-    A ``tool`` target's turn alone reads the pair's reply window
-    (:func:`read_turn_reply_window` over the record's channel, our identity and client address),
-    once, into the payload's ``turn`` block; a failed read runs no tool: it is logged and the turn
-    takes the recorded client-safe ``error`` outcome. A session's input carries nothing of the window.
+    A ``tool`` target's turn reads the thread's unseen (:func:`read_unseen`, without the turn's
+    own batch) and the pair's reply window (:func:`read_turn_reply_window` over the record's channel,
+    our identity and client address), each once, into the payload's ``turn`` block; a failed read runs
+    no tool: it is logged and the turn takes the recorded client-safe ``error`` outcome. A session's
+    turn reads its unseen in its holder, right before it runs.
 
     The working-on-it loop starts once a target will run: a queued turn, a turn in a manual-mode
-    thread and a failed window read show no indicator.
+    thread and a failed read show no indicator.
+
+    A message a session took records that session as its target, ``target_action`` ``"none"`` and its reply
+    pending: the session's holder marks it ``"started"`` when its turn is handed the message.
     """
     turn_token = set_conversation_turn(
         ConversationTurnRef(message_id=batch.lead.message_id, route_name=route.route_name)
     )
     try:
         if await effective_mode(route, intake.thread_id) == "manual":
-            return _SilentOutcome()
+            return _TargetTurn(_SilentOutcome(), "none", None, _route_target(route))
         if route.target_kind != "tool":
             with _target_running(route, intake, person):
-                return await session_turn._run_session_turn(route, text, record=intake, attachments=attachments)
+                delivered = await session_turn._run_session_turn(route, text, record=intake, attachments=attachments)
+            if isinstance(delivered, session_turn.SessionTaken):
+                return _TargetTurn(delivered.outcome, "none", None, ("session", delivered.session_id))
+            return _TargetTurn(delivered, "none", None, _route_target(route))
+        try:
+            unseen = await read_unseen(
+                route.route_name,
+                intake.thread_id,
+                target=(route.target_kind, route.target_name),
+                skip=frozenset(record.message_id for record in [*batch.members, *batch.superseded]),
+                after=batch.newest,
+            )
+        except Exception as exc:
+            # No turn runs without what the participant saw since the target's last turn.
+            logger.exception(
+                "conversations: reading the unseen of thread %r on route %r failed with %s",
+                intake.thread_id,
+                route.route_name,
+                type(exc).__name__,
+            )
+            return _TargetTurn(
+                _tool_error(f"unseen read failed ({type(exc).__name__})"), "none", None, _route_target(route)
+            )
+        pending = unseen.pending_ids
         try:
             window = await read_turn_reply_window(door_channel(intake.door), intake.our_identity, intake.client_address)
         except Exception as exc:
@@ -123,9 +176,11 @@ async def _target_outcome(
                 route.route_name,
                 type(exc).__name__,
             )
-            return _tool_error(f"reply window read failed ({type(exc).__name__})")
+            return _TargetTurn(
+                _tool_error(f"reply window read failed ({type(exc).__name__})"), "none", pending, _route_target(route)
+            )
         with _target_running(route, intake, person):
-            return await tool_turn._run_tool_turn(
+            outcome, action = await tool_turn._run_tool_turn(
                 route,
                 text,
                 intake.thread_id,
@@ -139,18 +194,20 @@ async def _target_outcome(
                 record=intake,
                 batch=batch,
                 reply_window=window,
+                unseen=unseen,
             )
+            return _TargetTurn(outcome, action, pending, _route_target(route))
     finally:
         reset_conversation_turn(turn_token)
 
 
-async def _resolve_event_person(
+async def _resolve_existing_person(
     route: ConversationRoute, intake: ConversationRecord, multichannel: _Multichannel | None
 ) -> Person | None:
-    """The EXISTING person an event turn carries in its tool payload, resolved READ-ONLY.
+    """The EXISTING person of ``intake``'s thread, resolved READ-ONLY: an event turn's, or a session turn's.
 
     A linked-person thread (``bridge:@person:{id}``) names it by id, otherwise a multichannel
-    route reads it by the sending address. An event NEVER mints identity, so a thread with no
+    route reads it by the sending address. Neither turn mints identity, so a thread with no
     such person carries no person fields — exactly like a plain, non-multichannel thread.
     """
     person_id = person_id_of(intake.thread_id)
@@ -200,40 +257,28 @@ async def _resolve_turn_record(
     can never classify as a command).
 
     An EVENT turn takes its own branch first: it resolves any existing person READ-ONLY
-    (:func:`_resolve_event_person`) and carries the person fields into the tool payload exactly
+    (:func:`_resolve_existing_person`) and carries the person fields into the tool payload exactly
     as a message turn would, but runs NONE of the person-WRITE path — no provisional mint, no
     greeting, no classify — because a structured event has no human sender to admit.
     """
     if intake.inbound_kind == "event":
-        person = await _resolve_event_person(route, intake, multichannel)
-        return (
-            _outcome_record(
-                intake,
-                await _target_outcome(route, intake, text, batch, person, params, form, form_tag),
-                route,
-            ),
-            None,
-        )
+        person = await _resolve_existing_person(route, intake, multichannel)
+        turn = await _target_outcome(route, intake, text, batch, person, params, form, form_tag)
+        return _turn_record(intake, route, turn), None
 
     if multichannel is None:
-        return (
-            _outcome_record(
-                intake,
-                await _target_outcome(
-                    route,
-                    intake,
-                    text,
-                    batch,
-                    params=params,
-                    form=form,
-                    form_tag=form_tag,
-                    attachments=attachments,
-                    location=location,
-                ),
-                route,
-            ),
-            None,
+        turn = await _target_outcome(
+            route,
+            intake,
+            text,
+            batch,
+            params=params,
+            form=form,
+            form_tag=form_tag,
+            attachments=attachments,
+            location=location,
         )
+        return _turn_record(intake, route, turn), None
 
     try:
         person, created = await cache.get_conversations_manager().persons.ensure_provisional(
@@ -243,20 +288,31 @@ async def _resolve_turn_record(
         # The sender's person is being erased: the turn takes the error outcome with the refusal
         # as its detail. Sent again after the erase, the address starts a fresh person.
         logger.warning("conversations: turn on route %r refused: %s", route.route_name, exc)
-        return _outcome_record(intake, _tool_error(str(exc)), route), None
+        return _turn_record(intake, route, _TargetTurn(_tool_error(str(exc)), "none", None, _route_target(route))), None
     greeting_code = await pairing._mint_and_owe_greeting(multichannel, intake.thread_id) if created else None
     action = classify(text)
     if isinstance(action, Passthrough):
-        outcome = await _target_outcome(
-            route, intake, text, batch, person, params, form, form_tag, attachments, location
-        )
+        turn = await _target_outcome(route, intake, text, batch, person, params, form, form_tag, attachments, location)
     else:
         # ``greeting_code`` is the greeting's already-minted code, if any: a first-contact
         # ``/link`` reuses it rather than minting a SECOND code that rotation would delete,
         # leaving the greeting carrying a now-dead code (a Redeem/Unlink ignore it).
         outcome = await pairing._run_pairing_turn(multichannel, person, action, greeting_code, route)
-    outcome, owed_greeting_thread_id = await pairing._deliver_with_owed_greeting(intake.thread_id, outcome)
-    return _outcome_record(intake, outcome, route), owed_greeting_thread_id
+        turn = _TargetTurn(outcome, "none", None, _route_target(route))
+    outcome, owed_greeting_thread_id = await pairing._deliver_with_owed_greeting(intake.thread_id, turn.outcome)
+    return _turn_record(intake, route, turn._replace(outcome=outcome)), owed_greeting_thread_id
+
+
+def _turn_record(intake: ConversationRecord, route: ConversationRoute, turn: _TargetTurn) -> ConversationRecord:
+    """``intake`` completed with ``turn``: its outcome and the facts of the turn on ``route``."""
+    return _outcome_record(
+        intake,
+        turn.outcome,
+        route,
+        target_action=turn.target_action,
+        target=turn.target,
+        unseen_pending=turn.unseen_pending,
+    )
 
 
 async def _complete_turn(

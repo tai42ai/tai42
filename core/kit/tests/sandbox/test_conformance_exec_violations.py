@@ -4,32 +4,26 @@ exec property it certifies.
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_exec` against deliberately
 non-conformant fakes: one that swallows a write after exit, one whose kill after exit is not
 idempotent, one that cuts a one-shot exec's stdin short or raises for its unread stdin, one whose
-kill drops the output it received before the kill, one whose command fails, one that empties the
-spec's env. A held exec that fails to start is reported as
-itself, never as the stop of the descendant it never started. The credential-channels item fails
-where a secret is in the provider's object description or on a command line, and where a reader
-reads nothing.
+kill drops the output it received before the kill, one whose command fails, and ones whose exec
+misses a name of the session's env or its home, or whose overlay loses to them, drops them or stays
+for the next exec. A held exec that fails to start is reported as
+itself, never as the stop of the descendant it never started.
 """
 
 from __future__ import annotations
 
-import dataclasses
+import re
 from collections.abc import Sequence
 from typing import ClassVar
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
-    SandboxExecHandle,
-    SandboxSession,
-    SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import ManagedSandboxSession, conformance_exec
+from tai42_kit.sandbox import conformance_exec
 from tai42_kit.sandbox.conformance_exec import (
-    check_credential_channels_are_invisible,
     check_exec_and_env,
     check_interactive_exec,
     check_kill_keeps_received_output,
@@ -44,7 +38,8 @@ from .fakes import (
     FakeExecHandle,
     FakeSandbox,
     FakeSandboxSession,
-    fake_config,
+    exported_environment,
+    permissive_sandbox_of,
 )
 
 
@@ -98,21 +93,17 @@ class _KillDropsOutputSandbox(FakeSandbox):
 
 
 class _ShortStdinSession(FakeSandboxSession):
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         # Only the part of the stdin a pipe holds reaches the command.
-        short = stdin[:65536] if stdin is not None else None
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=short, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin[:65536], timeout_seconds=timeout_seconds)
 
 
 class _ShortStdinSandbox(FakeSandbox):
@@ -120,22 +111,19 @@ class _ShortStdinSandbox(FakeSandbox):
 
 
 class _UnreadStdinRaisesSession(FakeSandboxSession):
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         # A provider that takes the command's unread stdin as a failed write.
         if stdin and argv[0] == "head":
             raise SandboxError("sandbox exec stdin write failed: the exec's stdin pipe is closed")
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _UnreadStdinRaisesSandbox(FakeSandbox):
@@ -176,34 +164,24 @@ async def test_a_kill_that_keeps_the_output_received_before_it_passes(monkeypatc
 
 
 class _HeldStartFailsSession(FakeSandboxSession):
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
         # The held exec never starts, so it writes no pidfile for the stop to read.
         if tuple(argv) == conformance_exec._BEFORE_KILL_HELD_ARGV:
             raise SandboxError("sandbox exec start failed: the runtime refused the exec")
-        return await super().exec_start(argv, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+        return super()._interactive(argv, timeout_seconds=timeout_seconds)
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
         if tuple(argv) == conformance_exec._STOP_KILL_HOLDER_ARGV:
             return ExecResult(exit_code=1, stdout="", stderr="cat: no such file")
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _HeldStartFailsSandbox(FakeSandbox):
@@ -218,78 +196,90 @@ async def test_a_held_exec_that_fails_to_start_is_reported_as_its_own_failure(mo
         )
 
 
-class _DescribedEnvSandbox(FakeSandbox):
-    """Writes the create-time env into its object, as a provider whose object description shows its env."""
+class _MisEnvironedSession(FakeSandboxSession):
+    """A session one of whose two execs, the ``interactive`` one or the one-shot, runs in another environment."""
 
-    async def describe_session_objects(self, session: SandboxSession) -> str:
-        described = await super().describe_session_objects(session)
-        spec = self.created_specs[-1]
-        return described + "\n" + " ".join(f"{k}={v.get_secret_value()}" for k, v in spec.env.items())
+    interactive: ClassVar[bool]
 
+    def _exec_environment(self, block: bytes, *, interactive: bool) -> dict[str, str]:
+        if interactive is not self.interactive:
+            return super()._exec_environment(block, interactive=interactive)
+        return self._misread(block)
 
-class _EnvOnCommandLineSession(FakeSandboxSession):
-    """Delivers an exec's env overlay on its command line, ``env K=V argv``."""
+    def _misread(self, block: bytes) -> dict[str, str]:
+        raise NotImplementedError
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
-        overlay = [f"{key}={value.get_secret_value()}" for key, value in (env or {}).items()]
-        return await super().exec_start(["env", *overlay, *argv], cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+    def _read(self, block: bytes) -> dict[str, str]:
+        return super()._exec_environment(block, interactive=self.interactive)
 
 
-class _EnvOnCommandLineSandbox(FakeSandbox):
-    session_cls: ClassVar[type[FakeSandboxSession]] = _EnvOnCommandLineSession
+class _EnvEmptyingSession(_MisEnvironedSession):
+    def _misread(self, block: bytes) -> dict[str, str]:
+        return self._read(block) | {"CONF_SECRET": ""}
 
 
-async def _describes_nothing(_session: SandboxSession) -> str:
-    return ""
+class _ImageHomeSession(_MisEnvironedSession):
+    def _misread(self, block: bytes) -> dict[str, str]:
+        return self._read(block) | {"HOME": "/root"}
 
 
-async def test_a_secret_in_the_object_description_is_caught() -> None:
-    sandbox = with_permissive_policy(_DescribedEnvSandbox())
-    with pytest.raises(AssertionError, match=r"\['spec'\] channel\(s\) is readable from the object description"):
-        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+class _OverlayUnderTheBaseSession(_MisEnvironedSession):
+    def _misread(self, block: bytes) -> dict[str, str]:
+        return self._read(block) | self._read(b"")
 
 
-async def test_a_secret_on_a_command_line_is_caught() -> None:
-    sandbox = with_permissive_policy(_EnvOnCommandLineSandbox())
-    with pytest.raises(AssertionError, match=r"\['exec'\] channel\(s\) is readable from the process list"):
-        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+class _OverlayReplacingTheBaseSession(_MisEnvironedSession):
+    def _misread(self, block: bytes) -> dict[str, str]:
+        return exported_environment(block) | {"CONF_KEPT": ""} if block else self._read(block)
 
 
-async def test_a_reader_that_describes_nothing_is_caught() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    config = dataclasses.replace(fake_config(sandbox), describe_session_objects=_describes_nothing)
-    with pytest.raises(AssertionError, match="the object description read nothing, so it proves nothing"):
-        await check_credential_channels_are_invisible(sandbox, config)
+class _OverlayKeptSession(_MisEnvironedSession):
+    """An exec's overlay stays for the execs after it."""
 
+    _kept = b""
 
-async def test_the_fake_passes_the_credential_channels_item() -> None:
-    sandbox = with_permissive_policy(FakeSandbox())
-    await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
-
-
-class _EnvEmptyingSandbox(FakeSandbox):
-    """A provider that sets each name of the spec's env with an empty value."""
-
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        emptied = {name: SecretStr("") for name in spec.env}
-        return await super()._create_session_resources(spec.model_copy(update={"env": emptied}))
+    def _misread(self, block: bytes) -> dict[str, str]:
+        self._kept = block or self._kept
+        return self._read(self._kept)
 
 
 async def test_an_exec_whose_command_fails_is_caught() -> None:
-    with pytest.raises(AssertionError, match="printenv exited 1"):
+    with pytest.raises(AssertionError, match="printenv CONF_SECRET exited 1"):
         await check_exec_and_env(with_permissive_policy(CommandFailingSandbox("printenv")), FAKE_CONFORMANCE_CONFIG)
 
 
-async def test_a_spec_env_that_is_not_the_exec_s_base_env_is_caught() -> None:
-    with pytest.raises(AssertionError, match=r"spec\.env value was not the exec's base env"):
-        await check_exec_and_env(with_permissive_policy(_EnvEmptyingSandbox()), FAKE_CONFORMANCE_CONFIG)
+async def test_an_interactive_exec_whose_command_fails_is_caught() -> None:
+    class _NoEnvironmentSession(_MisEnvironedSession):
+        interactive: ClassVar[bool] = True
+
+        def _misread(self, block: bytes) -> dict[str, str]:
+            return {}
+
+    with pytest.raises(AssertionError, match=r"the interactive printenv CONF_SECRET exited \[1\]"):
+        await check_exec_and_env(permissive_sandbox_of(_NoEnvironmentSession), FAKE_CONFORMANCE_CONFIG)
+
+
+@pytest.mark.parametrize(("interactive", "door"), [(False, "one-shot"), (True, "interactive")])
+@pytest.mark.parametrize(
+    ("session_cls", "clause"),
+    [
+        (_EnvEmptyingSession, "spec.env and the home were not the base env of"),
+        (_ImageHomeSession, "spec.env and the home were not the base env of"),
+        (_OverlayUnderTheBaseSession, "an exec's own env did not win over the base env of"),
+        (_OverlayReplacingTheBaseSession, "an exec's own env did not win over the base env of"),
+        (_OverlayKeptSession, "an earlier exec's own env reached"),
+    ],
+)
+async def test_an_exec_in_another_environment_than_its_own_over_the_session_s_is_caught(
+    session_cls: type[_MisEnvironedSession],
+    clause: str,
+    interactive: bool,
+    door: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_cls, "interactive", interactive, raising=False)
+    with pytest.raises(AssertionError, match=rf"^{re.escape(clause)} the {door} exec: "):
+        await check_exec_and_env(permissive_sandbox_of(session_cls), FAKE_CONFORMANCE_CONFIG)
 
 
 async def test_a_large_one_shot_stdin_whose_command_fails_is_caught() -> None:
@@ -302,9 +292,3 @@ async def test_an_unread_one_shot_stdin_whose_command_fails_is_caught() -> None:
         await check_one_shot_unread_stdin(
             with_permissive_policy(CommandFailingSandbox("head")), FAKE_CONFORMANCE_CONFIG
         )
-
-
-async def test_a_process_listing_that_fails_is_caught() -> None:
-    sandbox = with_permissive_policy(CommandFailingSandbox("sh"))
-    with pytest.raises(AssertionError, match="the process listing exited 1: sh: failed"):
-        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))

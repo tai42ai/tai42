@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tai42_kit.time_testing import host_time_break_lines
+from tai42_kit.host_time_check import host_time_break_lines
 
 _TESTS = Path(__file__).parent.parent
 

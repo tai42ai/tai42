@@ -17,7 +17,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.mcp import McpClient
-from tai42_e2e.session_driving import reap_until, sandbox_probe_on
+from tai42_e2e.session_driving import sandbox_probe_on
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [
@@ -32,7 +32,7 @@ pytestmark = [
 _IMAGE = "img@sha256:" + "0" * 64
 _HOME = "/home/agent"
 
-# The exec in flight across a walk: it writes its start file, then waits for its go file and ends.
+# The exec in flight across a recovery: it writes its start file, then waits for its go file and ends.
 _STARTED_FILE = "in-flight.started"
 _GO_FILE = "in-flight.go"
 _IN_FLIGHT_ARGV = ("sh", "-c", f": > {_STARTED_FILE}; while [ ! -e {_GO_FILE} ]; do sleep 0.05; done; echo done")
@@ -78,7 +78,7 @@ async def test_an_ephemeral_create_over_an_asleep_key_is_refused(
         created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         await sandbox_probe_on(mcp, "sleep", session_id=created["session_id"])
         refused = await _probe_error(mcp, "create", workspace_key=key, durability="ephemeral")
-        assert f"a session is asleep on workspace {key}" in refused, refused
+        assert f"workspace {key} has durable disks: a wake cannot change durability" in refused, refused
         woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
@@ -96,18 +96,21 @@ async def test_a_create_over_a_running_key_is_refused(sandbox_stack: TaiStack, u
 # ---- remove_workspace ------------------------------------------------------------
 
 
-async def test_remove_workspace_is_refused_while_a_row_holds_the_key_and_removes_the_kept_disk_after(
+async def test_remove_workspace_is_refused_while_a_row_holds_the_key_and_removes_the_kept_disks_after(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     key = uniq("remove")
     async with sandbox_stack.mcp() as mcp:
-        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=1)
+        created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         await sandbox_probe_on(mcp, "put", session_id=created["session_id"], path="gone.txt", data="gone")
+        held = f"workspace {key} is held by session {created['session_id']}"
         refused = await _probe_error(mcp, "remove_workspace", workspace_key=key)
-        assert f"a session is up on workspace {key}" in refused, refused
+        assert held in refused, refused
+        await sandbox_probe_on(mcp, "sleep", session_id=created["session_id"])
+        refused = await _probe_error(mcp, "remove_workspace", workspace_key=key)
+        assert held in refused, refused
 
-        # The reap ends the row and keeps the disk; the key is then rowless.
-        await reap_until(mcp, created["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"], remove_workspace=False)
         await sandbox_probe_on(mcp, "remove_workspace", workspace_key=key)
         await sandbox_probe_on(mcp, "remove_workspace", workspace_key=key)  # idempotent on a key with no disks
 
@@ -140,13 +143,14 @@ async def test_a_put_and_a_get_at_the_marker_s_path_are_refused_with_the_one_tex
         await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
-async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
+async def test_a_session_on_a_prepared_environment_finds_its_packages_on_path_and_its_home_is_a_second_disk(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     async with sandbox_stack.mcp() as mcp:
-        prepared = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
-        again = await sandbox_probe_on(mcp, "prepare", image=_IMAGE, home_path=_HOME)
-        assert (again["cache_key"], again["ref"]) == (prepared["cache_key"], prepared["ref"]), again
+        definition = {"base_image": _IMAGE, "packages": {"pip": ["probe-pip-tool"], "npm": ["probe-npm-tool"]}}
+        prepared = await sandbox_probe_on(mcp, "prepare", home_path=_HOME, **definition)
+        again = await sandbox_probe_on(mcp, "prepare", home_path=_HOME, **definition)
+        assert again == prepared, again
 
         created = await sandbox_probe_on(
             mcp,
@@ -154,13 +158,12 @@ async def test_the_home_is_a_second_disk_seeded_from_the_prepared_environment(
             workspace_key=uniq("home"),
             durability="persistent",
             home_path=_HOME,
-            prepared_environment={"cache_key": prepared["cache_key"], "ref": prepared["ref"]},
+            prepared_environment={"cache_key": prepared["cache_key"]},
         )
         session_id = created["session_id"]
-        shown = await sandbox_probe_on(
-            mcp, "exec", session_id=session_id, argv=["sh", "-c", 'cat "$HOME/.prepared-environment"']
-        )
-        assert shown["stdout"] == prepared["cache_key"], shown
+        for command in ("probe-pip-tool", "probe-npm-tool"):
+            found = await sandbox_probe_on(mcp, "exec", session_id=session_id, argv=[command])
+            assert found["exit_code"] == 0, (command, found)
         # The home is no part of the workspace the file verbs serve.
         home = await sandbox_probe_on(mcp, "exec", session_id=session_id, argv=["sh", "-c", 'printf %s "$HOME"'])
         assert not PurePosixPath(home["stdout"]).is_relative_to(created["workspace_path"]), (home, created)
@@ -222,7 +225,7 @@ async def test_the_recovery_leaves_a_live_persistent_session_alone_with_an_exec_
             await wait_for_async(started, deadline=30.0, message="the exec meant to be in flight never started")
             acts = (await sandbox_probe_on(mcp, "recover"))["acts"]
             assert not any(session_id in act or key in act for act in acts), acts
-            assert not in_flight.done(), "the exec in flight ended across the walk"
+            assert not in_flight.done(), "the exec in flight ended across the recovery"
             await sandbox_probe_on(mcp, "put", session_id=session_id, path=_GO_FILE, data="")
             finished = await in_flight
             assert (finished["exit_code"], finished["stdout"].strip()) == (0, "done"), finished
@@ -249,7 +252,7 @@ async def test_the_recovery_sleeps_a_persistent_row_whose_compute_was_lost_writi
         info = await sandbox_probe_on(mcp, "info", session_id=created["session_id"])
         assert (info["state"], info["state_cause"]) == ("asleep", "recovered"), info
         assert info["state_detail"] == (
-            f"the provider lists no object for the running row {created['session_id']} on workspace {key}"
+            f"the provider lists no compute for the running row {created['session_id']} on workspace {key}"
         ), info
         woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent")
         got = await sandbox_probe_on(mcp, "get", session_id=woken["session_id"], path="kept.txt")
@@ -257,7 +260,7 @@ async def test_the_recovery_sleeps_a_persistent_row_whose_compute_was_lost_writi
         await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
 
-async def test_the_recovery_removes_an_ephemeral_row_whose_object_is_gone(
+async def test_the_recovery_removes_an_ephemeral_row_whose_compute_is_gone(
     sandbox_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     key = uniq("lost")

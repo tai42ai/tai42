@@ -27,7 +27,7 @@ from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.backup import import_states
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
-from tai42_skeleton.tools import state_binding
+from tai42_skeleton.tools import binding_save
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
@@ -148,6 +148,17 @@ async def test_an_admin_s_restore_of_another_maker_s_private_state_lands_every_r
     assert _provider().calls[reads_before:] == []
 
 
+async def test_the_restore_writes_its_attachments_inside_one_attachments_lock(gated: StatesService) -> None:
+    payload = await _source(gated)
+    fresh = _fresh()
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await import_states(payload)
+
+    assert report.errors == []
+    assert _rows(fresh).events == [("enter",), ("attach", "alerts", "frag-by-id"), ("exit",)]
+
+
 async def test_a_declaration_row_without_its_effective_schema_is_refused_with_its_composition(
     gated: StatesService,
 ) -> None:
@@ -241,9 +252,9 @@ async def test_the_binding_restore_attaches_nothing_and_refuses_a_template_not_a
     )
     reads_before = len(_provider().calls)
     with bound_caller_identity("root", is_admin=True):
-        await state_binding.validate_restored_binding(instance.app, attached)
+        await binding_save.validate_restored_binding(instance.app, attached, holder=None)
         with pytest.raises(StateNotFoundError, match=r"^template 'frag2-by-id' is not attached on state 'alerts'$"):
-            await state_binding.validate_restored_binding(instance.app, unattached)
+            await binding_save.validate_restored_binding(instance.app, unattached, holder=None)
     assert _provider().calls[reads_before:] == []
     assert set(_rows(gated).attachments) == {("alerts", "frag-by-id")}
 

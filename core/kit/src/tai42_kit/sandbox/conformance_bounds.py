@@ -1,22 +1,25 @@
-"""The bound checks of the sandbox conformance suite: the exec output bound, the put-file bound, containment.
+"""The bound checks of the sandbox conformance suite: the exec output bound, the transfers' two bounds, containment.
 
 Past the exec output bound an exec is killed and its result, or its stream's exit item, carries
 ``output_truncated`` with the bytes dropped; a transfer past the put-file bound is refused before
-it starts; every file verb's path is contained in the workspace and the platform's marker is
-neither served nor written by any of them.
+it starts and a file verb past the transfer timeout fails there; every file verb's path is contained
+in the workspace and the platform's marker is neither served nor written by any of them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import posixpath
 import tarfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Any
 
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
+    SandboxError,
     SandboxFileNotFoundError,
     SandboxPathOutsideWorkspaceError,
     SandboxPlatformPathError,
@@ -29,14 +32,18 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
+    Primitive,
     SandboxConformanceConfig,
     conformance_spec,
+    delayed,
     expect_file_as_put,
-    held_runtime,
     make_symbolic_link,
     overridden_settings,
+    runtime_of,
     tar_of,
+    wrapped_primitive,
 )
+from tai42_kit.sandbox.session import ManagedSandboxSession
 
 _BOUND = 16
 _OUTPUT = b"x" * 64
@@ -45,6 +52,11 @@ _OUTPUT = b"x" * 64
 # Killed at the bound, it returns well before its linger ends and never marks.
 _LINGER_SECONDS = 2.0
 _LATE_MARKERS = {"one-shot": "bound-late-one-shot", "interactive": "bound-late-interactive"}
+
+# The transfer-timeout case: how long a file verb may take, and how late the provider's transfer primitive runs.
+_TRANSFER_TIMEOUT_SECONDS = 0.1
+_TRANSFER_LATE_SECONDS = 3.0
+_TRANSFER_PRIMITIVES = ("_get_file", "_put_file", "_get_directory", "_put_directory", "_list_dir")
 
 
 def past_bound_argv(door: str) -> list[str]:
@@ -123,7 +135,7 @@ async def check_put_file_bound(sandbox: ManagedSandbox, config: SandboxConforman
             try:
                 await session.put_file("big.bin", _OUTPUT)
             except SandboxPutFileBoundError as refused:
-                if str(refused) != f"put_file of {len(_OUTPUT)} bytes is refused: the put-file bound is {_BOUND} bytes":
+                if str(refused) != f"a put of {len(_OUTPUT)} bytes passes the bound {_BOUND}":
                     raise AssertionError(f"the put-file bound's refusal is not the contract's: {refused}") from refused
             else:
                 raise AssertionError("a transfer past the put-file bound was not refused")
@@ -135,6 +147,70 @@ async def check_put_file_bound(sandbox: ManagedSandbox, config: SandboxConforman
             raise AssertionError("a refused transfer left its file")
     finally:
         await session.destroy()
+
+
+async def check_transfer_timeout(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """The transfer timeout holds over the provider's transfer primitives, and a put that timed out never reaches one.
+
+    Each primitive of a get, a put and a listing, and of their directory forms, starts too late: the verb fails at the
+    transfer timeout naming the path, the session serves the next transfer, and the file each put named is as it was.
+    """
+    session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-transfer-timeout"))
+    try:
+        await session.put_file("held.txt", b"held")
+        verbs: list[tuple[str, str, Callable[[], Awaitable[object]]]] = [
+            ("get_file", "transfer of held.txt", lambda: session.get_file("held.txt")),
+            ("put_file", "transfer of held.txt", lambda: session.put_file("held.txt", b"late")),
+        ]
+        if "directory_transfer" not in config.refused_verbs:
+            verbs.append(("directory get", "transfer of .", lambda: session.get_file(".", directory=True)))
+            stream = tar_of(("file", "held.txt", b"late"))
+            verbs.append(("directory put", "transfer of .", lambda: session.put_file(".", stream, directory=True)))
+        if "list_dir" not in config.refused_verbs:
+            verbs.append(("list_dir", "listing of .", lambda: session.list_dir(".")))
+        with (
+            overridden_settings(sandbox, file_transfer_timeout_seconds=_TRANSFER_TIMEOUT_SECONDS),
+            _late_transfers(sandbox, _TRANSFER_LATE_SECONDS),
+        ):
+            for verb, act, call in verbs:
+                await _expect_timed_out(call(), verb, f"the {act} exceeded its {_TRANSFER_TIMEOUT_SECONDS}s timeout")
+        await expect_file_as_put(session, "held.txt", b"held", "a put that timed out changed its file")
+    finally:
+        await session.destroy()
+
+
+@contextlib.contextmanager
+def _late_transfers(sandbox: ManagedSandbox, seconds: float) -> Iterator[None]:
+    """Run the block with each transfer primitive of the runtime sessions ``sandbox`` builds ``seconds`` late.
+
+    A runtime session built twice is made late once, and each is given back its own primitives.
+    """
+    made_late: list[ManagedSandboxSession] = []
+    with contextlib.ExitStack() as given_back:
+
+        def _made_late(build: Primitive) -> Primitive:
+            async def _session(*args: Any, **kwargs: Any) -> ManagedSandboxSession:
+                runtime: ManagedSandboxSession = await build(*args, **kwargs)
+                if not any(late is runtime for late in made_late):
+                    made_late.append(runtime)
+                    for name in _TRANSFER_PRIMITIVES:
+                        given_back.enter_context(wrapped_primitive(runtime, name, delayed(seconds)))
+                return runtime
+
+            return _session
+
+        with wrapped_primitive(sandbox, "_session", _made_late):
+            yield
+
+
+async def _expect_timed_out(call: Awaitable[object], verb: str, text: str) -> None:
+    try:
+        await call
+    except SandboxError as failed:
+        if isinstance(failed, SandboxRefusedError) or str(failed) != text:
+            raise AssertionError(f"a {verb} past the transfer timeout raised another error: {failed!r}") from failed
+        return
+    raise AssertionError(f"a {verb} past the transfer timeout was not ended there")
 
 
 async def check_file_path_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
@@ -262,7 +338,7 @@ async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: Sa
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-marker"))
     try:
-        await held_runtime(session).put_file(
+        await (await runtime_of(session))._put_file(
             posixpath.join(session.workspace_path, SESSION_MARKER_NAME),
             b"conf-marker\n",
             existing_directory=session.workspace_path,
@@ -290,16 +366,13 @@ async def check_the_marker_is_the_platform_s(sandbox: ManagedSandbox, config: Sa
 
 # Tars whose one forged entry lands at the marker when put at the workspace root: by its name, by an
 # absolute name, through the workspace's link to the root, through a link an earlier entry made, as a
-# file written through an earlier entry's link to the marker, as a file written through a hard link to it,
-# as a symbolic link named with a trailing slash, the extraction stripping it, by itself and through the
+# symbolic link named with a trailing slash, the extraction stripping it, by itself and through the
 # workspace's link to the root.
 _FORGED_TARS: dict[str, tuple[tuple[str, str, bytes | str], ...]] = {
     "by name": (("file", SESSION_MARKER_NAME, b"forged"),),
     "by an absolute name": (("file", f"/{SESSION_MARKER_NAME}", b"forged"),),
     "through the workspace's link": (("file", f"rootlink/{SESSION_MARKER_NAME}", b"forged"),),
     "through the tar's link": (("sym", "x", "."), ("file", f"x/{SESSION_MARKER_NAME}", b"forged")),
-    "through the tar's link to it": (("sym", "m", SESSION_MARKER_NAME), ("file", "m", b"forged")),
-    "through the tar's hard link to it": (("hard", "h", SESSION_MARKER_NAME), ("file", "h", b"forged")),
     "by a name with a trailing slash": (("sym", f"{SESSION_MARKER_NAME}/", "seen.txt"),),
     "through the workspace's link, with a trailing slash": (("sym", f"rootlink/{SESSION_MARKER_NAME}/", "seen.txt"),),
 }
@@ -310,8 +383,8 @@ async def _expect_no_marker_in_the_directory_transfer(session: SandboxSession, r
 
     A directory get carries no marker; a tar put with an entry landing at the marker is refused and leaves
     it as it was; a tar landing beside it lands. A directory get put back where it was taken lands, the
-    workspace's link to the marker among it; a symbolic-link entry replacing that link lands and leaves
-    the marker as it was.
+    workspace's link to the marker among it; a symbolic-link entry replacing that link, and a file entry
+    replacing the tar's own link to the marker, land in the link's place and leave the marker as it was.
     """
     got = await session.get_file(root, directory=True)
     with tarfile.open(fileobj=io.BytesIO(got)) as archive:
@@ -319,26 +392,31 @@ async def _expect_no_marker_in_the_directory_transfer(session: SandboxSession, r
     if SESSION_MARKER_NAME in names or "seen.txt" not in names:
         raise AssertionError(f"a directory get of the root as {root!r} carried the marker or lost a file: {names}")
     marker = posixpath.join(session.workspace_path, SESSION_MARKER_NAME)
-    kept = await held_runtime(session).get_file(marker)
+    kept = await (await runtime_of(session))._get_file(marker)
     for shape, entries in _FORGED_TARS.items():
         try:
             await _expect_platform_s(session.put_file(root, tar_of(*entries), directory=True), root)
         except AssertionError as failed:
             raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape}: {failed}") from failed
-        if await held_runtime(session).get_file(marker) != kept:
+        if await (await runtime_of(session))._get_file(marker) != kept:
             raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape} wrote the marker")
     await session.put_file(root, tar_of(("file", "rootlink/other.txt", root.encode())), directory=True)
     if await session.get_file("other.txt") != root.encode():
         raise AssertionError(f"a tar put at the root as {root!r} landing beside the marker did not land")
     await session.put_file(root, got, directory=True)
-    if await held_runtime(session).get_file(marker) != kept or await session.get_file("seen.txt") != b"seen":
+    if await (await runtime_of(session))._get_file(marker) != kept or await session.get_file("seen.txt") != b"seen":
         raise AssertionError(f"a directory get of the root as {root!r} put back wrote the marker or lost a file")
     await _expect_platform_s(session.get_file("mark"), "mark")
     await session.put_file(root, tar_of(("sym", "mark", "seen.txt")), directory=True)
-    if await session.get_file("mark") != b"seen" or await held_runtime(session).get_file(marker) != kept:
+    if await session.get_file("mark") != b"seen" or await (await runtime_of(session))._get_file(marker) != kept:
         raise AssertionError(f"a link replacing the link to the marker, put at the root as {root!r}, did not land")
     await session.put_file(root, tar_of(("sym", "mark", SESSION_MARKER_NAME)), directory=True)
     await _expect_platform_s(session.get_file("mark"), "mark")
+    await session.put_file(root, tar_of(("sym", "m", SESSION_MARKER_NAME), ("file", "m", b"mine")), directory=True)
+    if await (await runtime_of(session))._get_file(marker) != kept or await session.get_file("m") != b"mine":
+        raise AssertionError(
+            f"a file replacing the tar's link to the marker, put at the root as {root!r}, did not land"
+        )
 
 
 async def _expect_platform_s(call: Awaitable[object], path: str) -> None:

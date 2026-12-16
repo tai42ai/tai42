@@ -155,7 +155,7 @@ async def test_park_answer_resumes_across_workers(
     assert answered["status"] == "answered"
 
     # The answer fires agent_resume on B; the continuation is at-least-once (a transient failure is
-    # redelivered by the 1s reaper), so poll past a slow/redelivered resume under full-suite load.
+    # redelivered after the redelivery delay), so poll past a slow/redelivered resume under full-suite load.
     record = await wait_for_async(
         lambda: _resume_record(stack, thread_id),
         deadline=40.0,

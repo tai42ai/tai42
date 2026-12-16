@@ -14,11 +14,15 @@ from tai42_kit.interactions import (
     RADIO_OPTION_THRESHOLD,
     TIME_OF_KEY,
     VISIBLE_WHEN_OPS,
+    display_blocks_of,
     display_slot_text,
     drawing_order,
     drawn_number_bounds,
+    element_drawing_order,
     evaluate_visible_when,
+    field_names_of,
     hidden_fields,
+    range_end_floors,
 )
 
 
@@ -201,6 +205,49 @@ def test_drawing_order_of_a_chain_or_cycle_is_idempotent():
         assert drawing_order(once, properties) == once
 
 
+def _field(name: str) -> dict[str, str]:
+    return {"kind": "field", "name": name}
+
+
+_NOTE = {"kind": "body", "text": "A note"}
+_TOTAL = {"kind": "body", "slot": "total"}
+
+
+def test_element_drawing_order_keeps_a_display_element_between_two_fields() -> None:
+    elements = [_field("left"), _NOTE, _field("right")]
+    assert element_drawing_order(elements, {}) == [_field("left"), _NOTE, _field("right")]
+
+
+def test_element_drawing_order_keeps_leading_and_trailing_display_elements() -> None:
+    elements = [_NOTE, _field("left"), _TOTAL]
+    assert element_drawing_order(elements, {}) == [_NOTE, _field("left"), _TOTAL]
+
+
+def test_element_drawing_order_draws_a_display_element_between_a_date_and_its_time_after_the_time() -> None:
+    elements = [_field("start"), _NOTE, _field("start_time")]
+    assert element_drawing_order(elements, _TIMED) == [_field("start"), _field("start_time"), _NOTE]
+
+
+def test_element_drawing_order_moves_a_time_declared_before_its_date_past_display_elements() -> None:
+    elements = [_field("end_time"), _NOTE, _field("end")]
+    assert element_drawing_order(elements, _TIMED) == [_NOTE, _field("end"), _field("end_time")]
+
+
+def test_element_drawing_order_of_display_elements_only_is_unchanged() -> None:
+    assert element_drawing_order([_NOTE, _TOTAL], _TIMED) == [_NOTE, _TOTAL]
+
+
+def test_element_drawing_order_is_idempotent() -> None:
+    once = element_drawing_order([_field("end_time"), _NOTE, _field("end"), _field("start"), _TOTAL], _TIMED)
+    assert element_drawing_order(once, _TIMED) == once
+
+
+def test_field_names_of_and_display_blocks_of_split_the_elements_in_order() -> None:
+    elements = [_NOTE, _field("left"), _TOTAL, _field("right")]
+    assert field_names_of(elements) == ["left", "right"]
+    assert display_blocks_of(elements) == [_NOTE, _TOTAL]
+
+
 @pytest.mark.parametrize(
     ("value", "text"),
     [
@@ -236,3 +283,54 @@ def test_a_display_slot_value_reads_as_the_widget_writes_it(value: str | int | f
 def test_a_non_finite_display_slot_number_has_no_text(value: float) -> None:
     with pytest.raises(ValueError, match="must be finite"):
         display_slot_text(value)
+
+
+def _period(**end: object) -> dict[str, object]:
+    return {
+        "start": {"type": "string", "format": "date"},
+        "end": {"type": "string", "format": "date", "rangeStart": "start", **end},
+    }
+
+
+def test_a_range_end_takes_its_starts_date_as_its_floor() -> None:
+    assert range_end_floors(_period(), {"start": "2026-05-04"}) == {"end": "2026-05-04"}
+
+
+def test_a_range_end_floor_is_the_later_of_its_own_min_date_and_the_starts_date() -> None:
+    assert range_end_floors(_period(minDate="2026-05-01"), {"start": "2026-05-04"}) == {"end": "2026-05-04"}
+    assert range_end_floors(_period(minDate="2026-05-04"), {"start": "2026-05-04"}) == {}
+    assert range_end_floors(_period(minDate="2026-05-09"), {"start": "2026-05-04"}) == {}
+
+
+@pytest.mark.parametrize("start", [None, "", "2026-5-4", "2026-02-30", "soon", 20260504, ["2026-05-04"]])
+def test_an_empty_or_unreadable_start_gives_no_floor(start: object) -> None:
+    values = {} if start is None else {"start": start}
+    assert range_end_floors(_period(), values) == {}
+
+
+def test_a_hidden_start_gives_no_floor() -> None:
+    properties = {
+        "mode": {"type": "string", "enum": ["one", "two"]},
+        "start": {"type": "string", "format": "date", "visibleWhen": {"field": "mode", "equals": "two"}},
+        "end": {"type": "string", "format": "date", "rangeStart": "start"},
+    }
+    assert range_end_floors(properties, {"mode": "one", "start": "2026-05-04"}) == {}
+    assert range_end_floors(properties, {"mode": "two", "start": "2026-05-04"}) == {"end": "2026-05-04"}
+
+
+def test_only_a_date_end_is_floored_by_a_date_start() -> None:
+    timed_start = {
+        "start": {"type": "string", "format": "date-time"},
+        "end": {"type": "string", "format": "date", "rangeStart": "start"},
+    }
+    timed_end = {
+        "start": {"type": "string", "format": "date"},
+        "end": {"type": "string", "format": "date-time", "rangeStart": "start"},
+    }
+    assert range_end_floors(timed_start, {"start": "2026-05-04T10:00:00Z"}) == {}
+    assert range_end_floors(timed_end, {"start": "2026-05-04"}) == {}
+
+
+def test_an_end_naming_no_declared_start_gives_no_floor() -> None:
+    properties = {"end": {"type": "string", "format": "date", "rangeStart": "start"}}
+    assert range_end_floors(properties, {"start": "2026-05-04"}) == {}

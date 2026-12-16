@@ -81,17 +81,20 @@ async def restore_configuration(service: StatesService, payload: dict[str, Any],
     """Restore the payload's template, declaration and attachment rows onto ``service``'s store, tallying ``report``.
 
     ``report`` is the section's per-entity tally (``templates`` / ``declarations`` / ``attachments``
-    with ``created`` / ``updated`` / ``failed``) and its ``errors`` list.
+    with ``created`` / ``updated`` / ``failed``) and its ``errors`` list. The attachments lock is
+    held over the checks and the write, so no door binding saved meanwhile meets an attachment its
+    own checks never read.
     """
     service._ensure_available()
     rows = _Rows()
     refused = _Refusals()
-    await _check_templates(payload, rows, refused)
-    await _check_declarations(service, payload, rows, refused)
-    await _check_attachments(service, payload, rows, refused)
-    await _close_compositions(service, rows, refused)
-    existed = await _existing(service, rows)
-    await _write(service, rows)
+    async with service.attachments_lock():
+        await _check_templates(payload, rows, refused)
+        await _check_declarations(service, payload, rows, refused)
+        await _check_attachments(service, payload, rows, refused)
+        await _close_compositions(service, rows, refused)
+        existed = await _existing(service, rows)
+        await _write(service, rows)
     _tally(report, rows, refused, existed)
 
 
@@ -191,7 +194,9 @@ async def _check_attachments(service: StatesService, payload: dict[str, Any], ro
                 await assert_templates_recorded(_check_refs(check), TemplateValidationError)
             else:
                 await evaluate_declarations_check(doc, declarations, effective_parameters)
-            await service._run_attach_validators(state, doc, declarations, rows.declarations[state][1])
+            await service._run_attach_validators(
+                state, list(entry.get("path") or []), doc, declarations, rows.declarations[state][1]
+            )
         except _ROW_ERRORS as exc:
             refused.attachments[key] = str(exc)
             continue

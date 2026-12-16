@@ -1,76 +1,96 @@
-"""Isolation capability of the direct/host ``sandbox-local`` provider.
+"""What a local session sees of the host, and what it cannot change, on this host.
 
-The direct/host provider gives NO isolation, so it accepts EXACTLY isolation ``none``
-and REJECTS anything stronger LOUDLY — never a silent downgrade of a ``container`` / ``vm``
-request to a bare host process (the ``none|container|vm`` Literal).
-
-The kit create chokepoint bakes the operator ISOLATION FLOOR into every spec's effective
-isolation before the provider primitive runs, so the effective tier the provider must honor
-is what the operator floor resolves to:
-
-* With the floor at ``none`` (the run/durability posture) a create resolves to isolation
-  ``none`` and is ACCEPTED.
-* A VARIANT whose operator floor is ``container`` resolves EVERY create to isolation
-  ``container`` — above what the host provider can give — so the provider rejects every
-  create with a typed ``SandboxSpecRejectedError`` at the kit create seam. A loud capability
-  mismatch, never a silent fallback to an unisolated host process.
+A session's command runs in the session's own namespaces with no capability: it lists the session's own
+processes, sees nothing of the provider's root but a prepared directory it runs on, cannot rewrite the
+namespace's rules or mount, and reads its environment from a file of the namespace's own ``/tmp`` that the
+host's disk never holds. A host lacking a tool the provider runs is refused with its name, at the head of a
+create and of a prepare.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+import dataclasses
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
+from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPackages, SandboxRefusedError
+from tai42_sandbox_local import host_tools
+from tai42_sandbox_local.environments import HostEnvironments
+from tai42_sandbox_local.host_tools import find_host_tools
 
-from tai42_e2e import Infra, StackConfig, StackResources
-from tai42_e2e.booting import boot_stack
-from tai42_e2e.manifests import build_sandbox_local_stack
-from tai42_e2e.stack import TaiStack
-from tai42_e2e.variants import Variants
+from ._support import SESSION_HOME, LocalSandbox, compute_directory, run, session_spec, shell
 
-pytestmark = pytest.mark.backendless
+pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
-
-def _container_floor_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """``build_sandbox_local_stack`` with the operator ISOLATION FLOOR raised to
-    ``container`` — a floor the host provider cannot satisfy, so every create fails loudly."""
-    config = build_sandbox_local_stack(res, variants)
-    config.env["TAI_MCP_SANDBOX_ISOLATION"] = "container"
-    return config
+# The words a refused call of an unprivileged process prints.
+_REFUSALS = ("Permission denied", "not permitted", "must be superuser")
 
 
-@pytest.fixture(scope="module")
-def container_floor_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """The ``sandbox-local`` provider under an operator isolation floor of ``container`` —
-    a capability the direct/host provider cannot honor, so every session create is refused."""
-    root: Path = tmp_path_factory.mktemp("sandbox-local-container-floor")
-    yield from boot_stack(infra, root, _container_floor_stack)
-
-
-@pytest.mark.needs("kind:sandbox:local", "probe-tools", "setting:TAI_MCP_SANDBOX_ISOLATION=none")
-async def test_isolation_none_is_accepted_by_the_direct_provider(
-    sandbox_local_stack: TaiStack, uniq: Callable[[str], str]
+async def test_a_session_lists_its_own_processes_and_nothing_of_the_root_but_its_environment(
+    sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    # The floor is ``none`` here, so a create resolves to isolation ``none`` and the direct
-    # provider accepts it — it can honestly give exactly that (no isolation).
-    async with sandbox_local_stack.mcp() as mcp:
-        created = (await mcp.call_tool("e2e_sandbox_probe", {"op": "create", "workspace_key": uniq("iso")})).data
-        assert created["workspace_path"], f"an isolation-none create must be accepted: {created}"
-        await mcp.call_tool("e2e_sandbox_probe", {"op": "destroy", "session_id": created["session_id"]})
+    other = await sandbox.create_session(session_spec("other", durability="persistent"))
+    prepared = await sandbox.prepare_environment(
+        PreparedEnvironment(base_image="host", packages=PreparedEnvironmentPackages(), home_path=SESSION_HOME)
+    )
+    session = await sandbox.create_session(session_spec("seeing", image=None, prepared_environment=prepared))
+    listed = await shell(session, "cd /proc && echo [0-9]*; tr '\\0' ' ' < /proc/1/cmdline")
+    pids, holder = listed.stdout.splitlines()
+    assert sorted(int(pid) for pid in pids.split())[0] == 1, pids
+    assert len(pids.split()) < 5, pids
+    assert "tai42_sandbox_local.holder" in holder, holder
+    environment = HostEnvironments(local_root).directory(prepared.cache_key)
+    seen = await shell(session, f"find {local_root} -mindepth 1")
+    assert seen.stdout.split() == [str(environment.parent), str(environment)], seen.stdout
+    assert str(compute_directory(await sandbox.read_session(other.id))) not in seen.stdout
 
 
-@pytest.mark.needs("kind:sandbox:local", "probe-tools", "setting:TAI_MCP_SANDBOX_ISOLATION=container")
-async def test_container_isolation_floor_is_rejected_loudly(
-    container_floor_stack: TaiStack, uniq: Callable[[str], str]
+async def test_a_session_cannot_lift_its_rules_or_mount(sandbox: LocalSandbox) -> None:
+    session = await sandbox.create_session(session_spec("lift"))
+    iptables = find_host_tools("none").iptables_restore.removesuffix("-restore")
+    for argv in ((iptables, "-F"), ("mount", "-t", "tmpfs", "tmpfs", "/mnt")):
+        refused = await run(session, *argv)
+        assert refused.exit_code != 0, argv
+        assert any(word in refused.stderr for word in _REFUSALS), (argv, refused.stderr)
+
+
+async def test_the_environment_file_is_the_namespace_s_own(sandbox: LocalSandbox, local_root: Path) -> None:
+    secret = "a-value-the-host-disk-never-holds"
+    session = await sandbox.create_session(session_spec("env-file", env={"SESSION_VALUE": SecretStr(secret)}))
+    read = await shell(session, 'echo "$SESSION_VALUE"; grep -c SESSION_VALUE /tmp/tai-env')
+    assert read.stdout.split() == [secret, "1"], read.stderr
+    compute = compute_directory(await sandbox.read_session(session.id))
+    assert not any(secret.encode() in path.read_bytes() for path in local_root.rglob("*") if path.is_file())
+    await session.destroy()
+    assert not compute.exists()
+
+
+@pytest.fixture
+def path_without_pasta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``PATH`` a directory linking every tool the provider finds but ``pasta``, the system directories left out."""
+    tools = find_host_tools("none")
+    directory = tmp_path / "bin-without-pasta"
+    directory.mkdir()
+    for name, path in dataclasses.asdict(tools).items():
+        if name != "pasta":
+            (directory / Path(path).name).symlink_to(path)
+    monkeypatch.setenv("PATH", str(directory))
+    monkeypatch.setattr(host_tools, "_SYSTEM_DIRECTORIES", ())
+
+
+@pytest.mark.usefixtures("path_without_pasta")
+async def test_a_host_without_pasta_is_refused_at_the_create_and_the_prepare(
+    sandbox: LocalSandbox, local_root: Path
 ) -> None:
-    # The floor is ``container`` here, so EVERY create resolves to isolation ``container`` —
-    # above what the host provider can give — and is refused at the kit create seam.
-    async with container_floor_stack.mcp() as mcp:
-        rejected = await mcp.call_tool(
-            "e2e_sandbox_probe", {"op": "create", "workspace_key": uniq("iso")}, raise_on_error=False
+    with pytest.raises(SandboxRefusedError, match="the local provider needs pasta on the host for the internal tier"):
+        await sandbox.create_session(session_spec("no-pasta", network="internal"))
+    with pytest.raises(SandboxRefusedError, match="the local provider needs pasta on the host for the egress tier"):
+        await sandbox.prepare_environment(
+            PreparedEnvironment(
+                base_image="host", packages=PreparedEnvironmentPackages(pip=["wheel"]), home_path=SESSION_HOME
+            )
         )
-    assert rejected.is_error, f"a container isolation floor must be rejected by the host provider: {rejected.data}"
-    text = " ".join(getattr(part, "text", "") for part in rejected.content)
-    assert "cannot enforce" in text, f"the rejection is not the loud capability mismatch: {text}"
-    assert "isolation" in text, f"the rejection does not name the isolation facet: {text}"
+    # Nothing of a session or an environment was made: the host's lock at most.
+    made = {path.relative_to(local_root).as_posix() for path in local_root.rglob("*")}
+    assert made <= {".tai-sandbox", ".tai-sandbox/lock"}, made

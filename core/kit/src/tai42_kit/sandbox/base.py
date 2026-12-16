@@ -1,13 +1,15 @@
 """``ManagedSandbox`` — the kit chokepoint every provider call takes, written once.
 
-A provider implements only its runtime I/O primitives; everything around them — the durable
-ledger and its claims (:mod:`~tai42_kit.sandbox.ledger`, :mod:`~tai42_kit.sandbox.claims`), the
-verbs at the chokepoint and the session-create policy, the kit session every consumer receives
-(:mod:`~tai42_kit.sandbox.kit_session`), the runtime sessions this worker holds
-(:mod:`~tai42_kit.sandbox.held_sessions`), the create (:mod:`~tai42_kit.sandbox.session_create`),
-the prepared environments (:mod:`~tai42_kit.sandbox.prepared`) and the recovery
-(:mod:`~tai42_kit.sandbox.recovery`) —
-lives in the kit, so every provider holds them identically and no provider carries a copy.
+A provider implements only its runtime I/O primitives (:mod:`~tai42_kit.sandbox.provider_seam`);
+everything around them — the durable ledger and its claims (:mod:`~tai42_kit.sandbox.ledger`,
+:mod:`~tai42_kit.sandbox.claims`), the verbs at the chokepoint and the session-create policy, the
+kit session every consumer receives (:mod:`~tai42_kit.sandbox.kit_session`), the create's refusals
+(:mod:`~tai42_kit.sandbox.create_checks`) against the reach in force
+(:mod:`~tai42_kit.sandbox.reach_in_force`) and the create
+(:mod:`~tai42_kit.sandbox.session_create`), the verbs on a created row
+(:mod:`~tai42_kit.sandbox.session_lifecycle`), the prepared environments
+(:mod:`~tai42_kit.sandbox.prepared`) and the recovery (:mod:`~tai42_kit.sandbox.recovery`) — lives
+in the kit, so every provider holds them identically and no provider carries a copy.
 
 It lives in kit and not the skeleton because a provider may not import the skeleton, and not
 the contract because the contract carries no logic.
@@ -15,61 +17,43 @@ the contract because the contract carries no logic.
 
 from __future__ import annotations
 
-import asyncio
-import uuid
+import contextlib
 from abc import abstractmethod
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import overload
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     PreparedEnvironmentRef,
     Sandbox,
-    SandboxDurability,
     SandboxError,
-    SandboxNetwork,
     SandboxPolicy,
     SandboxResourceReading,
-    SandboxSessionHasNoTtlError,
     SandboxSessionInfo,
     SandboxSessionNotFoundError,
-    SandboxSessionNotHeldError,
     SandboxSessionSpec,
-    SandboxSpecRejectedError,
-    SandboxVerbNotSupportedError,
-    SandboxWorkspaceHeldError,
-    isolation_strength,
-    network_openness,
 )
 
-from tai42_kit.sandbox import recovery, session_create
-from tai42_kit.sandbox.claims import HOLD_WAIT_SECONDS, Hold, HoldKind, new_token, timeout_ms
-from tai42_kit.sandbox.held_sessions import HeldSessions
-from tai42_kit.sandbox.interval_acts import act_on_each
-from tai42_kit.sandbox.key_acts import act_under_take
+from tai42_kit.sandbox import recovery, session_create, session_lifecycle
+from tai42_kit.sandbox.create_checks import (
+    check_environment_offered,
+    check_offered,
+    check_reach,
+    resolve_spec,
+    resolve_way_host_addresses,
+)
+from tai42_kit.sandbox.environment_ledger import EnvironmentLedger
 from tai42_kit.sandbox.kit_session import KitSandboxSession
-from tai42_kit.sandbox.ledger import (
-    LedgerClientFactory,
-    LedgerStore,
-    SessionLedger,
-    SessionRow,
-    TakeOutcome,
-    TakeResult,
-)
+from tai42_kit.sandbox.ledger import LedgerClientFactory, LedgerStore, SessionLedger, SessionRow
 from tai42_kit.sandbox.prepared import PreparedEnvironments
-from tai42_kit.sandbox.session import ManagedSandboxSession
+from tai42_kit.sandbox.provider_seam import ProviderPrimitives
+from tai42_kit.sandbox.reach_in_force import reach_in_force
 from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
+from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
 
-# Labels the kit stamps on every spec a provider makes a session object from. A provider carries
-# them on every session object it makes, so its listing names each object's workspace key and
-# durability. The value of ``LABEL_SANDBOX`` is a constant marker; the value of ``LABEL_SESSION``
-# is the id of the session's row.
-LABEL_SANDBOX = "tai42.sandbox"
-LABEL_WORKSPACE = "tai42.sandbox.workspace"
-LABEL_DURABILITY = "tai42.sandbox.durability"
-LABEL_SESSION = "tai42.sandbox.session"
+if TYPE_CHECKING:
+    from tai42_kit.sandbox.session import ManagedSandboxSession
 
 
 def workspace_key_of(spec: SandboxSessionSpec) -> str:
@@ -86,31 +70,24 @@ def image_of(spec: SandboxSessionSpec) -> str:
     return spec.image
 
 
-@dataclass(frozen=True)
-class LabelledObject:
-    """A compute a provider made for a session that still stands — coming up or running — as its listing names it.
-
-    ``workspace_key`` and ``durability`` are the labels the kit stamped on the spec it was made
-    from; ``descriptor`` is the provider's own name of the compute, which its destroy reads.
-    """
-
-    workspace_key: str
-    durability: SandboxDurability
-    descriptor: str
+@contextlib.contextmanager
+def _reaching_the_compute_of(row: SessionRow) -> Iterator[None]:
+    """Raise a provider's failure to read the compute ``row`` records as one naming the row."""
+    try:
+        yield
+    except Exception as error:
+        raise SandboxError(f"the compute the row {row.id} records could not be reached: {error}") from error
 
 
-class ManagedSandbox(Sandbox):
+class ManagedSandbox(ProviderPrimitives, Sandbox):
     """Sandbox provider base implementing the whole session lifecycle once.
 
-    A provider implements :meth:`_create_session_resources`, :meth:`_destroy_session_resources`,
-    :meth:`_list_labelled_objects` and :meth:`dispatch_settings`, and ships a
-    :class:`ManagedSandboxSession` subclass carrying its runtime I/O. Every other act a verb needs
-    is a primitive with a default that refuses it, naming the provider, until the provider
-    implements it.
+    A provider implements the :class:`~tai42_kit.sandbox.provider_seam.ProviderPrimitives` and
+    :meth:`dispatch_settings`, and ships a :class:`ManagedSandboxSession` subclass carrying its
+    runtime I/O.
 
-    On the worker that created it, this worker's held map keeps the kit session
-    :meth:`create_session` returns, and :meth:`get_session` there returns that same object, until
-    the session ends — the object-lifetime promise of :class:`Sandbox`.
+    Every verb raises a failure of its own as a :class:`SandboxError`, whatever a primitive or the
+    ledger raised.
 
     The held :class:`SandboxPolicy` is installed by the skeleton at registration via
     :meth:`bind_policy` (the kit cannot read ``CoreSettings``); ``create_session`` enforces it on
@@ -123,9 +100,11 @@ class ManagedSandbox(Sandbox):
         """Bind the ledger; ``ledger_client`` and ``settings`` replace the kit's pooled client and settings."""
         self._sandbox_settings_override = settings
         self._store = LedgerStore(settings=self.sandbox_settings, client=ledger_client)
-        self.session_ledger = SessionLedger(self._store)
-        self.prepared_environments = PreparedEnvironments(self._store, self.session_ledger, now=lambda: self._now())
-        self.held_sessions = HeldSessions()
+        self.session_ledger = SessionLedger(self._store, now=lambda: self._now())
+        self.environment_ledger = EnvironmentLedger(self._store, now=lambda: self._now())
+        self.prepared_environments = PreparedEnvironments(
+            self.environment_ledger, self.session_ledger, now=lambda: self._now()
+        )
         self._policy: SandboxPolicy | None = None
 
     def sandbox_settings(self) -> SandboxSettings:
@@ -152,99 +131,68 @@ class ManagedSandbox(Sandbox):
             )
         return self._policy
 
-    def _enforce_policy(self, spec: SandboxSessionSpec, policy: SandboxPolicy) -> SandboxSessionSpec:
-        """Return the spec resolved against ``policy`` and the allow-list rule, or REJECT it loudly.
-
-        The effective isolation is baked in and a fresh key given to an ephemeral spec that names
-        none; the labels are the consumer's as given.
-        """
-        if network_openness(spec.network) > network_openness(policy.egress):
-            raise SandboxSpecRejectedError(
-                f"policy refused: network {spec.network!r} is looser than the egress ceiling {policy.egress!r}"
-            )
-        if spec.isolation is None:
-            effective_isolation = policy.isolation
-        else:
-            if isolation_strength(spec.isolation) < isolation_strength(policy.isolation):
-                raise SandboxSpecRejectedError(
-                    f"policy refused: isolation {spec.isolation!r} is below the floor {policy.isolation!r}"
-                )
-            effective_isolation = spec.isolation
-        if spec.durability == "persistent" and not policy.durable:
-            raise SandboxSpecRejectedError(
-                "policy refused: a persistent session was requested while durable workspaces are disabled"
-            )
-        reserved = sorted(key for key in spec.labels if key.startswith(LABEL_SANDBOX))
-        if reserved:
-            raise SandboxSpecRejectedError(
-                f"policy refused: label keys {reserved} are in the reserved {LABEL_SANDBOX!r} namespace, "
-                "which is kit-owned for the recovery and must not be supplied by a consumer"
-            )
-        if spec.network == "egress" and self.sandbox_settings().egress_allow and not self.enforces_egress_allow_list:
-            raise SandboxSpecRejectedError("this provider cannot enforce an egress allow-list")
-        workspace_key = spec.workspace_key if spec.workspace_key is not None else f"eph-{uuid.uuid4().hex}"
-        return spec.model_copy(update={"workspace_key": workspace_key, "isolation": effective_isolation})
-
-    def _refuse_facets_not_offered(self, spec: SandboxSessionSpec) -> None:
-        """REJECT a spec naming a home disk or a prepared environment where this provider offers none."""
-        if spec.home_path is not None and not self.mounts_home_disk:
-            raise SandboxSpecRejectedError(
-                f"provider cannot honor home_path {spec.home_path!r}: it mounts the one workspace disk and no home disk"
-            )
-        if spec.prepared_environment is not None and not self._offers_prepare_environment():
-            raise SandboxSpecRejectedError("provider cannot honor prepared_environment: it prepares no environment")
-
-    def _standard_labels(self, spec: SandboxSessionSpec, session_id: str) -> dict[str, str]:
-        """The labels a provider carries on the session objects it makes from ``spec`` for the row ``session_id``."""
-        return {
-            LABEL_SANDBOX: "1",
-            LABEL_WORKSPACE: str(spec.workspace_key),
-            LABEL_DURABILITY: spec.durability,
-            LABEL_SESSION: session_id,
-        }
-
     # -- create --------------------------------------------------------------
 
+    @failing_as_sandbox_error
     async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
-        """Create a session after enforcing the held policy — the kit session-create chokepoint.
+        """Create a session the held policy and the provider's capabilities allow: the session-create chokepoint.
 
         The create itself, the wake among it, is :func:`~tai42_kit.sandbox.session_create.create_session`.
         """
-        effective = self._enforce_policy(spec, self._require_policy())
-        self._refuse_facets_not_offered(effective)
-        if effective.prepared_environment is not None:
-            await self.prepared_environments.use_for_create(effective.prepared_environment)
-        return await session_create.create_session(self, effective, spec)
+        policy = self._require_policy()
+        resolved = resolve_spec(spec, policy)
+        reach = reach_in_force()
+        check_offered(
+            resolved,
+            await self.capabilities(),
+            egress_allow_list=reach.public_reach.is_list,
+            internal_cidrs=bool(self.sandbox_settings().internal_cidrs),
+        )
+        check_reach(resolved, reach)
+        way_host_addresses = await resolve_way_host_addresses(resolved)
+        row = await session_create.create_session(self, resolved, way_host_addresses)
+        return KitSandboxSession(sandbox=self, row=row, policy=policy)
 
     # -- reads ---------------------------------------------------------------
 
-    async def get_session(self, session_id: str) -> KitSandboxSession:
-        """The held session on the owning worker while its row is the running row it created; else a reader's handle.
-
-        The row is read first: a held session whose row another worker ended is ended here.
-        """
+    async def read_session(self, session_id: str) -> SessionRow:
+        """The row ``session_id``, or :class:`SandboxSessionNotFoundError`."""
         row = await self.session_ledger.read_row(session_id)
         if row is None:
-            await self.held_sessions.end(session_id)
             raise SandboxSessionNotFoundError(session_id)
-        mine = await self.held_sessions.serving(row)
-        if mine is not None:
-            return mine
+        return row
+
+    async def runtime_session(self, row: SessionRow) -> ManagedSandboxSession:
+        """The runtime session of the compute the ``running`` ``row`` records."""
+        if row.provider_ref is None:
+            raise SandboxError(f"the running row {row.id} records no compute")
+        with _reaching_the_compute_of(row):
+            return await self._session(row.provider_ref, row)
+
+    @failing_as_sandbox_error
+    async def get_session(self, session_id: str) -> KitSandboxSession:
+        """The handle of the row ``session_id``, the same on any worker."""
+        row = await self.read_session(session_id)
+        if row.state == "running":
+            await self.runtime_session(row)
         return KitSandboxSession(sandbox=self, row=row, policy=self._require_policy())
 
+    @failing_as_sandbox_error
     async def list_sessions(self) -> list[SandboxSessionInfo]:
         """An info snapshot of every row of the ledger."""
-        return [await self._build_info(row, None) for row in await self.session_ledger.list_rows()]
+        return [await self._build_info(row) for row in await self.session_ledger.list_rows()]
 
-    async def session_info(self, session_id: str, *, runtime: ManagedSandboxSession | None) -> SandboxSessionInfo:
-        """The observable state of the row ``session_id``, the provider's report of ``runtime`` where held."""
-        row = await self.session_ledger.read_row(session_id)
-        if row is None:
-            raise SandboxSessionNotFoundError(session_id)
-        return await self._build_info(row, runtime)
+    @failing_as_sandbox_error
+    async def session_info(self, session_id: str) -> SandboxSessionInfo:
+        """The observable state of the row ``session_id``, and the provider's report of its compute where one is up."""
+        return await self._build_info(await self.read_session(session_id))
 
-    async def _build_info(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> SandboxSessionInfo:
-        cpu, memory = await self._report_resources(row, runtime)
+    async def _build_info(self, row: SessionRow) -> SandboxSessionInfo:
+        if row.state == "running" and row.provider_ref is not None:
+            with _reaching_the_compute_of(row):
+                cpu, memory = await self._describe_compute(row.provider_ref)
+        else:
+            cpu = memory = SandboxResourceReading(reason="no compute of the session stands")
         return SandboxSessionInfo(
             id=row.id,
             image=row.image,
@@ -264,278 +212,58 @@ class ManagedSandbox(Sandbox):
 
     # -- the verbs on a row --------------------------------------------------
 
-    async def touch_session(self, session: KitSandboxSession) -> None:
-        """Refresh the row's ``expires_at`` by a write conditional on the row being the ``running`` row read.
+    @failing_as_sandbox_error
+    async def touch_session(self, session_id: str) -> None:
+        """Refresh the row's ``expires_at`` by its TTL."""
+        await session_lifecycle.touch_session(self, session_id)
 
-        A row that is not ``running`` is the gone-session refusal; a reader's handle is refused, and
-        a handle this worker holds whose row is no longer the running row it was built on is ended
-        here and refused; a hold on the key is waited on, then the row read again.
-        """
-        while True:
-            row = await self.session_ledger.read_row(session.id)
-            if row is None or row.state != "running":
-                raise SandboxSessionNotFoundError(session.id)
-            if await self.held_sessions.serving(row) is not session:
-                raise SandboxSessionNotHeldError(session.id)
-            if row.ttl_seconds is None:
-                raise SandboxSessionHasNoTtlError(session.id)
-            expires_at = (self._now() + timedelta(seconds=row.ttl_seconds)).isoformat()
-            answer = await self.session_ledger.refresh(row, state="running", name="expires_at", value=expires_at)
-            if answer == "ok":
-                return
-            if answer == "wait":
-                await asyncio.sleep(HOLD_WAIT_SECONDS)
-                continue
-            raise SandboxSessionNotFoundError(session.id)
-
-    @overload
-    async def _take_row(
-        self, session_id: str, *, over: tuple[HoldKind, ...]
-    ) -> tuple[SessionRow, TakeResult] | None: ...
-
-    @overload
-    async def _take_row(
-        self, session_id: str, *, over: tuple[HoldKind, ...], when: Callable[[SessionRow], bool]
-    ) -> tuple[SessionRow, TakeResult | None] | None: ...
-
-    async def _take_row(
-        self,
-        session_id: str,
-        *,
-        over: tuple[HoldKind, ...],
-        when: Callable[[SessionRow], bool] | None = None,
-    ) -> tuple[SessionRow, TakeResult | None] | None:
-        """Take row ``session_id``'s key over the holds ``over`` names, waiting on any other; ``None`` if gone.
-
-        A row ``when`` refuses is returned untaken.
-        """
-        timeout = self.sandbox_settings().create_timeout_seconds
-        while True:
-            row = await self.session_ledger.read_row(session_id)
-            if row is None:
-                return None
-            if when is not None and not when(row):
-                return row, None
-            hold = Hold(kind=HoldKind.ACT, token=new_token())
-            taken = await self.session_ledger.take(
-                row.workspace_key, hold, timeout_ms=timeout_ms(timeout), row=row, over=over
-            )
-            if taken.outcome is TakeOutcome.TAKEN:
-                return row, taken
-            if taken.outcome is TakeOutcome.HELD:
-                await asyncio.sleep(HOLD_WAIT_SECONDS)
-
+    @failing_as_sandbox_error
     async def sleep_session(self, session_id: str) -> None:
-        """Stop the session's compute under the key's hold and keep its disks; the row becomes ``asleep``.
+        """Stop the session's compute and keep its disks; the row becomes ``asleep``."""
+        await session_lifecycle.sleep_session(self, session_id)
 
-        Idempotent on an ``asleep`` row; a ``creating`` row is waited on; a gone row is refused. A kill
-        of the execs that raises after the compute stopped is raised once the row is ``asleep``.
-        """
-        while True:
-            found = await self._take_row(session_id, over=(), when=lambda row: row.state == "running")
-            if found is None:
-                raise SandboxSessionNotFoundError(session_id)
-            row, taken = found
-            if taken is not None:
-                break
-            if row.state == "asleep":
-                return
-            await asyncio.sleep(HOLD_WAIT_SECONDS)
-
-        kill_failed: Exception | None = None
-
-        async def _sleep() -> None:
-            nonlocal kill_failed
-            # The read of the held runtime ends a stale handle: it is the act's work, so a kill that raises aborts.
-            await self._sleep_session_resources(row, await self.held_sessions.runtime(row))
-            # The compute stopped: the row is asleep whatever the kill of the execs found; its failure is raised after.
-            try:
-                await self.held_sessions.end(session_id)
-            except Exception as failed:
-                kill_failed = failed
-
-        try:
-            await act_under_take(
-                self.session_ledger,
-                row.workspace_key,
-                taken,
-                _sleep,
-                timeout_seconds=self.sandbox_settings().create_timeout_seconds,
-                what=f"the sleep of {session_id}",
-                row_id=row.id,
-                mode="write",
-                fields=lambda _: {"state": "asleep", "holder": None, "state_cause": "sleep", "state_detail": None},
-            )
-        except BaseException as exit_failed:
-            if kill_failed is not None:
-                exit_failed.add_note(f"the kill of the execs failed too: {kill_failed!r}")
-            raise
-        if kill_failed is not None:
-            raise kill_failed
-
+    @failing_as_sandbox_error
     async def destroy_session(self, session_id: str, remove_workspace: bool = True) -> None:
-        """End the session's compute and every exec in it; with ``remove_workspace`` its disks go too.
+        """End the session's compute and every exec in it; with ``remove_workspace`` its disks go too."""
+        await session_lifecycle.destroy_session(self, session_id, remove_workspace)
 
-        Idempotent on an already-gone session. The execs this worker's handle started are killed
-        first and stay ended where the provider's destroy raises; the session then stays live
-        and the error is the caller's.
-        """
-        found = await self._take_row(session_id, over=(HoldKind.CREATE,))
-        if found is None:
-            await self.held_sessions.end(session_id)
-            return
-        row, taken = found
-        await self._destroy_under_take(
-            row, taken, remove_workspace=remove_workspace, what=f"the destroy of {session_id}"
-        )
-
-    async def _destroy_under_take(
-        self, row: SessionRow, taken: TakeResult, *, remove_workspace: bool, what: str
-    ) -> None:
-        """End ``row``'s session under ``taken`` — its execs, then its compute — and remove the row by the release.
-
-        The kill of the execs is the act's work, so a kill that raises ends in the take's abort.
-        """
-        await act_under_take(
-            self.session_ledger,
-            row.workspace_key,
-            taken,
-            lambda: self.held_sessions.end_around(
-                row, lambda runtime: self._end_compute(row, runtime, remove_workspace=remove_workspace)
-            ),
-            timeout_seconds=self.sandbox_settings().create_timeout_seconds,
-            what=what,
-            row_id=row.id,
-            mode="remove",
-        )
-
-    async def _end_compute(
-        self, row: SessionRow, runtime: ManagedSandboxSession | None, *, remove_workspace: bool
-    ) -> None:
-        """End a row's compute: the runtime session's destroy where held, else the destroy of its listed objects.
-
-        With ``remove_workspace`` the disks go too: a held runtime's destroy removes them, and a
-        persistent row this worker does not hold has its disks removed by the remove-disks primitive;
-        a provider that lacks that primitive refuses the destroy before anything is ended.
-        """
-        if runtime is not None:
-            await self._destroy_session_resources(runtime, remove_workspace=remove_workspace)
-            return
-        removes_disks = remove_workspace and row.durability == "persistent"
-        if removes_disks and not self._offers_remove_workspace_disks():
-            raise SandboxVerbNotSupportedError("remove_workspace", type(self).__name__)
-        await self._destroy_listed_objects(row.workspace_key)
-        if removes_disks:
-            await self._remove_workspace_disks(row.workspace_key)
-
-    async def _destroy_listed_objects(self, workspace_key: str) -> None:
-        """Destroy every object the listing names for ``workspace_key``, its disks kept."""
-        for obj in await self._list_labelled_objects():
-            if obj.workspace_key == workspace_key:
-                await self._destroy_labelled_object(obj)
-
+    @failing_as_sandbox_error
     async def remove_workspace(self, workspace_key: str) -> None:
-        """Remove the kept disks of a key no row holds, under the hold taken on the bare key."""
-        timeout = self.sandbox_settings().create_timeout_seconds
-        while True:
-            hold = Hold(kind=HoldKind.ACT, token=new_token())
-            taken = await self.session_ledger.take(
-                workspace_key, hold, timeout_ms=timeout_ms(timeout), row=None, over=()
-            )
-            if taken.outcome is TakeOutcome.TAKEN:
-                break
-            if taken.outcome is TakeOutcome.ROW:
-                row = await self.session_ledger.read_row(taken.replaced)
-                if row is not None:
-                    raise SandboxWorkspaceHeldError(workspace_key, row.state)
-                continue
-            await asyncio.sleep(HOLD_WAIT_SECONDS)
-        await act_under_take(
-            self.session_ledger,
-            workspace_key,
-            taken,
-            lambda: self._remove_workspace_disks(workspace_key),
-            timeout_seconds=timeout,
-            what=f"the removal of workspace {workspace_key}",
-            row_id="",
-            mode="keep",
-        )
+        """Remove the kept disks of a key no row holds."""
+        await session_lifecycle.remove_workspace(self, workspace_key)
 
+    @failing_as_sandbox_error
     async def reap(self) -> list[str]:
-        """End every session whose ``ttl_seconds`` is a number and whose ``expires_at`` passed, the disks kept.
+        """Sleep or destroy, by its durability, every ``running`` session past its ``expires_at``; return their ids."""
+        return await session_lifecycle.reap(self)
 
-        Each row is ended under the key's hold, taken whatever its owner on the condition the row
-        still holds the state, holder and ``expires_at`` the reap read — a ``touch`` between keeps
-        the row — so two workers' reaps never act twice. A session's own disk goes with its
-        compute where the session is ephemeral; a persistent session's disks are kept.
-        """
-        now = self._now()
-        expired = [
-            row
-            for row in await self.session_ledger.list_rows()
-            if row.state != "creating"
-            and row.ttl_seconds is not None
-            and (expires_at := row.expires_at_datetime()) is not None
-            and expires_at <= now
-        ]
-        return await act_on_each(
-            expired,
-            self._reap_row,
-            label=lambda row: f"the reap of {row.id} on workspace {row.workspace_key}",
-            what="sandbox reap",
-        )
-
-    async def _reap_row(self, row: SessionRow, reaped: list[str]) -> None:
-        """End one expired ``row`` under a take on its read ``expires_at``; a take that does not take skips it."""
-        timeout = self.sandbox_settings().create_timeout_seconds
-        taken = await self.session_ledger.take(
-            row.workspace_key,
-            Hold(kind=HoldKind.ACT, token=new_token()),
-            timeout_ms=timeout_ms(timeout),
-            row=row,
-            over=(),
-            expires_at=row.expires_at,
-            check_expires_at=True,
-        )
-        if taken.outcome is not TakeOutcome.TAKEN:
-            return
-        await self._destroy_under_take(row, taken, remove_workspace=False, what=f"the reap of {row.id}")
-        reaped.append(row.id)
-
+    @failing_as_sandbox_error
     async def recover_orphans(self) -> list[str]:
-        """Reconcile the rows with the provider's labelled objects (:mod:`~tai42_kit.sandbox.recovery`)."""
+        """Reconcile the rows with the objects the provider lists (:mod:`~tai42_kit.sandbox.recovery`)."""
         return await recovery.recover_orphans(self)
 
     # -- prepared environments -------------------------------------------------
 
+    @failing_as_sandbox_error
     async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Prepare ``environment`` once under its ``preparing`` claim and return its ref."""
+        """Prepare ``environment`` once under its ``preparing`` claim and return its ref.
+
+        A definition the provider's environment form does not honour is refused before anything is written.
+        """
+        offered = (await self.capabilities()).environment
+        if offered is not None:
+            check_environment_offered(environment, offered)
         return await self.prepared_environments.prepare(self, environment)
 
+    @failing_as_sandbox_error
     async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:
         """The prepared environments cached and ready."""
         return await self.prepared_environments.list_ready()
 
+    @failing_as_sandbox_error
     async def remove_expired_prepared_environments(self) -> list[str]:
         """The retention: remove each environment past it that no row names."""
         return await self.prepared_environments.remove_expired(self)
-
-    # -- the provider's declarations -------------------------------------------
-
-    @property
-    def network_tiers(self) -> list[SandboxNetwork]:
-        """The tiers this provider enforces as the contract means them; none unless the provider declares them."""
-        return []
-
-    @property
-    def enforces_egress_allow_list(self) -> bool:
-        """Whether this provider enforces the egress allow-list; not unless the provider declares it."""
-        return False
-
-    @property
-    def mounts_home_disk(self) -> bool:
-        """Whether this provider mounts a spec's home disk at its ``home_path``; not unless the provider declares it."""
-        return False
 
     # -- clock ---------------------------------------------------------------
 
@@ -558,76 +286,3 @@ class ManagedSandbox(Sandbox):
     def reap_interval_seconds(self) -> float:
         """The provider's configured reap sweep cadence."""
         return self.dispatch_settings().reap_interval_seconds
-
-    # -- provider primitives -------------------------------------------------
-
-    @abstractmethod
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        """Create the runtime resources for ``spec`` and return the provider's runtime session.
-
-        ``spec`` arrives POLICY-RESOLVED: its ``isolation`` is the effective level, its
-        ``workspace_key`` set and its ``labels`` carry the standard markers, which the provider
-        carries on every object it makes. Over a key whose disks exist (a wake) the session comes
-        up over them with this spec. The runtime returned is this create's own compute, no other
-        session's: a compute standing on the key is never adopted. Its ``id`` names its compute as
-        the listing names it by ``descriptor``. A create that raises may leave what it made
-        standing; it is listed, and the walk ends it. The provider REJECTS with
-        :class:`SandboxSpecRejectedError` what it cannot enforce — it never silently downgrades.
-        """
-
-    @abstractmethod
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        """Tear down ``session``'s runtime resources; with ``remove_workspace`` its disks too.
-
-        A compute already gone is ended: the call returns.
-        """
-
-    @abstractmethod
-    async def _list_labelled_objects(self) -> list[LabelledObject]:
-        """Every compute this provider made for a session that still stands — coming up or running — and nothing else.
-
-        Each carries the key and durability stamped on its spec. Never a kept disk; a compute
-        that no longer stands is the provider's own leftover, removed as the listing reads it,
-        logged at warning naming its key where this call removed it, and not listed — so a
-        ``running`` row with no object means its compute is gone. A provider whose compute is a
-        process of the host lists through :mod:`~tai42_kit.sandbox.host_compute_record`. The
-        listing decides nothing; the kit decides every case.
-        """
-
-    async def _destroy_labelled_object(self, obj: LabelledObject) -> bool:
-        """End a listed object's compute, its disks kept; return whether this call ended it, ``False`` on a gone one."""
-        raise SandboxVerbNotSupportedError("the destroy of a listed object", type(self).__name__)
-
-    async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
-        """Stop the compute of ``row``'s session and keep its disks."""
-        raise SandboxVerbNotSupportedError("sleep_session", type(self).__name__)
-
-    async def _remove_workspace_disks(self, workspace_key: str) -> None:
-        """Remove the disks named from ``workspace_key``; idempotent on a key with none.
-
-        A provider that lacks it leaves this default: the kit refuses, before it acts, a destroy that needs it.
-        """
-        raise SandboxVerbNotSupportedError("remove_workspace", type(self).__name__)
-
-    def _offers_remove_workspace_disks(self) -> bool:
-        """Whether this provider overrides the base's refusing default of ``_remove_workspace_disks``."""
-        return type(self)._remove_workspace_disks is not ManagedSandbox._remove_workspace_disks
-
-    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Build or materialise ``environment`` and return its ref, keyed by its ``cache_key``."""
-        raise SandboxVerbNotSupportedError("prepare_environment", type(self).__name__)
-
-    def _offers_prepare_environment(self) -> bool:
-        """Whether this provider overrides the base's refusing default of ``_prepare_environment``."""
-        return type(self)._prepare_environment is not ManagedSandbox._prepare_environment
-
-    async def _remove_prepared_environment(self, ref: PreparedEnvironmentRef) -> None:
-        """Remove a prepared environment; idempotent on a gone ref."""
-        raise SandboxVerbNotSupportedError("the removal of a prepared environment", type(self).__name__)
-
-    async def _report_resources(
-        self, row: SessionRow, runtime: ManagedSandboxSession | None
-    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
-        """The cpu and the memory ``row``'s session runs with; ``null`` with the reason where not reported."""
-        reason = f"{type(self).__name__} does not report it"
-        return SandboxResourceReading(reason=reason), SandboxResourceReading(reason=reason)

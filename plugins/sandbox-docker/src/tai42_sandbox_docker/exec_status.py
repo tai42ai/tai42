@@ -9,8 +9,8 @@ from typing import Any
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError
 
-# Re-types an engine :class:`DockerError` as a :class:`SandboxError`: the owning sandbox's own
-# ``_engine_error``, which also marks the engine unverified on a connection-level status.
+# Re-types an engine :class:`DockerError` as a :class:`SandboxError`: the engine connection's
+# ``engine_error``, which also tells a connection-level status as the daemon gone.
 EngineErrorMapper = Callable[[DockerError], SandboxError]
 
 # How long a read of an exec's exit code polls for the engine to record it once the exec's

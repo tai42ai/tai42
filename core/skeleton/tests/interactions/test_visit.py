@@ -340,7 +340,7 @@ async def test_asks_outcome_sentinel_derives_the_owner_when_the_run_reported_non
 
 
 async def test_asks_outcome_sentinel_raises_on_differing_resume_owners(store, fake_redis):
-    # One super-step has one resume owner; differing owners across its open ids is a corrupt step.
+    # One step has one resume owner; differing owners across its open ids is a corrupt step.
     await _seed_caller(store, fake_redis, "c1")
     await _seed_user(store, fake_redis, "u2", continuation_tool="other_tool")
 
@@ -349,6 +349,16 @@ async def test_asks_outcome_sentinel_raises_on_differing_resume_owners(store, fa
 
     with state_context(_context(_candidates())), pytest.raises(RuntimeError, match="differing resume owners"):
         await visit_module.visit(target_name="t", cancel=[], resume=[], start=_start, extras={})
+
+
+async def test_a_start_whose_run_value_is_null_is_a_result():
+    async def _start(extras):
+        return None
+
+    outcome = await visit_module.visit(target_name="t", cancel=[], resume=[], start=_start, extras={})
+    assert outcome.action == "started"
+    assert outcome.kind == "result"
+    assert outcome.result is None
 
 
 async def test_nothing_is_none():

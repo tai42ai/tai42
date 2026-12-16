@@ -521,6 +521,28 @@ async def test_states_referee_blocks_on_records_under_the_tool_target(monkeypatc
     assert await _ask(tool_referees._states_referee, "other") == []
 
 
+async def test_states_referee_names_a_save_held_for_a_reply_awaiting_or_parked(monkeypatch) -> None:
+    import tai42_skeleton.states.db as states_db
+
+    monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
+    _outstanding(monkeypatch, [(5, "awaiting_outcome"), (6, "parked")])
+    _counts(monkeypatch, {})
+    holders = await _ask(tool_referees._states_referee, "echo")
+    assert [(holder.name, holder.locator, holder.summary) for holder in holders] == [
+        (
+            "5",
+            {"status": "awaiting_outcome"},
+            "pending state save 5 under target tool/echo is still awaiting its reply's outcome",
+        ),
+        (
+            "6",
+            {"status": "parked"},
+            "pending state save 6 under target tool/echo holds writes of a parked turn until the turn sends its "
+            "reply; an operator may discard it",
+        ),
+    ]
+
+
 async def test_states_referee_reads_every_asked_name_in_two_statements(monkeypatch) -> None:
     import tai42_skeleton.states.db as states_db
     from tai42_skeleton.states.outbox.keys import target_key
@@ -547,9 +569,9 @@ async def test_states_referee_names_each_outstanding_save_and_applies_none(monke
     _counts(monkeypatch, {})
 
     async def _no_drain(*_args: object) -> None:
-        raise AssertionError("a referee never drains a target")
+        raise AssertionError("a referee never drains pending saves")
 
-    monkeypatch.setattr(instance, "_app", SimpleNamespace(states=SimpleNamespace(drain_target_saves=_no_drain)))
+    monkeypatch.setattr(instance, "_app", SimpleNamespace(states=SimpleNamespace(drain_saves_for_erase=_no_drain)))
     holders = await _ask(tool_referees._states_referee, "echo")
     assert [(holder.kind, holder.name, holder.locator) for holder in holders] == [
         ("pending save", "4", {"status": "failed"}),

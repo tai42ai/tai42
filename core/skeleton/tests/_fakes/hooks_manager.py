@@ -17,11 +17,11 @@ class RecordingHooksManager:
 
 
 class FailingHooksManager:
-    """Counts each ``on_event`` in ``calls`` and raises, as an unreachable hooks backend does."""
+    """Records each ``on_event``'s topic in ``topics`` and raises, as an unreachable hooks backend does."""
 
     def __init__(self) -> None:
-        self.calls = 0
+        self.topics: list[str] = []
 
     async def on_event(self, topic: str, payload: Any, *, tool_kwargs_override: Any = None) -> None:
-        self.calls += 1
+        self.topics.append(topic)
         raise RuntimeError("the hooks backend is unreachable")

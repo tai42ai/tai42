@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import AGENT_SESSIONS_LOCK_NAMESPACE
 from tai42_skeleton.db.locks import advisory_name_lock
 
@@ -15,7 +16,7 @@ async def agent_sessions_lock(agent: str) -> AsyncIterator[None]:
 
     Each runs whole before another starts, so a template is never renamed or deleted with an open session.
     """
-    async with advisory_name_lock(AGENT_SESSIONS_LOCK_NAMESPACE, agent):
+    async with advisory_name_lock(SKELETON_COMPONENT, AGENT_SESSIONS_LOCK_NAMESPACE, agent):
         yield
 
 

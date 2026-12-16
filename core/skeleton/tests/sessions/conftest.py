@@ -1,8 +1,8 @@
 """The sessions' real-store harness: a live Postgres and Redis, an in-memory sandbox provider and a scripted kind.
 
 OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and ``TAI42_SKELETON_REAL_REDIS_URL``, and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Access control is off, so every act is the
-deployment principal's.
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres whose user may create a database. Access control is off, so every
+act is the deployment principal's.
 """
 
 from __future__ import annotations
@@ -12,27 +12,37 @@ import io
 import json
 import logging
 import os
+import posixpath
 import tarfile
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, LiteralString, cast
+from typing import Any, ClassVar, LiteralString, cast
 
+import psycopg
 import pytest
-from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
+from psycopg import sql
+from pydantic import JsonValue
+from tai42_contract.agent_kinds import EngineOrigin, MemoryLine, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer
-from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError, SandboxSessionSpec
+from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
+    PreparedEnvironment,
+    ProviderCapabilities,
+    SandboxEnvironmentCapability,
+    SandboxError,
+)
 from tai42_contract.sandbox.models import SandboxDirEntry
-from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
+from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership, SessionInput
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.db import database_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
-from tai42_kit.sandbox import ManagedSandboxSession
-from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tests._process_app import bind_app_with_empty_manifest
@@ -43,7 +53,7 @@ from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.interactions.session_ask import SessionAsker
+from tai42_skeleton.interactions.session_ask import AnsweredAddress, SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.sessions import input_seam
@@ -51,7 +61,7 @@ from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
-from tai42_skeleton.sessions import address_reply
+from tai42_skeleton.sessions import address_reply, route_turn
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
 from tai42_skeleton.sessions.actor import turn_binds, turns
@@ -66,6 +76,7 @@ from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kin
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.reaper import walk_session
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening, RouteTurnResuming
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -82,25 +93,28 @@ pytestmark = pytest.mark.integration
 class TarringSession(InMemorySession):
     """The in-memory runtime session with its directory verbs: a directory moves as a tar of its files."""
 
-    async def put_directory(self, path: str, tar_stream: bytes) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         with tarfile.open(fileobj=io.BytesIO(tar_stream), mode="r:") as archive:
             for member in archive.getmembers():
                 extracted = archive.extractfile(member)
                 if member.isfile() and extracted is not None:
-                    self.files[f"{path.rstrip('/')}/{member.name}"] = extracted.read()
+                    self.files[posixpath.normpath(posixpath.join(path, member.name))] = extracted.read()
 
-    async def get_directory(self, path: str) -> bytes:
+    async def _get_directory(self, path: str) -> bytes:
         prefix = f"{path.rstrip('/')}/"
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w") as archive:
+            root = tarfile.TarInfo(".")
+            root.type = tarfile.DIRTYPE
+            archive.addfile(root)
             for name, data in sorted(self.files.items()):
                 if name.startswith(prefix):
-                    info = tarfile.TarInfo(name[len(prefix) :])
+                    info = tarfile.TarInfo(f"./{name[len(prefix) :]}")
                     info.size = len(data)
                     archive.addfile(info, io.BytesIO(data))
         return buffer.getvalue()
 
-    async def list_dir(self, path: str) -> list[SandboxDirEntry]:
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
         prefix = f"{path.rstrip('/')}/"
         names = {name[len(prefix) :].split("/", 1)[0] for name in self.files if name.startswith(prefix)}
         return [
@@ -116,47 +130,43 @@ DESTROY_FAILURE = "the provider failed the destroy after its compute ended"
 
 
 class PreparingSandbox(InMemorySandbox):
-    """The in-memory provider with prepared environments, a sleep that keeps the disks recorded in ``slept``, their
-    removal, and destroys that fail after the compute ended where a test sets them."""
+    """The in-memory provider with prepared environments, directory verbs, and destroys that fail after the compute
+    ended where a test sets them."""
+
+    session_cls: ClassVar[type[InMemorySession]] = TarringSession
 
     def __init__(self) -> None:
         super().__init__()
         self.prepared: list[str] = []
         self.failing_destroys = 0
-        self.slept: list[str] = []
 
-    async def _prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        self.prepared.append(environment.cache_key)
-        return PreparedEnvironmentRef(cache_key=environment.cache_key, ref=f"prepared-{environment.cache_key}")
+    async def capabilities(self) -> ProviderCapabilities:
+        environment = SandboxEnvironmentCapability(form="directory", custom_image=True)
+        return (await super().capabilities()).model_copy(update={"environment": environment})
 
-    async def _remove_prepared_environment(self, prepared: PreparedEnvironmentRef) -> None:
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> ReadyEnvironment:
+        self.prepared.append(cache_key)
+        return ReadyEnvironment(mount=None, provider_ref={"prepared": cache_key})
+
+    async def _remove_environment(self, cache_key: str) -> None:
         return None
 
-    async def _sleep_session_resources(self, row: SessionRow, runtime: ManagedSandboxSession | None) -> None:
-        self.slept.append(row.workspace_key)
-        self.objects.pop(row.workspace_key, None)
-
-    async def _remove_workspace_disks(self, workspace_key: str) -> None:
-        self.disks.pop(workspace_key, None)
-
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        """Destroy the session; while ``failing_destroys`` counts down, end its compute and then raise, disks kept."""
-        assert isinstance(session, InMemorySession)
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        """End the compute; while ``failing_destroys`` counts down, end it and then raise."""
         if self.failing_destroys > 0:
             self.failing_destroys -= 1
-            self.objects.pop(session.workspace_key, None)
+            self.objects.pop(str(provider_ref["id"]), None)
             raise SandboxError(DESTROY_FAILURE)
-        await super()._destroy_session_resources(session, remove_workspace=remove_workspace)
-
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        made = await super()._create_session_resources(spec)
-        assert isinstance(made, InMemorySession)
-        return TarringSession(sandbox=self, session_id=made.id, workspace_key=made.workspace_key, files=made.files)
+        return await super()._destroy_compute(provider_ref)
 
     def workspace_files(self, session_id: str) -> dict[str, bytes]:
-        """The files of ``session_id``'s workspace disk, by their path in the workspace."""
+        """The files of ``session_id``'s workspace disk but the platform's marker, by their path in the workspace."""
         prefix = f"/ws/{session_id}/"
-        return {name[len(prefix) :]: data for name, data in self.disks.get(session_id, {}).items()}
+        files = {name[len(prefix) :]: data for name, data in self.disks.get(session_id, {}).items()}
+        files.pop(SESSION_MARKER_NAME, None)
+        return files
 
 
 #: The door every input of these tests enters through.
@@ -165,13 +175,90 @@ SESSIONS_DOOR = StateContext(door=API_SESSIONS_DOOR.name, candidates=None, threa
 _REDIS_OPT_IN = "TAI42_SKELETON_REAL_REDIS_URL"
 
 
+def _set_event() -> asyncio.Event:
+    event = asyncio.Event()
+    event.set()
+    return event
+
+
+@dataclass
+class RecordedRouteTurn:
+    """One route's turn the holder opened or resumed: what on, the input and lines it gave, how the holder used it."""
+
+    opening: RouteTurnOpening | RouteTurnResuming
+    turns: RecordedRouteTurns
+    input: SessionInput
+    unseen: list[MemoryLine]
+    handed: bool = False
+    closed: list[tuple[JsonValue | None, list[str]]] = field(default_factory=list[tuple[JsonValue | None, list[str]]])
+
+    async def hand(self) -> None:
+        if self.turns.hand_raises is not None:
+            raise self.turns.hand_raises
+        self.handed = True
+
+    async def close(self, value: JsonValue | None, reply_ids: Sequence[str]) -> None:
+        self.closed.append((value, list(reply_ids)))
+        if self.turns.close_raises is not None:
+            raise self.turns.close_raises
+
+
+@dataclass
+class RecordedRouteTurns:
+    """The route's side of each route-delivered turn, recorded in place of the conversations bridge.
+
+    Each opened turn gives ``injected`` (else the input as written) and ``lines``; ``open_raises``, ``hand_raises``,
+    ``resume_raises`` and ``close_raises`` have the step raise. An opening sets ``opening_reached``, then waits for
+    ``hold_open``; a resume sets ``resuming_reached``, then waits for ``hold_resume``. A resumed turn gives the input
+    as written and no line.
+    """
+
+    opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
+    resumed: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
+    taken_back: list[str] = field(default_factory=list[str])
+    injected: SessionInput | None = None
+    lines: list[MemoryLine] = field(default_factory=list[MemoryLine])
+    open_raises: BaseException | None = None
+    hand_raises: BaseException | None = None
+    resume_raises: BaseException | None = None
+    close_raises: BaseException | None = None
+    opening_reached: asyncio.Event = field(default_factory=asyncio.Event)
+    hold_open: asyncio.Event = field(default_factory=_set_event)
+    resuming_reached: asyncio.Event = field(default_factory=asyncio.Event)
+    hold_resume: asyncio.Event = field(default_factory=_set_event)
+
+    async def open(self, opening: RouteTurnOpening) -> RecordedRouteTurn:
+        self.opening_reached.set()
+        await park_until(self.hold_open)
+        if self.open_raises is not None:
+            raise self.open_raises
+        opened = RecordedRouteTurn(
+            opening=opening, turns=self, input=self.injected or opening.body, unseen=list(self.lines)
+        )
+        self.opened.append(opened)
+        return opened
+
+    async def resume(self, resuming: RouteTurnResuming) -> RecordedRouteTurn:
+        self.resuming_reached.set()
+        await park_until(self.hold_resume)
+        if self.resume_raises is not None:
+            raise self.resume_raises
+        resumed = RecordedRouteTurn(opening=resuming, turns=self, input=SessionInput(text=None), unseen=[])
+        self.resumed.append(resumed)
+        return resumed
+
+    async def take_back(self, message_id: str) -> None:
+        self.taken_back.append(message_id)
+
+
 @dataclass
 class SessionWorld:
-    """What a test of the actor drives: the kind, the provider, the template's name."""
+    """What a test of the actor drives: the kind, the provider, the template's name, the route's side of its turns."""
 
     kind: ScriptedKind
     sandbox: PreparingSandbox
     agent: str
+    route_turns: RecordedRouteTurns = field(default_factory=RecordedRouteTurns)
 
     @property
     def runtime(self) -> SessionRuntime:
@@ -232,10 +319,10 @@ class SessionWorld:
         await poll_until(idle)
 
     async def until_destroyed(self, session_id: str) -> None:
-        """Wait for ``session_id``'s sandbox to be destroyed with its workspace not kept."""
+        """Wait for the compute of ``session_id``'s sandbox to be destroyed."""
 
         async def destroyed() -> bool:
-            return (session_id, False) in self.sandbox.destroyed
+            return session_id in self.sandbox.destroyed
 
         await poll_until(destroyed)
 
@@ -305,7 +392,32 @@ class SessionWorld:
         ``kind.hold_turn`` is set."""
         self.kind.hold_turn.clear()
         await self.send(session_id, text)
-        await self.until_event(session_id, "turn.started", count=turn)
+        await self.until_turn_running(session_id, turn)
+
+    async def until_turn_running(self, session_id: str, turn: int) -> None:
+        """Wait for this worker's holder of ``session_id`` to run its ``turn``-th turn.
+
+        The holder takes the turn up after its ``turn.started`` commits, so the logged event alone does not show it.
+        """
+
+        def running() -> bool:
+            holder = held_here(session_id)
+            return holder is not None and holder.held.turn is not None and holder.held.turn.number == turn
+
+        await poll_until(running)
+
+    async def until_work_open(self, session_id: str, work_id: str) -> None:
+        """Wait for this worker's holder of ``session_id`` to read ``work_id`` open, as the work's acts read it.
+
+        The holder reads the work open after its ``background.started`` commits, so the logged event alone does not
+        show it.
+        """
+
+        def open_here() -> bool:
+            holder = held_here(session_id)
+            return holder is not None and holder.work_is_open(work_id)
+
+        await poll_until(open_here)
 
     async def input_held_in_its_start(self, text: str) -> tuple[str, asyncio.Task[dict[str, Any]]]:
         """A released session whose input ``text`` waits in ``kind.start`` until ``kind.hold_start`` is set: its id and
@@ -760,6 +872,9 @@ class _NoAsker:
     def __init__(self, call_id: str) -> None:
         self._call_id = call_id
 
+    async def answered_address(self) -> AnsweredAddress | None:
+        raise AssertionError(f"call {self._call_id} read its turn's address through a bridge whose calls send nothing")
+
     async def ask(self, shape: AskShape, **_: Any) -> AskAnswer:
         raise AssertionError(f"call {self._call_id} asked through a bridge whose calls ask nothing")
 
@@ -969,9 +1084,31 @@ def replies(monkeypatch: pytest.MonkeyPatch) -> SentReplies:
     return recorded
 
 
-@pytest.fixture
-async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> AsyncIterator[SessionWorld]:
+@pytest.fixture(scope="session")
+def worlds_database() -> Iterator[str]:
+    """The name of a Postgres database this test process's worlds alone use, dropped at the process's end.
+
+    Every world acts as the deployment principal, whose open sessions count against one limit across the database.
+    """
     require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
+    reset_all_settings()
+    server_dsn = database_settings("default").pg_dsn
+    name = f"tai42_sessions_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(server_dsn, autocommit=True) as server:
+        server.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        yield name
+    finally:
+        with psycopg.connect(server_dsn, autocommit=True) as server:
+            server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+async def world(
+    monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None, worlds_database: str
+) -> AsyncIterator[SessionWorld]:
+    require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_DB", worlds_database)
     monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
     monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "0.2")
@@ -993,12 +1130,16 @@ async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object) -> AsyncI
         AgentTemplateBody(kind=kind.name, instructions="be brief"),
         AgentTemplateOwnership(owner=DEPLOYMENT_IDENTITY.principal or "deployment"),
     )
+    world = SessionWorld(kind=kind, sandbox=sandbox, agent=agent)
+    monkeypatch.setattr(route_turn, "_hooks", world.route_turns)
     with execution_identity_scope(DEPLOYMENT_IDENTITY):
-        yield SessionWorld(kind=kind, sandbox=sandbox, agent=agent)
+        yield world
     await stop_holders()
     async with skeleton_transaction() as conn:
+        await conn.execute(
+            "DELETE FROM run_index WHERE session_id IN (SELECT id FROM sessions WHERE agent = %s)", (agent,)
+        )
         await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
-        await conn.execute("DELETE FROM run_index WHERE session_id IS NOT NULL")
     reset_kind_registry()
     await release_loop_bound_resources()
 
@@ -1010,6 +1151,8 @@ __all__ = [
     "SESSIONS_DOOR",
     "SKELETON_COMPONENT",
     "BridgeWriteThrough",
+    "RecordedRouteTurn",
+    "RecordedRouteTurns",
     "SentReplies",
     "SessionWorld",
     "attached_frames",

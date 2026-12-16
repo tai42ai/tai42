@@ -42,6 +42,7 @@ from tai42_contract.interactions import (
     AnswerMismatchError,
     FormReactionClosedError,
     InteractionResponse,
+    NoRunResult,
     ParkableRunFailedError,
     ParkedEntry,
     ParkedEntryGoneError,
@@ -60,6 +61,7 @@ from tai42_contract.interactions import (
     VisitOutcome,
     VisitRequestError,
 )
+from tai42_contract.states import StateContext
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -388,10 +390,15 @@ async def _resume_one(
     :func:`drive_and_deliver`, which binds ``resume_origin`` and the park's recorded chain lineage
     (``resume_lineage``) unconditionally and settles delivery by
     ``receives_outcome``. The resumed run writes under the ``continuation`` door with the PARK's
-    captured candidates and actor, never under the resumer's door. ``answer`` is the EFFECTIVE
+    captured candidates and actor, never under the resumer's door; with a receiver it runs under the
+    resumer's turn (:func:`_resumer_context`), one without a receiver under the park's own.
+    ``answer`` is the EFFECTIVE
     answer ``check_answer`` returned (a FORM's hidden fields dropped) — recorded and delivered, so
     a resumed run receives the same effective answer every other answer door records. ``on_act``
     hears ``before`` right before the claim call and ``committed`` right after the claim committed.
+    The park turn's held writes stay the park's through the drive: :func:`drive_and_deliver` settles
+    them once it has cleared the due record, and until then the committed due record re-drives the
+    run under the park's own context and that re-drive's landing settles them.
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, item.id)
@@ -436,9 +443,9 @@ async def _resume_one(
         answered_by=response.answered_by,
         # A caller resume is not a medium message: it quotes nothing and carries no params.
         reply_to_medium_message_id=None,
-        medium_message_id=None,
         params=None,
         park_context=request.continuation_state_context,
+        resumer_context=_resumer_context(request.continuation_state_context) if receives_outcome else None,
         park_asked_by=request.asked_by,
         caller_ask_landing=request.caller_ask_landing,
         chain_keys=request.chain_keys,
@@ -451,6 +458,23 @@ async def _resume_one(
         door_id=request.door_id,
         output_stages=request.deferred_output_stages,
         session=request.session,
+    )
+
+
+def _resumer_context(park_context: StateContext | None) -> StateContext | None:
+    """The state context a resume with a receiver runs under: the park's, under the resumer's turn and inbound.
+
+    The run's reply is the receiver's, so what it holds for that reply is held under the receiver's
+    turn; a resumer with no turn leaves the run none.
+    """
+    if park_context is None:
+        return None
+    ctx = current_state_context()
+    return park_context.model_copy(
+        update={
+            "turn_id": ctx.turn_id if ctx is not None else None,
+            "inbound_id": ctx.inbound_id if ctx is not None else None,
+        }
     )
 
 
@@ -502,7 +526,7 @@ async def _run_start(
 
     The binding rides the ambient invoked-tool seam to the dispatch chokepoint, which applies it
     around the started target and never around a resume/take/cancel continuation. ``None`` deposits
-    nothing (every agent target, a bindingless door). Token discipline: reset in the ``finally``.
+    nothing. Token discipline: reset in the ``finally``.
     """
     if state_binding is None:
         return await start(extras)
@@ -524,14 +548,15 @@ async def _normalise(
     A ``SuspendedInteraction`` with caller asks → ``asks`` (their full entries); with only user asks
     → ``parked`` (the sentinel). A ``ResumeBuffered`` partitions ``remaining_ids`` by the store's
     ``to`` → ``asks`` for any caller ask left, else ``parked`` with a sentinel over the user ids.
-    ``None`` (a receiver-less terminal already delivered out of band) → ``none``; anything else is
-    the final result.
+    :data:`~tai42_contract.interactions.NO_RUN_RESULT` (a terminal that reached its receiver another
+    way, or none) → ``none``; anything else — ``None`` included, a run whose value is null — is the
+    final result.
     """
     if isinstance(value, SuspendedInteraction):
         return await _normalise_suspended(store, candidates, value)
     if isinstance(value, ResumeBuffered):
         return await _normalise_buffered(store, candidates, value)
-    if value is None:
+    if isinstance(value, NoRunResult):
         return "none", None, [], None
     return "result", value, [], None
 
@@ -589,7 +614,7 @@ async def _open_step_sentinel(
     *,
     reported_owner: str | None = None,
 ) -> SuspendedInteraction | None:
-    """Build the re-park sentinel over the still-open ids of one super-step (user + caller).
+    """Build the re-park sentinel over the still-open ids of one step (user + caller).
 
     ``interaction_ids`` is every still-open id; ``caller_interaction_ids`` is the ``to="caller"``
     subset. ``resume_owner`` is the owner the run reporting the step named on its own sentinel
@@ -622,7 +647,7 @@ async def _open_step_sentinel(
     else:
         if len(owners) > 1:
             raise RuntimeError(
-                f"a suspended super-step's interactions carry differing resume owners {sorted(owners)}; "
+                f"a suspended step's interactions carry differing resume owners {sorted(owners)}; "
                 "one step has one resume owner"
             )
         owner = next(iter(owners), None)

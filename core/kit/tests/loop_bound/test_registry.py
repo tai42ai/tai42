@@ -6,7 +6,12 @@ import asyncio
 import pytest
 
 from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
-from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry, close_retired_registries
+from tai42_kit.loop_bound import (
+    LoopRegistryMap,
+    ResourceRegistry,
+    close_retired_registries,
+    release_loop_bound_resources,
+)
 
 from ._registries import closer, registry_with
 
@@ -63,6 +68,38 @@ async def test_a_retired_epoch_with_no_registry_on_the_loop_closes_nothing():
     current = await registry_with(rmap, closer([], "current"))
     await close_retired_registries(retired)
     assert current.has_live_resources is True
+
+
+async def test_a_map_across_epochs_serves_one_registry_that_no_retire_closes():
+    log: list[str] = []
+    rmap: LoopRegistryMap[ResourceRegistry] = LoopRegistryMap(ResourceRegistry, across_epochs=True)
+    registry = await registry_with(rmap, closer(log, "across"))
+    retired = advance_client_epoch()
+    assert rmap.current() is registry
+    await close_retired_registries(retired)
+    assert log == []
+    assert registry.has_live_resources is True
+
+
+async def test_a_map_across_epochs_is_closed_by_the_loop_s_release():
+    log: list[str] = []
+    rmap: LoopRegistryMap[ResourceRegistry] = LoopRegistryMap(ResourceRegistry, across_epochs=True)
+    registry = await registry_with(rmap, closer(log, "across"))
+    advance_client_epoch()
+    await release_loop_bound_resources()
+    assert log == ["across"]
+    assert registry.has_live_resources is False
+    assert rmap.current() is not registry
+
+
+async def test_the_release_closes_the_epochs_registries_before_those_kept_across_epochs():
+    log: list[str] = []
+    across: LoopRegistryMap[ResourceRegistry] = LoopRegistryMap(ResourceRegistry, across_epochs=True)
+    per_epoch: LoopRegistryMap[ResourceRegistry] = LoopRegistryMap(ResourceRegistry)
+    await registry_with(across, closer(log, "across"))
+    await registry_with(per_epoch, closer(log, "per-epoch"))
+    await release_loop_bound_resources()
+    assert log == ["per-epoch", "across"]
 
 
 async def test_current_rebuilds_per_epoch():

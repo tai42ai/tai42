@@ -18,15 +18,15 @@ class RunIndexSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_RUNS_INDEX_")
 
-    # Opt-in retention window in DAYS. ``None`` (the default) keeps every run row
-    # forever — retention is off unless a deployment sets it. The prune deletes rows
-    # whose ``started_at`` is older than this; a set value must be positive.
-    retention_days: int | None = Field(default=None, ge=1)
+    retention_days: int | None = Field(
+        default=None, ge=1, description="Days a run stays in the run list before it is deleted; unset keeps every run."
+    )
 
-    # The list door caps a requested page size to this: it deliberately CLAMPS an
-    # oversized page rather than refusing it, so a huge ``page_size`` cannot pull an
-    # unbounded slice; only malformed ``< 1`` paging is rejected. Must be positive.
-    max_page_size: int = Field(default=200, gt=0)
+    max_page_size: int = Field(
+        default=200,
+        gt=0,
+        description="Largest page of runs the run list returns; a larger requested page is cut to this size.",
+    )
 
 
 @settings_cache

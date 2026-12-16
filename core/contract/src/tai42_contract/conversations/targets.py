@@ -10,7 +10,7 @@ import re
 import string
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.errors import ErrorKind
@@ -100,7 +100,7 @@ def _check_greeting_placeholders(template: str) -> None:
 class TargetConversationConfig(BaseModel):
     """Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.
 
-    The key names the agent or tool an inbound turn is routed to.
+    The key names the agent template, session or tool an inbound turn is routed to.
     ``multichannel`` opts the target into person linking; ``greeting_template`` is the
     first-contact greeting, which may reference at most the ``{pairing_code}`` placeholder
     (minted at greeting time). The row carries no server-derived fields, so it IS its own
@@ -115,9 +115,9 @@ class TargetConversationConfig(BaseModel):
     target_name: str = Field(min_length=1)
     multichannel: bool = False
     greeting_template: str | None = None
-    #: The OPTIONAL door-layer state binding a tool-target route applies around each tool
-    #: turn; deposited on the ambient dispatch context before the turn's ``run_tool``. The
-    #: route read serves it back so an editor round-trips it.
+    #: The OPTIONAL door-layer state binding a route applies around each turn of its target,
+    #: whatever its kind: its injections write the turn's input, its updates read the turn's
+    #: value. The route read serves it back so an editor round-trips it.
     state_binding: StateBinding | None = None
 
     @field_validator("target_name")
@@ -137,12 +137,3 @@ class TargetConversationConfig(BaseModel):
             raise ValueError("greeting_template must be non-blank (use null for no greeting)")
         _check_greeting_placeholders(value)
         return value
-
-    @model_validator(mode="after")
-    def _state_binding_is_tool_only(self) -> TargetConversationConfig:
-        # A door binding applies around a tool DISPATCH; an agent turn deposits none, so a
-        # binding on an agent config would never apply. Refuse it here so no door or store
-        # read ever carries one on an agent target.
-        if self.target_kind != "tool" and self.state_binding is not None:
-            raise ValueError("state_binding is valid only for a tool target (target_kind='tool')")
-        return self

@@ -36,7 +36,7 @@ def is_discarded_build_failure(failure: BaseException) -> bool:
     True only for the failure the epoch build re-raises once its discard has completed: no
     commit step ran, and the previous epoch keeps serving under the env the discard restored.
     Any other failure — one raised before the build, by the commit, the swap, the retire or the
-    background loops, or by the discard itself — is not one.
+    post-swap handlers, or by the discard itself — is not one.
     """
     return vars(failure).get(_MARK) is True
 

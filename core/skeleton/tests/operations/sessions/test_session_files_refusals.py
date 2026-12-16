@@ -17,7 +17,7 @@ from tai42_contract.sandbox import (
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
     SandboxRefusedError,
-    SandboxSessionNotHeldError,
+    SandboxSessionNotFoundError,
     SandboxVerbNotSupportedError,
 )
 
@@ -29,6 +29,7 @@ from tai42_skeleton.operations.errors import (
     PayloadTooLargeError,
 )
 from tai42_skeleton.operations.sessions import session_files
+from tai42_skeleton.sessions.actor import compute
 
 
 def _contract_refusal_classes() -> list[type[SandboxRefusedError]]:
@@ -80,7 +81,12 @@ async def _refused(exc: SandboxError) -> None:
             "the directory transfer is not a tar stream: truncated header",
         ),
         (SandboxRefusedError("path 'skills' lies under a file"), ConflictError, "path 'skills' lies under a file"),
-        (SandboxSessionNotHeldError("s1"), ConflictError, "sandbox session s1 is not held by this worker"),
+        (
+            SandboxRefusedError("session sbx-1 is asleep: its compute is not up"),
+            ConflictError,
+            "session sbx-1 is asleep: its compute is not up",
+        ),
+        (SandboxSessionNotFoundError("sbx-1"), NotFoundError, "sandbox session 'sbx-1' not found"),
         (
             SandboxVerbNotSupportedError("list_dir", "SomeSandbox"),
             NotSupportedError,
@@ -98,3 +104,41 @@ async def test_a_refusal_is_answered_by_its_kind_and_a_failure_as_the_interrupte
     assert type(answered.value) is answer
     assert str(answered.value) == text
     assert answered.value.__cause__ is refusal
+
+
+class _UnreachedCompute:
+    """A provider that cannot read what the row records of its compute."""
+
+    async def get_session(self, session_id: str) -> Any:
+        raise SandboxError(f"the compute the row {session_id} records could not be reached: gone")
+
+
+@pytest.mark.parametrize("fails_at", ["the read of the compute's state", "the read of the handle"])
+async def test_a_compute_the_provider_cannot_reach_is_the_interrupted_transfer(
+    record: Any, monkeypatch: pytest.MonkeyPatch, fails_at: str
+) -> None:
+    record.state, record.sandbox_session_id = "idle", "sbx-1"
+
+    async def reached(session_id: str) -> Any:
+        return record
+
+    async def newest(session_id: str) -> int:
+        return 1
+
+    async def running(sandbox_session_id: str | None) -> str:
+        return "running"
+
+    sandboxes = SimpleNamespace(require_sandbox=_UnreachedCompute)
+    for module in (session_files, compute):
+        monkeypatch.setattr(module, "tai42_app", SimpleNamespace(sandboxes=sandboxes))
+    monkeypatch.setattr(session_files, "reached_session", reached)
+    monkeypatch.setattr(session_files, "newest_event_seq", newest)
+    monkeypatch.setattr(session_files, "_reread", reached)
+    monkeypatch.setattr(session_files, "_refuse_by_state", lambda record, *, put: None)
+    if fails_at == "the read of the handle":
+        monkeypatch.setattr(session_files, "compute_state", running)
+    with pytest.raises(UnavailableError) as answered:
+        await session_files.get_session_file("s1", "notes.txt")
+    assert str(answered.value) == (
+        "the transfer was interrupted: the compute the row sbx-1 records could not be reached: gone"
+    )

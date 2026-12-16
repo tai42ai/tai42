@@ -29,7 +29,7 @@ def _canonical(value: Any) -> str:
 
 
 def validate_schema(schema: Any) -> None:
-    """Accept any valid, object-rooted JSON Schema (draft 2020-12) with at least one property.
+    """Accept any valid, object-rooted JSON Schema (draft 2020-12).
 
     Refuse everything else loudly. Nesting to any depth is the point — the record
     document is validated WHOLE against this schema on every write.
@@ -38,9 +38,6 @@ def validate_schema(schema: Any) -> None:
         raise SchemaValidationError("schema must be a JSON object")
     if schema.get("type") != "object":
         raise SchemaValidationError('schema must declare "type": "object"')
-    props = schema.get("properties")
-    if not isinstance(props, dict) or not props:
-        raise SchemaValidationError("schema must declare at least one property")
     check_document_rules(schema, subject="state schema")
 
 
@@ -212,8 +209,8 @@ class RecordValidator:
     For a caller with no store bound (a test, a check before a deploy): give it the schema a
     record is validated WHOLE against — a declared state's effective schema (the base schema
     with its attachments composed in) — and call :meth:`validate` per document. The schema is
-    checked once at construction by the same rules a declaration is (object-rooted, at least
-    one property, and :func:`check_document_rules`), and refused loudly with
+    checked once at construction by the same rules a declaration is (object-rooted and
+    :func:`check_document_rules`), and refused loudly with
     :class:`~tai42_contract.states.errors.SchemaValidationError`; the compiled validator is
     then reused for every document. A by-id schema is resolved by the caller first.
     """

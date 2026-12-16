@@ -34,7 +34,7 @@ from tai42_kit.interactions.park_index import (
     LeaseLostError,
     ResolutionRecord,
     entry_ttl_seconds,
-    superstep_id,
+    step_id,
 )
 
 from tai42_agents._internal.park.chain import deliver_chained_park
@@ -104,7 +104,7 @@ def resumer_tool(app_tools: Any) -> _ChainTool:
 
 
 async def _park(ids: list[str], *, chained: bool) -> str:
-    step = superstep_id(ids)
+    step = step_id(ids)
     entries = {
         iid: {
             "agent_name": AGENT,
@@ -119,7 +119,7 @@ async def _park(ids: list[str], *, chained: bool) -> str:
     }
     await agents_park_index().persist(
         thread_id=THREAD,
-        superstep=step,
+        step=step,
         entries=entries,
         expected=dict.fromkeys(ids),
         entry_ttl={iid: entry_ttl_seconds(None) for iid in ids},

@@ -50,6 +50,22 @@ def test_settlement_refuses_a_blank_recipient(blank: str):
         ChannelSettlement(interaction_id="int-1", recipient=blank, timeout_at=_DEADLINE, end="answered")
 
 
+def test_settlement_sender_identity_defaults_to_none_and_carries_an_identity():
+    from tai42_contract.channels import ChannelSettlement
+
+    assert ChannelSettlement(interaction_id="int-1", timeout_at=_DEADLINE, end="answered").sender_identity is None
+    settlement = ChannelSettlement(interaction_id="int-1", sender_identity="acme", timeout_at=_DEADLINE, end="answered")
+    assert settlement.sender_identity == "acme"
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_settlement_refuses_a_blank_sender_identity(blank: str):
+    from tai42_contract.channels import ChannelSettlement
+
+    with pytest.raises(ValidationError, match="sender_identity"):
+        ChannelSettlement(interaction_id="int-1", sender_identity=blank, timeout_at=_DEADLINE, end="answered")
+
+
 def test_settlement_names_its_deadline():
     from tai42_contract.channels import ChannelSettlement
 

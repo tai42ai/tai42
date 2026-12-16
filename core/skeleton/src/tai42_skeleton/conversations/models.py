@@ -14,6 +14,8 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from tai42_contract.agent_kinds import MemoryRole
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     AnswerPart,
     AnswerStatus,
@@ -109,6 +111,26 @@ SUCCESSOR_ANSWER_STATUSES: frozenset[AnswerStatus] = frozenset({"merged", "super
 #: interaction's question, ``notice`` a platform notice to the participant, ``channel`` a
 #: channel plugin's own send.
 SentBy = Literal["notify", "ask", "notice", "channel"]
+
+#: What a turn's visit did with the route's target (:attr:`ConversationRecord.target_action`).
+TargetAction = Literal["started", "resumed", "taken", "none"]
+
+#: The target a turn ran against: ``(target_kind, target_name)``.
+TurnTarget = tuple[ConversationTargetKind, str]
+
+
+class MemoryAppended(BaseModel):
+    """The thread lines one turn handed to a session, and that session.
+
+    ``target_kind``/``target_name`` name the session that took them; ``lines`` maps each record's ``message_id`` to
+    the roles handed for it.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    target_kind: ConversationTargetKind
+    target_name: str
+    lines: dict[str, list[MemoryRole]]
 
 
 class SentMessage(BaseModel):
@@ -251,8 +273,11 @@ class ConversationRecord(BaseModel):
     origin: Literal["client", "operator", "send"]
     # The path a ``send`` record's message took; ``None`` on every other origin.
     sent_by: SentBy | None = None
-    # The ``message_id`` of the turn a send ran inside, set only when the send went to that
-    # turn's own participant; ``None`` on a send outside a turn and on every other origin.
+    # The ``message_id`` of the turn this record's message answers when the record is not that
+    # turn's own intake record: a park completion's originating turn (``None`` when the completion
+    # was bound to no turn), or the turn a send ran inside when the send went to that turn's own
+    # participant. ``None`` on a client record (its own ``message_id`` is the turn's), an operator
+    # hand-send and a send outside a turn.
     turn_message_id: str | None = None
 
     # ``True`` only for an operator's hand-injected message — the one ``operator`` record that is
@@ -266,6 +291,38 @@ class ConversationRecord(BaseModel):
     # ``turn.started`` origin ``{source: "engine"}``): a turn the participant did not send, so a reachable channel's
     # refusal of it earns no could-not-deliver notice.
     engine_originated: bool = False
+    # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
+    # start (the target received the turn's text as its run input, whether or not it completed) or the
+    # session that took the turn's message as its input ran its turn on it,
+    # ``"resumed"`` when it committed a resume claim (the parked run received the turn's inbound as
+    # its answer), ``"taken"`` when it committed a take (the turn delivered an outcome the target had
+    # already settled; the target received nothing of this turn), ``"none"`` when the turn ran and
+    # the target neither started, resumed nor took (manual mode, a pairing or greeting-only turn, a
+    # refusal before the visit, a cancel-only visit). ``None`` on a record that is not a turn (an
+    # operator send, a send record, a completion record) and on a turn whose own completion write
+    # never ran (a re-driven stranded intake, a lead the cancel watcher superseded). The next turn's
+    # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
+    # left pending. Admin read door only; the caller read door withholds it.
+    target_action: TargetAction | None = None
+    # ``True`` on the intake record of a turn whose reply is a later record, never this one: a turn
+    # whose visit left the target parked (the resuming turn's answer, or the park's completion
+    # record), and a message a session took (the session's replies in its turn on it). Admin read
+    # door only.
+    reply_pending: bool = False
+    # The target the record's turn belongs to: the route's target on every turn that set
+    # ``target_action``, the parked turn's target on a late completion record, which makes that
+    # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
+    # every record no turn ran for (a message no turn has run yet, a re-driven stranded intake, an
+    # operator send, a send no session made, a lead the cancel watcher superseded). A message a session took names
+    # ``("session", <id>)``, and so does every record of that session's own words, its own line at its
+    # next turn: each reply, an engine-originated turn's among them, and each ask. Admin read door only.
+    target_kind: ConversationTargetKind | None = None
+    target_name: str | None = None
+    # The ids of the participant records this turn's ``turn.unseen`` read listed still pending; the
+    # next turn of the same target re-reads them as they stand then. An empty list is a read that
+    # left nothing pending. ``None`` on a record that is not a turn (a late completion's read serves
+    # only the mapping of its reply) and on a turn that made no read. Admin read door only.
+    unseen_pending: list[str] | None = None
 
     # The inbound message this record answers, verbatim — nothing truncates or caps it
     # here, so its size is whatever the door that read it admitted on its own body. A
@@ -346,6 +403,13 @@ class ConversationRecord(BaseModel):
     # the create step's route-gone branch and read back from that hash field; the operator sees
     # the honest marker on the record, not only a log line.
     route_missing: bool = False
+    # The thread lines this turn handed to the session that took its message, with that session. Written once, with
+    # ``target_action`` ``"started"``, the session as the target and ``unseen_pending``, right before the session's
+    # turn runs, onto its own hash field, so every later write of the record keeps it; a later turn of that session
+    # is handed none of these lines again. ``None`` when the turn handed none. Admin read door only; the caller read
+    # door withholds it.
+    memory_appended: MemoryAppended | None = None
+
     # This record's sent messages, each with its part and the provider ids out-of-band
     # receipts correlate.
     sends: list[SentMessage] = Field(default_factory=list)
@@ -467,20 +531,20 @@ class ConversationRecord(BaseModel):
     def _origin_matches_fields(self) -> ConversationRecord:
         """A ``client`` record answers a non-blank inbound; an ``operator`` or ``send`` record carries none.
 
-        Only a ``send`` record carries ``sent_by``, ``turn_message_id`` and the ask fields. An
+        Only a ``send`` record carries ``sent_by`` and the ask fields; ``turn_message_id`` rides a
+        ``send`` record and a completion (an ``operator`` record with ``operator_send`` false). An
         ``operator`` record carries no inbound (``""``, no ``inbound_event``): a hand send is always
         an ``answered`` message, and a completion record carries its turn's ``inbound_kind`` and an
         ``answered`` or ``error`` outcome. A ``client`` event record is a structured turn with no
         human text: it carries its ``inbound_event`` and an empty ``inbound_text``. A ``message``
         record never carries an ``inbound_event``.
         """
-        if self.origin != "send" and (
-            self.sent_by is not None
-            or self.turn_message_id is not None
-            or self.ask is not None
-            or self.ask_reply is not None
+        if self.origin != "send" and (self.sent_by is not None or self.ask is not None or self.ask_reply is not None):
+            raise ValueError("only a send record carries sent_by, ask or ask_reply")
+        if self.turn_message_id is not None and not (
+            self.origin == "send" or (self.origin == "operator" and not self.operator_send)
         ):
-            raise ValueError("only a send record carries sent_by, turn_message_id, ask or ask_reply")
+            raise ValueError("only a send record or a completion carries turn_message_id")
         if self.engine_originated and self.origin != "operator":
             raise ValueError("only an operator record carries the reply of an engine-originated turn")
         if self.origin == "send":
@@ -517,8 +581,9 @@ class ConversationRecord(BaseModel):
         """An operator record names who sent it, and its kind and outcome fit what produced it.
 
         A hand send (``operator_send``) is always an ``answered`` message. A completion record (a
-        parked turn's late reply) carries the ``inbound_kind`` of the turn it answers, and an
-        ``error`` outcome when the parked run failed.
+        parked turn's late reply) carries the ``inbound_kind`` of the turn it answers, an ``error``
+        outcome when the parked run failed, and a designed silence (no answer status on the channel
+        door, ``silent`` on the api door) when the run's reply maps to none.
         """
         if self.operator_send and self.inbound_kind != "message":
             raise ValueError("an operator hand send is a message send, never an event")
@@ -528,8 +593,10 @@ class ConversationRecord(BaseModel):
             raise ValueError(
                 f"an operator record is always answered when sent by hand, got answer_status {self.answer_status!r}"
             )
-        if not self.operator_send and self.answer_status not in ("answered", "error"):
-            raise ValueError(f"a completion record is answered or error, got answer_status {self.answer_status!r}")
+        if not self.operator_send and self.answer_status not in ("answered", "error", "silent", None):
+            raise ValueError(
+                f"a completion record is answered, error or silent, got answer_status {self.answer_status!r}"
+            )
         if not (self.caller_principal or "").strip():
             raise ValueError("an operator record must name the operator that sent it in caller_principal")
 
@@ -623,10 +690,10 @@ class ConversationRecord(BaseModel):
         ``inbound_form``, ``inbound_form_tag``, ``inbound_attachments``, ``inbound_location``,
         ``inbound_reply_to``, ``inbound_kind``, ``inbound_event`` and ``submitted_by`` are published:
         they are the message (and the structured submission / tag / media / location / quoted
-        message / event) this caller sent. A send record publishes its ``sent_by`` and
-        ``turn_message_id``, whether its ask was ``sensitive`` and the reply's ``answer`` (``None``
-        on a sensitive ask) and ``reply_to``; its ``sends`` are delivery bookkeeping and stay
-        withheld.
+        message / event) this caller sent. ``turn_message_id`` is published on the records that
+        carry it, a send record and a completion. A send record publishes its ``sent_by``, whether
+        its ask was ``sensitive`` and the reply's ``answer`` (``None`` on a sensitive ask) and
+        ``reply_to``; its ``sends`` are delivery bookkeeping and stay withheld.
         """
         return self.model_dump(
             mode="json",
@@ -674,6 +741,7 @@ __all__ = [
     "AskSendView",
     "ConversationRecord",
     "DeliveryStatus",
+    "MemoryAppended",
     "SentBy",
     "SentMessage",
 ]

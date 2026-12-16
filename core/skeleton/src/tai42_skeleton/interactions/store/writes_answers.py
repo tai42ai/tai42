@@ -45,6 +45,7 @@ _ANSWER_CLAIM_FIELDS = (
     "caller_ask_landing",
     "channel",
     "recipient",
+    "sender_identity",
     "timeout_at_ms",
 )
 
@@ -79,6 +80,7 @@ class _AnswerClaim:
     deferred_output_stages: str | None
     channel: str | None
     recipient: str | None
+    sender_identity: str | None
     timeout_at_ms: int
     remaining: int
 
@@ -392,6 +394,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             deferred_output_stages=deferred_output_stages,
             channel=state["channel"],
             recipient=state["recipient"],
+            sender_identity=state["sender_identity"],
             timeout_at_ms=int(timeout_at_ms),
             remaining=int(current) - 1,
         )
@@ -488,6 +491,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             interaction_id,
             channel=claim.channel,
             recipient=claim.recipient,
+            sender_identity=claim.sender_identity,
             to=claim.to,
             timeout_at_ms=claim.timeout_at_ms,
             end="answered" if mapping["status"] == "answered" else "withdrawn",
@@ -533,7 +537,6 @@ class _StoreAnswerWrites(_StoreWritesBase):
             response.params,
             claim.deferred_output_stages,
             answered_by=response.answered_by,
-            medium_message_id=response.medium_message_id,
             session=claim.session,
         )
         pipe.hset(due_key, mapping=due_mapping)

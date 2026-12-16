@@ -14,10 +14,10 @@ from makefun import create_function
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
-from tai42_skeleton.tools.binding.result import _tool_result_value
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
+from tai42_skeleton.tools.run_value import _tool_result_value
 
 
 class SchemaInputTool(TransformedTool):
@@ -33,7 +33,7 @@ async def run_transformed_tool(fastmcp: FastMCP, tool: TransformedTool, argument
     The transform validates the arguments, applies its hidden constants and refuses a caller that
     passes one. The in-process reveal gate is armed for the run, so a secret-bearing return comes
     back wrapper-intact and a park comes back as the park object itself; any other result is
-    reduced by :func:`~tai42_skeleton.tools.binding.result._tool_result_value`. A fresh gate per
+    reduced by :func:`~tai42_skeleton.tools.run_value._tool_result_value`. A fresh gate per
     call: a failed attempt's gate state never leaks into the next.
     """
     gate = InprocessRevealGate()

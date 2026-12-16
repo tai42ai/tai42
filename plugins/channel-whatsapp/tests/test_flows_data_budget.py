@@ -13,7 +13,7 @@ from tai42_channel_whatsapp.flows_endpoint import echoed_screen_data_max_bytes
 
 
 def _page(*display: dict[str, Any]) -> dict[str, Any]:
-    return {"title": "Form", "fields": ["note"], "kind": "input", "display": list(display)}
+    return {"title": "Form", "elements": [*display, {"kind": "field", "name": "note"}], "kind": "input"}
 
 
 def _data_of_size(size: int) -> dict[str, str]:

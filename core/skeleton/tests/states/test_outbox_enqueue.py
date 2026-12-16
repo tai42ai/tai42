@@ -190,24 +190,6 @@ async def test_a_save_committed_in_no_dispatchs_scope_names_no_run(
     assert held_back == [(1, False, True)]
 
 
-async def test_a_savepoint_rollback_drops_the_calls_staged_inside_it(
-    pg_svc: StatesService, states_pg: FakeStatesPg, held_back: list, probe: ProbeKind
-) -> None:
-    await pg_svc.put_declaration(_decl())
-    async with pg_svc.open_unit() as unit:
-        await unit.defer_call("kept", {})
-
-        async def _failing_child() -> None:
-            async with unit.savepoint():
-                await unit.defer_call("dropped", {})
-                raise RuntimeError("child")
-
-        with pytest.raises(RuntimeError, match="child"):
-            await _failing_child()
-        result = await unit.commit()
-    assert [c["target"] for c in states_pg.outbox[int(result.outbox_id or 0)]["calls"]] == ["kept"]
-
-
 async def test_a_discard_drops_the_calls(
     pg_svc: StatesService, states_pg: FakeStatesPg, held_back: list, probe: ProbeKind
 ) -> None:

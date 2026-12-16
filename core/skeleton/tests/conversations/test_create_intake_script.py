@@ -362,6 +362,7 @@ async def test_the_tool_completion_creates_and_refreshes_in_one_script(conversat
         await turn_module.deliver_tool_completion(
             thread_id="bridge:tool-line:+15550002222",
             inbound_kind="message",
+            target_name="echo-tool",
             completion_id="c-tool",
             result={"result": {"reply": "done"}},
             status=PARK_COMPLETION_SUCCEEDED,

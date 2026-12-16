@@ -1,4 +1,4 @@
-"""Fleet-wide mutual exclusion over the skeleton database — the advisory-lock seam.
+"""Fleet-wide mutual exclusion over a component's database — the advisory-lock seam.
 
 A read-then-write every process of a multi-process deployment runs against ONE shared
 database is atomic only under a lock the whole fleet shares. This module holds that
@@ -28,8 +28,6 @@ from typing import Any
 from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db.discovery import SKELETON_COMPONENT
-
 # The signed 32-bit range PostgreSQL's two-integer advisory-lock keys live in.
 _INT32_BYTES = 4
 
@@ -50,7 +48,7 @@ async def take_name_locks_on(conn: Any, namespace: int, names: Collection[str]) 
 
     Held to the transaction's end. One statement takes them in key order, so two holders of
     overlapping names never deadlock; each acquire blocks as :func:`advisory_name_lock`'s does.
-    ``conn`` is a connection of the skeleton database inside a transaction.
+    ``conn`` is a connection, inside a transaction, of the database holding the fact the locks protect.
     """
     keys = sorted({_name_lock_key(name) for name in names})
     if keys:
@@ -60,8 +58,11 @@ async def take_name_locks_on(conn: Any, namespace: int, names: Collection[str]) 
 
 
 @asynccontextmanager
-async def advisory_name_lock(namespace: int, name: str) -> AsyncIterator[None]:
-    """Hold the fleet-wide ``(namespace, name)`` advisory lock for the context body.
+async def advisory_name_lock(component: str, namespace: int, name: str) -> AsyncIterator[None]:
+    """Hold the fleet-wide ``(namespace, name)`` advisory lock on ``component``'s database for the context body.
+
+    ``component`` is the kit DB component whose database holds the fact the lock protects, so
+    the lock binds no database its caller does not already use.
 
     *namespace* is a signed-int32 constant the calling feature owns, so two features
     locking the same name do not exclude each other. The acquire BLOCKS (it is not a
@@ -70,12 +71,12 @@ async def advisory_name_lock(namespace: int, name: str) -> AsyncIterator[None]:
     work undone. The wait is bounded by the session ``statement_timeout`` the store's
     DSN carries, which surfaces a stuck holder as a loud error rather than a hang.
 
-    The caller must have established that the skeleton store is configured; opening
+    The caller must have established that the component's store is configured; opening
     the lock connection is what a configured store means, and an unconfigured one
     fails loudly here rather than being silently skipped.
     """
     async with (
-        pinned_connection(component_store_settings(SKELETON_COMPONENT)) as conn,
+        pinned_connection(component_store_settings(component)) as conn,
         conn.transaction(),
     ):
         await take_name_locks_on(conn, namespace, (name,))

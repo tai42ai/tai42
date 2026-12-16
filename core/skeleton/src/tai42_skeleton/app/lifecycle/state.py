@@ -95,14 +95,8 @@ class LifecycleState(ABC):
         # than accumulates.
         self._reload_handlers: dict[str, Callable] = {}
 
-        # Establishers for the loop-affine background loops that must run on the REAL
-        # serving loop and retire with their generation (the advisories poll, the
-        # conversations delivery sweep). Run at boot inside app_context (on the serving
-        # loop) and AFTER every epoch swap by the build+swap primitive (also on the
-        # serving loop) — never by the per-epoch handler list, which runs while the
-        # generation is still being built, before the retire cancels the previous
-        # generation's loops. Keyed by
-        # qualified name so a module re-import replaces rather than accumulates.
+        # Handlers run on the serving loop once their generation serves (``_on_post_swap``).
+        # Keyed by qualified name so a module re-import replaces rather than accumulates.
         self._post_swap_handlers: dict[str, Callable] = {}
 
         # Per-kind tool reloaders, one per plugin-defined tool kind, registered
@@ -179,9 +173,9 @@ class LifecycleState(ABC):
         # continuation once its expiry passes. Runs until cancelled at shutdown.
         self._interactions_reaper_task: asyncio.Task[None] | None = None
 
-        # The sandbox session reap loop, owned by app_context and spawned ONLY when a
-        # sandbox provider is registered (a no-op absent one). Reaps expired sessions on
-        # a fixed cadence; runs until cancelled at shutdown.
+        # The live generation's sandbox reap loop, ``None`` while that generation registered no
+        # sandbox provider. Started at the boot and after every reload; runs until cancelled at
+        # its generation's retire or at shutdown.
         self._sandbox_reaper_task: asyncio.Task[None] | None = None
         self._sessions_reaper_task: asyncio.Task[None] | None = None
         self._ownership_completer_task: asyncio.Task[None] | None = None

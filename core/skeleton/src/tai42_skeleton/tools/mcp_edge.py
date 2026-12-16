@@ -25,6 +25,13 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.interactions.park_marker import read_resume_buffered_marker, read_suspended_interaction_marker
 
+from tai42_skeleton.tools.run_value import (
+    UnencodableLeafError,
+    _jsonable_or_keep_walkable,
+    _tool_result_value,
+    find_lone_surrogate,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -71,12 +78,6 @@ def _refuse_unencodable_mcp_result(name: str, result: Any) -> None:
     fastmcp's wire serialization would throw an unnamed transport error on the same value.
     """
     from fastmcp.exceptions import ToolError
-
-    from tai42_skeleton.tools.binding.result import (
-        UnencodableLeafError,
-        _jsonable_or_keep_walkable,
-        find_lone_surrogate,
-    )
 
     path = find_lone_surrogate(getattr(result, "structured_content", None))
     if path is None:
@@ -182,8 +183,6 @@ class _McpToolCall:
         a raised error is recorded ``error`` by the chokepoint's exception path, so a park is never
         silently recorded as success.
         """
-        from tai42_skeleton.tools.binding.result import _tool_result_value
-
         _refuse_unencodable_mcp_result(self._name, result)
         marker, buffered = _park_markers(result)
         if marker is not None:

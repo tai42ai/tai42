@@ -1,0 +1,177 @@
+"""A session's container as the engine is asked for it: its name, volumes' names, create payload and list filter."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from typing import Any
+
+from tai42_contract.sandbox import SandboxDurability, SandboxSessionSpec, SandboxSpecRejectedError
+from tai42_kit.sandbox import ComputeMarkers, ReadyEnvironment, image_of, workspace_key_of
+
+from tai42_sandbox_docker.sessions import WORKSPACE_PATH
+from tai42_sandbox_docker.tier_networks import TIER_NETWORKS
+
+# The label holding the container's MAC address. The engine forgets a stopped container's address,
+# so the label is its one record.
+MARKER_MAC = "tai42.sandbox.docker.mac"
+
+# The stem of the engine name of every object of a key. A key carries no ``.``, so the parts
+# joined with it never read as another key's.
+_NAME_PREFIX = "tai-sbx."
+
+# The idle command: real work is driven through the exec API, never the container's main
+# process, so the command the engine's init starts just sleeps and keeps the session container
+# alive.
+IDLE_COMMAND = ("sleep", "infinity")
+
+_NANO = 1_000_000_000
+_MEBI = 1024 * 1024
+
+
+def container_name(workspace_key: str, durability: SandboxDurability) -> str:
+    """The engine name of a container of ``workspace_key``.
+
+    A persistent key has one name, so the engine refuses it a second container; an ephemeral
+    container's name is drawn anew at each call.
+    """
+    name = f"{_NAME_PREFIX}{workspace_key}"
+    return name if durability == "persistent" else f"{name}.{secrets.token_hex(4)}"
+
+
+def workspace_volume_name(workspace_key: str) -> str:
+    """The engine volume name of ``workspace_key``'s workspace disk."""
+    return f"{_NAME_PREFIX}{workspace_key}.workspace"
+
+
+def home_volume_name(workspace_key: str) -> str:
+    """The engine volume name of ``workspace_key``'s home disk."""
+    return f"{_NAME_PREFIX}{workspace_key}.home"
+
+
+def random_mac_address() -> str:
+    """A random locally administered unicast MAC address."""
+    first, *rest = secrets.token_bytes(6)
+    # Of the first octet, bit 1 set marks a locally administered address and bit 0 clear a unicast one.
+    return ":".join(f"{octet:02x}" for octet in ((first & 0b11111100) | 0b10, *rest))
+
+
+def session_image(spec: SandboxSessionSpec, environment: ReadyEnvironment | None) -> str:
+    """The image a session of ``spec`` runs: its prepared ``environment``'s where it names one, else its own."""
+    if environment is not None:
+        return str(environment.provider_ref["image"])
+    return image_of(spec)
+
+
+def build_container_config(
+    spec: SandboxSessionSpec,
+    *,
+    image: str,
+    markers: ComputeMarkers,
+    mac_address: str,
+    default_cpu: float | None = None,
+    default_memory_mb: int | None = None,
+) -> dict[str, Any]:
+    """Map a policy-resolved :class:`SandboxSessionSpec` onto the engine ContainerCreate payload running ``image``.
+
+    Rejects what the provider cannot enforce. Hardening is stamped on EVERY container
+    (``no-new-privileges``, all capabilities dropped, never privileged, a writable rootfs only so
+    ``/workspace`` is writable), and the mount set is exactly the session's own volumes. The spec's
+    env is in no part of the payload, which the engine shows to whoever inspects the container.
+    """
+    network = TIER_NETWORKS[spec.network].name
+    return {
+        "Image": image,
+        "Cmd": list(IDLE_COMMAND),
+        "WorkingDir": WORKSPACE_PATH,
+        "Labels": {**markers.as_text(), MARKER_MAC: mac_address},
+        "HostConfig": _host_config(spec, markers.workspace_key, network, default_cpu, default_memory_mb),
+        "NetworkingConfig": {"EndpointsConfig": {network: {"MacAddress": mac_address}}},
+    }
+
+
+def refuse_unenforceable(
+    spec: SandboxSessionSpec, *, default_cpu: float | None = None, default_memory_mb: int | None = None
+) -> None:
+    """Raise the refusal of what in ``spec`` the engine cannot enforce, as :func:`build_container_config` would."""
+    _host_config(spec, workspace_key_of(spec), TIER_NETWORKS[spec.network].name, default_cpu, default_memory_mb)
+
+
+def reported_caps(host_config: dict[str, Any]) -> tuple[float | None, float | None]:
+    """The cpu, in cores, and the memory, in megabytes, a container's inspected ``HostConfig`` caps it at.
+
+    The engine reports an absent cap as ``0``, read here as ``None``.
+    """
+    nanocpus, memory_bytes = host_config.get("NanoCpus") or 0, host_config.get("Memory") or 0
+    return (nanocpus / _NANO if nanocpus else None, memory_bytes / _MEBI if memory_bytes else None)
+
+
+def label_filter(label: str) -> str:
+    """The engine list filter selecting resources carrying ``label`` (``name`` or ``name=value``)."""
+    return json.dumps({"label": [label]})
+
+
+def _host_config(
+    spec: SandboxSessionSpec,
+    workspace_key: str,
+    network_mode: str,
+    default_cpu: float | None,
+    default_memory_mb: int | None,
+) -> dict[str, Any]:
+    host_config: dict[str, Any] = {
+        "SecurityOpt": ["no-new-privileges"],
+        "CapDrop": ["ALL"],
+        "Privileged": False,
+        "ReadonlyRootfs": False,
+        "NetworkMode": network_mode,
+        "Mounts": _disk_mounts(spec, workspace_key),
+        # The engine's init runs as PID 1 and starts the idle command: it reaps every process
+        # reparented to it, as the anchor of each exec's process group and any process an exec
+        # leaves behind once it ends.
+        "Init": True,
+    }
+    cpu = spec.cpu if spec.cpu is not None else default_cpu
+    if cpu is not None:
+        host_config["NanoCpus"] = _nanocpus(cpu)
+    memory_mb = spec.memory_mb if spec.memory_mb is not None else default_memory_mb
+    if memory_mb is not None:
+        host_config["Memory"] = _memory_bytes(memory_mb)
+    return host_config
+
+
+def _nanocpus(cpu: float) -> int:
+    nanocpus = round(cpu * _NANO)
+    if nanocpus <= 0:
+        raise SandboxSpecRejectedError(f"cpu cap {cpu!r} is not a positive value the engine can enforce")
+    return nanocpus
+
+
+def _memory_bytes(memory_mb: int) -> int:
+    memory_bytes = int(memory_mb) * _MEBI
+    if memory_bytes <= 0:
+        raise SandboxSpecRejectedError(f"memory_mb cap {memory_mb!r} is not a positive value the engine can enforce")
+    return memory_bytes
+
+
+def _disk_mounts(spec: SandboxSessionSpec, workspace_key: str) -> list[dict[str, Any]]:
+    """The mounts a session gets, all its own volumes: no host bind mount of any path is ever produced.
+
+    A persistent session binds its key's two named volumes, the workspace's at
+    :data:`WORKSPACE_PATH` and the home's at the spec's ``home_path``. An ephemeral one binds one
+    anonymous workspace volume (empty ``Source``) removed with the container; its home is the
+    image's own.
+    """
+    if spec.durability != "persistent":
+        return [_volume_mount("", WORKSPACE_PATH)]
+    if spec.home_path == WORKSPACE_PATH:
+        raise SandboxSpecRejectedError(
+            f"provider cannot mount the home disk at home_path {spec.home_path!r}: the workspace disk is mounted there"
+        )
+    return [
+        _volume_mount(workspace_volume_name(workspace_key), WORKSPACE_PATH),
+        _volume_mount(home_volume_name(workspace_key), spec.home_path),
+    ]
+
+
+def _volume_mount(source: str, target: str) -> dict[str, Any]:
+    return {"Target": target, "Source": source, "Type": "volume", "ReadOnly": False}

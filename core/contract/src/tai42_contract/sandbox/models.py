@@ -51,8 +51,9 @@ SandboxSessionState = Literal["creating", "running", "asleep"]
 # ``recovered`` by the ledger's recovery, which records what it found beside it.
 SandboxSleepCause = Literal["sleep", "recovered"]
 
-# The kind of one workspace directory entry ``list_dir`` reports.
-SandboxDirEntryKind = Literal["file", "directory", "symlink", "other"]
+# The kind of one workspace directory entry ``list_dir`` reports: ``dir`` a directory, ``file`` every
+# other entry, a symbolic link or a device among them.
+SandboxDirEntryKind = Literal["file", "dir"]
 
 # A workspace key is embedded into provider resource names, so it is charset- and
 # length-constrained to what those names admit.
@@ -121,11 +122,11 @@ class PreparedEnvironment(BaseModel):
 
 
 class PreparedEnvironmentRef(BaseModel):
-    """The ref a provider returns for a prepared environment, which a session spec then names."""
+    """The name of a prepared environment, which a session spec carries."""
+
+    model_config = ConfigDict(extra="forbid")
 
     cache_key: str
-    # The provider's own reference to what it prepared (an image ref, a cached volume's name).
-    ref: str
 
 
 class SandboxSessionSpec(BaseModel):
@@ -184,10 +185,10 @@ class SandboxSessionSpec(BaseModel):
     cpu: float | None = None
     memory_mb: int | None = None
 
-    # Where the home disk mounts, an absolute path (the image user's home). ``None`` is one
-    # disk: the workspace is the sandbox whole and the home lives inside it. A set value is
-    # the second durable disk of a persistent session, kept across sleeps.
-    home_path: str | None = None
+    # The image user's home, an absolute path the caller names. A persistent session's second
+    # durable disk mounts there, kept across sleeps; an ephemeral session's home is its
+    # compute's own directory there and dies with it.
+    home_path: str
 
     # The reap deadline for an idle session, in seconds; must be positive. ``None`` leaves the
     # session's lifetime to the consumer that owns it: the ledger never reaps it.
@@ -205,8 +206,8 @@ class SandboxSessionSpec(BaseModel):
 
     @field_validator("home_path")
     @classmethod
-    def _check_home_path(cls, value: str | None) -> str | None:
-        return None if value is None else check_home_path(value)
+    def _check_home_path(cls, value: str) -> str:
+        return check_home_path(value)
 
     @model_validator(mode="after")
     def _check_identity(self) -> Self:

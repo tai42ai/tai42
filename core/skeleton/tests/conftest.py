@@ -73,6 +73,8 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.doors import register_door
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.sandbox.conformance_harness import ledger_on
+from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
+from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
 
 import tai42_skeleton.access_control.policy_version as policy_version
@@ -85,6 +87,7 @@ import tai42_skeleton.runs.store as runs_store
 import tai42_skeleton.states.db as states_db
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
+from tai42_skeleton.app import instance as app_instance
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.facets.states import StatesFacet
@@ -307,6 +310,20 @@ def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
     redis = fakeredis.FakeAsyncRedis(decode_responses=True)
     with ledger_on(redis):
         yield redis
+
+
+@pytest.fixture
+def open_reach() -> Iterator[None]:
+    """The open reach in force for the test."""
+    with open_reach_in_force():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_reach_left() -> Iterator[None]:
+    """Whatever reach a test held in force goes with it."""
+    yield
+    put_reach_in_force(None)
 
 
 @pytest.fixture
@@ -636,6 +653,19 @@ def _deployment_env_of_its_own() -> Iterator[None]:
     capture_deployment_env()
     yield
     reset_deployment_env()
+
+
+@pytest.fixture(autouse=True)
+def _process_app_resolved_through_build_app() -> Iterator[None]:
+    """Leave ``instance.app`` resolving through ``build_app`` after each test.
+
+    ``instance.app`` is computed by the module's ``__getattr__``. ``monkeypatch.setattr(instance,
+    "app", ...)`` reads the old value through it, which builds the process app, and its undo stores
+    that app as a plain module attribute; every later ``instance.app`` would then return it and
+    bypass a ``build_app`` a test patches.
+    """
+    yield
+    app_instance.__dict__.pop("app", None)
 
 
 @pytest.fixture(autouse=True)

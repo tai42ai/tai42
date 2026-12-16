@@ -8,6 +8,7 @@ from typing import Any
 from tai42_contract.backend import FleetOpApplied
 from tai42_contract.template import TemplateEviction
 
+from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 
 logger = logging.getLogger(__name__)
@@ -30,10 +31,11 @@ class LifecycleHandlersMixin(LifecycleState):
         return func
 
     def _on_post_swap(self, func: Callable):
-        """Register a handler that establishes a loop-affine background loop on the serving loop.
+        """Register a handler run on the serving loop once its generation serves.
 
-        Run at boot and after every epoch swap, never by the per-epoch handlers, which run while
-        the generation is still being built.
+        At boot and after every epoch swap: a loop-affine background loop it establishes attaches to
+        the serving loop, and an act it awaits acts for the generation that serves. Never run with
+        the per-epoch handlers, which run while the generation is still being built.
         """
         self._post_swap_handlers[f"{func.__module__}.{func.__qualname__}"] = func
         return func
@@ -119,7 +121,7 @@ class LifecycleHandlersMixin(LifecycleState):
         reload paths pass ``raise_on_error`` so a failed handler surfaces loudly instead of leaving
         a healthy-looking half-initialized app or reporting a successful reload with missing tools.
         """
-        errors: list[tuple] = []
+        errors: list[tuple[str, Exception]] = []
         for handler in handlers:
             try:
                 if inspect.iscoroutinefunction(handler):
@@ -130,19 +132,19 @@ class LifecycleHandlersMixin(LifecycleState):
                 logger.error(f"Error in lifecycle handler {handler.__name__}: {e}", exc_info=True)
                 errors.append((handler.__name__, e))
         if raise_on_error and errors:
-            raise RuntimeError("lifecycle handlers failed: " + ", ".join(f"{name}: {exc!r}" for name, exc in errors))
+            raise LifecycleHandlersError(errors)
 
     async def _run_post_swap_handlers(self, *, raise_on_error: bool) -> None:
-        """Run the post-swap background-loop establishers on the CURRENT serving loop.
+        """Run the post-swap handlers, in registration order, on the CURRENT serving loop.
 
         The caller guarantees this runs on the real serving loop with the target
         generation already installed as ``current_epoch()``: at boot inside
-        ``app_context``, and after every epoch swap inside the build+swap primitive. Each
-        establisher (re)starts its loop-affine loop here and registers it with the live
-        generation, so the loop attaches to the serving loop and retires with its epoch.
+        ``app_context``, and after every epoch swap inside the build+swap primitive. A
+        handler that establishes a loop-affine loop (re)starts it here and registers it with
+        the live generation, so the loop attaches to the serving loop and retires with its epoch.
         Boot raises on failure (a broken boot must not look healthy); a post-swap reload
-        does not — the fresh epoch already serves, so a background-loop start fault is
-        loud but never unwinds the completed swap.
+        does not — the fresh epoch already serves, so a handler's fault is logged at error
+        but never unwinds the completed swap.
         """
         await self._run_handlers(list(self._post_swap_handlers.values()), raise_on_error=raise_on_error)
 

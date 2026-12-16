@@ -45,6 +45,7 @@ async def sandbox_exec(
     argv: list[str],
     *,
     image: str,
+    home_path: str,
     payload: dict[str, Any] | None = None,
     network: Literal["none", "internal", "egress"] = "egress",
     cpu: float | None = None,
@@ -59,6 +60,8 @@ async def sandbox_exec(
     Args:
         argv: The command and its arguments to run to completion.
         image: The exact runnable image reference to run in.
+        home_path: The absolute path of the image user's home, where a persistent session's
+            home disk is mounted.
         payload: A structured object delivered to the command as JSON on stdin (a preset's
             ``input_schema`` routes its validated object here).
         network: The session network mode; defaults to the OPEN ``egress`` posture. The
@@ -78,13 +81,14 @@ async def sandbox_exec(
 
     Raises:
         SandboxSpecRejectedError: The spec is refused, a persistent call naming no
-            ``workspace_key`` among the refusals.
+            ``workspace_key`` and a ``home_path`` that is no home among the refusals.
         SandboxError: The command's output passed the exec output bound.
     """
     sandbox = tai42_app.sandboxes.require_sandbox()
     try:
         spec = SandboxSessionSpec(
             image=image,
+            home_path=home_path,
             workspace_key=workspace_key,
             durability=durability,
             network=network,

@@ -31,10 +31,12 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
     EXPIRY_ANSWER,
+    NO_RUN_RESULT,
     PARK_COMPLETION_FAILED,
     AskAnswer,
     CallerAskLanding,
     DeliveryAddress,
+    NoRunResult,
     ParkRunTakenDownError,
     RunFailed,
     RunTerminalFailed,
@@ -45,7 +47,7 @@ from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, fire_park_giveup
+from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, fire_park_giveup
 from tai42_kit.presets import PresetOutputError, run_output_stages
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 
@@ -58,11 +60,18 @@ from tai42_skeleton.interactions.delivery_ladder import (
     end_unbound_park,
     is_nonterminal,
 )
+from tai42_skeleton.interactions.park_turn_writes import (
+    finish_turn_writes_unmade,
+    held_turn,
+    park_turn_writes,
+    settle_resumed_turn_writes,
+)
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding, run_completion_id
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import resume_lineage, resume_origin
 from tai42_skeleton.states.context import current_state_context, state_context
+from tai42_skeleton.tools.run_value import tool_run_value
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
 
 #: The door a parked or deferred run resumes through, under the identity it captured.
@@ -84,17 +93,50 @@ logger = logging.getLogger(__name__)
 __all__ = ["drive_and_deliver"]
 
 
-async def _ticket_stands(store: InteractionStore, interaction_id: str) -> bool:
+async def _stay_parked(
+    store: InteractionStore,
+    interaction_id: str,
+    park_context: StateContext | None,
+    drive_context: StateContext | None,
+    *,
+    receives_outcome: bool,
+) -> None:
+    """Leave a non-terminal step parked: nothing is delivered and the due record is cleared.
+
+    Receiver-less, the writes the park context's turn held for its reply are parked first, since no
+    record lands to park them; a live receiver resolves the park (:func:`_resolve_live`), and its own
+    turn lands and parks what it then holds.
+    """
+    if receives_outcome:
+        await _resolve_live(store, interaction_id, park_context, drive_context)
+        return
+    await park_turn_writes(park_context, interaction_id)
+    await _clear_due(store, interaction_id)
+
+
+async def _ticket_stands(
+    store: InteractionStore, interaction_id: str, run_delivery_id: str | None, park_context: StateContext | None
+) -> bool:
     """Whether the resume's continuation-due ticket still stands; logs at INFO when it is gone.
 
     The kill seam revokes the ticket of every park of a run it takes down, so a receiver-less resume
-    that was already driving when the kill landed reads it gone and delivers nothing.
+    that was already driving when the kill landed reads it gone and delivers nothing. When the run's
+    taken-down mark stands, what the drive held under the park turn is finished unmade
+    (:func:`finish_turn_writes_unmade`): the run ends without a reply. A ticket gone with no such mark
+    was cleared by another drive of the same resume, whose reply settles the turn.
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         stands = await store.continuation_due_present(r, interaction_id)
-    if not stands:
+        taken_down = not stands and run_delivery_id is not None and await store.run_killed(r, run_delivery_id)
+    if taken_down:
         logger.info(
             "interaction %s resumed to a terminal after its run was taken down; nothing is delivered", interaction_id
+        )
+        await finish_turn_writes_unmade(held_turn(park_context))
+    elif not stands:
+        logger.info(
+            "interaction %s resumed to a terminal whose continuation-due ticket is gone; nothing is delivered",
+            interaction_id,
         )
     return stands
 
@@ -108,28 +150,41 @@ async def _clear_due(store: InteractionStore, interaction_id: str) -> None:
         await store.clear_continuation_due(r, interaction_id)
 
 
+async def _resolve_live(
+    store: InteractionStore,
+    interaction_id: str,
+    park_context: StateContext | None,
+    drive_context: StateContext | None,
+) -> None:
+    """A live receiver's resolution of the park: clear its due record, then settle the park turn's held writes.
+
+    The park turn's held writes follow the turn the receiver's reply lands under
+    (:func:`settle_resumed_turn_writes`). The order is the design: while the due record stands, the
+    reaper may still re-drive the run under the park's own context and land its reply under the park
+    turn, which must find the writes there. A failed settle is counted and raised by the outbox to the
+    receiver, whose turn then lands without the reply.
+    """
+    await _clear_due(store, interaction_id)
+    await settle_resumed_turn_writes(held_turn(park_context), drive_context)
+
+
 async def _state_resumed(
     store: InteractionStore,
     *,
     interaction_id: str,
     run_delivery_id: str | None,
     receives_outcome: bool,
-    medium_message_id: str | None,
 ) -> None:
     """Tell the run's working signal that ``interaction_id`` was answered and which of its questions still stand.
 
     Reads the run's open questions only when a signal runs for the run in this process. A
-    receiver-less drive's run is keyed by its completion id and lends the answering message's
-    ``medium_message_id``; a drive with a live receiver states it for the receiver's run, lending
-    none. A failed read is logged and the signal is left as it is: the run is unaffected.
+    receiver-less drive's run is keyed by its completion id; a drive with a live receiver states it
+    for the receiver's run. A failed read is logged and the signal is left as it is: the run is
+    unaffected.
     """
     if run_delivery_id is None:
         return
-    if receives_outcome:
-        run_id = working_signal.current_run_id()
-        medium_message_id = None
-    else:
-        run_id = run_completion_id(run_delivery_id)
+    run_id = working_signal.current_run_id() if receives_outcome else run_completion_id(run_delivery_id)
     if run_id is None or not working_signal.has_loop(run_id):
         return
     try:
@@ -142,7 +197,7 @@ async def _state_resumed(
             exc_info=True,
         )
         return
-    working_signal.resumed(run_id, interaction_id, medium_message_id=medium_message_id, pending=pending)
+    working_signal.resumed(run_id, interaction_id, pending=pending)
 
 
 def continuation_state(park_context: StateContext | None) -> StateContext:
@@ -258,7 +313,7 @@ async def _run_continuation(
         except PresetOutputError as exc:
             refusal = exc
         if refusal is not None:
-            return await _give_up_on_answer_stage(interaction_id, refusal)
+            return await _give_up_on_answer_stage(tool, interaction_id, refusal)
     arguments = {"interaction_id": interaction_id, "ask_result": ask_result, "answered_by": answered_by}
     return await tai42_app.tools.run_tool(tool, arguments, continues_chain=park_asked_by)
 
@@ -280,13 +335,14 @@ async def _ask_answer_json(
     return AskAnswer(answer=answer, reply_to=reply_to, params=params).model_dump(mode="json")
 
 
-async def _give_up_on_answer_stage(interaction_id: str, refusal: PresetOutputError) -> Any:
+async def _give_up_on_answer_stage(tool: str, interaction_id: str, refusal: PresetOutputError) -> Any:
     """End a park whose answer stage refused the answer, through its driver's give-up handlers.
 
     Each handler is handed the refusal as a :class:`ParkGiveUpFailure` (an upstream error, no
     transport). A handler's returned ``RunFailed`` is the run's failed terminal, raised as
-    :class:`RunTerminalFailed` with its ``reply``; any other return is the drive's result. With
-    no handler owning the park the run fails with the preset's FAILED outcome and no ``reply``.
+    :class:`RunTerminalFailed` with its ``reply``; any other return is the drive's result, as the
+    continuation ``tool`` would return it (:func:`giveup_drive_value`). With no handler owning the
+    park the run fails with the preset's FAILED outcome and no ``reply``.
     """
     text = str(refusal)
     outcome = preset_output_failed_outcome(refusal.preset, text)
@@ -295,9 +351,23 @@ async def _give_up_on_answer_stage(interaction_id: str, refusal: PresetOutputErr
     )
     if handled is None:
         raise RunTerminalFailed(outcome)
+    result = giveup_drive_value(tool, handled)
+    if isinstance(result, RunFailed):
+        raise RunTerminalFailed(result.outcome, reply=result.reply)
+    return result
+
+
+def giveup_drive_value(tool: str, handled: ParkGiveUpOutcome) -> Any:
+    """A give-up handler's outcome as the value a drive of the park through its continuation ``tool`` returns.
+
+    A drive's value is what ``run_tool`` returns for ``tool``; a handler's return never passes
+    ``run_tool``, so it takes the same :func:`tool_run_value` here, and a value a drive would refuse
+    raises the same :class:`~tai42_skeleton.tools.run_value.ToolResultEncodingError`. A ``RunFailed``
+    is the run's failure, read by type, and passes as it is.
+    """
     if isinstance(handled.result, RunFailed):
-        raise RunTerminalFailed(handled.result.outcome, reply=handled.result.reply)
-    return handled.result
+        return handled.result
+    return tool_run_value(tool, handled.result)
 
 
 async def apply_terminal_stages(stages: PresetParkStages | None, result: Any) -> Any:
@@ -306,7 +376,7 @@ async def apply_terminal_stages(stages: PresetParkStages | None, result: Any) ->
     A ``RunFailed`` and a re-park
     (:func:`~tai42_skeleton.interactions.delivery_ladder.is_nonterminal`) pass through untouched.
     """
-    if stages is None or not stages.terminal or is_nonterminal(result):
+    if stages is None or not stages.terminal or is_nonterminal(result) or isinstance(result, RunFailed):
         return result
     try:
         return await run_output_stages(stages.terminal, result)
@@ -322,9 +392,10 @@ async def _deliver_receiverless_failure(
     delivery: DeliveryAddress | None,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
+    park_context: StateContext | None,
 ) -> None:
     """Deliver a receiver-less drive's FAILED terminal through the ladder while its ticket stands, then clear it."""
-    if not await _ticket_stands(store, interaction_id):
+    if not await _ticket_stands(store, interaction_id, run_delivery_id, park_context):
         return
     await deliver_terminal(
         store,
@@ -347,12 +418,13 @@ async def _deliver_receiverless_outcome(
     delivery: DeliveryAddress | None,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
+    park_context: StateContext | None,
     deferred_binding: StateBinding | None,
     run_input: Mapping[str, Any] | None,
     door_id: str | None,
 ) -> None:
     """Deliver a receiver-less drive's terminal (:func:`deliver_run_outcome`) while its ticket stands; clear it."""
-    if not await _ticket_stands(store, interaction_id):
+    if not await _ticket_stands(store, interaction_id, run_delivery_id, park_context):
         return
     await deliver_run_outcome(
         store,
@@ -376,18 +448,20 @@ async def _end_unbound_drive(
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
     receives_outcome: bool,
-) -> None:
+    park_context: StateContext | None,
+    drive_context: StateContext | None,
+) -> NoRunResult:
     """End a drive whose park's identity cannot be bound; the continuation never runs and is never redelivered.
 
-    A live receiver owns the refusal: the due record is cleared and the refusal propagates to it.
-    Receiver-less, the park ends through :func:`end_unbound_park` while its ticket stands, then the
-    record is cleared.
+    A live receiver owns the refusal: the park is resolved and the refusal propagates to it.
+    Receiver-less, the park ends through :func:`end_unbound_park` while its ticket stands, what its
+    turn held is finished unmade (the run ends without a reply), then the record is cleared.
     """
     if receives_outcome:
-        await _clear_due(store, interaction_id)
+        await _resolve_live(store, interaction_id, park_context, drive_context)
         raise refusal
-    if not await _ticket_stands(store, interaction_id):
-        return
+    if not await _ticket_stands(store, interaction_id, run_delivery_id, park_context):
+        return NO_RUN_RESULT
     await end_unbound_park(
         store,
         interaction_id=interaction_id,
@@ -395,7 +469,9 @@ async def _end_unbound_drive(
         run_delivery_id=run_delivery_id,
         candidates=candidates,
     )
+    await finish_turn_writes_unmade(held_turn(park_context))
     await _clear_due(store, interaction_id)
+    return NO_RUN_RESULT
 
 
 async def drive_and_deliver(
@@ -408,9 +484,9 @@ async def drive_and_deliver(
     answer: Any,
     answered_by: str,
     reply_to_medium_message_id: str | None,
-    medium_message_id: str | None,
     params: dict[str, str] | None,
     park_context: StateContext | None,
+    resumer_context: StateContext | None,
     park_asked_by: Sequence[str],
     caller_ask_landing: CallerAskLanding | None = None,
     chain_keys: Sequence[str] = (),
@@ -426,6 +502,10 @@ async def drive_and_deliver(
 ) -> Any:
     """The ONE delivery chokepoint every continuation runs through — drive, then deliver its terminal.
 
+    ``park_context`` is the park's own stored state context; ``resumer_context`` is the one a live
+    receiver's drive runs under (the park's, under the receiver's turn), ``None`` without a
+    receiver or where the park captured no context. A receiver-less drive runs under the park's own.
+
     The whole body — the drive, the deferred door-binding apply over the terminal and the terminal's
     delivery — runs inside the park's continuation frame (:func:`_continuation_scope`), entered here
     once. Settles the run-DELIVERY context by ``receives_outcome`` and drives the continuation
@@ -437,7 +517,9 @@ async def drive_and_deliver(
       a re-park stores the same pair; WITH a live receiver (``receives_outcome=True`` — a ``visit``
       adoption) it re-establishes NOTHING, leaving the resumer's own ambient context in place.
     * a non-terminal re-park / buffered step stays parked — nothing is delivered, the due record is
-      cleared, and the value is returned for a caller (``visit``) to normalise;
+      cleared, and the value is returned for a caller (``visit``) to normalise; receiver-less, the
+      state writes the park context's turn held for its reply are parked first, since no record
+      lands to park them;
     * a session's ask (``session`` set) delivers nothing: its continuation handed the end to its session;
     * a terminal WITH a live inline receiver is RETURNED to it, nothing is fired;
     * a terminal WITHOUT a receiver runs the ladder (``deliver_terminal``: fire the address, else
@@ -464,7 +546,9 @@ async def drive_and_deliver(
     the kill seam clears the ticket of every park it reaches — siblings and nested runs alike — so
     a resume that was already driving when the kill landed delivers nothing. A drive the facet
     refuses because its run was taken down (``ParkRunTakenDownError``) propagates to a live
-    receiver and, receiver-less, delivers nothing and is logged at INFO.
+    receiver and, receiver-less, delivers nothing and is logged at INFO. A receiver-less run taken
+    down ends without a reply, so what its park turn held is finished unmade; a live receiver's own
+    turn lands and settles what it held.
 
     ``output_stages`` are the preset output stages the park captured, bound around the drive
     (:func:`~tai42_skeleton.tools.stage_frames.drive_output_stages`): the answer stages map the
@@ -474,15 +558,17 @@ async def drive_and_deliver(
     stage's refusal is a ``RunTerminalFailed`` handled as above.
 
     A receiver-less drive of a run addressed to a thread holds the run's working signal for its
-    whole body, and every drive first tells the signal the answer landed (``_state_resumed``), with
-    ``medium_message_id`` the answering message's own medium id.
+    whole body, and every drive first tells the signal the answer landed (``_state_resumed``).
 
     The due record is cleared only AFTER a terminal is delivered, so a transient delivery failure
-    leaves it for the reaper. Returns the inline receiver's outcome (or the non-terminal value); a
-    receiver-less drive returns ``None``.
+    leaves it for the reaper. A live receiver settles the park turn's held writes right after that
+    clear, by the receiver's turn (:func:`_resolve_live`). Returns the inline receiver's outcome (or
+    the non-terminal value); a receiver-less drive returns
+    :data:`~tai42_contract.interactions.NO_RUN_RESULT`, its terminal delivered out of band.
     """
     from tai42_skeleton.tools.state_binding import deferred_binding_scope
 
+    drive_context = resumer_context if receives_outcome else park_context
     run_delivery_ctx: AbstractContextManager[Any] = (
         nullcontext()
         if receives_outcome
@@ -514,7 +600,7 @@ async def drive_and_deliver(
                     identity,
                     fingerprint,
                     interaction_id,
-                    park_context,
+                    drive_context,
                     caller_ask_landing,
                     chain_keys,
                     mark_detached=not receives_outcome,
@@ -528,6 +614,8 @@ async def drive_and_deliver(
                 run_delivery_id=run_delivery_id,
                 candidates=candidates,
                 receives_outcome=receives_outcome,
+                park_context=park_context,
+                drive_context=drive_context,
             )
         with signal_ctx:
             await _state_resumed(
@@ -535,7 +623,6 @@ async def drive_and_deliver(
                 interaction_id=interaction_id,
                 run_delivery_id=run_delivery_id,
                 receives_outcome=receives_outcome,
-                medium_message_id=medium_message_id,
             )
             park_failed: RunTerminalFailed | None = None
             try:
@@ -552,28 +639,30 @@ async def drive_and_deliver(
                     result = await apply_terminal_stages(output_stages, result)
             except RunTerminalFailed as exc:
                 if receives_outcome:
-                    # A live receiver owns the failure: clear the record and propagate it to the resumer.
-                    await _clear_due(store, interaction_id)
+                    # A live receiver owns the failure: resolve the park and propagate it to the resumer.
+                    await _resolve_live(store, interaction_id, park_context, drive_context)
                     raise
                 park_failed = exc
                 result = None
             except ParkRunTakenDownError:
                 if receives_outcome:
-                    # A live receiver learns the run was taken down: clear the record and propagate.
-                    await _clear_due(store, interaction_id)
+                    # A live receiver learns the run was taken down: resolve the park and propagate.
+                    await _resolve_live(store, interaction_id, park_context, drive_context)
                     raise
-                # The kill's revoke already cleared this park's ticket: nothing is delivered or kept.
+                # The kill's revoke already cleared this park's ticket: nothing is delivered or kept, and
+                # what the drive held under the park turn is finished unmade.
                 logger.info(
                     "interaction %s: its run was taken down while its answer was in flight; nothing is delivered",
                     interaction_id,
                 )
-                return None
+                await finish_turn_writes_unmade(held_turn(park_context))
+                return NO_RUN_RESULT
             except Exception:
-                # A PLAIN raise: a live receiver clears the record and the error propagates; a
+                # A PLAIN raise: a live receiver resolves the park and the error propagates; a
                 # receiver-less drive KEEPS the record (never cleared here) and surfaces loudly, so the
                 # reaper redelivers idempotently — the only path that does not lose a receiver-less outcome.
                 if receives_outcome:
-                    await _clear_due(store, interaction_id)
+                    await _resolve_live(store, interaction_id, park_context, drive_context)
                 raise
 
             if park_failed is not None:
@@ -584,8 +673,9 @@ async def drive_and_deliver(
                     delivery=delivery,
                     run_delivery_id=run_delivery_id,
                     candidates=candidates,
+                    park_context=park_context,
                 )
-                return None
+                return NO_RUN_RESULT
 
             return await _deliver_drive_return(
                 store,
@@ -595,6 +685,8 @@ async def drive_and_deliver(
                 delivery=delivery,
                 run_delivery_id=run_delivery_id,
                 candidates=candidates,
+                park_context=park_context,
+                drive_context=drive_context,
                 deferred_binding=deferred_binding,
                 run_input=run_input,
                 door_id=door_id,
@@ -611,6 +703,8 @@ async def _deliver_drive_return(
     delivery: _Delivery,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
+    park_context: StateContext | None,
+    drive_context: StateContext | None,
     deferred_binding: StateBinding | None,
     run_input: Mapping[str, Any] | None,
     door_id: str | None,
@@ -621,8 +715,11 @@ async def _deliver_drive_return(
     A session's ask (``session`` set) names no run to deliver to: its continuation hands the end to its session,
     and the drive ends at its return.
     """
-    if is_nonterminal(result) or session is not None:
+    if session is not None:
         await _clear_due(store, interaction_id)
+        return result
+    if is_nonterminal(result):
+        await _stay_parked(store, interaction_id, park_context, drive_context, receives_outcome=receives_outcome)
         return result
 
     if receives_outcome:
@@ -635,7 +732,7 @@ async def _deliver_drive_return(
             output=result,
             run_delivery_id=run_delivery_id,
         )
-        await _clear_due(store, interaction_id)
+        await _resolve_live(store, interaction_id, park_context, drive_context)
         return result
 
     await _deliver_receiverless_outcome(
@@ -645,11 +742,12 @@ async def _deliver_drive_return(
         delivery=delivery,
         run_delivery_id=run_delivery_id,
         candidates=candidates,
+        park_context=park_context,
         deferred_binding=deferred_binding,
         run_input=run_input,
         door_id=door_id,
     )
-    return None
+    return NO_RUN_RESULT
 
 
 def _current_state_context_for_park() -> StateContext | None:

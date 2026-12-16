@@ -14,12 +14,14 @@ import heapq
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Literal
 
 from tai42_contract.states import StateTemplateJq
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_reads import DocumentTyping, ReadSet, handed_variables, narrowed, parse
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
 from tai42_kit.utils.data.jq_worker import is_empty_expression
 
@@ -307,11 +309,26 @@ async def derive_update_ops(program: BoundProgram, input_: Any, record: RecordDa
 async def _evaluate(program: BoundProgram, subtree: dict[str, Any], variables: dict[str, Any]) -> Any:
     """``program``'s first value over ``subtree``; a :class:`JqProgramError` is the author's refusal naming it.
 
-    Any other fault of the run (the compute pool's) propagates unwrapped.
+    The run is handed only what the program, with the sibling defs it calls, reads: the subtree's top-level
+    keys it reads and each variable narrowed to its read keys, a variable it never names bound to null. A
+    program the analysis cannot read is handed the subtree and the variables whole. Any other fault of the
+    run (the compute pool's) propagates unwrapped.
     """
+    reads = _program_reads(program.body, program.prelude)
     try:
-        return await run_jq_first(program.body, subtree, prelude=program.prelude, variables=variables)
+        return await run_jq_first(
+            program.body,
+            narrowed(subtree, reads.document),
+            prelude=program.prelude,
+            variables=handed_variables(variables, reads),
+        )
     except JqProgramError as exc:
         raise ValueValidationError(
             f"template_jq {program.name!r} on template {program.template!r} failed to evaluate: {exc}"
         ) from exc
+
+
+@lru_cache(maxsize=1024)
+def _program_reads(body: str, prelude: str) -> ReadSet:
+    """What ``body`` reads of its input and its variables, the sibling defs it calls included."""
+    return parse(body, prelude).analyse(DocumentTyping()).reads

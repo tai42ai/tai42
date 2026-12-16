@@ -1,222 +1,176 @@
-"""The recovery: the ledger's rows reconciled with the provider's labelled objects, rows first.
+"""The recovery: the ledger's rows reconciled with the objects the provider lists, rows first.
 
-The listing names every compute that still stands and nothing else, so a ``running`` row with no
-object is a row whose compute is gone; the row carries no liveness of its own. Each case is one act
-made under the key's hold:
+The listing names every compute that still stands and every environment object, and nothing else, so
+a ``running`` row no compute names is a row whose compute is gone. Each case is one act:
 
-* a ``creating`` row whose claim is live is left alone (a create in flight on another worker);
-* a ``creating`` row whose claim lapsed is removed and its object, where the listing holds one,
-  destroyed with the disks kept;
-* a ``running`` row's object is the one the listing names by the row's ``object_descriptor`` —
-  the compute its last bring-up made; every other object of its key is a leftover;
-* a ``running`` row with its object is left alone, and its key's leftovers, where the listing
-  holds any, destroyed with the disks kept, under the hold taken on the row;
-* a ``running`` row without its object becomes ``asleep`` with ``state_cause`` ``recovered`` and
-  ``state_detail`` the finding where its spec is persistent, and is removed where ephemeral (its
-  one disk died with it), its key's leftovers destroyed in the same act;
-* an object listed under an ``asleep`` row — a compute the row says is stopped — is destroyed with
-  its disks kept, under the hold taken on the row; an ``asleep`` row with no object is left alone;
-* an object with no row is destroyed with its disks kept, under the hold taken on the bare key.
+* a ``creating`` row whose claim is live is left alone, its computes with it; one whose claim lapsed
+  is taken, each compute naming it ended, and the row removed, whether or not an end raised;
+* a ``running`` row a compute names is left alone, its compute with it; one no compute names becomes
+  ``asleep`` with ``state_cause`` ``recovered`` and ``state_detail`` the finding where persistent, and
+  is removed where ephemeral, its one disk gone with its compute; one whose compute a verb is ending
+  is left alone;
+* a compute naming no row, or an ``asleep`` one, is ended;
+* an object that carries no row id, made beside a compute, is ended unless a create holds its key;
+* an environment no live prepare holds and no ``ready`` row names is removed under its key's claim.
 
-The rows are listed before the objects, and each act's take is conditional on the row as the row
-listing read it — its state, holder and create id — or, for an object whose key it gave no row, on
-a key no row holds. A row that moved after the row listing, a create's ``running`` write among
-them, is not acted on, so a create in flight is never destroyed as an orphan. A row held over work in
-flight, a failed take and an aborted act are left to the walk's next interval.
+Durable disks are kept by every act. The rows are read before the objects, and an act holds only
+where its case still stands: a row's is a script conditional on the row as read or on its lapsed
+claim, an environment's the take of its key, and a compute's a fresh read of its row, so what was
+created since the rows were read is left alone.
 """
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from tai42_kit.sandbox.claims import Hold, HoldKind, new_token, timeout_ms
+from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.interval_acts import act_on_each
-from tai42_kit.sandbox.key_acts import act_under_take
-from tai42_kit.sandbox.ledger import ReleaseMode, SessionRow, TakeOutcome
+from tai42_kit.sandbox.lapsed_create import compute_text, end_lapsed_create, ended_compute_text
+from tai42_kit.sandbox.ledger import ActOutcome, LapsedTakeOutcome, SessionRow
+from tai42_kit.sandbox.provider_seam import ListedCompute, ListedEnvironment
 
 if TYPE_CHECKING:
-    from tai42_kit.sandbox.base import LabelledObject, ManagedSandbox
+    from tai42_kit.sandbox.base import ManagedSandbox
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _Case:
+    """One case of the recovery: its act, which returns what it did or ``None`` where it left all as it was."""
+
+    label: str
+    act: Callable[[], Awaitable[str | None]]
 
 
 async def recover_orphans(sandbox: ManagedSandbox) -> list[str]:
-    """Walk the rows, then the labelled objects, once; return a descriptor of each act made."""
-    rows = {row.workspace_key: row for row in await sandbox.session_ledger.list_rows()}
-    objects: dict[str, list[LabelledObject]] = defaultdict(list)
-    for obj in await sandbox._list_labelled_objects():
-        objects[obj.workspace_key].append(obj)
+    """Go once over the rows, then the listed objects; log each act made at warning and return its text."""
+    rows = await sandbox.session_ledger.list_rows()
+    environments = await sandbox.environment_ledger.list_rows()
+    objects = await sandbox._list_objects()
+    computes = [obj for obj in objects if isinstance(obj, ListedCompute)]
+    listed_keys = [obj.cache_key for obj in objects if isinstance(obj, ListedEnvironment)]
     return await act_on_each(
-        sorted(set(rows) | set(objects)),
-        lambda key, acts: _reconcile_key(sandbox, key, rows.get(key), objects.get(key, []), acts),
-        label=lambda key: f"the recovery of workspace {key}",
+        [
+            *_row_cases(sandbox, rows, computes),
+            *_compute_cases(sandbox, rows, computes),
+            *_environment_cases(
+                sandbox,
+                ready={row.cache_key for row in environments if row.state == "ready"},
+                found=[*(row.cache_key for row in environments if row.state == "preparing"), *listed_keys],
+            ),
+        ],
+        _make,
+        label=lambda case: case.label,
         what="sandbox recovery",
     )
 
 
-async def _reconcile_key(
-    sandbox: ManagedSandbox, key: str, row: SessionRow | None, objects: list[LabelledObject], acts: list[str]
-) -> None:
-    """Reconcile one workspace key as the row listing read its row."""
-    if row is None:
-        await _destroy_rowless_objects(sandbox, key, objects, acts)
-    elif row.state == "asleep":
-        if objects:
-            await _destroy_under_the_row(
-                sandbox,
-                key,
-                row,
-                objects,
-                what=f"the destroy of the objects of {row.id}",
-                act=lambda removed: (
-                    f"destroyed the object(s) {removed} on workspace {key} under its asleep row {row.id}, disks kept"
-                ),
-                acts=acts,
-            )
-    elif row.state == "creating":
-        await _remove_lapsed_creating_row(sandbox, key, row, objects, acts)
-    else:
-        await _reconcile_running_row(sandbox, key, row, objects, acts)
-
-
-async def _destroy_rowless_objects(
-    sandbox: ManagedSandbox, key: str, objects: list[LabelledObject], acts: list[str]
-) -> None:
-    """Destroy each object of a key no row holds, one act under the hold taken on the bare key."""
-    for obj in objects:
-
-        async def _destroy_alone(obj: LabelledObject = obj) -> str | None:
-            if not await sandbox._destroy_labelled_object(obj):
-                return None
-            return f"destroyed the object {obj.descriptor} with no row on workspace {key}, disks kept"
-
-        await _act(sandbox, key, None, _destroy_alone, what=f"the destroy of {obj.descriptor}", mode="keep", acts=acts)
-
-
-async def _remove_lapsed_creating_row(
-    sandbox: ManagedSandbox, key: str, row: SessionRow, objects: list[LabelledObject], acts: list[str]
-) -> None:
-    """Remove a ``creating`` row whose claim lapsed, its key's objects destroyed with the disks kept."""
-
-    async def _remove() -> str:
-        await _destroy_objects(sandbox, objects)
-        return f"removed the creating row {row.id} on workspace {key} whose claim lapsed"
-
-    await _act(sandbox, key, row, _remove, what=f"the removal of {row.id}", mode="remove", acts=acts)
-
-
-async def _reconcile_running_row(
-    sandbox: ManagedSandbox, key: str, row: SessionRow, objects: list[LabelledObject], acts: list[str]
-) -> None:
-    """Destroy a ``running`` row's leftovers; a row whose own object is not listed is slept or removed with them."""
-    leftovers = [obj for obj in objects if obj.descriptor != row.object_descriptor]
-    if any(obj.descriptor == row.object_descriptor for obj in objects):
-        if leftovers:
-            await _destroy_under_the_row(
-                sandbox,
-                key,
-                row,
-                leftovers,
-                what=f"the destroy of the leftovers beside {row.id}",
-                act=lambda removed: (
-                    f"destroyed the leftover object(s) {removed} on workspace {key} beside its running row "
-                    f"{row.id}, disks kept"
-                ),
-                acts=acts,
-            )
-        return
-    finding = f"the provider lists no object for the running row {row.id} on workspace {key}"
-    persistent = row.durability == "persistent"
-
-    async def _end_with_leftovers() -> str:
-        await sandbox.held_sessions.end(row.id)
-        removed = await _destroy_objects(sandbox, leftovers)
-        destroyed = f", destroyed the leftover object(s) {_descriptors(removed)}" if removed else ""
-        if persistent:
-            return f"{finding}: slept it{destroyed}, its disks kept"
-        return f"{finding}: removed it{destroyed}, its one disk gone with its object"
-
-    await _act(
-        sandbox,
-        key,
-        row,
-        _end_with_leftovers,
-        what=f"the recovery of {row.id}",
-        mode="write" if persistent else "remove",
-        fields=(
-            {"state": "asleep", "holder": None, "state_cause": "recovered", "state_detail": finding}
-            if persistent
-            else None
-        ),
-        acts=acts,
-    )
-
-
-async def _act(
-    sandbox: ManagedSandbox,
-    key: str,
-    row: SessionRow | None,
-    work: Callable[[], Awaitable[str | None]],
-    *,
-    what: str,
-    mode: ReleaseMode,
-    acts: list[str],
-    fields: dict[str, object] | None = None,
-) -> None:
-    """Make one act of the walk under the key's hold, taken on ``row`` as listed (on the bare key where ``None``).
-
-    ``work`` returns the act's text, or ``None`` where it found nothing left to end; only a text is
-    appended to ``acts``. A take that does not take — the row moved, a hold is on the key, a row now
-    holds a bare key — leaves the key to the next interval.
-    """
-    ledger = sandbox.session_ledger
-    timeout = sandbox.sandbox_settings().create_timeout_seconds
-    taken = await ledger.take(
-        key, Hold(kind=HoldKind.ACT, token=new_token()), timeout_ms=timeout_ms(timeout), row=row, over=()
-    )
-    if taken.outcome is not TakeOutcome.TAKEN:
-        return
-    made = await act_under_take(
-        ledger,
-        key,
-        taken,
-        work,
-        timeout_seconds=timeout,
-        what=what,
-        row_id="" if row is None else row.id,
-        mode=mode,
-        fields=None if fields is None else lambda _: fields,
-    )
+async def _make(case: _Case, acts: list[str]) -> None:
+    made = await case.act()
     if made is not None:
+        logger.warning("sandbox recovery: %s", made)
         acts.append(made)
 
 
-async def _destroy_under_the_row(
-    sandbox: ManagedSandbox,
-    key: str,
-    row: SessionRow,
-    objects: list[LabelledObject],
-    *,
-    what: str,
-    act: Callable[[str], str],
-    acts: list[str],
-) -> None:
-    """Destroy ``objects`` with the disks kept, one act under the hold taken on ``row`` as listed.
-
-    The act's text is ``act`` of the descriptors this destroy removed; one that removed none is no act.
-    """
-
-    async def _destroy() -> str | None:
-        removed = await _destroy_objects(sandbox, objects)
-        return act(_descriptors(removed)) if removed else None
-
-    await _act(sandbox, key, row, _destroy, what=what, mode="keep", acts=acts)
+# -- the rows ----------------------------------------------------------------
 
 
-def _descriptors(objects: list[LabelledObject]) -> str:
-    return ", ".join(obj.descriptor for obj in objects)
+def _row_cases(sandbox: ManagedSandbox, rows: list[SessionRow], computes: list[ListedCompute]) -> list[_Case]:
+    of_row: defaultdict[str | None, list[ListedCompute]] = defaultdict(list)
+    for compute in computes:
+        of_row[compute.row_id].append(compute)
+    cases: list[_Case] = []
+    for row in rows:
+        own = of_row.get(row.id, [])
+        label = f"the recovery of the {row.state} row {row.id} on workspace {row.workspace_key}"
+        if row.state == "creating":
+            cases.append(_Case(label, lambda row=row, own=own: _end_lapsed_create(sandbox, row, own)))
+        elif row.state == "running" and not own:
+            cases.append(_Case(label, lambda row=row: _settle_lost_compute(sandbox, row)))
+    return cases
 
 
-async def _destroy_objects(sandbox: ManagedSandbox, objects: list[LabelledObject]) -> list[LabelledObject]:
-    """Destroy ``objects`` with the disks kept; return those this call removed."""
-    return [obj for obj in objects if await sandbox._destroy_labelled_object(obj)]
+async def _end_lapsed_create(sandbox: ManagedSandbox, row: SessionRow, computes: list[ListedCompute]) -> str | None:
+    """End a create whose claim lapsed; its row goes though an end raised, that compute left to the next recovery."""
+    removed = f"removed the creating row {row.id} on workspace {row.workspace_key} whose claim lapsed"
+
+    async def _remove_row_all_the_same(claim: Claim) -> None:
+        if await sandbox.session_ledger.remove_claimed(row, claim, disks_removed=False):
+            logger.warning("sandbox recovery: %s, the end of its computes not finished", removed)
+
+    async def _computes() -> list[ListedCompute]:
+        return computes
+
+    taken, ended = await end_lapsed_create(
+        sandbox, row, _computes, remove_disks=False, exit_after_failure=_remove_row_all_the_same
+    )
+    return ", ".join([removed, *ended]) if taken is LapsedTakeOutcome.TAKEN else None
+
+
+async def _settle_lost_compute(sandbox: ManagedSandbox, row: SessionRow) -> str | None:
+    """Write a ``running`` row whose compute is gone ``asleep``, or remove it where its one disk went with it."""
+    ledger = sandbox.session_ledger
+    finding = f"the provider lists no compute for the running row {row.id} on workspace {row.workspace_key}"
+    if row.durability == "persistent":
+        outcome = await ledger.write_asleep(row, cause="recovered", detail=finding, unless_ending=True)
+        made = f"{finding}: slept it, its disks kept"
+    else:
+        outcome = await ledger.remove_ended(row, disks_removed=False, unless_ending=True)
+        made = f"{finding}: removed it, its one disk gone with its compute"
+    return made if outcome is ActOutcome.WRITTEN else None
+
+
+# -- the computes ------------------------------------------------------------
+
+
+def _compute_cases(sandbox: ManagedSandbox, rows: list[SessionRow], computes: list[ListedCompute]) -> list[_Case]:
+    """The computes that were no ``running`` or ``creating`` row's when the rows were read."""
+    holding = {row.id for row in rows if row.state != "asleep"}
+    return [
+        _Case(f"the end of {compute_text(compute)}", lambda compute=compute: _end_unheld_compute(sandbox, compute))
+        for compute in computes
+        if compute.row_id not in holding
+    ]
+
+
+async def _end_unheld_compute(sandbox: ManagedSandbox, compute: ListedCompute) -> str | None:
+    ledger = sandbox.session_ledger
+    if compute.row_id is None:
+        row = await ledger.read_workspace_row(compute.workspace_key)
+        if row is not None and row.state == "creating":
+            return None
+        why = "which names no row and whose key no create holds"
+    else:
+        row = await ledger.read_row(compute.row_id)
+        if row is not None and row.state != "asleep":
+            return None
+        why = f"whose row {compute.row_id} is {'gone' if row is None else 'asleep'}"
+    if not await sandbox._destroy_compute(compute.provider_ref):
+        return None
+    return f"{ended_compute_text(compute)}, {why}"
+
+
+# -- the environments --------------------------------------------------------
+
+
+def _environment_cases(sandbox: ManagedSandbox, *, ready: set[str], found: list[str]) -> list[_Case]:
+    """One case per key ``found`` on a ``preparing`` row or an object and not ``ready``, whatever its objects."""
+    return [
+        _Case(
+            f"the removal of the prepared environment {cache_key}",
+            lambda cache_key=cache_key: _remove_unheld_environment(sandbox, cache_key),
+        )
+        for cache_key in dict.fromkeys(found)
+        if cache_key not in ready
+    ]
+
+
+async def _remove_unheld_environment(sandbox: ManagedSandbox, cache_key: str) -> str | None:
+    if not await sandbox.prepared_environments.remove_unheld(sandbox, cache_key):
+        return None
+    return f"removed the prepared environment {cache_key}, which no prepare holds and no ready row names"

@@ -10,7 +10,6 @@ from fastmcp.tools.function_tool import FunctionTool
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.facet import ToolBinding
-from tai42_skeleton.tools.binding.result import ToolResultEncodingError, UnencodableLeafError, find_lone_surrogate
 
 # ``FunctionTool`` is the concrete tool type the dispatch and registration seams
 # resolve against; it is re-exported so ``app.tools``'s public module surface
@@ -18,8 +17,5 @@ from tai42_skeleton.tools.binding.result import ToolResultEncodingError, Unencod
 __all__ = [
     "FunctionTool",
     "ToolBinding",
-    "ToolResultEncodingError",
-    "UnencodableLeafError",
     "UnknownToolError",
-    "find_lone_surrogate",
 ]

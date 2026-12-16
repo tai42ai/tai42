@@ -131,7 +131,10 @@ class AgentKind(Protocol):
         ...
 
     def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
-        """Run one turn of an input; its events end with the turn's ``usage``."""
+        """Run one turn of an input; its events end with the turn's ``usage``.
+
+        The input's ``unseen`` lines go into the engine's conversation before its text, each as said by its role.
+        """
         ...
 
     async def answer(self, rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:

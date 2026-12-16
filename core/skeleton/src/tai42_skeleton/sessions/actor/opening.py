@@ -27,6 +27,7 @@ from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.engine_turns import resume_engine_turn
 from tai42_skeleton.sessions.actor.failure import command_done, fail_session, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.route_turns import take_back_route_turn
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, write_turn_end
 from tai42_skeleton.sessions.actor.turns import bridge_end_writer, hold_input_turn, launch_turn
@@ -231,8 +232,9 @@ async def _write_engine_found_gone(held: HeldSession, reported: str | None) -> b
 async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: ResolvedInput | None) -> bool:
     """Go on with the held turn where the engine still runs it; else end it ``worker lost``.
 
-    An input turn gone on with is launched on ``resumed``. Whether its ``worker lost`` end was written. A turn not gone
-    on with is no longer held, however its end went.
+    An input turn gone on with is launched on ``resumed``, its route's turn resumed for its end; one ended has its
+    route's handing of its message taken back first. Whether its ``worker lost`` end was written. A turn not gone on
+    with is no longer held, however its end went.
     """
     held = holder.held
     turn = held.turn
@@ -261,6 +263,7 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
             asks_cause="worker lost",
             done=False,
         )
+        await take_back_route_turn(turn)
         await write_turn_end(held, turn, lambda: end, also=worker_lost)
         return True
     finally:

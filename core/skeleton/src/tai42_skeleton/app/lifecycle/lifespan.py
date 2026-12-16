@@ -10,7 +10,6 @@ from typing import Any
 
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.compute import stop_compute_pool
-from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.boot_rules import (
@@ -27,7 +26,6 @@ from tai42_skeleton.app.boot_rules import (
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import remove_ready_sentinel
 from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.storage.ownership import choose_stored_file_store, prove_stored_file_records_home
@@ -160,10 +158,8 @@ class LifespanMixin(LifecycleState):
             # The connectors' credential refreshes run as tasks owned by this loop, so a
             # caller that stops waiting (a budget, a cancelled request) never cuts one.
             refresh_owner.bind_to_running_loop()
-            # Establish the boot generation's loop-affine background loops ON this
-            # serving loop, registered with the boot epoch so they retire with it. Boot
-            # raises loudly on a failed establisher (never a healthy-looking half-start).
-            # A reload re-establishes them post-swap through the build+swap primitive.
+            # Run the boot generation's post-swap handlers ON this serving loop. Boot raises
+            # loudly on a failed one (never a healthy-looking half-start).
             await self._run_post_swap_handlers(raise_on_error=True)
             # Join the worker bus: open the single long-lived subscription on the one bus
             # the boot manifest read built. The subscription registers presence and
@@ -179,16 +175,11 @@ class LifespanMixin(LifecycleState):
             # stored on its strength, failing the start loudly where it cannot; a directory beneath
             # the root the home refuses is refused at the act, nothing stored.
             await prove_stored_file_records_home()
-            # Reconcile the registered sandbox provider's ledger with its objects before its
-            # reaper starts; a failed recovery fails the start loudly.
-            await self._recover_sandbox_orphans()
-            # Start the sandbox session reap loop, but only when a provider backs the
-            # slot — the reaper is a no-op door otherwise, so it is never spawned
-            # without a provider to reap through.
-            self._spawn_sandbox_reaper()
-            # Start the sessions' walk where a provider and the skeleton store back sessions.
+            # Start the sessions' walk. Spawned unconditionally (a no-op each tick absent a
+            # provider or the skeleton store), so a reload that brings either starts its walks.
             self._spawn_sessions_reaper()
-            # Start the ownership completer where the skeleton store holds the acts' records.
+            # Start the ownership completer. Spawned unconditionally (a no-op each tick absent the
+            # skeleton store), so a reload that configures the store starts its passes.
             self._spawn_ownership_completer()
             # Start the inbound-media retention reaper so an abandoned pending upload and
             # an expired bound blob are reclaimed on a fixed cadence. Spawned
@@ -382,22 +373,16 @@ class LifespanMixin(LifecycleState):
         task, self._interactions_reaper_task = self._interactions_reaper_task, None
         await self._cancel_perpetual_task(task)
 
-    async def _recover_sandbox_orphans(self) -> None:
-        """Run the registered sandbox provider's recovery, the first sandbox act of the start; a no-op with none."""
-        sandbox = self._sandbox_holder.sandbox
-        if sandbox is None:
-            return
-        for act in await sandbox.recover_orphans():
-            logger.info("sandbox recovery at start: %s", act)
-
     def _spawn_sandbox_reaper(self) -> None:
-        """Start the sandbox session reap loop on the serving loop, but ONLY when a provider is registered.
+        """Start the live generation's sandbox reap loop, but ONLY when that generation registered a provider.
 
-        The loop is never started absent one. Owned by ``app_context``; runs until cancelled at
-        shutdown.
+        A post-swap handler: the loop starts at the boot and after every reload, on the serving loop,
+        and ends at its generation's retire or at shutdown, so a reload's provider and reap interval
+        are the ones it runs on.
         """
         if self._sandbox_holder.sandbox is None:
             return
+        from tai42_skeleton.app.epoch import current_epoch
         from tai42_skeleton.sandbox import run_sandbox_reap_loop
 
         self._sandbox_reaper_task = asyncio.create_task(
@@ -407,19 +392,24 @@ class LifespanMixin(LifecycleState):
         # Backstop a silent death OR an unexpected normal return loudly, mirroring the
         # interactions expiry reaper: a run-until-cancelled task.
         self._sandbox_reaper_task.add_done_callback(self._on_perpetual_task_done)
+        current_epoch().register_periodic_loop(self._cancel_sandbox_reaper)
 
     async def _cancel_sandbox_reaper(self) -> None:
-        """Cancel the sandbox reap loop and await its termination at shutdown.
+        """Cancel the sandbox reap loop and await its termination, at its generation's retire or at shutdown.
 
-        The shutdown counterpart of ``_spawn_sandbox_reaper`` (:meth:`_cancel_perpetual_task`).
+        The counterpart of ``_spawn_sandbox_reaper`` (:meth:`_cancel_perpetual_task`).
         """
         task, self._sandbox_reaper_task = self._sandbox_reaper_task, None
         await self._cancel_perpetual_task(task)
 
     def _spawn_sessions_reaper(self) -> None:
-        """Start the sessions' walk, but ONLY where a sandbox provider and the skeleton store back sessions."""
-        if self._sandbox_holder.sandbox is None or not component_store_configured(SKELETON_COMPONENT):
-            return
+        """Start the sessions' walk on the serving loop.
+
+        Owned by ``app_context``; runs until cancelled at shutdown. A no-op each tick while no sandbox
+        provider is registered or the skeleton store is unconfigured. A reload leaves it running: a
+        walk cut between a session's take and its holder's start would keep the session held by
+        nobody until the lease lapses.
+        """
         from tai42_skeleton.sessions.reaper import run_sessions_reap_loop
 
         self._sessions_reaper_task = asyncio.create_task(run_sessions_reap_loop(), name="tai-sessions-reaper")
@@ -431,9 +421,11 @@ class LifespanMixin(LifecycleState):
         await self._cancel_perpetual_task(task)
 
     def _spawn_ownership_completer(self) -> None:
-        """Start the ownership completer, but ONLY where the skeleton store holds the ownership acts' records."""
-        if not component_store_configured(SKELETON_COMPONENT):
-            return
+        """Start the ownership completer on the serving loop.
+
+        Owned by ``app_context``; runs until cancelled at shutdown. A no-op each tick while the
+        skeleton store, which holds the ownership acts' records, is unconfigured.
+        """
         from tai42_skeleton.ownership.completer import run_ownership_complete_loop
 
         self._ownership_completer_task = asyncio.create_task(

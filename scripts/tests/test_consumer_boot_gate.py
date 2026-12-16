@@ -1,8 +1,8 @@
-"""Unit tests for scripts/consumer_boot_gate.py — the behavioural consumer boot
-gate. Hermetic: the pure decision, parsing and manifest helpers are tested
-directly, and the bump verdict against a throwaway git repo built under
-``tmp_path``. No venv, no live boot, no real infra, tag or PyPI is touched — the
-end-to-end boot is exercised out of band, not from this suite."""
+"""Unit tests of the behavioural consumer boot gate. Hermetic: the pure decision,
+parsing and manifest helpers are tested directly, and the bump verdict against a
+throwaway git repo built under ``tmp_path``. No venv, no live boot, no real infra,
+tag or PyPI is touched — the end-to-end boot is exercised out of band, not from
+this suite."""
 
 from __future__ import annotations
 
@@ -588,8 +588,11 @@ def test_external_service_env_black_holes_endpoints(dist: str, expected_keys: se
 
 def test_external_service_env_points_the_docker_engine_at_the_black_hole():
     env = gate._external_service_env("tai42-sandbox-docker", "http://127.0.0.1:54321")
-    # The engine endpoint takes the provider's documented tcp:// shape.
-    assert env == {"SANDBOX_DOCKER_HOST": "tcp://127.0.0.1:54321"}
+    # The engine endpoint takes the provider's documented tcp:// shape; the netfilter image is required.
+    assert env == {
+        "SANDBOX_DOCKER_HOST": "tcp://127.0.0.1:54321",
+        "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:28-dind-rootless",
+    }
 
 
 def test_external_service_env_empty_for_an_unknown_distribution():

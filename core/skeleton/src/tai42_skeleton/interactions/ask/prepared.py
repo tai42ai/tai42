@@ -65,6 +65,7 @@ class PreparedAsk:
     sensitive: bool
     channel: str | None
     recipient: str | None
+    sender_identity: str | None
     channel_obj: Channel | None
     window: timing.DeadlineWindow
     callback: timing.CallbackTicket | None
@@ -78,6 +79,7 @@ class PreparedAsk:
         return delivery.build_delivery_frame(
             interaction_id=self.interaction_id,
             recipient=self.recipient,
+            sender_identity=self.sender_identity,
             question=self.question,
             payload=self.payload,
             fmt=self.fmt,
@@ -90,8 +92,8 @@ class PreparedAsk:
             sensitive=self.sensitive,
         )
 
-    async def deliver_frames(self, frames: DeliveryFrames) -> None:
-        """Send ``frames`` over the ask's channel within its one deadline."""
+    async def deliver_frames(self, frames: DeliveryFrames, *, session_id: str | None = None) -> None:
+        """Send ``frames`` over the ask's channel within its one deadline; ``session_id`` names the asking session."""
         if self.channel is None or self.channel_obj is None:
             raise AssertionError("only an ask with a channel is delivered")
         await delivery.deliver_with_retry(
@@ -105,6 +107,7 @@ class PreparedAsk:
             group=self.group,
             question=self.question,
             sensitive=self.sensitive,
+            session_id=session_id,
         )
 
     async def leave_undelivered(self) -> None:
@@ -129,6 +132,7 @@ class AskDraft:
     store: InteractionStore
     channel: str | None
     recipient: str | None
+    sender_identity: str | None
     mode: Literal["sync", "async"]
     expiry_at: datetime | None
     to: Literal["user", "caller"]
@@ -155,6 +159,7 @@ class AskDraft:
             sensitive=shape.sensitive,
             channel=self.channel,
             recipient=self.recipient,
+            sender_identity=self.sender_identity,
             addressee=self.validation.addressee,
             media=shape.media,
             mode=self.mode,
@@ -177,6 +182,7 @@ class AskDraft:
             sensitive=shape.sensitive,
             channel=self.channel,
             recipient=self.recipient,
+            sender_identity=self.sender_identity,
             channel_obj=self.validation.channel_obj,
             window=self.window,
             callback=self.callback,
@@ -194,6 +200,7 @@ async def draft_ask(
     verifier: Any,
     channel: str | None,
     recipient: str | None,
+    sender_identity: str | None,
     mode: Literal["sync", "async"],
     timeout: float | None,
     expiry_at: datetime | None,
@@ -263,6 +270,7 @@ async def draft_ask(
         store=InteractionStore(helper.interactions_settings().key_prefix),
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         mode=mode,
         expiry_at=expiry_at,
         to=to,

@@ -6,12 +6,12 @@ seam, not per door. This module drives the two doors reachable on ``build_sandbo
 (the ``e2e_sandbox_probe`` consumer door and the ``sandbox_exec`` base tool) against a policy
 tightened at boot via the ``TAI_MCP_SANDBOX_*`` knobs, and asserts each violation surfaces as
 a LOUD typed rejection — never a silent widening or downgrade. The isolation FLOOR is proven
-by inheritance: a spec that requests no isolation resolves to the operator floor and is
-accepted, rather than clamped.
+by inheritance: a spec that requests no isolation resolves to the operator floor, so the fake,
+which reaches no isolation, refuses it naming the floor.
 
 Backend-invariant, so ``backendless``. The knobs are recycle-class, so the policy is set at
-boot through a ``fresh_stack`` env override: one tight boot every refusal leg reads against, and
-one whose ceiling allows ``egress`` for the floor's inheritance.
+boot through a ``fresh_stack`` env override: one tight boot the ceiling and durable legs read
+against, and one whose ceiling allows ``egress`` for the floor's inheritance.
 
 REACH NOTE: the ``sandbox_exec`` and ``e2e_sandbox_probe`` doors do not expose an isolation
 request or consumer labels, so the isolation-BELOW-floor and reserved-namespace-label
@@ -42,7 +42,7 @@ _IMAGE = "img@sha256:" + "0" * 64
 
 def _tight_policy_stack(res, variants):
     """``build_sandbox_stack`` with the egress ceiling closed, durable disabled, and the
-    isolation floor raised to ``vm`` — the one boot every refusal leg here reads against."""
+    isolation floor raised to ``vm`` — the one boot the ceiling and durable legs read against."""
     config = build_sandbox_stack(res, variants)
     config.env["TAI_MCP_SANDBOX_EGRESS"] = "none"
     config.env["TAI_MCP_SANDBOX_DURABLE"] = "false"
@@ -66,7 +66,9 @@ async def _probe_error(mcp: McpClient, **kwargs) -> str:
 
 async def _exec_error(mcp: McpClient, **kwargs) -> str:
     result = await mcp.call_tool(
-        "sandbox_exec", {"argv": ["python", "-c", "pass"], "image": _IMAGE, **kwargs}, raise_on_error=False
+        "sandbox_exec",
+        {"argv": ["python", "-c", "pass"], "image": _IMAGE, "home_path": "/home/agent", **kwargs},
+        raise_on_error=False,
     )
     assert result.is_error, result
     return " ".join(getattr(part, "text", "") for part in result.content)
@@ -90,15 +92,10 @@ async def test_policy_chokepoint_rejects_loudly_on_every_reachable_door(fresh_st
 
 
 async def test_the_isolation_floor_is_inherited_by_a_spec_that_requests_none(fresh_stack) -> None:
-    # ISOLATION FLOOR (inheritance): a spec that requests no isolation resolves to the operator
-    # floor (here raised to ``vm``) and is ACCEPTED — the floor is inherited, not a reason to
-    # reject a request that asked for nothing below it. The ceiling allows ``egress``, the one
-    # tier the fake's host processes take.
+    # The spec asks for nothing the fake lacks: only the inherited floor is refused, at both doors. The ceiling
+    # allows ``egress``, so no other rule refuses it first.
     stack: TaiStack = fresh_stack(_isolation_floor_stack)
     async with stack.mcp() as mcp:
-        created = await mcp.call_tool(
-            "e2e_sandbox_probe", {"op": "create", "workspace_key": "policy-floor", "network": "egress"}
-        )
-        session_id = created.data["session_id"]
-        assert session_id, created.data
-        await mcp.call_tool("e2e_sandbox_probe", {"op": "destroy", "session_id": session_id})
+        refusal = "this provider does not reach the isolation vm"
+        assert refusal in await _probe_error(mcp, workspace_key="policy-floor", network="egress")
+        assert refusal in await _exec_error(mcp, network="egress")

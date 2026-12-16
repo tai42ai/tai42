@@ -1,6 +1,6 @@
 ---
 title: Docker sandbox
-description: Configure the Docker sandbox provider — per-session containers on a remote engine over the Docker Engine API, the SANDBOX_DOCKER_ env group, and the isolation model.
+description: Configure the Docker sandbox provider — per-session containers on a remote engine over the Docker Engine API, the SANDBOX_DOCKER_ env group, the packet filter it programs, the two disks and the prepared environment.
 ---
 
 The Docker sandbox provider runs each session as its own container on a REMOTE
@@ -17,9 +17,9 @@ sandbox_module: tai42_sandbox_docker
 
 ## Session image
 
-A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `kill`,
-`readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `/proc`, and a
-writable `/tmp`. The provider runs every command inside a small shell wrapper that records
+A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `dd`, `kill`,
+`readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `env`, `find` and
+`stat` for a directory's listing, `/proc`, and a writable `/tmp`. The provider runs every command inside a small shell wrapper that records
 what the command's output is connected to, in `/tmp/tai-exec.<id>.out`, then starts the
 command in a process group of its own and writes its process id to a file in `/tmp`; a
 wrapper that cannot record the output's connection, or cannot create the small pipe file it
@@ -109,6 +109,11 @@ An output whose stream ends before the command's exit status is known raises
 be running, and a `kill()` still stops it. Reading the output of a command whose container
 is gone raises `SandboxError`. An image without a shell cannot run any command.
 
+A persistent session's image must also provide the `head` command, and its user must be able
+to write to `/workspace` and to the spec's `home_path`: the create writes a marker file into
+both disks. The engine gives a new volume the owner of the image's own directory at that path,
+and root where the image has none there.
+
 ## Configuration
 
 The `SANDBOX_DOCKER_` env group. The mTLS client certificates are read from files,
@@ -119,6 +124,7 @@ identity must never leak through. Every knob below is ordinary env.
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `SANDBOX_DOCKER_HOST` | required | The remote engine: a `unix:///var/run/...` socket path, a bare socket path, or a `tcp://host:port`, also written `http://` or `https://` (a network host naming no port is dialled on 2376 when dialled over TLS — under mTLS, or an `https://` host — and on 2375 when dialled plain). Any other form is refused. No default — a mis-wired deployment fails loudly at first use. |
+| `SANDBOX_DOCKER_NETFILTER_IMAGE` | required | The image of the one-shot container that programs the engine's packet filter: the engine's own image, which carries `iptables` and `ip6tables`, pinned by digest. Read at each run of that container. No default — an image named by a tag alone could change under the filter. |
 | `SANDBOX_DOCKER_TLS_VERIFY` | `true` | Verify the engine over mTLS for a `tcp://` host. An unauthenticated `tcp://` endpoint is never the documented shape. |
 | `SANDBOX_DOCKER_TLS_CERT_PATH` | `/certs/client/cert.pem` | The mTLS client certificate that speaks the engine control API. |
 | `SANDBOX_DOCKER_TLS_KEY_PATH` | `/certs/client/key.pem` | The mTLS client key. |
@@ -128,13 +134,28 @@ identity must never leak through. Every knob below is ordinary env.
 | `SANDBOX_DOCKER_PULL_POLICY` | `missing` | `missing` pulls an image only when absent; `never` refuses to pull (airgapped) and a missing image raises. |
 | `SANDBOX_DOCKER_REAP_INTERVAL_SECONDS` | `300` | Sweep interval of the platform reaper while this provider is bound. |
 | `SANDBOX_DOCKER_EXEC_DEFAULT_TIMEOUT_SECONDS` | `300` | Timeout bounding a consumer's short exec that names none (e.g. the deep agent's file operations). |
-| `SANDBOX_DOCKER_READINESS_PROBE_ENABLED` | `false` | Prove the engine's egress firewall is in force on every session create, and refuse the create loudly when it cannot. Opt-in — leave off for a `unix://` dev engine or a non-firewalled deployment. |
-| `SANDBOX_DOCKER_READINESS_PROBE_IMAGE` | `busybox:latest` | The throwaway probe container's image — a busybox-family image carrying `nc`. Ensured under `SANDBOX_DOCKER_PULL_POLICY`, so `never` refuses to pull an absent probe image. |
-| `SANDBOX_DOCKER_READINESS_PROBE_TIMEOUT_SECONDS` | `30.0` | Bound on the whole probe; on expiry the create is refused (the engine is not provably ready in time). |
 
 A session spec's `cpu` / `memory_mb` always win over the defaults; the provider
 never silently runs uncapped when a cap was requested, and rejects a cap it
 cannot express rather than downgrading it.
+
+## Prepared environment
+
+A prepared environment is an image on the engine. A definition that names an `image` is that
+image as it is, pulled under `SANDBOX_DOCKER_PULL_POLICY`; nothing is built for it. A definition
+that names a `base_image` and packages is built once per definition on the engine, from a
+Dockerfile the provider writes: `FROM` the base image, every install as root — `apt-get update`
+then `apt-get install -y --no-install-recommends` for the `apt` packages, the `pip` packages in a
+virtual environment under `/opt/tai-env/venv`, the `npm` packages under `/opt/tai-env/node` — and
+then the base image's own user again. A base image whose definition names `pip` packages must
+carry `python` with its `venv` module, one that names `npm` packages must carry `npm`, and one
+that names `apt` packages must carry `apt-get`. The build runs on the `tai-sbx-egress` network,
+under the filter and the egress allow-list as a session there is, and only once the filter is
+installed. The image is tagged `tai-env:<the definition's digest>` and carries the platform's
+environment markers: the tag present is the cache's hit, and a second prepare builds nothing. A
+build that fails raises with its last output lines. A session created with the environment runs
+from its image, the environment's command directories first on `PATH`; removing the environment
+untags the image and removes the layers nothing else holds.
 
 ## Security model
 
@@ -143,37 +164,78 @@ cannot express rather than downgrading it.
 - **Per-session containers, hardened.** Every session container is created with
   `no-new-privileges`, all Linux capabilities dropped, never privileged, and no
   host bind mount of any path.
-- **Single-workspace-mount isolation invariant.** A session container mounts ONLY
-  its own workspace volume — never the engine client-certs volume, never a host
+- **Own-volumes isolation invariant.** A session container mounts ONLY its own
+  workspace and home volumes — never the engine client-certs volume, never a host
   path — so a session can never read the mTLS client identity that speaks the
-  control API.
-- **Network tiers.** `none` attaches no network beyond loopback; `internal` joins
-  an isolated bridge with no external routing; `egress` joins the engine's NAT'd
-  bridge with the public internet reachable. Egress default is OPEN.
-- **Honest residual.** Under open egress, tool-RESULT data a session produces is
-  exfiltratable — egress is default-open by design. The egress firewall that
-  drops the control plane, RFC1918 ranges, and cloud metadata is provisioned at
-  the tai-distribution layer, not by this provider.
-- **Egress-firewall readiness (opt-in).** With
-  `SANDBOX_DOCKER_READINESS_PROBE_ENABLED`, a create first PROVES that engine's
-  egress firewall is in force: a throwaway, unprivileged probe container on the
-  egress tier must NOT reach the engine control address it must drop and MUST reach
-  its own DNS resolver, or the create is REFUSED loudly — never a session on an
-  unconfined engine. It is defense in depth for the window an engine restart opens
-  under a running app; both probe targets are DERIVED (the configured engine address
-  and the probe's own resolver), so there is no target to mis-set.
+  control API. Where a session can reach the control API, as at its network's gateway on a
+  stock engine, that identity, which no session holds, is what keeps it closed.
+- **Three tier networks.** The provider creates three bridge networks on the engine,
+  `tai-sbx-none`, `tai-sbx-internal` and `tai-sbx-egress`, with the fixed bridge interfaces
+  `tai-sbx-none0`, `tai-sbx-int0` and `tai-sbx-egr0`. A session joins its tier's network and
+  no other, and resolves names through the engine's embedded resolver at `127.0.0.11`, which
+  forwards what it cannot answer through the session's own tier.
+- **The provider's filter.** The provider programs the engine's packet filter itself, through
+  the netfilter helper: a one-shot container of `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's
+  own network namespace, run as root with `NET_ADMIN` added and removed after its run. It owns
+  one chain per tier, reached from `DOCKER-USER` by the tier's bridge, so a chain sees only
+  traffic a session starts. Every tier reaches the engine's resolvers on port 53 and the
+  deployment's engine hosts. Past them, `none` reaches nothing; `internal` reaches the networks
+  `TAI_SANDBOX_INTERNAL_CIDRS` names and nothing else, so the engine must sit on those networks;
+  `egress` reaches no private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `169.254.0.0/16` with the cloud metadata endpoint, `fc00::/7`, `fe80::/10`) and the public
+  internet, or only the addresses of `TAI_SANDBOX_EGRESS_ALLOW` when that list is set. A reload
+  of the reach rewrites the three chains in one transaction per address family, so a running
+  session meets the new reach at once and no packet meets a chain half written. A reload whose
+  helper run fails ends every running session, since what stands is no longer known.
+- **A session's own way hosts.** A session's way hosts are reached by that session alone, on
+  any tier: their accepts sit in a fourth chain, `TAI-SBX-OWN`, keyed by the container's MAC
+  address, which the provider draws at the create and records in the container's label
+  `tai42.sandbox.docker.mac`. They are written before the container starts and removed after
+  it is gone, or by the recovery that meets a container stopped outside the platform. A removal
+  whose helper run fails is logged, and the accepts it leaves grant nothing: no later container
+  carries that MAC address.
+- **When the filter is installed.** At registration, at every reload of the reach, and after
+  the engine restarts: the filter lives in the daemon's network namespace, which a restart
+  recreates empty, so the provider holds the engine's event stream open and reads its end as
+  the filter gone. The next create or environment build installs it again before it starts
+  anything; a session or a build never runs on an engine whose filter is not installed.
+- **Honest residual.** Under open egress, data a session produces can leave for the public
+  internet; `TAI_SANDBOX_EGRESS_ALLOW` narrows that to the addresses it names.
 
-## Durability model
+## Disks, sleep and wake
 
-- **Ephemeral** sessions get an anonymous workspace volume that is reaped with the
-  session — scratch that dies with it.
-- **Persistent** sessions bind a named `tai-sbx-<workspace_key>` volume that
-  survives the session and its reap. Only an explicit teardown removes it, and even
-  then unforced, so the engine's own "volume in use" guard blocks removal while
-  another worker still references it.
+- **Ephemeral** sessions get an anonymous workspace volume that goes with the session's
+  container, `tai-sbx.<workspace_key>.<8 hex>`, and the image's own directory at the spec's
+  `home_path`, if it has one, as their home.
+- **Persistent** sessions run in the container `tai-sbx.<workspace_key>` over two named
+  volumes, `tai-sbx.<workspace_key>.workspace` at `/workspace` and
+  `tai-sbx.<workspace_key>.home` at the spec's `home_path` (any path but `/workspace`). The
+  first create writes the session's marker, the file `.tai42-session` naming the workspace key,
+  into both. The marker is the platform's: it is in no listing and no directory get, and a put
+  that would land on it is refused.
+- **Sleep** removes the container and keeps both volumes. **Wake** creates a new container from
+  the wake's spec — its tier, image, environment and caps may all differ — over the same two
+  volumes, and reads both markers before anything runs: a volume removed outside the platform
+  is refused `workspace lost: no marker` (or `home lost: no marker`) with nothing made in its
+  place, an emptied one the same, and one whose marker names another key
+  `workspace lost: marker of <that key>`.
+- **Teardown** removes both volumes, unforced, so the engine's own "volume in use" guard
+  blocks the removal while another worker still holds one.
+- **Recovery.** An engine restart stops every session container. The next recovery removes
+  them: a persistent session's row goes asleep, its volumes kept for its wake, and an ephemeral
+  session's row is removed. A container that no row names is removed, its volumes kept.
 
 The persistent store is backed by REAL block storage provisioned at the
 tai-distribution layer (a named docker volume on compose). If
 that layer does not present durable, node-independent volume storage, a persistent
 session's data does not actually survive a node move. See the tai-docs operate page
 for the deployment topology.
+
+## Credential channels
+
+The environment a session is created with is held in one file, `/tmp/tai-env`, written through
+an exec's stdin once the container is up, readable by the container's user alone, and gone with
+the container; a wake writes the new spec's. An exec's own environment travels as a block at the
+front of its stdin, ahead of the command's own input. The container's environment, every exec's
+environment and every command line stay empty of both, so no `inspect` of the container or of an
+exec shows a value. `HOME` is the spec's `home_path` unless that environment names another.

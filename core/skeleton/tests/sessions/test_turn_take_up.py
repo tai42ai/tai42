@@ -6,7 +6,7 @@ were placed at the turn's start.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -80,8 +80,10 @@ class _TakeUp:
             self.loaded.append(media_id)
             return await load(media_id)
 
-        async def run_turn(holder: Holder, turn: Any, events: AsyncIterator[Any]) -> None:
-            async for _ in events:
+        async def run_turn(holder: Holder, turn: Any, opened: Callable[[], Awaitable[ResolvedInput | None]]) -> None:
+            resolved = await opened()
+            assert resolved is not None
+            async for _ in holder.held.kind.turn(holder.runtime, resolved):
                 pass
 
         async def write_error(held: Any, turn: int, code: str, message: str, **where: Any) -> None:

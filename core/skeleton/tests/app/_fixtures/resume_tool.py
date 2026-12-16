@@ -2,7 +2,7 @@
 
 ``resume_tool`` is a REAL registered continuation face the visit drives through ``run_tool``: it
 branches on the answer inside its ``ask_result`` to return each outcome shape a driver can produce (a terminal
-result, a re-park sentinel, a ``ResumeBuffered`` partial, a ``RunTerminalFailed`` terminal, or a
+result (a null one included), a re-park sentinel, a ``ResumeBuffered`` partial, a ``RunTerminalFailed`` terminal, or a
 plain raise), and records whether an ambient door ``ToolInvocation`` binding was present when it
 ran (it must NOT be — the visit binds a door only around a START) and the state context it ran
 under. ``extras_target`` declares one extras key so the undeclared-extras pre-check has a target to
@@ -54,6 +54,10 @@ async def resume_tool(interaction_id: str, ask_result: Any, answered_by: str) ->
         raise RunTerminalFailed({"status": "failed", "reason": answer.get("reason", "aborted")})
     if kind == "boom":
         raise RuntimeError("resume drive blew up")
+    if kind == "null":
+        return None
+    if kind == "outcome_context":
+        return _outcome_context()
     return {
         "status": "success",
         "value": answer.get("value") if isinstance(answer, dict) else answer,
@@ -64,6 +68,25 @@ async def resume_tool(interaction_id: str, ask_result: Any, answered_by: str) ->
         # The whole ``ask_result``: the answer with its quoted message and params.
         "ask_result_received": ask_result,
         "state_context_received": context.model_dump(mode="json") if context is not None else None,
+    }
+
+
+def _outcome_context() -> dict[str, Any]:
+    """Where the drive holds an outcome-keyed write, and the context a re-park of it would record.
+
+    Reads both through the platform's own seams: the outcome hold's turn gate (which refuses off a
+    conversation turn) and the park's capture of the ambient state context.
+    """
+    from tai42_skeleton.interactions.continuation import _current_state_context_for_park
+    from tai42_skeleton.states.service.outcome_hold import _turn_context
+
+    held, turn_id = _turn_context("write")
+    repark = _current_state_context_for_park()
+    return {
+        "status": "success",
+        "held_turn": turn_id,
+        "held_door": held.door,
+        "repark_context": repark.model_dump(mode="json") if repark is not None else None,
     }
 
 

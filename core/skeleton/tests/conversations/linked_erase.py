@@ -598,6 +598,7 @@ async def complete_parked_turn(world: World, monkeypatch: pytest.MonkeyPatch, th
         out = await completion_delivery_module.deliver_tool_completion(
             thread_id=thread,
             inbound_kind="message",
+            target_name=TARGET.target_name,
             result="done",
             completion_id=completion_id,
             status=PARK_COMPLETION_SUCCEEDED,

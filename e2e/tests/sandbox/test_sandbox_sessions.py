@@ -3,13 +3,11 @@
 The probe acquires a session through the ONE acquisition chokepoint
 (``require_sandbox``) and drives create / exec / put / get / touch / info / list /
 reap / destroy against the process-based fake provider — the process-through-the-real-SUT
-counterpart to the in-process kit conformance suite. A session's runtime acts run on the
-worker that created it, so this rides the single-worker ``sandbox_stack`` where every
-probe call lands in the same server process.
+counterpart to the in-process kit conformance suite, on the single-worker ``sandbox_stack``.
 
-Durability is the property the deep-agent durable suite leans on: a ``persistent``
-workspace SURVIVES its session's reap (a later create on the same ``workspace_key``
-re-attaches the bytes), while an ``ephemeral`` one dies with the session. Backend-invariant,
+Durability is the property the deep-agent durable suite leans on: a reap puts a ``persistent``
+session to sleep (a later create on the same ``workspace_key`` wakes it over the same bytes),
+while an ``ephemeral`` one dies with its workspace. Backend-invariant,
 so the module is ``backendless``.
 """
 
@@ -92,24 +90,26 @@ async def test_info_round_trips_durability_for_a_persistent_session(
         await sandbox_probe_on(mcp, "destroy", session_id=created["session_id"])
 
 
-# ---- durability: persistent survives a reap, ephemeral dies --------------
+# ---- durability: a reap sleeps a persistent session, an ephemeral one dies --
 
 
-async def test_persistent_workspace_survives_a_reap(sandbox_stack: TaiStack, uniq: Callable[[str], str]) -> None:
+async def test_a_create_wakes_a_persistent_session_a_reap_put_to_sleep(
+    sandbox_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
     key = uniq("survive")
     async with sandbox_stack.mcp() as mcp:
         created = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=1)
         await sandbox_probe_on(mcp, "put", session_id=created["session_id"], path="kept.txt", data="durable-bytes")
 
-        # Poll reap until the short TTL lapses and the session is torn down — the session is
-        # reaped but the persistent workspace is PRESERVED (reap never removes a durable one).
         await reap_until(mcp, created["session_id"])
+        slept = await sandbox_probe_on(mcp, "info", session_id=created["session_id"])
+        assert slept["state"] == "asleep", slept
 
-        # A new session on the SAME key re-attaches the durable workspace and reads the bytes.
-        reattached = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=60)
-        got = await sandbox_probe_on(mcp, "get", session_id=reattached["session_id"], path="kept.txt")
+        woken = await sandbox_probe_on(mcp, "create", workspace_key=key, durability="persistent", ttl_seconds=60)
+        assert woken["session_id"] == created["session_id"], woken
+        got = await sandbox_probe_on(mcp, "get", session_id=woken["session_id"], path="kept.txt")
         assert got["data"] == "durable-bytes", got
-        await sandbox_probe_on(mcp, "destroy", session_id=reattached["session_id"])
+        await sandbox_probe_on(mcp, "destroy", session_id=woken["session_id"])
 
 
 async def test_ephemeral_workspace_does_not_survive_its_session(

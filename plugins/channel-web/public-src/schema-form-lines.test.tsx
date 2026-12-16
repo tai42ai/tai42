@@ -115,8 +115,18 @@ describe('the step-progress line', () => {
     properties: { name: { type: 'string' }, note: { type: 'string' } },
   };
   const pages: readonly FormPage[] = [
-    { title: 'Name', fields: ['name'], display: [], kind: 'input', buttonLabel: null },
-    { title: 'Note', fields: ['note'], display: [], kind: 'input', buttonLabel: null },
+    {
+      title: 'Name',
+      elements: [{ kind: 'field', name: 'name' }],
+      kind: 'input',
+      buttonLabel: null,
+    },
+    {
+      title: 'Note',
+      elements: [{ kind: 'field', name: 'note' }],
+      kind: 'input',
+      buttonLabel: null,
+    },
   ];
 
   it("draws the caller's line with {step} and {steps} filled, then the page title", () => {
@@ -143,8 +153,16 @@ describe('the review readback of a yes/no field', () => {
     },
   };
   const pages: readonly FormPage[] = [
-    { title: 'Ask', fields: ['agree', 'news'], display: [], kind: 'input', buttonLabel: null },
-    { title: 'Review', fields: [], display: [], kind: 'review', buttonLabel: null },
+    {
+      title: 'Ask',
+      elements: [
+        { kind: 'field', name: 'agree' },
+        { kind: 'field', name: 'news' },
+      ],
+      kind: 'input',
+      buttonLabel: null,
+    },
+    { title: 'Review', elements: [], kind: 'review', buttonLabel: null },
   ];
   const values = { values: { agree: true, news: false }, options: {} };
 

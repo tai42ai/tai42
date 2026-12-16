@@ -25,23 +25,35 @@ class TwilioSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_TWILIO_")
 
-    account_sid: str | None = None
-    auth_token: SecretStr | None = None
-    # "From" is Twilio's wire name; the full-name alias bypasses env_prefix. A
-    # "whatsapp:"-prefixed value flows through unchanged everywhere.
-    from_number: str | None = Field(default=None, validation_alias="CHANNEL_TWILIO_FROM")
-    # Operator whitelist of "To" numbers a caller-requested recipient must be on.
-    # NoDecode hands the raw env string to the validator (comma-separated or JSON).
-    allowed_recipients: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # "To" number used when the caller requests none; trusted without an allowlist check.
-    default_recipient: str | None = None
-    # Twilio REST API origin. Overridable so a stub can stand in (e2e); production
-    # never changes it.
-    api_base_url: str = "https://api.twilio.com/2010-04-01"
-    # Timeout for both the outbound Twilio send and the loopback answer forward.
-    http_timeout_seconds: float = Field(default=30.0, gt=0)
-    # How long a handled MessageSid stays remembered (replay guard; 48h default).
-    dedupe_ttl: int = Field(default=172_800, gt=0)
+    account_sid: str | None = Field(default=None, description="Twilio account SID used to send messages.")
+    auth_token: SecretStr | None = Field(
+        default=None, description="Twilio auth token used to send messages and to verify incoming webhook signatures."
+    )
+    from_number: str | None = Field(
+        default=None,
+        validation_alias="CHANNEL_TWILIO_FROM",
+        description="Number messages are sent from (Twilio's From); a whatsapp:-prefixed number is used as is.",
+    )
+    allowed_recipients: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Numbers a caller may ask to send to; any other is refused. Comma-separated or a JSON list.",
+    )
+    default_recipient: str | None = Field(
+        default=None,
+        description="Number a message goes to when the caller names none; not checked against the allowed list.",
+    )
+    api_base_url: str = Field(
+        default="https://api.twilio.com/2010-04-01",
+        description="Origin of the Twilio REST API; change it only to point at a test stand-in.",
+    )
+    http_timeout_seconds: float = Field(
+        default=30.0, gt=0, description="Longest one call to Twilio, or one forward of an answer, may take, in seconds."
+    )
+    dedupe_ttl: int = Field(
+        default=172_800,
+        gt=0,
+        description="Seconds a handled incoming message id is remembered so a repeated delivery of it is ignored.",
+    )
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod

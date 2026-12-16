@@ -1,4 +1,4 @@
-"""Settings for the direct/host sandbox provider (the ``SANDBOX_LOCAL_`` group).
+"""Settings for the local sandbox provider (the ``SANDBOX_LOCAL_`` group).
 
 ``SandboxLocalSettings`` reads the ``SANDBOX_LOCAL_`` env group and mixes in
 :class:`~tai42_kit.sandbox.SandboxDispatchSettings`, the lifecycle surface the
@@ -9,17 +9,17 @@ prefix (``env_prefix_owned``): an unknown ``SANDBOX_LOCAL_*`` name is refused at
 
 Two provider-specific fields:
 
-- ``root`` — the host workspace ROOT. A ``persistent`` session's workspace is the
-  NAMED directory ``<root>/<workspace_key>``; changing it strands the existing
-  durable workspaces, so it is RECYCLE-class (it binds provisioned on-disk state).
-- ``base_path`` — the ``PATH`` seeded into the CLEAN subprocess env so a host
-  subprocess can resolve its binary WITHOUT inheriting the host ``os.environ``. A
-  ``spec.env`` / per-exec ``env`` ``PATH`` overrides it. It binds no provisioned
-  state, so it is HOT.
+- ``root`` — the host directory the provider keeps everything under: a key's two
+  durable disks ``<root>/tai-sbx.<key>.workspace`` and ``<root>/tai-sbx.<key>.home``,
+  and the compute directories. Changing it strands what stands there, so it is
+  RECYCLE-class (it binds provisioned on-disk state).
+- ``base_path`` — the ``PATH`` a command in a session is started with, so it resolves
+  its binary WITHOUT inheriting the host ``os.environ``. A ``spec.env`` / per-exec
+  ``env`` ``PATH`` overrides it. It binds no provisioned state, so it is HOT.
 
-There is NO resource-cap or isolation knob here: the direct host mode has no
-cap/isolation machinery, so a spec asking for one is REJECTED loudly by the
-provider, never silently run uncapped/unisolated.
+The network tiers' settings are the kit's (``TAI_SANDBOX_INTERNAL_CIDRS``,
+``TAI_SANDBOX_EGRESS_ALLOW``). There is no resource-cap knob: a spec asking for a cap
+is refused.
 """
 
 from __future__ import annotations
@@ -33,20 +33,23 @@ from tai42_kit.settings import settings_cache
 
 
 class SandboxLocalSettings(SandboxDispatchSettings):
-    """The ``SANDBOX_LOCAL_`` env group backing the direct/host sandbox provider."""
+    """The ``SANDBOX_LOCAL_`` env group backing the local sandbox provider."""
 
     model_config = SettingsConfigDict(env_prefix="SANDBOX_LOCAL_")
     env_prefix_owned: ClassVar[bool] = True
 
-    # The host workspace root every provisioned workspace lives under. RECYCLE-class:
-    # it binds the on-disk location of durable workspaces, so a change strands them
-    # and only converges through a process recycle.
-    root: str = Field(default="/var/lib/tai-sandbox-local", json_schema_extra={"reload": "recycle"})
+    root: str = Field(
+        default="/var/lib/tai-sandbox-local",
+        json_schema_extra={"reload": "recycle"},
+        description=(
+            "Host directory every workspace is created under. Changing it leaves the existing workspaces behind."
+        ),
+    )
 
-    # The PATH seeded into the clean subprocess env (never the host os.environ), so a
-    # host subprocess can resolve its binary. A spec.env / per-exec env PATH overrides
-    # it. HOT: it binds no provisioned state.
-    base_path: str = "/usr/local/bin:/usr/bin:/bin"
+    base_path: str = Field(
+        default="/usr/local/bin:/usr/bin:/bin",
+        description="PATH given to commands run in a workspace; a session's or command's own PATH overrides it.",
+    )
 
 
 @settings_cache

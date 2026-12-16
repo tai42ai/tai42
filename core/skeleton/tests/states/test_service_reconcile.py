@@ -239,7 +239,7 @@ async def test_reconciler_runs_after_the_validator(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     order: list[str] = []
 
-    async def _validator(state, template_doc, declarations, effective):
+    async def _validator(state, path, template_doc, declarations, effective):
         order.append("validator")
 
     async def _reconciler(ctx):

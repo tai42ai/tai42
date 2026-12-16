@@ -7,6 +7,7 @@ middleware is never REGISTERED — no audit code on the request path, not a
 registered no-op — so it is read once at app construction, not per request.
 """
 
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
@@ -16,7 +17,7 @@ class AuditLogSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_AUDIT_LOG_")
 
-    enable: bool = True
+    enable: bool = Field(default=True, description="Whether every authenticated request is written to the audit log.")
 
 
 @settings_cache

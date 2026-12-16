@@ -215,6 +215,9 @@ async def test_a_session_cannot_wait_on_its_own_turn(world: SessionWorld, tools:
         def __init__(self, session: str) -> None:
             self.session_id = session
 
+        async def answered_address(self) -> None:
+            raise AssertionError("the read sends nothing")
+
         async def ask(self, *_: Any, **__: Any) -> Any:
             raise AssertionError("the read asks nothing")
 

@@ -114,7 +114,17 @@ _CONTROLS_SCHEMA = {
     },
 }
 _CONTROLS_PAGES = [
-    {"title": "Details", "fields": ["colour", "size", "notes", "start", "end"], "button_label": "Send it"}
+    {
+        "title": "Details",
+        "elements": [
+            {"kind": "field", "name": "colour"},
+            {"kind": "field", "name": "size"},
+            {"kind": "field", "name": "notes"},
+            {"kind": "field", "name": "start"},
+            {"kind": "field", "name": "end"},
+        ],
+        "button_label": "Send it",
+    }
 ]
 
 # A ``rangeStart`` date pair the WhatsApp renderer must NOT merge into one range control, because
@@ -699,8 +709,13 @@ async def test_form_over_whatsapp_flow_and_nfm_reply_answers_with_a_typed_dict(
                 "pages": [
                     {
                         "title": "Form",
-                        "fields": ["label", "amount", "when", "contact"],
-                        "display": [{"kind": "image", "src": picture_link, "alt": "A picture"}],
+                        "elements": [
+                            {"kind": "image", "src": picture_link, "alt": "A picture"},
+                            {"kind": "field", "name": "label"},
+                            {"kind": "field", "name": "amount"},
+                            {"kind": "field", "name": "when"},
+                            {"kind": "field", "name": "contact"},
+                        ],
                     }
                 ],
             },
@@ -1060,7 +1075,7 @@ _TIME_ORDER_SENTENCE = "The end time must be on or after the start time"
 _TIMED_DAY = "2026-05-01"
 
 
-async def _ask_timed_form(bridge: BridgeHarness, arguments: dict) -> asyncio.Task:
+async def _ask_whatsapp_form(bridge: BridgeHarness, arguments: dict) -> asyncio.Task:
     """Start a WhatsApp form ask on replica A; the task resolves with the answer."""
 
     return asyncio.create_task(
@@ -1092,7 +1107,9 @@ async def test_timed_range_draws_each_time_after_the_picker_and_refuses_an_earli
 ) -> None:
     question = uniq("l7-timed-q")
     wa_id = _fresh_wa_id()
-    ask_task = await _ask_timed_form(bridge, {"question": question, "recipient": wa_id, "schema": _TIMED_RANGE_SCHEMA})
+    ask_task = await _ask_whatsapp_form(
+        bridge, {"question": question, "recipient": wa_id, "schema": _TIMED_RANGE_SCHEMA}
+    )
     try:
         send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
@@ -1152,7 +1169,7 @@ async def test_timed_range_refusal_reads_the_caller_words_on_the_end_time(
     question = uniq("l7-timed-words-q")
     wa_id = _fresh_wa_id()
     words = "Pick a later end time"
-    ask_task = await _ask_timed_form(
+    ask_task = await _ask_whatsapp_form(
         bridge,
         {
             "question": question,
@@ -1200,7 +1217,7 @@ async def test_range_with_a_start_time_only_completes_with_the_time_after_its_da
         },
         "required": ["start", "end", "start_time"],
     }
-    ask_task = await _ask_timed_form(bridge, {"question": question, "recipient": wa_id, "schema": schema})
+    ask_task = await _ask_whatsapp_form(bridge, {"question": question, "recipient": wa_id, "schema": schema})
     try:
         send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_json, flow_token, screen_data = _sent_flow(bridge, send)
@@ -1238,10 +1255,18 @@ async def test_timed_range_with_a_review_page_draws_and_reads_back_each_time_aft
     question = uniq("l7-timed-review-q")
     wa_id = _fresh_wa_id()
     pages = [
-        {"title": "Dates", "fields": ["start", "end", "start_time", "end_time"]},
-        {"title": "Review", "fields": [], "kind": "review"},
+        {
+            "title": "Dates",
+            "elements": [
+                {"kind": "field", "name": "start"},
+                {"kind": "field", "name": "end"},
+                {"kind": "field", "name": "start_time"},
+                {"kind": "field", "name": "end_time"},
+            ],
+        },
+        {"title": "Review", "elements": [], "kind": "review"},
     ]
-    ask_task = await _ask_timed_form(
+    ask_task = await _ask_whatsapp_form(
         bridge, {"question": question, "recipient": wa_id, "schema": _TIMED_RANGE_SCHEMA, "pages": pages}
     )
     try:
@@ -1272,9 +1297,58 @@ _BOOLEAN_REVIEW_SCHEMA = {
     "properties": {"agree": {"type": "boolean", "title": "Agree"}},
 }
 _BOOLEAN_REVIEW_PAGES = [
-    {"title": "Ask", "fields": ["agree"]},
-    {"title": "Review", "fields": [], "kind": "review"},
+    {"title": "Ask", "elements": [{"kind": "field", "name": "agree"}]},
+    {"title": "Review", "elements": [], "kind": "review"},
 ]
+
+
+@pytest.mark.needs(
+    "kind:channels:whatsapp",
+    "helper:whatsapp",
+    "setting:seeded-access-control",
+    "setting:tool:ask",
+    "topology:replicas",
+)
+async def test_form_draws_a_display_element_between_the_fields_it_sits_between(
+    bridge: BridgeHarness, uniq: Callable[[str], str]
+) -> None:
+    question = uniq("l7-between-q")
+    wa_id = _fresh_wa_id()
+    pages = [
+        {
+            "title": "Details",
+            "elements": [
+                {"kind": "field", "name": "label"},
+                {"kind": "field", "name": "amount"},
+                {"kind": "body", "text": "Between the fields"},
+                {"kind": "field", "name": "when"},
+                {"kind": "field", "name": "contact"},
+            ],
+        }
+    ]
+    ask_task = await _ask_whatsapp_form(
+        bridge, {"question": question, "recipient": wa_id, "schema": _FORM_SCHEMA, "pages": pages}
+    )
+    try:
+        send = await wait_one_send(bridge.fake_whatsapp, question)
+        # Every shape here is one Meta's controls check themselves, so the Flow is the static
+        # navigate Flow: no data endpoint, read straight from the published Flow JSON.
+        flow_id = send["payload"]["interactive"]["action"]["parameters"]["flow_id"]
+        created = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == flow_id)
+        assert created["endpoint_uri"] is None
+        flow_json = json.loads(created["flow_json"])
+        # The screen's children keep the page's element order: the body text sits between the
+        # second and the third field's components.
+        drawn = [
+            child["name"] if "name" in child else child["text"]
+            for screen in flow_json["screens"]
+            for child in screen["layout"]["children"]
+            if child.get("type") in {"TextInput", "CalendarPicker"}
+            or (child.get("type") == "TextBody" and child.get("text") == "Between the fields")
+        ]
+        assert drawn == ["label", "amount", "Between the fields", "when", "contact"], flow_json
+    finally:
+        await cancel_and_wait(ask_task)
 
 
 def _boolean_readbacks(flow_json: dict) -> list[dict]:
@@ -1322,7 +1396,7 @@ async def test_boolean_review_readback_reads_the_callers_words_or_yes_and_no(
     }
     if wording is not None:
         arguments["wording"] = wording
-    ask_task = await _ask_timed_form(bridge, arguments)
+    ask_task = await _ask_whatsapp_form(bridge, arguments)
     try:
         send = await wait_one_send(bridge.fake_whatsapp, question)
         flow_id = send["payload"]["interactive"]["action"]["parameters"]["flow_id"]
@@ -1359,7 +1433,10 @@ _SHAPED_PAGED_SCHEMA = {
     },
     "required": ["label", "email", "note"],
 }
-_SHAPED_PAGES = [{"title": "Contact", "fields": ["label", "email"]}, {"title": "Detail", "fields": ["note"]}]
+_SHAPED_PAGES = [
+    {"title": "Contact", "elements": [{"kind": "field", "name": "label"}, {"kind": "field", "name": "email"}]},
+    {"title": "Detail", "elements": [{"kind": "field", "name": "note"}]},
+]
 
 # A reacting form: changing ``tier`` runs the asker's reaction while ``email`` keeps its shape.
 _SHAPED_REACTING_SCHEMA = {
@@ -2640,11 +2717,11 @@ def _withdraw_schema(uniq: Callable[[str], str]) -> dict:
     return {"type": "object", "properties": {uniq("note").replace("-", "_"): {"type": "string"}}}
 
 
-def _pending_holder(bridge: BridgeHarness, wa_id: str) -> str | None:
+def _pending_holder(bridge: BridgeHarness, wa_id: str, phone_number_id: str = BRIDGE_WHATSAPP_PHONE_ID) -> str | None:
     """The interaction id the whatsapp plugin's pending reservation for the pair names, or None."""
     client = redis_lib.Redis.from_url(bridge.stack.resources.redis_url, decode_responses=True)
     try:
-        raw = client.get(f"channel:whatsapp:pending:{BRIDGE_WHATSAPP_PHONE_ID}:{wa_id}")
+        raw = client.get(f"channel:whatsapp:pending:{phone_number_id}:{wa_id}")
     finally:
         client.close()
     return None if raw is None else json.loads(str(raw))["interaction_id"]
@@ -2729,10 +2806,11 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
 async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    # A tool route whose target parks a FORM ask to the person who wrote; the form goes out from
-    # the deployment's sending number and holds that pair. The route answers on its own number, so
-    # the person's next message reaches it as a turn: its ``cancel_expr`` closes the open form and
-    # its ``start_expr`` sends the next one to the same person.
+    # A tool route whose target parks a FORM ask to the person who wrote; an ask into the
+    # conversation goes out from the route's own number and holds that pair. The ask's ``bridge``
+    # mismatch policy hands the person's next free-text message to the route as a turn instead of
+    # re-asking the form: its ``cancel_expr`` closes the open form and its ``start_expr`` sends the
+    # next one to the same person.
     schema = _withdraw_schema(uniq)
     wa_id = _fresh_wa_id()
     route_identity = _fresh_phone_id()
@@ -2741,7 +2819,7 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     start = (
         '{marker: .message, channel: "whatsapp", recipient: .sender, answer_format: "form", '
-        f"schema: {json.dumps(schema)}}}"
+        f'on_mismatch: "bridge", schema: {json.dumps(schema)}}}'
     )
     await bridge.create_tool_channel_route(
         route_name=route_name,
@@ -2765,7 +2843,9 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     parked_a = await wait_decoded_records(bridge.stack, f"tool_target_park:{first}", deadline=20.0)
     interaction_a = parked_a[0]["interaction_id"]
     send_a = await wait_one_send(bridge.fake_whatsapp, first)
+    assert send_a["phone_number_id"] == route_identity
     assert send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_a
+    assert _pending_holder(bridge, wa_id, route_identity) == interaction_a
 
     # Turn 2: the person writes again instead of submitting. The route closes form A and starts form B.
     second = uniq("wd-route-b")
@@ -2774,9 +2854,10 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     interaction_b = parked_b[0]["interaction_id"]
     send_b = await wait_one_send(bridge.fake_whatsapp, second, deadline=20.0)
     assert send_b["to"] == wa_id
+    assert send_b["phone_number_id"] == route_identity
     assert send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_b
     # Form A's reservation is gone; the pair now holds form B.
-    assert _pending_holder(bridge, wa_id) == interaction_b
+    assert _pending_holder(bridge, wa_id, route_identity) == interaction_b
     # Nothing was said to the person about the closed form: the closing kill ran before form B
     # started, so a notice record would already stand in the thread, and none is ever sent.
     (thread,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]

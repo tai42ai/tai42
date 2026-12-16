@@ -33,8 +33,10 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_tool_route
 from tai42_skeleton.conversations.turn import accessors
-from tai42_skeleton.conversations.turn.context import _turn_block
+from tai42_skeleton.conversations.turn.context import _event_block, _record_inbound_fields, _turn_block
+from tai42_skeleton.conversations.turn.dispatch import _VisitActs
 from tai42_skeleton.conversations.turn.outcome import (
+    _FailedOutcome,
     _ResolvedOutcome,
     _SilentOutcome,
     _SupersededOutcome,
@@ -51,11 +53,14 @@ from tai42_skeleton.interactions.visit import visit
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
+    from tai42_contract.interactions import VisitAct
     from tai42_kit.interactions.door_contract import DoorContractOutcome
 
+    from tai42_skeleton.conversations.models import TargetAction
     from tai42_skeleton.conversations.turn.overlap import Batch
+    from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -70,17 +75,7 @@ def _overlap_message_entries(records: list[ConversationRecord]) -> list[dict[str
     entries: list[dict[str, object]] = []
     for r in records:
         entry: dict[str, object] = {"id": r.message_id, "text": r.inbound_text, "accepted_at": r.created_at}
-        if r.inbound_form is not None:
-            entry["form"] = r.inbound_form
-        if r.inbound_form_tag is not None:
-            entry["form_tag"] = r.inbound_form_tag
-        if r.inbound_attachments is not None:
-            entry["attachments"] = [a.model_dump(mode="json") for a in r.inbound_attachments]
-        if r.inbound_location is not None:
-            entry["location"] = r.inbound_location.model_dump(mode="json")
-        if r.inbound_reply_to is not None:
-            entry["reply_to"] = r.inbound_reply_to.model_dump(mode="json")
-        entries.append(entry)
+        entries.append(entry | _record_inbound_fields(r))
     return entries
 
 
@@ -129,6 +124,7 @@ def _tool_payload(
     attachments: list[MediaItem] | None,
     location: LocationElement | None,
     reply_window: ReplyWindow,
+    unseen: ThreadUnseen,
 ) -> dict[str, object]:
     """Assemble the dispatch payload dict for a tool turn.
 
@@ -149,16 +145,17 @@ def _tool_payload(
         "channel": door_channel(route.door),
         "route": route.route_name,
         "thread_id": thread_id,
-        "turn": _turn_block(record, route, person=person, thread_id=thread_id, reply_window=reply_window),
+        "turn": _turn_block(
+            record, route, person=person, thread_id=thread_id, reply_window=reply_window, unseen=unseen
+        ),
     }
     if record.inbound_kind == "event":
         # An event turn has no human text and no sender; its structured payload rides the
         # dedicated ``event`` key, and ``message``/``sender`` are null so a start_expr
         # (and the default kwargs) never read an event as a text message.
-        event = record.inbound_event or {}
         payload["message"] = None
         payload["sender"] = None
-        payload["event"] = {"id": event["event_id"], "kind": event["kind"], "payload": event["payload"]}
+        payload["event"] = _event_block(record)
     if person is not None:
         payload["person_id"] = person.person_id
         payload["person_addresses"] = [a.model_dump(mode="json") for a in person.addresses]
@@ -184,6 +181,7 @@ async def _drive_visit(
     kwargs: dict[str, object],
     start_requested: bool,
     route_state_binding: StateBinding | None,
+    on_act: Callable[[VisitAct], Awaitable[None]],
 ) -> VisitOutcome:
     """Drive the route's parkable run through the shared visit and return its :class:`VisitOutcome`.
 
@@ -191,8 +189,8 @@ async def _drive_visit(
     dispatch and it is the run's fire authority a detached resume re-binds) and the bound generic
     tool-route completion, under which the outermost minting call frame reads that completion as this
     run's out-of-band delivery address. ``visit`` deposits the route's ``state_binding`` around
-    ``start`` alone — never around a resume/take/cancel continuation. The caller owns the
-    denied/failed dispatch guards.
+    ``start`` alone — never around a resume/take/cancel continuation. ``on_act`` hears the visit's
+    acts. The caller owns the denied/failed dispatch guards.
     """
     # ``completion_delivery`` imports this module, so the constant is read lazily to keep
     # the door↔turn package free of an import cycle.
@@ -201,15 +199,20 @@ async def _drive_visit(
     # Bind the generic tool-route completion for the turn: a parking tool captures it, and its
     # resumer fires the deferred outcome back to THIS thread out of band. A non-parking tool
     # never reads it. Pin the ORIGINATING route, this turn's ``message_id`` (the late-path
-    # deliverer rebuilds ``$turn`` from that stored record) and who sent the turn
-    # (``inbound_kind``, which decides whether a failure owes the participant a line); the
-    # thread is the turn's door context's. A linked person may write from a different route
-    # before the resume, and the completion must map the outcome through THIS route's
-    # reply_expr, not the route the thread's newest record names. Reset in a finally so it
-    # never leaks past the turn.
+    # deliverer rebuilds ``$turn`` from that stored record), who sent the turn
+    # (``inbound_kind``, which decides whether a failure owes the participant a line) and the
+    # tool it runs (``target_name``, the minted outcome's target); the thread is the turn's door
+    # context's. A linked person may write from a different route before the resume, and the
+    # completion must map the outcome through THIS route's reply_expr, not the route the
+    # thread's newest record names. Reset in a finally so it never leaks past the turn.
     completion_token = set_park_completion(
         DELIVER_TOOL_COMPLETION_NAME,
-        {"route_name": route.route_name, "message_id": message_id, "inbound_kind": inbound_kind},
+        {
+            "route_name": route.route_name,
+            "message_id": message_id,
+            "inbound_kind": inbound_kind,
+            "target_name": route.target_name,
+        },
     )
 
     # ``offload_sync``: a synchronous tool runs off the event loop, matching the meta-executor
@@ -238,9 +241,43 @@ async def _drive_visit(
                 extras=contract.extras,
                 state_binding=route_state_binding,
                 receives_outcome=True,
+                on_act=on_act,
             )
     finally:
         reset_park_completion(completion_token)
+
+
+async def mapped_reply(
+    route: ConversationRoute,
+    result: object,
+    *,
+    turn: dict[str, object] | None,
+    asks: list[dict[str, Any]],
+    parked: list[dict[str, Any]],
+) -> _SilentOutcome | _ResolvedOutcome | _FailedOutcome:
+    """The outcome a run's ``result`` (or its caller ``asks``) maps to through the route's reply.
+
+    The reply (:func:`_tool_reply`) is an answer, or a silent outcome when it is null or blank. A
+    reply the route cannot map is the turn's error outcome (:func:`_reply_failure`), logged with the
+    value-free shape of ``result`` (:func:`~tai42_skeleton.conversations.turn.tool_result._result_shape`):
+    the structure the run returned is the ground truth of a mapping fault, never its content values.
+    """
+    try:
+        parts = _reply_parts(await _tool_reply(route, result, turn=turn, asks=asks, parked=parked))
+    except Exception as exc:
+        logger.exception("conversations: mapping the run's reply for route %r failed", route.route_name, exc_info=exc)
+        try:
+            logger.exception(
+                "conversations: the run's result that failed to map for route %r had shape: %s",
+                route.route_name,
+                _result_shape(result),
+            )
+        except Exception:
+            logger.exception("conversations: result-shape diagnostic failed")
+        return _tool_error(_reply_failure(exc))
+    if parts is None:
+        return _SilentOutcome()
+    return _ResolvedOutcome(parts=parts)
 
 
 async def _tool_outcome_of_result(
@@ -248,32 +285,18 @@ async def _tool_outcome_of_result(
 ) -> _ToolOutcome:
     """Map a started tool run's final result to an outcome.
 
-    A ``kind="result"`` run returned a value, so it is a SUCCESS: it maps through ``reply_expr`` to
-    an answer or (null/blank) a silent outcome, with NO status inspection. A failure RAISED a
+    A ``kind="result"`` run returned a value, so it is a SUCCESS: it maps through ``reply_expr``
+    (:func:`mapped_reply`) with NO status inspection. A failure RAISED a
     :class:`~tai42_contract.interactions.RunTerminalFailed`, caught by the caller before it reaches
     here; a still-parked run is a typed contract value the visit normalised to a caller-ask / re-park
     / silent outcome, never a ``result``.
     """
-    try:
-        reply = await _tool_reply(route, result, turn=turn, asks=[], parked=parked)
-    except Exception as exc:
-        logger.exception("conversations: mapping the tool result for route %r failed", route.route_name, exc_info=exc)
-        # VALUE-FREE ground truth: the mapped envelope's SHAPE — never its participant-content values —
-        # so a mapping fault is diagnosed from the structure the run actually returned (which
-        # flagged surface is absent vs present-but-empty) instead of inferred from the guard text.
-        try:
-            logger.exception(
-                "conversations: the tool result that failed to map for route %r had shape: %s",
-                route.route_name,
-                _result_shape(result),
-            )
-        except Exception:
-            logger.exception("conversations: result-shape diagnostic failed")
-        return _tool_error(f"reply_expr error: {exc}")
-    parts = _reply_parts(reply)
-    if parts is None:
-        return _SilentOutcome()
-    return _ResolvedOutcome(parts=parts)
+    return await mapped_reply(route, result, turn=turn, asks=[], parked=parked)
+
+
+def _reply_failure(exc: Exception) -> str:
+    """The failure text of a result or caller-asks outcome the route's reply mapping refused."""
+    return f"reply_expr error: {exc}"
 
 
 async def _run_tool_turn(
@@ -291,13 +314,15 @@ async def _run_tool_turn(
     record: ConversationRecord,
     batch: Batch,
     reply_window: ReplyWindow,
-) -> _ToolOutcome:
-    """Dispatch one tool turn as the route's runs_as key and return its resolved outcome.
+    unseen: ThreadUnseen,
+) -> tuple[_ToolOutcome, TargetAction]:
+    """Dispatch one tool turn as the route's runs_as key; return its resolved outcome and target action.
 
     The turn is one bind of the route's key: the door contract, the dispatch and the reply
     mapping render and run under it; a refused bind or use is the turn's error outcome.
 
-    The outcome is a :class:`_SilentOutcome` or a :class:`_ResolvedOutcome`.
+    The outcome is a :class:`_SilentOutcome` or a :class:`_ResolvedOutcome`; the target action is
+    what the visit did with the tool, heard from its acts.
     Stateless per message — no conversation memory. The inbound payload maps to
     the tool kwargs (``start_expr`` or a fixed
     ``{message, sender, our_identity, channel, route, turn}``), the tool runs under
@@ -340,6 +365,7 @@ async def _run_tool_turn(
     a plain dispatch. The platform learns nothing of the tool's resume machinery — only that a
     park may deliver later through this bound address.
     """
+    acts = _VisitActs()
     payload = _tool_payload(
         route,
         text,
@@ -354,13 +380,14 @@ async def _run_tool_turn(
         attachments=attachments,
         location=location,
         reply_window=reply_window,
+        unseen=unseen,
     )
     # One bind spans the turn: the door contract, the dispatch and the reply mapping all run
     # as the route's key.
     async with AsyncExitStack() as turn_bind:
         bound = await bind_route_turn(turn_bind, route)
         if not isinstance(bound, CallerIdentity):
-            return bound
+            return bound, acts.action
         # The run's currently parked interactions on this turn's subject, read once and bound as
         # ``$parked`` in every door jq, dumped to the one compact shape every door presents.
         parked = parked_entries_for_jq(await list_parked())
@@ -377,7 +404,7 @@ async def _run_tool_turn(
                 route.route_name,
                 type(exc).__name__,
             )
-            return _tool_error(f"door contract error ({type(exc).__name__})")
+            return _tool_error(f"door contract error ({type(exc).__name__})"), acts.action
         kwargs, start_requested = _start_kwargs(payload, contract.start)
         # The route's optional door binding, read from the target config; handed to ``visit``, which
         # deposits it around ``start`` alone. A route with no binding deposits nothing.
@@ -393,12 +420,13 @@ async def _run_tool_turn(
                 kwargs=kwargs,
                 start_requested=start_requested,
                 route_state_binding=route_state_binding,
+                on_act=acts.notice,
             )
         except TurnSupersededError as exc:
             # The tool read the pending seam and yielded to a newer message: resolve the turn
             # ``superseded`` exactly as the cancel watcher does — no reply, no error reply, no
             # delivery. Caught BEFORE the generic arm so a yield is never mistaken for a turn error.
-            return _SupersededOutcome(exc.successor_id)
+            return _SupersededOutcome(exc.successor_id), acts.action
         except RunTerminalFailed as exc:
             # The run reached a failed terminal: the failure is RAISED (never a returned status-keyed
             # value), carrying the driver's outcome as an OPAQUE payload. Record the payload WHOLE as
@@ -408,13 +436,14 @@ async def _run_tool_turn(
             # rather than collapsed to ``str(exc)``.
             failed = _terminal_failure(exc)
             logger.exception("conversations: tool turn for route %r failed: %s", route.route_name, failed.error)
-            return failed
+            return failed, acts.action
         except PermissionDeniedError as exc:
-            return _tool_error(f"turn denied: {exc}")
+            return _tool_error(f"turn denied: {exc}"), acts.action
         except Exception as exc:
             logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
-            return _tool_error(f"turn error: {exc}")
-        return await _outcome_of_visit(route, outcome, turn=cast("dict[str, object]", payload["turn"]), parked=parked)
+            return _tool_error(f"turn error: {exc}"), acts.action
+        turn = cast("dict[str, object]", payload["turn"])
+        return await _outcome_of_visit(route, outcome, turn=turn, parked=parked), acts.action
 
 
 def _default_tool_kwargs(payload: dict[str, object]) -> dict[str, object]:
@@ -459,25 +488,14 @@ async def _outcome_of_visit(
 
     ``result`` → the started run's final result mapped through the disposition chain; ``asks`` → the
     caller asks mapped through ``reply_expr`` (``.`` = null, ``$asks`` = the entries) or silent with
-    no ``reply_expr``; ``parked`` (only user asks left) and ``none`` (nothing ran) → silent, the
-    reply delivering out of band through the bound completion when a parked run resumes.
+    no ``reply_expr``; ``parked`` (only user asks left) → silent with its reply pending, the reply
+    delivering when the parked run resumes; ``none`` (nothing ran) → silent.
     """
     if outcome.kind == "result":
         return await _tool_outcome_of_result(route, outcome.result, turn=turn, parked=parked)
     if outcome.kind == "asks":
-        asks = parked_entries_for_jq(outcome.asks)
-        try:
-            reply = await _tool_reply(route, None, turn=turn, asks=asks, parked=parked)
-        except Exception as exc:
-            logger.exception(
-                "conversations: mapping the caller asks for route %r failed", route.route_name, exc_info=exc
-            )
-            return _tool_error(f"reply_expr error: {exc}")
-        parts = _reply_parts(reply)
-        if parts is None:
-            return _SilentOutcome()
-        return _ResolvedOutcome(parts=parts)
-    return _SilentOutcome()
+        return await mapped_reply(route, None, turn=turn, asks=parked_entries_for_jq(outcome.asks), parked=parked)
+    return _SilentOutcome(reply_pending=outcome.kind == "parked")
 
 
 async def _tool_reply(

@@ -1,46 +1,50 @@
 """The kit sandbox conformance suite against the REAL Docker provider over a live engine.
 
-Every item of the suite — the session lifecycle, the exec seam and its deadline, the stop of
-what a command left in its group, the files verbs and their bounds, the credential channels,
-the disks, the ledger, the claims and each recovery case, the key's hold and the refusals —
-driven by :func:`tai42_kit.sandbox.run_sandbox_conformance` against
+Each item of the suite is its own test on a sandbox of its own: the session lifecycle, the exec
+seam and its deadline, the stop of what a command left in its group, the files verbs and their
+bounds, the credential channels, the disks and their markers, the ledger, the claims and each
+recovery case, the key's hold, the refusals, the prepared environment, and the network items on
+the three tiers, each driven by :class:`tai42_kit.sandbox.SandboxConformanceItem` against
 :class:`~tai42_sandbox_docker.provider.DockerSandbox` connected to the rootless-dind engine the
-harness ``sandbox`` compose profile stands up, its ledger on the job's Redis. The verbs the
-provider lacks are asserted refused in their items' places, and the tier items are off. An
-empty return is the certification that the docker provider gives every consumer the same
-session contract the process-based fake does on every other e2e leg.
+harness ``sandbox`` compose profile stands up, its ledger on the job's Redis. The network probes
+dial the profile's private listener and public peers from inside each session;
+``TAI_SANDBOX_INTERNAL_CIDRS`` names the profile's private network.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
 
 import pytest
-from tai42_contract.sandbox import SandboxSessionSpec
-from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
+from tai42_contract.sandbox import ProviderCapabilities, SandboxEnvironmentCapability, SandboxSessionSpec
+from tai42_kit.sandbox import SANDBOX_CONFORMANCE_ITEMS, SandboxConformanceConfig, SandboxConformanceItem
 
 from ._support import (
+    CONFORMANCE_ENVIRONMENT_TEMPLATE,
+    NETWORK_PROBE,
     TEST_IMAGE,
     DockerSandbox,
-    close_engine_client,
     engine_settings,
     open_sandbox,
-    requires_engine,
     session_objects_reader,
 )
 
-# The verbs this provider answers with the refusal of a verb it lacks.
-_REFUSED_VERBS = frozenset(
-    {"sleep_session", "remove_workspace", "list_dir", "directory_transfer", "prepare_environment"}
+pytestmark = [pytest.mark.needs("no-stack", "helper:docker-engine"), pytest.mark.timeout(600)]
+
+# What this provider's capabilities offer.
+_SUPPORTS = ProviderCapabilities(
+    tiers=frozenset({"none", "internal", "egress"}),
+    egress_allow_list=True,
+    internal_cidrs=True,
+    isolation=frozenset({"none", "container"}),
+    caps=True,
+    create_env=True,
+    environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
 )
 
 
-@requires_engine
-@pytest.mark.needs("no-stack", "helper:docker-engine")
-@pytest.mark.timeout(900)
-async def test_docker_sandbox_conformance() -> None:
+@pytest.mark.parametrize("item", SANDBOX_CONFORMANCE_ITEMS, ids=lambda item: item.name)
+async def test_docker_sandbox_conformance_item(item: SandboxConformanceItem) -> None:
     # The provider-appropriate reject spec: a `vm` isolation floor is above the container
     # boundary this provider can give, so it must be refused loudly at create — the
     # conformance spec-reject case made real, not stubbed.
@@ -50,25 +54,25 @@ async def test_docker_sandbox_conformance() -> None:
         durability="ephemeral",
         network="egress",
         isolation="vm",
+        home_path="/home/user",
         ttl_seconds=300,
     )
     settings = engine_settings()
-    peers: list[DockerSandbox] = []
 
     def make_peer() -> DockerSandbox:
-        peers.append(DockerSandbox(settings=settings))
-        return peers[-1]
+        return DockerSandbox(settings=settings)
 
-    config = SandboxConformanceConfig(
-        image=TEST_IMAGE,
-        make_peer=make_peer,
-        describe_session_objects=session_objects_reader(settings),
-        reject_specs=(reject_vm,),
-        refused_verbs=_REFUSED_VERBS,
-    )
-    try:
-        async with open_sandbox() as sandbox:
-            await run_sandbox_conformance(sandbox, config)
-    finally:
-        for peer in peers:
-            await close_engine_client(peer)
+    async with open_sandbox() as sandbox:
+        ledger_url = sandbox.sandbox_settings().redis_url
+        assert ledger_url is not None
+        config = SandboxConformanceConfig(
+            image=TEST_IMAGE,
+            make_peer=make_peer,
+            describe=session_objects_reader(settings),
+            redis_url=ledger_url,
+            supports=_SUPPORTS,
+            network_probe=NETWORK_PROBE,
+            environment_template=CONFORMANCE_ENVIRONMENT_TEMPLATE,
+            reject_specs=(reject_vm,),
+        )
+        assert await item.run(sandbox, config) is None

@@ -29,7 +29,7 @@ pytestmark = pytest.mark.integration
 
 _ORIGIN = CompletedOrigin(
     consumer="consumer-x",
-    meta={"node": "node1"},
+    meta={"source": "source1"},
     run_id="run1",
     door="api:conversations-messages",
     actor="user-1",
@@ -110,7 +110,7 @@ async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore
     assert seq is not None
     assert skipped == []
     assert data is not None
-    assert data["a"]["items"][0]["_trace"]["meta"] == {"node": "node1"}
+    assert data["a"]["items"][0]["_trace"]["meta"] == {"source": "source1"}
 
     read, _rseq = await store.read_record(state, subject)
     assert read is not None

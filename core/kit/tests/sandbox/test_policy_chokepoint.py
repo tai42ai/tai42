@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.sandbox import (
+    SandboxError,
     SandboxIsolation,
     SandboxNetwork,
     SandboxPolicy,
@@ -32,8 +33,9 @@ def _policy(
 
 async def test_no_policy_bound_is_a_loud_programming_error() -> None:
     sandbox = FakeSandbox()
-    with pytest.raises(RuntimeError, match="no sandbox policy is bound"):
+    with pytest.raises(SandboxError, match="no sandbox policy is bound") as raised:
         await sandbox.create_session(session_spec())
+    assert isinstance(raised.value.__cause__, RuntimeError)
 
 
 async def test_network_looser_than_the_ceiling_is_rejected() -> None:

@@ -1,0 +1,105 @@
+"""The kit's markers: the facts every object a provider makes carries, one name per fact on every provider.
+
+A provider carries them in its own form, whole: labels, annotations or the fields of a record. A
+compute's say which session it serves, an environment object's which prepared environment it is.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict
+from tai42_contract.sandbox import SandboxDurability, SandboxNetwork, SandboxSessionSpec
+
+# The presence marker, its value always ``"1"``, and the namespace of every other one.
+MARKER_SANDBOX = "tai42.sandbox"
+MARKER_WORKSPACE = "tai42.sandbox.workspace"
+MARKER_ROW = "tai42.sandbox.row"
+MARKER_DURABILITY = "tai42.sandbox.durability"
+MARKER_NETWORK = "tai42.sandbox.network"
+MARKER_WAY_HOSTS = "tai42.sandbox.way_hosts"
+MARKER_ENVIRONMENT = "tai42.sandbox.environment"
+
+
+class ComputeMarkers(BaseModel):
+    """The markers of an object a create made for a session.
+
+    ``row_id`` is the ledger id of the row whose compute the object is, ``None`` on an object made
+    beside that compute. ``way_hosts`` are the addresses its create resolved the session's way hosts to.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    kind: Literal["compute"] = "compute"
+    workspace_key: str
+    row_id: str | None
+    durability: SandboxDurability
+    network: SandboxNetwork
+    way_hosts: tuple[str, ...] = ()
+
+    @classmethod
+    def of_session(
+        cls, *, workspace_key: str, row_id: str, spec: SandboxSessionSpec, way_hosts: tuple[str, ...] = ()
+    ) -> Self:
+        """The markers of the compute of the session ``row_id`` on ``workspace_key``, brought up from ``spec``."""
+        return cls(
+            workspace_key=workspace_key,
+            row_id=row_id,
+            durability=spec.durability,
+            network=spec.network,
+            way_hosts=way_hosts,
+        )
+
+    @property
+    def key(self) -> str:
+        """The key the object is named from."""
+        return self.workspace_key
+
+    @property
+    def owner(self) -> str:
+        """Whose object it is, in words."""
+        return f"workspace {self.workspace_key}"
+
+    def as_text(self) -> dict[str, str]:
+        """The markers by name, each value as text; one with no value is absent."""
+        text = {
+            MARKER_SANDBOX: "1",
+            MARKER_WORKSPACE: self.workspace_key,
+            MARKER_DURABILITY: self.durability,
+            MARKER_NETWORK: self.network,
+        }
+        if self.row_id is not None:
+            text[MARKER_ROW] = self.row_id
+        if self.way_hosts:
+            text[MARKER_WAY_HOSTS] = ",".join(self.way_hosts)
+        return text
+
+
+def way_hosts_of(text: Mapping[str, str]) -> tuple[str, ...]:
+    """The way-host addresses the markers ``text`` hold, as :meth:`ComputeMarkers.as_text` wrote them."""
+    value = text.get(MARKER_WAY_HOSTS)
+    return tuple(value.split(",")) if value else ()
+
+
+class EnvironmentMarkers(BaseModel):
+    """The markers of an object that is a prepared environment, or the compute preparing one."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    kind: Literal["environment"] = "environment"
+    cache_key: str
+
+    @property
+    def key(self) -> str:
+        """The key the object is named from."""
+        return self.cache_key
+
+    @property
+    def owner(self) -> str:
+        """Whose object it is, in words."""
+        return f"prepared environment {self.cache_key}"
+
+    def as_text(self) -> dict[str, str]:
+        """The markers by name, each value as text."""
+        return {MARKER_SANDBOX: "1", MARKER_ENVIRONMENT: self.cache_key}

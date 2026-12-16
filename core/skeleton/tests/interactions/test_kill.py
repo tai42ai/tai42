@@ -1,7 +1,7 @@
 """The kill: the one seam every withdrawal door routes through, and it ends the whole run.
 
 A kill revokes the named park and every other park of its run (prune, ticket, channel, kill-due)
-before any driver is told, then fires every driver's handler on each node of the run and delivers
+before any driver is told, then fires every driver's handler on each key of the run and delivers
 the run's single terminal once through the platform ladder — durably, so whatever is not ready is
 finished by the reaper and the door never fails once its own park is revoked. The four
 conversation teardown doors (thread/person/route delete, person merge), the cancel doors and the
@@ -103,6 +103,10 @@ def _wire_tools(monkeypatch, handlers: dict[str, Any], channels: Any = None) -> 
     return tools
 
 
+# The subjects of a park whose state context names only its turn.
+_TURN_CANDIDATES = SubjectCandidates(target_kind="tool", target_name="resume_tool", by_kind={"person": "p1"})
+
+
 async def _add_park(
     wired,
     *,
@@ -115,9 +119,11 @@ async def _add_park(
     thread_id: str | None = None,
     channel: str | None = None,
     recipient: str | None = None,
+    sender_identity: str | None = None,
     chain_keys: list[str] | None = None,
     continuation_tool: str = "resume_tool",
     park_context: StateContext | None = None,
+    turn_id: str | None = None,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     deadline = now + timedelta(hours=1)
@@ -134,8 +140,13 @@ async def _add_park(
         continuation_identity="svc-key",
         continuation_state_context=park_context
         or (
-            StateContext(door="api:conversations-messages", candidates=candidates, thread=None)
-            if candidates is not None
+            StateContext(
+                door="api:conversations-messages",
+                candidates=candidates or _TURN_CANDIDATES,
+                thread=None,
+                turn_id=turn_id,
+            )
+            if candidates is not None or turn_id is not None
             else None
         ),
         expiry_at=deadline,
@@ -143,6 +154,7 @@ async def _add_park(
         delivery=delivery,
         channel=channel,
         recipient=recipient,
+        sender_identity=sender_identity,
         chain_keys=chain_keys or [],
     )
     await wired.store.add(
@@ -166,16 +178,17 @@ def _withdrawn(request: InteractionRequest) -> ChannelSettlement:
     return ChannelSettlement(
         interaction_id=request.interaction_id,
         recipient=request.recipient,
+        sender_identity=request.sender_identity,
         timeout_at=settle_deadline(request.timeout_at),
         end="withdrawn",
     )
 
 
 def _recording_handler(record: list[tuple[str, str]]):
-    """A neutral driver that owns every node it is fired on and records each fire."""
+    """A neutral driver that owns every key it is fired on and records each fire."""
 
-    async def _handler(node: str, reason: str) -> bool:
-        record.append((node, reason))
+    async def _handler(key: str, reason: str) -> bool:
+        record.append((key, reason))
         return True
 
     return _handler
@@ -397,7 +410,7 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     fail_first = {"count": 0}
 
-    async def _handler(node: str, reason: str) -> bool:
+    async def _handler(key: str, reason: str) -> bool:
         fail_first["count"] += 1
         if fail_first["count"] == 1:
             raise RuntimeError("ancestor not torn down yet")
@@ -420,7 +433,7 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     assert await _kill_due_present(wired, "tr")
     assert not any(c["key"] == "deliver_tool" for c in tools.calls)
 
-    # Advance the backoff window (the record is seeded one reaper interval out): now it is due.
+    # Advance the backoff window (the record is seeded one redelivery delay out): now it is due.
     await wired.fake.zadd(wired.store.kill_due_index_key, {"tr": 0})
     # The reaper's kill-due leg redelivers: the handler now returns, the FAILED fires, the record clears.
     redelivered = await reaper_module.redeliver_due_kills_once()
@@ -429,6 +442,38 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     assert not await _kill_due_present(wired, "tr")
     # The record the kill wrote off the state hash carries the park's identity and fingerprint.
     assert wired.bound_identities == [("svc-key", "fp-1")]
+
+
+async def test_kill_first_retry_waits_the_redelivery_delay_not_the_reaper_interval(
+    wired, monkeypatch, kill_handlers, caplog
+):
+    # A short reaper pass interval must not pull a kept kill-due record's first retry forward.
+    import logging
+
+    settings = wired.settings.model_copy(update={"expiry_reaper_interval_seconds": 0.01})
+    monkeypatch.setattr(kill_module, "interactions_settings", lambda: settings)
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+
+    async def _not_ready(key: str, reason: str) -> bool:
+        raise RuntimeError("not torn down yet")
+
+    _register(_not_ready)
+    await _add_park(
+        wired,
+        iid="slow",
+        delivery=DeliveryAddress(tool="deliver_tool", context=None),
+        run_delivery_id="rd-slow",
+    )
+
+    before_ms = int(datetime.now(UTC).timestamp() * 1000)
+    with caplog.at_level(logging.ERROR):
+        assert await kill_park(wired.fake, wired.store, "slow", "kg", reason="cancelled") == "pruned"
+    after_ms = int(datetime.now(UTC).timestamp() * 1000)
+
+    delay_ms = int(settings.redelivery_delay_seconds * 1000)
+    first_retry_ms = await wired.fake.zscore(wired.store.kill_due_index_key, "slow")
+    assert first_retry_ms is not None
+    assert before_ms + delay_ms <= first_retry_ms <= after_ms + delay_ms
 
 
 async def test_kill_due_redelivered_after_a_simulated_crash(wired, monkeypatch, kill_handlers):
@@ -1074,6 +1119,30 @@ async def test_kill_of_a_run_less_park_settles_the_channel_delivery(wired, monke
     assert ledger == [("settle", "rl1", "withdrawn")]
 
 
+async def test_kill_settles_from_the_identity_the_delivery_went_from(wired, monkeypatch, kill_handlers):
+    ledger: list[tuple[Any, ...]] = []
+    stub = _StubChannel(ledger, fail_first=True)
+    _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
+    _register(_recording_handler([]))
+    park = await _add_park(
+        wired,
+        iid="si",
+        delivery=_ADDRESS,
+        run_delivery_id="rd-si",
+        channel="stub",
+        recipient="r1",
+        sender_identity="acme",
+    )
+
+    assert await kill_park(wired.fake, wired.store, "si", "kg", reason="cancelled") == "pruned"
+    await wired.fake.zadd(wired.store.settle_due_index_key, {"si": 0})
+    assert await reaper_module.redeliver_due_settles_once() == 1
+
+    # The kill's settle and its redelivery off the settle-due record both name the delivery's identity.
+    assert [settled.sender_identity for settled in stub.settled] == ["acme"] * 2
+    assert stub.settled == [_withdrawn(park)] * 2
+
+
 async def test_kill_without_a_channel_or_without_the_member_settles_nothing(wired, monkeypatch, kill_handlers):
     ledger: list[tuple[Any, ...]] = []
     stub = _StubChannel(ledger)
@@ -1331,23 +1400,23 @@ async def _noop_emit(*_args: Any, **_kwargs: Any) -> None:
     return None
 
 
-# --- a kill ends the whole run: every park of the run revoked, every node of it fired ----------
+# --- a kill ends the whole run: every park of the run revoked, every key of it fired ----------
 
 _K1 = "tai42:chained-park:k1"
 _K2 = "tai42:chained-park:k2"
 
 
 def _owning_handler(owned: set[str], seen: list[str], *, not_ready: set[str] | None = None):
-    """A neutral driver that owns the nodes in ``owned`` and cannot finish yet on those in ``not_ready``."""
+    """A neutral driver that owns the keys in ``owned`` and cannot finish yet on those in ``not_ready``."""
     pending = not_ready if not_ready is not None else set()
 
-    async def _handler(node: str, reason: str) -> bool:
-        seen.append(node)
-        if node in pending:
+    async def _handler(key: str, reason: str) -> bool:
+        seen.append(key)
+        if key in pending:
             from tai42_kit.interactions.park_kill import ParkKillNotReadyError
 
-            raise ParkKillNotReadyError(node, "a drive holds it")
-        return node in owned
+            raise ParkKillNotReadyError(key, "a drive holds it")
+        return key in owned
 
     return _handler
 
@@ -1428,12 +1497,12 @@ async def test_every_park_of_the_run_is_revoked_before_any_driver_is_told(wired,
     monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
     observed: dict[str, Any] = {}
 
-    async def _handler(node: str, reason: str) -> bool:
-        if node == "a1":
+    async def _handler(key: str, reason: str) -> bool:
+        if key == "a1":
             observed["b1_state"] = await wired.store.get_state(wired.fake, "b1")
             observed["b1_ticket"] = await wired.store.continuation_due_present(wired.fake, "b1")
             # The person's answer to b1 was claimed before the kill landed: its resume drives now, after
-            # the driver ended the super-step, and lands on the aborted record.
+            # the driver ended the step, and lands on the aborted record.
             await drive_resumed_run(
                 wired, tool="resume_tool", interaction_id="b1", delivery=_ADDRESS, run_delivery_id="rd-r", ticket=False
             )
@@ -1577,7 +1646,7 @@ async def test_a_kill_of_a_park_adopted_by_the_run_that_minted_the_routing_compl
         )
         terminal = PARK_COMPLETION_FAILED
 
-    # The run's own ask records nothing of the call it was raised in: its driver owns the one node.
+    # The run's own ask records nothing of the call it was raised in: its driver owns the one key.
     assert seen == [iid]
     assert not await _kill_due_present(wired, iid)
     assert _deliver_statuses(tools) == [terminal]
@@ -1789,3 +1858,181 @@ async def test_a_grandchild_is_reached_through_the_run_index_and_its_lineage_key
     assert seen == ["p1", "A", _K2, _K1]
     assert not await _kill_due_present(wired, "p1")
     assert not await _kill_due_present(wired, "A")
+
+
+# --- a killed run finishes what its park turn held for its reply unmade -------------------------
+
+
+@pytest.fixture
+def finished(monkeypatch) -> list[str]:
+    from tai42_skeleton.interactions import park_turn_writes
+
+    turns: list[str] = []
+
+    async def _finish(turn_id: str) -> int:
+        turns.append(turn_id)
+        return 1
+
+    monkeypatch.setattr(park_turn_writes, "finish_outcome_writes_unmade", _finish)
+    return turns
+
+
+async def test_a_cancelled_run_finishes_its_park_turns_held_writes_unmade(wired, monkeypatch, kill_handlers, finished):
+    from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="hw", delivery=_ADDRESS, run_delivery_id="rd-hw", turn_id="t-1")
+
+    await kill_park(wired.fake, wired.store, "hw", "kg", reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN)
+
+    # The withdrawn terminal lands no record whose delivery status could settle the turn.
+    assert finished == ["t-1"]
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_WITHDRAWN]
+    assert not await _kill_due_present(wired, "hw")
+
+
+async def test_the_visit_cancel_finishes_the_park_turns_held_writes_unmade(wired, monkeypatch, kill_handlers, finished):
+    from tai42_skeleton.interactions import visit as visit_module
+
+    monkeypatch.setattr(visit_module, "client_ctx", client_ctx_yielding(wired.fake))
+    monkeypatch.setattr(visit_module, "interactions_settings", lambda: wired.settings)
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="vh", delivery=_ADDRESS, run_delivery_id="rd-vh", turn_id="t-4")
+
+    await visit_module._cancel_all(wired.store, ["vh"], {"vh": {"group_id": "kg"}})
+
+    assert finished == ["t-4"]
+
+
+async def test_a_whole_run_kill_finishes_every_parks_turn(wired, monkeypatch, kill_handlers, finished):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="s1", delivery=_ADDRESS, run_delivery_id="rd-s", turn_id="t-1")
+    await _add_park(wired, iid="s2", delivery=_ADDRESS, run_delivery_id="rd-s", turn_id="t-2")
+
+    await kill_park(wired.fake, wired.store, "s1", "kg", reason="cancelled")
+
+    assert sorted(finished) == ["t-1", "t-2"]
+
+
+async def test_an_expired_run_finishes_its_park_turns_held_writes_unmade(wired, monkeypatch, kill_handlers, finished):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    request = InteractionRequest(
+        interaction_id="eh",
+        group_id="eg",
+        question="?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=wired.store.reply_key("eh"),
+        created_at=datetime.now(UTC),
+        timeout_at=past,
+        mode="async",
+        continuation_tool="resume_tool",
+        continuation_identity="svc-key",
+        continuation_state_context=StateContext(
+            door="api:conversations-messages", candidates=_TURN_CANDIDATES, thread=None, turn_id="t-9"
+        ),
+        expiry_at=past,
+        on_expiry="kill",
+        run_delivery_id="rd-eh",
+        delivery=_ADDRESS,
+    )
+    await wired.store.add(
+        wired.fake, request, idle_ttl=86400, continuation_fingerprint="fp-1", delivery=_ADDRESS, run_delivery_id="rd-eh"
+    )
+
+    assert await reaper_module.reap_expired_parks_once() == 1
+
+    assert finished == ["t-9"]
+
+
+async def test_a_running_entry_whose_state_aged_out_finishes_its_turn_off_the_due_record(
+    wired, monkeypatch, kill_handlers, finished
+):
+    from tai42_contract.interactions import InteractionResponse
+
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="ah", delivery=_ADDRESS, run_delivery_id="rd-ah", turn_id="t-5")
+    now = datetime.now(UTC)
+    await wired.store.record_answer(
+        wired.fake,
+        InteractionResponse(interaction_id="ah", answer="y", answered_by="op", answered_at=now),
+        "kg",
+        60,
+        continuation_due_ttl=3600,
+        continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
+    )
+    await wired.fake.delete(wired.store.state_key("ah"))
+
+    await kill_park(wired.fake, wired.store, "ah", None, reason="thread_deleted")
+
+    assert finished == ["t-5"]
+
+
+async def test_a_kill_whose_driver_is_not_ready_has_already_finished_the_turn(
+    wired, monkeypatch, kill_handlers, finished, caplog
+):
+    import logging
+
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+
+    async def _not_ready(key: str, reason: str) -> bool:
+        raise RuntimeError("not torn down yet")
+
+    _register(_not_ready)
+    await _add_park(wired, iid="nr", delivery=_ADDRESS, run_delivery_id="rd-nr", turn_id="t-6")
+
+    with caplog.at_level(logging.ERROR):
+        assert await kill_park(wired.fake, wired.store, "nr", "kg", reason="cancelled") == "pruned"
+
+    # The turn is finished before any driver is told, so a teardown the reaper later gives up still
+    # leaves no held write behind.
+    assert finished == ["t-6"]
+    assert await _kill_due_present(wired, "nr")
+
+
+async def test_a_failed_finish_keeps_the_kill_due_record_and_the_reaper_finishes_the_turn(
+    wired, monkeypatch, kill_handlers, caplog
+):
+    import logging
+
+    from tai42_skeleton.interactions import park_turn_writes
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    attempts: list[str] = []
+
+    async def _finish(turn_id: str) -> int:
+        attempts.append(turn_id)
+        if len(attempts) == 1:
+            raise ConnectionError("states store down")
+        return 1
+
+    monkeypatch.setattr(park_turn_writes, "finish_outcome_writes_unmade", _finish)
+    await _add_park(wired, iid="ff", delivery=_ADDRESS, run_delivery_id="rd-ff", turn_id="t-7")
+
+    with caplog.at_level(logging.ERROR):
+        assert await kill_park(wired.fake, wired.store, "ff", "kg", reason="cancelled") == "pruned"
+
+    assert attempts == ["t-7"]
+    assert await _kill_due_present(wired, "ff")
+    assert _deliver_statuses(tools) == []
+
+    assert await _redeliver(wired, "ff") == 1
+    assert attempts == ["t-7", "t-7"]
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert not await _kill_due_present(wired, "ff")
+
+
+async def test_a_kill_of_a_park_with_no_turn_finishes_nothing(wired, monkeypatch, kill_handlers, finished):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="nt", delivery=_ADDRESS, run_delivery_id="rd-nt")
+
+    await kill_park(wired.fake, wired.store, "nt", "kg", reason="cancelled")
+
+    assert finished == []

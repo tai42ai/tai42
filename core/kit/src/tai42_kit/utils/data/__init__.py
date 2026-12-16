@@ -27,6 +27,7 @@ from tai42_kit.utils.data.mcp_output_util import (
     extract_tool_output,
     tool_has_error,
 )
+from tai42_kit.utils.data.secret_argument import SecretArgument, accepts_secrets, validate_revealed
 from tai42_kit.utils.data.string_util import makefun_func_name, snake_to_pascal, text_to_md5
 from tai42_kit.utils.data.url_util import build_url
 from tai42_kit.utils.data.yaml_util import (
@@ -47,6 +48,8 @@ __all__ = [
     "JqNoOutputError",
     "JqProgramError",
     "ManifestParseCache",
+    "SecretArgument",
+    "accepts_secrets",
     "build_url",
     "dump_manifest",
     "escape_json_pointer_token",
@@ -67,4 +70,5 @@ __all__ = [
     "snake_to_pascal",
     "text_to_md5",
     "tool_has_error",
+    "validate_revealed",
 ]

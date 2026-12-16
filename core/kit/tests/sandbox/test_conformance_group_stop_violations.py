@@ -3,19 +3,20 @@
 These drive the checks of :mod:`tai42_kit.sandbox.conformance_group_stop` against deliberately
 non-conformant fakes: an exec ended at its command's exit while a process it left in its group
 holds its output, a stop that notes that process as a holder of the output, a stop that leaves
-it running, and a ``kill()`` whose output never ends or ends without its exit item.
+it running, on a host that starts it at once or late, and a ``kill()`` whose output never ends
+or ends without its exit item.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from typing import Any
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError, SandboxStreamChunk, SandboxStreamExit
 
-from tai42_kit.sandbox import conformance_group_stop
+from tai42_kit.sandbox import ManagedSandbox, SandboxConformanceConfig, conformance_group_stop
 from tai42_kit.sandbox.conformance_group_stop import (
     check_interactive_deadline_kills_what_the_command_left_in_its_group,
     check_kill_kills_what_the_command_left_in_its_group,
@@ -23,25 +24,31 @@ from tai42_kit.sandbox.conformance_group_stop import (
 )
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
-from tai42_kit.time_testing import park_until
+from tai42_kit.time_testing import in_virtual_time, park_until
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
     FakeExecHandle,
     FakeSandbox,
     FakeSandboxSession,
+    group_stop_case_of,
     permissive_sandbox_of,
 )
 
 
 @pytest.fixture(autouse=True)
 def _short_left_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The process each case leaves in its group sleeps a fraction of a second, so the checks run fast."""
-    monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_SLEEP_SECONDS", 0.3)
+    """Every bound of a case, its left process's sleep among them, is a fraction of a second, so the checks run fast."""
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_MARGIN_SECONDS", 0.1)
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_EXITED_SECONDS", 0.0)
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(conformance_group_stop, "_LEFT_IN_GROUP_END_SECONDS", 0.2)
+
+
+# How long after its exec starts a slow host starts a group-stop case's left process: within the
+# fourth run's deadline, past the third's by more than the margin, so a look bounded at least that
+# far past a run's deadline judges the third run before its left process leaves its late marker.
+_LATE_START_SECONDS = 0.65
 
 
 def _late_marker(session: FakeSandboxSession, case: str) -> str:
@@ -54,22 +61,19 @@ class _OneShotSession(FakeSandboxSession):
     async def left_in_group(self, timeout_seconds: float) -> ExecResult:
         raise NotImplementedError
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
         cwd: str,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
-        output_max_bytes: int,
     ) -> ExecResult:
-        if list(argv) == conformance_group_stop._left_in_group_argv("one-shot"):
+        if (group_stop_case := group_stop_case_of(argv)) is not None and group_stop_case[0] == "one-shot":
             self._files[self._resolve(conformance_group_stop._markers("one-shot")[0])] = b""
             return await self.left_in_group(timeout_seconds)
-        return await super().exec(
-            argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds, output_max_bytes=output_max_bytes
-        )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _EndsAtCommandExitSession(_OneShotSession):
@@ -146,6 +150,52 @@ class _KillEndsWithoutExitHandle(FakeExecHandle):
         await park_until(self._ended)
 
 
+class _StartsLeftProcessLateSession(FakeSandboxSession):
+    """A host that starts a group-stop case's left process :data:`_LATE_START_SECONDS` late; every stop spares it.
+
+    A case's exec ends the markers still to come of the process its earlier exec left, so each run
+    of the case finds only its own exec's markers.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._markers_to_come: dict[str, tuple[asyncio.TimerHandle, ...]] = {}
+
+    def _start_left_process_late(self, argv: Sequence[str]) -> bool:
+        """Start ``argv``'s left process late, where ``argv`` is a group-stop case's exec; whether it is."""
+        if (group_stop_case := group_stop_case_of(argv)) is None:
+            return False
+        case, sleep_seconds = group_stop_case
+        for marker_to_come in self._markers_to_come.get(case, ()):
+            marker_to_come.cancel()
+        started, late = (self._resolve(marker) for marker in conformance_group_stop._markers(case))
+        loop = asyncio.get_running_loop()
+        self._markers_to_come[case] = (
+            loop.call_later(_LATE_START_SECONDS, self._files.__setitem__, started, b""),
+            loop.call_later(_LATE_START_SECONDS + sleep_seconds, self._files.__setitem__, late, b""),
+        )
+        return True
+
+    async def _run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str,
+        env: dict[str, str],
+        stdin: bytes,
+        timeout_seconds: float,
+    ) -> ExecResult:
+        if self._start_left_process_late(argv):
+            await asyncio.sleep(timeout_seconds)
+            raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+        if self._start_left_process_late(argv):
+            return self.handle_cls(argv, timeout_seconds=timeout_seconds)
+        return super()._interactive(argv, timeout_seconds=timeout_seconds)
+
+
 def _session_running(handle_cls: type[FakeExecHandle]) -> type[FakeSandboxSession]:
     """The fake session class whose execs run as ``handle_cls``."""
     return type(f"{handle_cls.__name__}Session", (FakeSandboxSession,), {"handle_cls": handle_cls})
@@ -196,6 +246,21 @@ async def test_an_interactive_deadline_that_spares_what_the_command_left_is_caug
         await check_interactive_deadline_kills_what_the_command_left_in_its_group(
             permissive_sandbox_of(_session_running(handle_cls)), FAKE_CONFORMANCE_CONFIG
         )
+
+
+@in_virtual_time
+@pytest.mark.parametrize(
+    "check",
+    [
+        check_one_shot_deadline_kills_what_the_command_left_in_its_group,
+        check_interactive_deadline_kills_what_the_command_left_in_its_group,
+    ],
+)
+async def test_a_deadline_that_spares_what_the_command_left_on_a_host_that_starts_it_late_is_caught(
+    check: Callable[[ManagedSandbox, SandboxConformanceConfig], Awaitable[None]],
+) -> None:
+    with pytest.raises(AssertionError, match="was not killed by"):
+        await check(permissive_sandbox_of(_StartsLeftProcessLateSession), FAKE_CONFORMANCE_CONFIG)
 
 
 @pytest.mark.parametrize(

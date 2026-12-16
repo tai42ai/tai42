@@ -102,9 +102,6 @@ class ContinuationDue:
     # continuation runs) and the answer's opaque ``params``. ``None`` when the answer carried none.
     reply_to_medium_message_id: str | None = None
     params: dict[str, str] | None = None
-    # The medium id of the answering message itself, lent to the run's working signal. ``None``
-    # when the answer came from no message.
-    medium_message_id: str | None = None
     # The output stages the park captured (``InteractionRequest.deferred_output_stages``), applied by
     # the reaper's redelivery where each preset's result reappears. ``None`` when it captured none.
     deferred_output_stages: PresetParkStages | None = None
@@ -174,7 +171,6 @@ def _continuation_due_mapping(
     deferred_output_stages: str | None = None,
     *,
     answered_by: str,
-    medium_message_id: str | None = None,
     session: str | None = None,
 ) -> dict[str, str]:
     """The consumer-agnostic continuation-due record fields.
@@ -190,9 +186,8 @@ def _continuation_due_mapping(
     and the run's ``delivery`` address (JSON) and ``run_delivery_id`` when the park carried them,
     so the reaper's DETACHED redelivery binds the run's address and re-establishes its delivery
     identity without re-reading the request. The medium id of the message the answering reply
-    quoted (never its text), the answering message's own medium id and the answer's ``params``
-    (JSON) ride beside the answer when it carried them, and the ``session`` of a session's ask. It carries
-    no consumer-specific data.
+    quoted (never its text) and the answer's ``params`` (JSON) ride beside the answer when it
+    carried them, and the ``session`` of a session's ask. It carries no consumer-specific data.
     Written into the SAME MULTI as the resolving claim, so the outbox enqueue commits atomically
     with the resolved state change — a crash can never leave a claimed answer with no due-record.
     """
@@ -218,7 +213,6 @@ def _continuation_due_mapping(
         "reply_to_medium_message_id": reply_to_medium_message_id,
         "params": None if params is None else json.dumps(params),
         "deferred_output_stages": deferred_output_stages,
-        "medium_message_id": medium_message_id,
         "session": session,
     }
     mapping.update({name: value for name, value in optional.items() if value is not None})
@@ -244,7 +238,8 @@ class KillTarget:
     ``identity``,
     ``fingerprint`` and ``state_context`` are the park's continuation identity, its key fingerprint
     and its captured context, copied so the terminal's delivery runs in the park's continuation
-    frame — ``None`` for an outcome or a park that captured none.
+    frame and the kill finishes what the context's turn held for the run's reply — ``None`` for an
+    outcome or a park that captured none.
     """
 
     kind: Literal["park", "running", "outcome"]
@@ -272,7 +267,8 @@ class KillDue:
     by the kill), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
     park's continuation ``identity``, ``fingerprint`` and ``state_context`` (so a redelivery
-    delivers the terminal in the same continuation frame), and the hard ``deadline_ms`` past which
+    delivers the terminal in the same continuation frame and finishes the same turn's held
+    writes unmade), and the hard ``deadline_ms`` past which
     the reaper gives the kill up. It carries no consumer-specific data.
     """
 
@@ -336,23 +332,29 @@ class SettleDue:
     """The settle a question's end owes the channel that delivered it — the channel settle's outbox.
 
     Written in the MULTI that ends a channel-delivered question before its deadline: the
-    delivering ``channel``, the ``recipient`` its delivery carried, the ``end`` and the question's
-    deadline ``deadline_ms``, past which nothing is owed. ``attempts`` counts the reaper's claims.
+    delivering ``channel``, the ``recipient`` and ``sender_identity`` its delivery carried, the
+    ``end`` and the question's deadline ``deadline_ms``, past which nothing is owed. ``attempts``
+    counts the reaper's claims.
     """
 
     interaction_id: str
     channel: str
     recipient: str | None
+    sender_identity: str | None
     end: SettlementEnd
     attempts: int
     deadline_ms: int
 
 
-def _settle_due_mapping(channel: str, recipient: str | None, end: SettlementEnd, deadline_ms: int) -> dict[str, str]:
-    """The settle-due record fields: a zeroed attempt count; ``recipient`` absent where the delivery named none."""
+def _settle_due_mapping(
+    channel: str, recipient: str | None, sender_identity: str | None, end: SettlementEnd, deadline_ms: int
+) -> dict[str, str]:
+    """The settle-due record fields: a zeroed attempt count; an address field the delivery named none of is absent."""
     mapping = {"channel": channel, "end": end, "attempts": "0", "deadline_ms": str(deadline_ms)}
     if recipient is not None:
         mapping["recipient"] = recipient
+    if sender_identity is not None:
+        mapping["sender_identity"] = sender_identity
     return mapping
 
 
@@ -365,6 +367,7 @@ def decode_settle_due(interaction_id: str, fields: dict[str, str]) -> SettleDue:
         interaction_id=interaction_id,
         channel=fields["channel"],
         recipient=fields.get("recipient"),
+        sender_identity=fields.get("sender_identity"),
         end=end,
         attempts=int(fields["attempts"]),
         deadline_ms=int(fields["deadline_ms"]),

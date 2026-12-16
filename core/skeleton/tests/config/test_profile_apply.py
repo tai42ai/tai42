@@ -162,7 +162,7 @@ async def test_failed_build_leaves_store_untouched_and_restores_env(monkeypatch:
             env,
             rebuild=no_rebuild,
             build_serving_app=_fail_serve,
-            establish_background_loops=_noop,
+            run_post_swap_handlers=_noop,
             ownership=ownership,
         )
 
@@ -221,7 +221,7 @@ async def test_profile_apply_changing_the_default_database_retargets_the_states_
             env,
             rebuild=_read_during_build,
             build_serving_app=_fail_serve,
-            establish_background_loops=_noop,
+            run_post_swap_handlers=_noop,
             ownership=ownership,
         )
 

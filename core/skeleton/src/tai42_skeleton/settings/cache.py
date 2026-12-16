@@ -21,18 +21,6 @@ def backend_provider() -> str:
 
 
 @settings_cache
-def template_provider() -> str:
-    """The configured template provider name, lowercased."""
-    return (CoreSettings().template or "").strip().lower()
-
-
-@settings_cache
-def sandbox_provider() -> str:
-    """The configured sandbox provider name, lowercased."""
-    return (CoreSettings().sandbox or "").strip().lower()
-
-
-@settings_cache
 def mcp_probe_timeout() -> float:
     """The MCP server start budget in seconds: how long a server start may take before it is torn down."""
     return CoreSettings().mcp_probe_timeout

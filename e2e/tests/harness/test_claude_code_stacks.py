@@ -97,6 +97,14 @@ def test_the_fake_provider_s_stack_runs_every_command_behind_the_refusing_proxy_
     assert config.env[NO_PROXY_SETTING].split(",") == ["127.0.0.1", "localhost"]
 
 
+def test_the_fake_provider_s_stack_answers_the_kind_s_hosts_after_the_sign_in_kind_s(tmp_path: Path) -> None:
+    res = _res(tmp_path)
+    assert build_claude_agent_stack(res, _VARIANTS).manifest["lifecycle_modules"] == [
+        *build_sessions_stack(res, _VARIANTS).manifest["lifecycle_modules"],
+        "tai42_e2e_fixtures.claude_code_hosts_resolving",
+    ]
+
+
 def test_the_fake_provider_s_stack_refuses_resources_without_the_refusing_proxy(tmp_path: Path) -> None:
     res = replace(_res(tmp_path), refusing_proxy_url=None)
     with pytest.raises(RuntimeError, match="refusing_proxy_url"):
@@ -117,7 +125,7 @@ def test_the_fake_provider_s_stack_refuses_resources_without_the_model_server(tm
         build_claude_agent_stack(res, _VARIANTS)
 
 
-def test_the_host_provider_s_stack_runs_the_engine_itself_under_the_policy_the_provider_satisfies(
+def test_the_local_provider_s_stack_runs_the_engine_itself_under_the_policy_the_provider_satisfies(
     tmp_path: Path,
 ) -> None:
     config = build_sandbox_local_claude_stack(_res(tmp_path), _VARIANTS)

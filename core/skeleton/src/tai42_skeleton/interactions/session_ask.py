@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel
 from tai42_contract.interactions import AskAnswer
@@ -33,8 +33,16 @@ from tai42_skeleton.interactions.store import InteractionStore
 SESSION_ANSWER_TOOL: Final = "session_answer"
 
 
+class AnsweredAddress(NamedTuple):
+    """The participant address a session's turn answers: its channel, the recipient and the route's identity there."""
+
+    channel: str
+    recipient: str
+    sender_identity: str | None
+
+
 class SessionAsker(Protocol):
-    """What a session hands the machinery's ``ask`` inside it: its id, its owner, and the raise that waits for it."""
+    """What a session hands its acts: its id, its owner, the address its turn answers, and the raise of its asks."""
 
     @property
     def session_id(self) -> str:
@@ -44,6 +52,10 @@ class SessionAsker(Protocol):
     @property
     def owner(self) -> str:
         """The session owner's principal: every ask of the session is addressed to it."""
+        ...
+
+    async def answered_address(self) -> AnsweredAddress | None:
+        """The address of the route the running turn came through; ``None`` for a turn that answers no channel."""
         ...
 
     async def ask(
@@ -100,8 +112,7 @@ class SessionAskPlace:
     """Where a session's ask is stored and sent: its session, owner, continuation binding and channel address.
 
     ``identity`` and ``fingerprint`` are the bound identity the ask's continuation runs as; ``state_context`` the
-    context of the act that raised it; ``channel`` and ``recipient`` the address of the turn's route, ``None`` where
-    the turn came through no route.
+    context of the act that raised it; ``address`` the one the turn answers, ``None`` where it answers no channel.
     """
 
     session_id: str
@@ -109,8 +120,7 @@ class SessionAskPlace:
     identity: str
     fingerprint: str
     state_context: StateContext | None
-    channel: str | None
-    recipient: str | None
+    address: AnsweredAddress | None
 
 
 async def draft_session_ask(
@@ -127,6 +137,7 @@ async def draft_session_ask(
     Its ``form`` is checked as the in-app inbox checks one and nothing of a channel: the delivery decides what the
     channel takes.
     """
+    channel, recipient, sender_identity = place.address or (None, None, None)
     validation = await validate.validate_ask_arguments(
         shape.question,
         answer_format=answer_format,
@@ -137,8 +148,8 @@ async def draft_session_ask(
         timeout=None,
         link=shape.link,
         verifier=verifier,
-        channel=place.channel,
-        recipient=place.recipient,
+        channel=channel,
+        recipient=recipient,
         audience=place.owner,
         mode="async",
         expiry_at=expiry_at,
@@ -160,8 +171,9 @@ async def draft_session_ask(
         binding,
         schema=validation.schema,
         verifier=validation.verifier,
-        channel=place.channel,
-        recipient=place.recipient,
+        channel=channel,
+        recipient=recipient,
+        sender_identity=sender_identity,
         mode="async",
         timeout=None,
         expiry_at=expiry_at,
@@ -172,13 +184,16 @@ async def draft_session_ask(
 
 
 async def deliver_session_ask(prepared: PreparedAsk, session_id: str) -> None:
-    """Send a session's ask to its channel, where it has one: rendered, or as a link to the session's question card."""
+    """Send a session's ask to its channel, where it has one: rendered, or as a link to the session's question card.
+
+    The send is recorded as the session's own words.
+    """
     if prepared.channel is None:
         return
     if prepared.channel_obj is None:
         raise AssertionError("a session's ask with a channel carries the channel")
     frames = session_ask_frames(prepared.channel, prepared.channel_obj, prepared.delivery_frame(), session_id)
-    await prepared.deliver_frames(frames)
+    await prepared.deliver_frames(frames, session_id=session_id)
 
 
 async def session_ask_held(interaction_id: str) -> bool:
@@ -190,6 +205,7 @@ async def session_ask_held(interaction_id: str) -> bool:
 
 __all__ = [
     "SESSION_ANSWER_TOOL",
+    "AnsweredAddress",
     "SessionAskPlace",
     "SessionAsker",
     "current_session_asker",

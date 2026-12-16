@@ -1029,8 +1029,8 @@ def sandbox_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Ite
 
 @pytest.fixture(scope="module")
 def sandbox_local_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """MULTIWORKER(1), no backend — the REAL direct/host ``sandbox-local`` provider (host-subprocess
-    exec, host-dir workspaces, no docker). The sandbox-kind doors against the real provider."""
+    """MULTIWORKER(1), no backend — the REAL ``sandbox-local`` provider (a namespace per session on
+    the host over host-directory disks, no docker). The sandbox-kind doors against the real provider."""
     yield from _boot(infra, tmp_path_factory.mktemp("sandbox-local"), build_sandbox_local_stack)
 
 
@@ -1039,7 +1039,7 @@ def sandbox_local_deep_stack(
     infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
 ) -> Iterator[TaiStack]:
     """The ``sandbox-local`` provider plus the ``langchain_deep_agent`` entry — the deep agent runs
-    end to end under the direct/host provider on the scripted LLM stub (deterministic)."""
+    end to end under the local provider on the scripted LLM stub (deterministic)."""
     resource_kwargs = {"llm_base_url": llm_stub.base_url}
     yield from _boot(
         infra,
@@ -1051,9 +1051,9 @@ def sandbox_local_deep_stack(
 
 @pytest.fixture(scope="module")
 def sandbox_local_claude_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """The sessions stack with the ``claude_code`` kind over the direct/host ``sandbox-local`` provider: a session
-    runs the real engine as host processes, on the credential its case gives it. Its connections are made over
-    random connector keys. Seeded with a root key (``seed_auth=True``)."""
+    """The sessions stack with the ``claude_code`` kind over the ``sandbox-local`` provider: a session runs the
+    real engine on the credential its case gives it. Its connections are made over random connector keys. Seeded
+    with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("sandbox-local-claude"),

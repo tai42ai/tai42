@@ -11,7 +11,7 @@ counted as dropped.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 
 from tai42_contract.sandbox import ExecResult, SandboxExecHandle, SandboxStreamChunk, SandboxStreamExit
 
@@ -79,13 +79,10 @@ class OneShotOutput:
 class BoundedExecHandle(SandboxExecHandle):
     """An interactive exec whose output stream holds the exec output bound."""
 
-    def __init__(
-        self, inner: SandboxExecHandle, *, max_bytes: int, on_killed: Callable[[], None] | None = None
-    ) -> None:
-        """Bound ``inner``'s output to ``max_bytes``; ``on_killed`` runs at a caller's kill."""
+    def __init__(self, inner: SandboxExecHandle, *, max_bytes: int) -> None:
+        """Bound ``inner``'s output to ``max_bytes``."""
         self._inner = inner
         self._max_bytes = max_bytes
-        self._on_killed = on_killed
 
     async def write_stdin(self, data: bytes) -> None:
         """Deliver ``data`` to the exec's stdin."""
@@ -127,7 +124,5 @@ class BoundedExecHandle(SandboxExecHandle):
             await self._inner.kill()
 
     async def kill(self) -> None:
-        """Terminate the exec; the caller's kill takes its end in hand, so ``on_killed`` runs as it starts."""
-        if self._on_killed is not None:
-            self._on_killed()
+        """Terminate the exec."""
         await self._inner.kill()
