@@ -5,8 +5,8 @@ Driven through the provider's own primitives, which need no ledger.
 
 from __future__ import annotations
 
-import json
 import os
+import shutil
 import signal
 import subprocess
 from collections.abc import AsyncIterator, Iterator
@@ -18,12 +18,11 @@ from pydantic import SecretStr
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
 from tai42_kit.sandbox import LABEL_SESSION, ComputeHolder, permissive_policy, write_compute_record
 
+from tai42_e2e.engine_code import commands
+from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e_fixtures import sandbox_compute_processes
-from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
-from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
-from tai42_e2e_fixtures.scripted_engine.wire import commands
 
-from ._engine_home import start_input, write_case
+from ._engine_home import start_input
 from .conftest import fixture_module
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
@@ -146,16 +145,13 @@ async def test_a_process_that_outlives_its_kill_fails_the_end(
     assert str(raised.value) == f"the compute's processes {daemon.pid} still run 0.1 seconds after their kill"
 
 
-async def test_the_scripted_engines_daemon_goes_with_its_compute(
-    sandbox: Any, root: Path, watched: list[ComputeHolder], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    script = root / "case.py"
-    write_case(script, "")
-    monkeypatch.setenv(EXEC_ROUTES_SETTING, json.dumps(exec_routes(script)))
+async def test_the_engine_s_daemon_goes_with_its_compute(sandbox: Any) -> None:
     runtime = await _compute(sandbox, "engine")
     home = Path(sandbox.home_disk("engine"))
     engine_home = home / ".tai42"
-    engine_home.mkdir()
+    shutil.copytree(
+        Path(commands.__file__).parent, engine_home / "engine", ignore=shutil.ignore_patterns("__pycache__")
+    )
     started = await runtime.exec(
         [*commands.ENGINE_COMMAND, commands.Command.START],
         cwd=str(engine_home),
@@ -165,7 +161,6 @@ async def test_the_scripted_engines_daemon_goes_with_its_compute(
         output_max_bytes=65536,
     )
     assert (started.exit_code, started.stderr) == (0, "")
-    watched.append(ComputeHolder.of_process(int((engine_home / "daemons").read_text())))
-    assert watched[-1].stands()
+    assert engine_lives(engine_home)
     await sandbox._destroy_session_resources(runtime, remove_workspace=False)
-    assert not watched[-1].stands()
+    assert not engine_lives(engine_home)
