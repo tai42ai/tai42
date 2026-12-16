@@ -7,6 +7,7 @@ The state is declared, and its subjects and records read, through the platform's
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.waiting import wait_for_async
@@ -37,11 +38,11 @@ async def wait_subjects(api: ApiClient, state: str, count: int) -> list[dict[str
 
 
 def record_path(state: str, subject: dict[str, Any]) -> str:
-    """The records door path of ``subject``'s record in ``state``."""
-    return (
-        f"/api/states/{state}/records/"
-        f"{subject['target_kind']}/{subject['target_name']}/{subject['kind']}/{subject['key']}"
-    )
+    """The records door path of ``subject``'s record in ``state``.
+
+    Each segment is percent-encoded with ``/`` too, so a key carrying ``/`` (a thread id) stays one segment."""
+    parts = (state, subject["target_kind"], subject["target_name"], subject["kind"], subject["key"])
+    return "/api/states/{}/records/{}/{}/{}/{}".format(*(quote(part, safe="") for part in parts))
 
 
 async def wait_record(api: ApiClient, path: str, accept: Any, message: str) -> dict[str, Any]:

@@ -15,7 +15,7 @@ so the platform's send bound ends it. Every other send succeeds at once, each wi
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, ClassVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -60,6 +60,7 @@ class InboundMessage(BaseModel):
 class _RecordingChannel(StubAddressing):
     """A channel recording each act it is handed per recipient address; it reaches no medium."""
 
+    max_message_chars: ClassVar[int] = 8000
     supports_form_delivery: bool
 
     def __init__(self, *, supports_form_delivery: bool) -> None:

@@ -289,9 +289,12 @@ async def api_route(api: ApiClient, name: str, target_kind: str, target_name: st
 async def route_message(
     api: ApiClient, route: str, user: str, text: str, *, wait_seconds: float, **more: Any
 ) -> dict[str, Any]:
-    """Post ``text`` from ``user`` on ``route``, its answer waited for up to ``wait_seconds`` within the call."""
+    """Post ``text`` from ``user`` on ``route``, its answer waited for up to ``wait_seconds`` within the call.
+
+    With no wait the door defers the answer (``202``); with one the turn must answer within it (``200``)."""
     body = {"external_user_id": user, "text": text, "wait_seconds": wait_seconds, **more}
-    return await api.post(f"/api/conversations/{route}/messages", json=body)
+    expect = 202 if wait_seconds == 0 else 200
+    return await api.post(f"/api/conversations/{route}/messages", json=body, expect=expect)
 
 
 async def route_opened_row(api: ApiClient, route: str) -> dict[str, Any]:
