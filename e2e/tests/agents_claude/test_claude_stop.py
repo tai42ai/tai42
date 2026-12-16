@@ -31,8 +31,6 @@ from ._claude_support import (
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
-_NO_FIGURES = {"input_tokens": None, "output_tokens": None, "cost_usd": None}
-
 
 async def test_a_turn_stopped_while_its_model_answers_ends_stopped_with_no_final(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
