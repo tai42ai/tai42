@@ -874,7 +874,7 @@ jobs:
         run: |
           scripts/compose-up.sh monitoring langfuse-web langfuse-worker otel-collector otel-collector-health
           echo "TAI_E2E_MONITORING=1" >> "$GITHUB_ENV"
-      - name: Ready the runner for the local sandbox's namespaces (default leg)
+      - name: Ready the runner's user namespaces for the sandbox sets and the local sandbox's network (default leg)
         # The local sandbox provider runs each session in user, network, mount and pid
         # namespaces of its own, given a network by pasta. Ubuntu-24.04 runners ship
         # kernel.apparmor_restrict_unprivileged_userns=1, which refuses the user
