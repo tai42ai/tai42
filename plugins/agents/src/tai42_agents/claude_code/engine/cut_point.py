@@ -1,49 +1,102 @@
-"""Where a standing cut leaves the conversation's end, for a resume and a copy alike."""
+"""The conversation's end, where a plain resume goes on from, and the record that cuts the conversation there.
+
+Both are read from the transcript alone, as Claude Code reads them when it loads the conversation: the end is
+the file's last stored row, or the point the last record marked ``explicit`` names where no stored row follows
+that record. A rewind cuts the conversation by appending such a record.
+"""
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
 
-from .transcript import Transcript, point_before
-from .turns_ledger import Cut
+from .transcript import Entry, Transcript, is_compact_boundary, walk_back
 
+_RECORD_TYPE: Final = "last-prompt"
 
-@dataclass(frozen=True)
-class Cleared:
-    """Nothing is left of the conversation."""
-
-
-@dataclass(frozen=True)
-class EndsAt:
-    """The conversation ends at the entry the cut left it at."""
-
-    entry: str
+# The rows Claude Code stores of the conversation; a sidechain's, a file snapshot and a fork's briefing are none.
+_STORED_TYPES: Final = frozenset({"user", "assistant", "attachment", "system"})
 
 
 @dataclass(frozen=True)
-class AsItStands:
-    """No cut sets the conversation's end."""
+class ConversationEnd:
+    """Where a plain resume goes on from."""
 
-    is_cut_spent: bool
-    """Whether the conversation went on from a cut, which sets its end no more."""
+    entry: str | None
+    """The uuid of the end's entry; ``None`` is the empty conversation."""
+
+    is_recorded: bool
+    """Whether a record sets it, rather than the file's last stored row."""
 
 
-type ConversationEnd = Cleared | EndsAt | AsItStands
+def read_conversation_end(transcript: Transcript) -> ConversationEnd:
+    """Where a plain resume of the conversation ``transcript`` holds goes on from."""
+    end = ConversationEnd(None, is_recorded=False)
+    for entry in transcript.entries:
+        if _is_stored_row(entry):
+            end = ConversationEnd(entry["uuid"], is_recorded=False)
+        elif entry.get("type") == _RECORD_TYPE and entry.get("explicit") is True:
+            leaf = entry.get("leafUuid")
+            end = ConversationEnd(leaf if isinstance(leaf, str) else None, is_recorded=True)
+    return end
 
 
-def read_conversation_end(cut: Cut | None, transcript: Transcript) -> ConversationEnd:
-    """Where ``cut`` leaves the conversation ``transcript`` holds.
+def read_conversation_chain(transcript: Transcript, end: ConversationEnd) -> frozenset[str]:
+    """The uuids of the conversation a resume loads: the end and every entry that leads back from it.
 
-    A cut whose message the transcript holds no entry of sets no end: Claude Code wrote nothing of that message.
+    Of the entries before the newest compaction's boundary, the ones it kept alone lead on, after its summary.
     """
-    if cut is None:
-        return AsItStands(is_cut_spent=False)
-    if cut.dropped_message is None:
-        return Cleared()
-    dropped = transcript.turn_entry(cut.dropped_message)
-    if dropped is None:
-        return AsItStands(is_cut_spent=False)
-    if dropped["uuid"] not in transcript.chain:
-        return AsItStands(is_cut_spent=True)
-    entry = point_before(dropped)
-    return Cleared() if entry is None else EndsAt(entry)
+    if end.entry is None:
+        return frozenset()
+    return frozenset(entry["uuid"] for entry in walk_back(_linked_after_compaction(transcript), end.entry))
+
+
+def append_cut_record(transcript_file: Path, *, conversation_id: str, point: str | None, cut_entry: str) -> None:
+    """Append the record that cuts the conversation at ``point``, ``None`` the empty conversation.
+
+    The record is the one Claude Code's own rewind writes, in the form it writes it: ``cut_entry``, the entry
+    of the first message dropped, keeps that message out of the load where it was taken in during a turn.
+    """
+    record = {
+        "type": _RECORD_TYPE,
+        "leafUuid": point,
+        "explicit": True,
+        "rewound": True,
+        "cutUuid": cut_entry,
+        "sessionId": conversation_id,
+    }
+    with transcript_file.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def _is_stored_row(entry: Entry) -> bool:
+    match entry:
+        case {"isSidechain": True} | {"type": "system", "subtype": "file_snapshot"}:
+            return False
+        case {"type": "attachment", "attachment": {"type": "fork_briefing"}}:
+            return False
+    return entry.get("type") in _STORED_TYPES and isinstance(entry.get("uuid"), str)
+
+
+def _linked_after_compaction(transcript: Transcript) -> Mapping[str, Entry]:
+    """The linked entries as the newest compaction leaves them: of the ones before its boundary, those it kept.
+
+    The kept rows lead, in the order the boundary lists them, from its summary to the rows after it.
+    """
+    entries = transcript.entries
+    newest = next((at for at in reversed(range(len(entries))) if is_compact_boundary(entries[at])), None)
+    if newest is None:
+        return transcript.linked
+    kept_rows = entries[newest].get("compactMetadata", {}).get("preservedMessages", {})
+    kept: list[str] = kept_rows.get("uuids", [])
+    summary = kept_rows.get("anchorUuid")
+    dropped = {entry.get("uuid") for entry in entries[:newest]}.difference(kept)
+    linked = {uuid: entry for uuid, entry in transcript.linked.items() if uuid not in dropped}
+    if kept and isinstance(summary, str):
+        after_summary = {uuid: kept[-1] for uuid, entry in linked.items() if entry.get("parentUuid") == summary}
+        parents = after_summary | dict(zip(kept, [summary, *kept[:-1]], strict=True))
+        linked |= {uuid: {**linked[uuid], "parentUuid": parent} for uuid, parent in parents.items() if uuid in linked}
+    return linked

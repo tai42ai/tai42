@@ -22,7 +22,7 @@ class RewindProgress:
 
     @property
     def state(self) -> RewindState:
-        """How far it got: the cut is its one last write, so a record whose turn has no line is a rewind done."""
+        """How far it got: the turns ledger is its last write, so a record whose turn has no line is a rewind done."""
         if self.recorded is None:
             return RewindState.NONE
         if self.message is not None:

@@ -7,11 +7,13 @@ it meanwhile.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Final
 
-from claude_agent_sdk import get_session_messages, project_key_for_directory
+from claude_agent_sdk import project_key_for_directory
 
 from .conversation_files import CLAUDE_CODE_DIRECTORY, projects_directory, transcript_name
 
@@ -19,6 +21,9 @@ type Entry = dict[str, Any]
 
 # The entries that link to one another through ``parentUuid``; every other type stands by itself.
 _LINKED_TYPES: Final = frozenset({"user", "assistant", "attachment", "system", "progress"})
+
+# The entries that hold a message of the conversation.
+_MESSAGE_TYPES: Final = frozenset({"user", "assistant"})
 
 
 @dataclass(frozen=True)
@@ -28,9 +33,6 @@ class Transcript:
     entries: tuple[Entry, ...]
     """Every entry, of every type, in the file's order."""
 
-    chain: frozenset[str]
-    """The uuids of the conversation as it stands: its newest message and every entry that leads to it."""
-
     def turn_entry(self, message: str) -> Entry | None:
         """The entry of the turn's first message, by the uuid it was sent with; ``None`` where there is none.
 
@@ -38,6 +40,44 @@ class Transcript:
         the attachment that names it, under a uuid of the attachment's own.
         """
         return next((entry for entry in reversed(self.entries) if _holds_message(entry, message)), None)
+
+    def point_before(self, entry: Entry) -> str | None:
+        """The uuid of the entry the conversation stood at before ``entry``; ``None`` where nothing precedes it.
+
+        An entry before it that leads back to no message, as a start hook's does, is no point: Claude Code
+        passes over it.
+        """
+        point = entry.get("parentUuid") or None
+        if point is None or point not in self.linked:
+            return point
+        if any(walked["type"] in _MESSAGE_TYPES for walked in walk_back(self.linked, point)):
+            return point
+        return None
+
+    @cached_property
+    def linked(self) -> Mapping[str, Entry]:
+        """Each entry that links to the one before it, by its uuid."""
+        return {
+            entry["uuid"]: entry
+            for entry in self.entries
+            if entry.get("type") in _LINKED_TYPES and isinstance(entry.get("uuid"), str)
+        }
+
+
+def is_compact_boundary(entry: Entry) -> bool:
+    """Whether ``entry`` is the boundary a compaction begins the conversation again at."""
+    return entry.get("type") == "system" and entry.get("subtype") == "compact_boundary"
+
+
+def walk_back(linked: Mapping[str, Entry], uuid: str) -> Iterator[Entry]:
+    """The entry of ``uuid`` and each one before it through ``parentUuid``, to a parent ``linked`` lacks or a loop."""
+    visited: set[str] = set()
+    entry = linked.get(uuid)
+    while entry is not None and entry["uuid"] not in visited:
+        visited.add(entry["uuid"])
+        yield entry
+        parent = entry.get("parentUuid")
+        entry = linked.get(parent) if isinstance(parent, str) else None
 
 
 def transcript_path(workspace: Path, conversation_id: str) -> Path:
@@ -47,45 +87,32 @@ def transcript_path(workspace: Path, conversation_id: str) -> Path:
 
 
 def read_transcript(workspace: Path, conversation_id: str | None) -> Transcript:
-    """Read the conversation's transcript.
+    """Read the conversation's transcript, in one read of its file.
 
     It has no entry where Claude Code has written none, nor where there is no conversation, whose id is ``None``.
 
-    A line that is not UTF-8 or is no JSON object is no entry, as Claude Code skips a torn or corrupt line.
+    A line that is no JSON object is no entry, as Claude Code skips a torn or corrupt line.
 
     Raises:
         OSError: the file is there and could not be read.
-        UnicodeDecodeError: a line is not UTF-8: the SDK's read of the newest message decodes the file whole.
+        UnicodeDecodeError: the file is not UTF-8, as a line torn inside a character leaves it: the file is
+            decoded whole, as the SDK's reader of a transcript decodes it.
     """
     if conversation_id is None:
-        return Transcript((), frozenset())
-    # The SDK's read comes first: what is written between the two is then missing from the chain alone, and
-    # the chain's newest message is always among the entries.
-    messages = get_session_messages(conversation_id, directory=str(workspace))
-    entries = _read_entries(transcript_path(workspace, conversation_id))
-    return Transcript(entries, _walk_back(entries, messages[-1].uuid) if messages else frozenset())
-
-
-def point_before(entry: Entry) -> str | None:
-    """The uuid of the entry the conversation stood at before ``entry``; ``None`` where nothing precedes it."""
-    return entry.get("parentUuid") or None
-
-
-def _read_entries(path: Path) -> tuple[Entry, ...]:
+        return Transcript(())
     try:
-        content = path.read_bytes()
+        content = transcript_path(workspace, conversation_id).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return ()
+        return Transcript(())
     entries = []
-    # Each line on its own: a write cut short tears its line alone, inside a character too.
-    for line in content.split(b"\n"):
+    for line in content.split("\n"):
         try:
-            entry = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            entry = json.loads(line)
+        except json.JSONDecodeError:
             continue
         if isinstance(entry, dict):
             entries.append(entry)
-    return tuple(entries)
+    return Transcript(tuple(entries))
 
 
 def _holds_message(entry: Entry, message: str) -> bool:
@@ -95,18 +122,3 @@ def _holds_message(entry: Entry, message: str) -> bool:
         case {"type": "attachment", "attachment": {"type": "queued_command", "source_uuid": uuid}}:
             return uuid == message
     return False
-
-
-def _walk_back(entries: tuple[Entry, ...], newest: str) -> frozenset[str]:
-    linked = {
-        entry["uuid"]: entry
-        for entry in entries
-        if entry.get("type") in _LINKED_TYPES and isinstance(entry.get("uuid"), str)
-    }
-    visited: set[str] = set()
-    entry = linked.get(newest)
-    while entry is not None and entry["uuid"] not in visited:
-        visited.add(entry["uuid"])
-        parent = point_before(entry)
-        entry = None if parent is None else linked.get(parent)
-    return frozenset(visited)

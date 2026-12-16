@@ -140,8 +140,8 @@ def test_a_piece_and_the_state_of_a_rewind_are_printed_without_loading_the_sdk(e
     [
         ([], ["2 a-message"], "none"),
         (["2 true"], ["2 a-message"], "pending"),
-        (["2 true", "files"], ["cut a-message"], "done true"),
-        (["2 false", "files"], ["cut a-message"], "done false"),
+        (["2 true", "files"], ["1 another-message"], "done true"),
+        (["2 false", "files"], [], "done false"),
     ],
 )
 def test_the_state_of_a_rewind_is_printed(engine: EngineHome, record: list[str], turns: list[str], state: str) -> None:

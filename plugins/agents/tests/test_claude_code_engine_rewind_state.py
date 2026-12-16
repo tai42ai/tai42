@@ -50,5 +50,5 @@ def test_a_rewind_is_done_with_the_cut(
 ) -> None:
     record = RewindRecord(tmp_path)
     record.end_files(record.begin(2, files_restored=files_restored))
-    turns.cut_before(2, to_empty=False)
+    turns.cut_before(2)
     assert rewind_state(tmp_path, 2) is state

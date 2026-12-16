@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 from claude_agent_sdk import ClaudeSDKClient, ProcessError
@@ -25,7 +26,7 @@ NO_POINT = (
 )
 OFF_THE_CHAIN = (
     "turn 2 has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only its "
-    "summary, or its message was never answered; name another turn"
+    "summary and the last messages before it; name another turn"
 )
 NO_MESSAGE = "the transcript holds no message of turn 2"
 NO_CHECKPOINT = "No file checkpoint found for this message."
@@ -57,6 +58,22 @@ class RewindHome(ConversationHome):
     def moved(self) -> bool:
         return bool(self.disconnects or self.claude.acts)
 
+    def records(self) -> list[dict[str, Any]]:
+        """The records of where the conversation ends, in the transcript's order."""
+        lines = self.script.path.read_text(encoding="utf-8").splitlines()
+        return [record for record in map(json.loads, lines) if record["type"] == "last-prompt"]
+
+    def cut_record(self, point: str | None, cut_entry: str) -> dict[str, Any]:
+        """The record a rewind appends, as Claude Code's own rewind writes it."""
+        return {
+            "type": "last-prompt",
+            "leafUuid": point,
+            "explicit": True,
+            "rewound": True,
+            "cutUuid": cut_entry,
+            "sessionId": self.script.conversation_id,
+        }
+
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RewindHome:
@@ -70,7 +87,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RewindHome:
 
 
 def test_a_rewind_restores_the_files_and_cuts_the_conversation(home: RewindHome) -> None:
-    first, _ = home.run_turn(1)
+    first, point = home.run_turn(1)
     second, _ = home.run_turn(2)
     home.run_turn(3)
     home.turns.record_unopened("the-engines-own")
@@ -81,16 +98,17 @@ def test_a_rewind_restores_the_files_and_cuts_the_conversation(home: RewindHome)
     assert [files["last-rewind"] for files in home.disconnects] == [["2 true"]]
     assert home.claude.requests == [{"subtype": "rewind_files", "user_message_id": second}]
     assert [type(act) for act in home.claude.acts] == [Connected, Requested, Disconnected]
-    assert home.connects() == [(home.script.conversation_id, None)]
+    assert home.connects() == [home.script.conversation_id]
+    assert home.records() == [home.cut_record(point, second)]
     assert home.files() == {
         "sdk-session-id": [home.script.conversation_id],
         "last-rewind": ["2 true", "files"],
-        "turns": [f"1 {first}", f"cut {second}"],
+        "turns": [f"1 {first}"],
     }
 
 
 def test_a_rewind_without_checkpoints_cuts_the_conversation_alone(home: RewindHome) -> None:
-    first, _ = home.run_turn(1)
+    first, point = home.run_turn(1)
     second, _ = home.run_turn(2)
 
     assert home.rewind(2, files_checkpointed=False) is False
@@ -98,43 +116,75 @@ def test_a_rewind_without_checkpoints_cuts_the_conversation_alone(home: RewindHo
     assert len(home.disconnects) == 1
     assert home.claude.acts == []
     assert home.files()["last-rewind"] == ["2 false", "files"]
-    assert home.files()["turns"] == [f"1 {first}", f"cut {second}"]
+    assert home.records() == [home.cut_record(point, second)]
+    assert home.files()["turns"] == [f"1 {first}"]
 
 
-def test_a_rewind_to_the_first_turn_cuts_to_nothing(home: RewindHome) -> None:
-    home.run_turn(1)
+def test_a_rewind_to_the_first_turn_cuts_to_the_empty_conversation(home: RewindHome) -> None:
+    first, _ = home.run_turn(1)
     assert home.rewind(1) is True
-    assert home.files()["turns"] == ["cut empty"]
+    assert home.records() == [home.cut_record(None, first)]
+    assert home.files()["turns"] == []
+    assert home.files()["sdk-session-id"] == [home.script.conversation_id]
 
 
-def test_a_rewind_to_a_message_taken_in_during_a_turn_names_the_message(home: RewindHome) -> None:
+def test_a_rewind_to_a_first_turn_after_a_start_hook_cuts_to_the_empty_conversation(home: RewindHome) -> None:
+    home.script.attachment("hook_additional_context")
+    first, _ = home.run_turn(1)
+    home.rewind(1)
+    assert home.records() == [home.cut_record(None, first)]
+
+
+def test_a_rewind_to_a_message_taken_in_during_a_turn_names_the_message_and_cuts_its_attachment(
+    home: RewindHome,
+) -> None:
     home.run_turn(1)
-    home.script.user("the-engines-own")
-    home.script.queued_command("two", source_uuid="the-message")
+    point = home.script.user("the-engines-own")
+    attachment = home.script.queued_command("two", source_uuid="the-message")
     home.turns.record_sent_turn(2, "the-message")
     home.script.assistant("both")
 
     home.rewind(2)
 
     assert home.claude.requests == [{"subtype": "rewind_files", "user_message_id": "the-message"}]
-    assert home.files()["turns"][-1] == "cut the-message"
+    assert home.records() == [home.cut_record(point, attachment)]
+    assert len(home.files()["turns"]) == 1
 
 
-def test_a_second_rewind_restores_at_the_cut_that_stands_and_replaces_it(home: RewindHome) -> None:
+def test_a_second_rewind_restores_on_a_plain_resume_and_appends_its_own_record(home: RewindHome) -> None:
     first, first_end = home.run_turn(1)
     second, second_end = home.run_turn(2)
-    home.run_turn(3)
+    third, _ = home.run_turn(3)
     home.rewind(3)
 
     home.rewind(2)
 
     stored = home.script.conversation_id
-    assert home.connects() == [(stored, None), (stored, second_end)]
-    assert home.files()["turns"] == [f"1 {first}", f"cut {second}"]
+    assert home.connects() == [stored, stored]
+    assert home.records() == [home.cut_record(second_end, third), home.cut_record(first_end, second)]
+    assert home.files()["turns"] == [f"1 {first}"]
     assert home.files()["last-rewind"] == ["2 true", "files"]
 
     home.connect()
-    assert home.connects()[-1] == (stored, first_end)
+    assert home.connects()[-1] == stored
+
+
+def test_the_cut_is_the_record_then_the_turns(home: RewindHome, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, point = home.run_turn(1)
+    second, _ = home.run_turn(2)
+    seen: list[tuple[list[dict[str, Any]], list[str]]] = []
+    cut_before = home.turns.cut_before
+
+    def watch(turn: int) -> None:
+        seen.append((home.records(), home.files()["turns"]))
+        cut_before(turn)
+
+    monkeypatch.setattr(home.turns, "cut_before", watch)
+
+    home.rewind(2)
+
+    assert seen == [([home.cut_record(point, second)], [f"1 {first}", f"2 {second}"])]
+    assert home.files()["turns"] == [f"1 {first}"]
 
 
 # --- The refusals ---------------------------------------------------------------------------
@@ -160,12 +210,10 @@ def behind_a_compaction(home: RewindHome) -> bool:
     return False
 
 
-def never_answered(home: RewindHome) -> bool:
-    home.run_turn(1)
-    # The second of two messages Claude Code took in and left unanswered has the first as its point.
-    home.script.queued_command("one more", source_uuid="another")
-    home.script.queued_command("two", source_uuid="the-message")
-    home.turns.record_sent_turn(2, "the-message")
+def cut_to_nothing(home: RewindHome) -> bool:
+    first, _ = home.run_turn(1)
+    home.run_turn(2)
+    home.conversation.cut(None, first)
     return False
 
 
@@ -173,7 +221,7 @@ REFUSALS = [
     (running, ENGINE_IN_TURN),
     (without_an_entry, NO_MESSAGE),
     (behind_a_compaction, OFF_THE_CHAIN),
-    (never_answered, OFF_THE_CHAIN),
+    (cut_to_nothing, OFF_THE_CHAIN),
 ]
 
 
@@ -183,7 +231,7 @@ def test_a_rewind_that_cannot_be_made_is_refused_before_anything_moves(
 ) -> None:
     engine_in_turn = arrange(home)
     home.record.begin(7, files_restored=True)
-    before = home.files()
+    before = (home.files(), home.script.path.read_bytes())
 
     with pytest.raises(RewindRefused) as refused:
         home.rewind(2, engine_in_turn=engine_in_turn)
@@ -192,7 +240,7 @@ def test_a_rewind_that_cannot_be_made_is_refused_before_anything_moves(
     assert str(refused.value) == text
     assert not home.moved()
     # The record of another turn's act is no part of this one.
-    assert home.files() == before
+    assert (home.files(), home.script.path.read_bytes()) == before
 
 
 @pytest.mark.parametrize(("arrange", "text"), REFUSALS)
@@ -341,6 +389,45 @@ def test_a_client_that_cannot_be_made_raises_and_leaves_the_act_begun(
     assert_pending_then_done(home)
 
 
+def test_an_append_that_fails_raises_and_leaves_the_act_begun(home: RewindHome) -> None:
+    first, _ = home.run_turn(1)
+    second, _ = home.run_turn(2)
+    home.script.path.chmod(0o444)
+
+    with pytest.raises(PermissionError):
+        home.rewind(2)
+
+    assert home.files()["last-rewind"] == ["2 true", "files"]
+    assert home.files()["turns"] == [f"1 {first}", f"2 {second}"]
+    assert home.records() == []
+    assert rewind_state(home.engine_home, 2) == "pending"
+
+
+def test_an_engine_that_ends_between_the_two_writes_appends_the_record_again(
+    home: RewindHome, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, point = home.run_turn(1)
+    second, _ = home.run_turn(2)
+
+    def die(turn: int) -> NoReturn:
+        raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(home.turns, "cut_before", die)
+        with pytest.raises(SystemExit):
+            home.rewind(2)
+    assert home.records() == [home.cut_record(point, second)]
+    assert rewind_state(home.engine_home, 2) == "pending"
+
+    home.next_life()
+    assert home.rewind(2) is True
+
+    assert len(home.claude.requests) == 1
+    assert home.records() == [home.cut_record(point, second)] * 2
+    assert home.files()["turns"] == [f"1 {first}"]
+    assert rewind_state(home.engine_home, 2) == "done true"
+
+
 # --- The act asked again --------------------------------------------------------------------
 
 
@@ -362,14 +449,15 @@ def test_a_finished_rewind_asked_again_answers_its_result_and_moves_nothing(
 
 
 def test_a_rewind_whose_files_were_over_goes_on_to_the_cut(home: RewindHome) -> None:
-    home.run_turn(1)
+    _, point = home.run_turn(1)
     second, _ = home.run_turn(2)
     home.record.end_files(home.record.begin(2, files_restored=True))
 
     assert home.rewind(2) is True
 
     assert home.claude.acts == []
-    assert home.files()["turns"][-1] == f"cut {second}"
+    assert home.records() == [home.cut_record(point, second)]
+    assert len(home.files()["turns"]) == 1
 
 
 def test_a_rewind_to_another_turn_after_a_finished_one_is_an_act_of_its_own(home: RewindHome) -> None:

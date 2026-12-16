@@ -547,7 +547,7 @@ async def test_a_rewind_needs_no_login_and_starts_no_terminal(claude_auth: Calla
         await answer_with_the_code(holder, 3)
         await life.next_message()
         options = life.clients[-1].options
-        assert (options.resume, options.resume_session_at) == (session.id, session.first_end)
+        assert (options.resume, options.resume_session_at) == (session.id, None)
         assert life.claude.requests[1:] == [TERMINAL_REQUEST]
         assert holder.events() == []
 
@@ -580,6 +580,6 @@ async def test_a_failed_login_waits_for_the_rewind_that_runs_and_the_next_turn_a
         await answer_with_the_code(holder, 4)
         await life.next_message()
         options = life.clients[-1].options
-        assert (options.resume, options.resume_session_at) == (session.id, session.first_end)
+        assert (options.resume, options.resume_session_at) == (session.id, None)
         assert options.model == "two"
         assert not Path("login-failed").exists()

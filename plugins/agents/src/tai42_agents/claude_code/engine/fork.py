@@ -20,9 +20,9 @@ from claude_agent_sdk import fork_session
 
 from .conversation_files import transcript_name
 from .copy_store import projects_path, store_path
-from .cut_point import Cleared, EndsAt, read_conversation_end
+from .cut_point import read_conversation_end
 from .redaction import read_placed_values, redact_file
-from .transcript import Transcript, point_before, read_transcript, transcript_path
+from .transcript import Transcript, read_transcript, transcript_path
 from .turn_point import find_turn_point
 from .turns_ledger import RecordedTurns, TurnsLedger
 
@@ -62,7 +62,7 @@ def copy_conversation(*, engine_home: Path, workspace: Path, conversation_id: st
     if turn is None:
         last_entry = _last_entry_as_it_stands(recorded, transcript)
     else:
-        last_entry = find_turn_point(turn, recorded.first_message(turn), transcript) or _Extent.NOTHING
+        last_entry = find_turn_point(turn, recorded.first_message(turn), transcript).point or _Extent.NOTHING
     if conversation_id is None or last_entry is _Extent.NOTHING:
         return ""
     values = read_placed_values(engine_home)
@@ -79,14 +79,14 @@ def copy_conversation(*, engine_home: Path, workspace: Path, conversation_id: st
 
 
 def _last_entry_as_it_stands(recorded: RecordedTurns, transcript: Transcript) -> str | _Extent:
-    end = read_conversation_end(recorded.cut, transcript)
-    if not transcript.entries or isinstance(end, Cleared):
-        return _Extent.NOTHING
     for message in recorded.unopened:
         # Without an entry Claude Code has written nothing of that turn.
         if (entry := transcript.turn_entry(message)) is not None:
-            return point_before(entry) or _Extent.NOTHING
-    return end.entry if isinstance(end, EndsAt) else _Extent.WHOLE
+            return transcript.point_before(entry) or _Extent.NOTHING
+    end = read_conversation_end(transcript)
+    if end.entry is None:
+        return _Extent.NOTHING
+    return end.entry if end.is_recorded else _Extent.WHOLE
 
 
 def _read_into_store(project: Path, transcript: Path, values: Collection[str]) -> None:

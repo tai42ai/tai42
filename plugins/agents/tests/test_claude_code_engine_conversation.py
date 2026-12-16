@@ -46,7 +46,7 @@ def test_a_resumed_connects_init_writes_nothing(home: ConversationHome) -> None:
 
     point, _ = home.connect(frames.init())
 
-    assert home.connects() == [(stored, None)]
+    assert home.connects() == [stored]
     assert [entry["type"] for entry in point.transcript.entries] == ["user"]
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
@@ -62,7 +62,7 @@ def test_the_transcript_is_the_stored_conversations(home: ConversationHome) -> N
     message = home.script.user("one")
     assert home.conversation.transcript().entries == ()
     home.store_scripted_id()
-    assert home.conversation.transcript().chain == {message}
+    assert [entry["uuid"] for entry in home.conversation.transcript().entries] == [message]
 
 
 # --- The reset ------------------------------------------------------------------------------
@@ -90,7 +90,7 @@ def test_an_engine_that_ends_after_a_reset_begins_a_new_conversation(home: Conve
     home.next_life()
     home.connect()
 
-    assert home.connects() == [(stored, None), (None, None)]
+    assert home.connects() == [stored, None]
 
 
 def test_an_engine_that_ends_within_a_reset_answers_no_unfinished_rewind_as_done(
@@ -110,94 +110,62 @@ def test_an_engine_that_ends_within_a_reset_answers_no_unfinished_rewind_as_done
     assert list(home.files()) == ["turns"]
 
 
-# --- The cut --------------------------------------------------------------------------------
+# --- The cut -------------------------------------------------------------------------------
 
 
-def test_an_unspent_cut_is_where_every_connect_goes_on(home: ConversationHome) -> None:
+def test_a_cut_appends_the_record_that_cuts_the_conversation_at_its_point(home: ConversationHome) -> None:
     stored = home.store_scripted_id()
     _, point = home.run_turn(1)
-    home.run_turn(2)
-    home.run_turn(3)
-    home.turns.cut_before(2, to_empty=False)
-    before = home.files()
+    second, _ = home.run_turn(2)
+    before = home.script.path.read_text(encoding="utf-8")
 
-    for _ in range(2):
-        home.connect()
+    home.conversation.cut(point, second)
 
-    assert home.connects() == [(stored, point), (stored, point)]
-    assert home.files() == before
-
-
-def test_an_unspent_cut_before_a_message_taken_in_during_a_turn(home: ConversationHome) -> None:
-    stored = home.store_scripted_id()
-    home.run_turn(1)
-    point = home.script.user("the engine's own")
-    home.script.queued_command("two", source_uuid="the-message")
-    home.script.assistant("both")
-    home.turns.record_sent_turn(2, "the-message")
-    home.turns.cut_before(2, to_empty=False)
-
-    home.connect()
-
-    assert home.connects() == [(stored, point)]
+    record = home.script.path.read_text(encoding="utf-8").removeprefix(before)
+    assert record == (
+        f'{{"type":"last-prompt","leafUuid":"{point}","explicit":true,"rewound":true,"cutUuid":"{second}",'
+        f'"sessionId":"{stored}"}}\n'
+    )
 
 
-def test_a_cut_is_spent_by_the_first_message_written_after_it(home: ConversationHome) -> None:
+def test_a_cut_with_no_stored_conversation_raises(home: ConversationHome) -> None:
+    with pytest.raises(ValueError, match="names no conversation to cut") as raised:
+        home.conversation.cut(None, "an-entry")
+    assert str(raised.value) == f"{home.engine_home / 'sdk-session-id'} names no conversation to cut"
+
+
+@pytest.mark.parametrize("to_empty", [False, True], ids=["at a point", "at the empty point"])
+def test_every_connect_after_a_cut_is_a_plain_resume_and_moves_nothing(home: ConversationHome, to_empty: bool) -> None:
     stored = home.store_scripted_id()
     first, point = home.run_turn(1)
-    home.run_turn(2)
-    home.turns.cut_before(2, to_empty=False)
-    home.script.last = point
-    home.script.user("a prompt with no result after it")
+    second, _ = home.run_turn(2)
+    if to_empty:
+        home.conversation.cut(None, first)
+        home.turns.cut_before(1)
+    else:
+        home.conversation.cut(point, second)
+        home.turns.cut_before(2)
+    before = (home.files(), home.script.path.read_bytes())
 
-    home.connect()
-
-    assert home.connects() == [(stored, None)]
-    assert home.files()["turns"] == [f"1 {first}"]
-
-
-def test_a_cut_whose_message_the_transcript_lacks_stands_and_the_resume_is_plain(home: ConversationHome) -> None:
-    stored = home.store_scripted_id()
-    home.hold("turns", "1 a", "cut b")
-
-    home.connect()
-
-    assert home.connects() == [(stored, None)]
-    assert home.files()["turns"] == ["1 a", "cut b"]
-
-
-def test_a_cut_to_nothing_begins_a_new_conversation(home: ConversationHome) -> None:
-    home.store_scripted_id()
-    home.run_turn(1)
-    home.hold("turns", "1 a", "cut empty")
-
-    point, _ = home.connect()
-
-    assert home.connects() == [(None, None)]
-    assert point.transcript.entries == ()
-    assert home.files() == {"turns": ["1 a"]}
-
-
-def test_an_engine_that_ends_between_the_steps_of_a_cut_to_nothing_resumes_nothing(
-    home: ConversationHome, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    home.store_scripted_id()
-    home.hold("turns", "cut empty")
-
-    def die() -> NoReturn:
-        raise SystemExit
-
-    monkeypatch.setattr(home.turns, "drop_cut", die)
-    with pytest.raises(SystemExit):
-        home.connect()
-    assert home.files() == {"turns": ["cut empty"]}
-
-    # The next life ends in its turn, once connected and before an init.
     for _ in range(2):
-        home.next_life()
         home.connect()
-        assert home.files() == {"turns": []}
-    assert home.connects() == [(None, None), (None, None)]
+
+    assert home.connects() == [stored, stored]
+    assert (home.files(), home.script.path.read_bytes()) == before
+
+
+def test_a_connect_after_a_turn_under_a_cut_is_a_plain_resume(home: ConversationHome) -> None:
+    stored = home.store_scripted_id()
+    home.run_turn(1)
+    second, _ = home.run_turn(2)
+    home.conversation.cut(None, second)
+    home.turns.cut_before(1)
+    home.script.last = None
+    home.run_turn(1)
+
+    home.connect()
+
+    assert home.connects() == [stored]
 
 
 # --- A refused resume -----------------------------------------------------------------------
@@ -216,7 +184,7 @@ def test_a_resume_refused_in_a_turn_is_reported_and_a_new_conversation_begun(hom
     )
 
     assert reported == [(REFUSED, before)]
-    assert home.connects() == [(stored, None), (None, None)]
+    assert home.connects() == [stored, None]
     assert files == [{"turns": []}, {"turns": [], "sdk-session-id": [home.claude.session_id]}]
     assert home.claude.session_id != stored
 
@@ -239,7 +207,7 @@ def test_a_report_that_fails_leaves_the_conversation(home: ConversationHome) -> 
 def test_a_connect_in_a_turn_that_is_not_refused_reports_nothing(home: ConversationHome) -> None:
     stored = home.store_scripted_id()
     home.connect_in_turn(never_reported)
-    assert home.connects() == [(stored, None)]
+    assert home.connects() == [stored]
 
 
 @pytest.mark.parametrize("text", [REFUSAL, "No message found with message.uuid of: a-uuid"])

@@ -120,10 +120,11 @@ def test_a_fork_before_the_first_message_copies_nothing(session: Session) -> Non
     assert not session.store.exists()
 
 
-def test_a_fork_before_the_first_message_keeps_a_hooks_attachment(session: Session) -> None:
-    hook = session.script.attachment("hook_additional_context")
+def test_a_fork_before_the_first_message_after_a_hooks_attachment_copies_nothing(session: Session) -> None:
+    session.script.attachment("hook_additional_context")
     session.opening_turn()
-    assert session.copied(1) == [hook]
+    assert session.fork(1) == ""
+    assert not session.store.exists()
 
 
 def test_a_fork_before_a_turn_with_no_line_is_refused(session: Session) -> None:
@@ -153,7 +154,7 @@ def test_a_fork_before_a_turn_behind_a_compaction_is_refused(session: Session) -
         session.fork(2)
     assert str(refusal.value) == (
         "turn 2 has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only "
-        "its summary, or its message was never answered; name another turn"
+        "its summary and the last messages before it; name another turn"
     )
 
 
@@ -228,47 +229,48 @@ def test_a_conversation_the_engine_began_by_itself_has_nothing_to_copy(session: 
     assert not session.store.exists()
 
 
-def test_a_fork_after_an_unspent_cut_ends_at_the_cut(session: Session) -> None:
+def cut(session: Session, point: str | None, cut_entry: str) -> None:
+    """The record a rewind appends."""
+    session.script.record(point, explicit=True, rewound=True, cutUuid=cut_entry)
+
+
+def test_a_fork_after_a_rewind_ends_at_its_records_leaf(session: Session) -> None:
     kept = session.opening_turn()
-    session.turn(2, TURN_2)
-    session.turns.cut_before(2, to_empty=False)
+    dropped = session.turn(2, TURN_2)
+    cut(session, kept[-1], dropped[0])
+    session.script.record(dropped[-1])
     assert session.copied() == kept
 
 
-def test_a_turn_of_the_engines_own_after_a_cut_is_left_out(session: Session) -> None:
+def test_a_turn_of_the_engines_own_after_a_rewind_is_left_out(session: Session) -> None:
     kept = session.opening_turn()
-    session.turn(2, TURN_2)
-    session.turns.cut_before(2, to_empty=False)
+    dropped = session.turn(2, TURN_2)
+    cut(session, kept[-1], dropped[0])
     session.script.last = kept[-1]
     session.own_turn(OWN_TURN)
     assert session.copied() == kept
 
 
-def test_a_fork_after_a_spent_cut_copies_whole(session: Session) -> None:
+def test_a_fork_after_a_turn_under_a_rewind_copies_whole(session: Session) -> None:
     kept = session.opening_turn()
     dropped = session.turn(2, TURN_2)
-    session.turns.cut_before(2, to_empty=False)
+    cut(session, kept[-1], dropped[0])
     session.script.last = kept[-1]
     instead = session.turn(2, TURN_3)
     assert session.copied() == [*kept, *dropped, *instead]
 
 
-def test_a_cut_whose_message_the_transcript_does_not_hold_cuts_nothing(session: Session) -> None:
-    kept = session.opening_turn()
-    session.turns.record_sent_turn(2, TURN_2)
-    session.turns.cut_before(2, to_empty=False)
+@pytest.mark.parametrize("record", [False, True], ids=["no record", "claude code's own"])
+def test_a_fork_with_no_record_of_a_rewind_copies_whole(session: Session, record: bool) -> None:
+    kept = [*session.opening_turn(), *session.turn(2, TURN_2)]
+    if record:
+        session.script.record(kept[0])
     assert session.copied() == kept
 
 
-def test_a_cut_message_nothing_precedes_leaves_nothing_to_copy(session: Session) -> None:
-    session.turn(1, TURN_2)
-    session.turns.cut_before(1, to_empty=False)
-    assert session.fork() == ""
-
-
-def test_a_cut_to_nothing_leaves_nothing_to_copy(session: Session) -> None:
-    session.opening_turn()
-    session.turns.cut_before(1, to_empty=True)
+def test_a_rewind_to_the_empty_conversation_leaves_nothing_to_copy(session: Session) -> None:
+    first = session.opening_turn()
+    cut(session, None, first[0])
     assert session.fork() == ""
     assert not session.store.exists()
 
@@ -288,7 +290,9 @@ def test_a_transcript_without_entries_has_nothing_to_copy(session: Session, cont
 
 
 def test_a_transcript_the_sdk_finds_no_message_in_has_nothing_to_copy(session: Session) -> None:
-    session.script.unlinked({"type": "cost-state", "totalCostUSD": 1.5})
+    progress = session.script.entry("progress")
+    session.opening_turn()
+    session.script.record(progress, explicit=True)
     assert session.fork() == ""
     assert not session.store.exists()
 

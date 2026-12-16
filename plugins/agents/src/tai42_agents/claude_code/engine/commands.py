@@ -41,7 +41,7 @@ class RewindState(StrEnum):
     DONE_WITH_FILES = "done true"
     #: The conversation is cut, the files left as they were.
     DONE_WITHOUT_FILES = "done false"
-    #: The conversation is not cut, and the files may have moved.
+    #: The conversation may be cut already, and the files may have moved.
     PENDING = "pending"
     #: Nothing moved.
     NONE = "none"
