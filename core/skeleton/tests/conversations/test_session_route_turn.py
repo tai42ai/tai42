@@ -617,7 +617,7 @@ async def test_a_media_an_injection_adds_is_admitted_as_the_input_act_admits_it(
     conversations_env.seed_route("line")
     _injecting_files(monkeypatch, target_kind, [_SENT, _INJECTED])
     await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
-    admission = MediaAdmission()
+    admission = MediaAdmission(monkeypatch)
 
     opened = await opened_route_turn(_sent_with_file("m1", admission))
 
@@ -631,7 +631,7 @@ async def test_a_media_an_injection_adds_that_the_input_act_refuses_fails_the_op
     conversations_env.seed_route("line")
     _injecting_files(monkeypatch, target_kind, [_INJECTED])
     await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
-    admission = MediaAdmission(refusal=f"media {_INJECTED} is unknown, expired or not yours")
+    admission = MediaAdmission(monkeypatch, held=False)
 
     with pytest.raises(InputBindingError, match=f"does not take: media {_INJECTED} is unknown"):
         await opened_route_turn(_sent_with_file("m1", admission))

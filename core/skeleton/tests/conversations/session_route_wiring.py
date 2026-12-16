@@ -9,17 +9,20 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from tai42_contract.conversations import ConversationRoute, TargetConversationConfig
-from tai42_contract.sessions import SessionInput
+from tai42_contract.sessions import SessionInput, SessionRecord
 from tai42_contract.states import StateAttach, StateBinding
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.turn import accessors
-from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.sessions import media_binding
+from tai42_skeleton.sessions.input_admission import admit_input
 from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedLine
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
@@ -32,8 +35,6 @@ from .conftest import (
     _channel_route,
     _store,
     _wire,
-    admits_no_media,
-    admitted_by_the_act,
     serve_stores,
 )
 from .thread_records import THREAD, client_record, operator_record, session_reply_record, started_record
@@ -74,11 +75,13 @@ def wire_session_route(
 ) -> FakeStates:
     """Serve ``route`` with its target configs serving ``binding``, under ``states`` (one holding a note by default).
 
-    The reply's send and the reply window read ``channel``, a fresh one by default.
+    The reply's send and the reply window read ``channel``, a fresh one by default; the input act's admission reads a
+    media store holding no media.
     """
     states = states if states is not None else TurnStates(record={"note": "n1"})
     channel = channel if channel is not None else FakeChannel()
     _wire(monkeypatch, serve_stores(FakeManager(route), target_configs=TargetConfigs(binding)), channel)
+    serve_media(monkeypatch, _HoldsNoMedia())
     monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
     return states
 
@@ -189,25 +192,56 @@ def turn_opening(
         message_id=message_id,
         body=SessionInput(text=text),
         read_queued=read_queued,
-        admit_input=admits_no_media,
+        admit_input=admitted_by_the_act,
     )
 
 
-class MediaAdmission:
-    """The input act's admission of a route's turn's input, the media it adds recorded per call, or refused."""
+# The session a route's turn delivers to, as the input act's admission reads it: its kind registered nowhere, so it
+# reads no images.
+_SESSION_RECORD = SessionRecord.model_construct(id=SESSION, owner="alice", kind="neutral")
 
-    def __init__(self, refusal: str | None = None) -> None:
+
+async def admitted_by_the_act(body: SessionInput, admitted: Collection[str]) -> None:
+    """The input act's admission of ``body`` as a route-delivered input of :data:`SESSION`, acting as alice."""
+    await admit_input(_SESSION_RECORD, body, principal="alice", route_delivered=True, admitted=admitted)
+
+
+class _HoldsNoMedia:
+    """The media store the input act's admission reads, holding no media."""
+
+    async def get(self, media_id: str) -> object | None:
+        return None
+
+
+def serve_media(monkeypatch: pytest.MonkeyPatch, media: object) -> None:
+    """Have the input act's admission read its media from ``media``, a store answering ``get``."""
+    monkeypatch.setattr(media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=media))
+
+
+class MediaAdmission:
+    """The input act's admission of a route's turn's input over a media store it serves, holding every media as a
+    channel's ingest bound it to its message, or none; the media each admission looks up recorded per call."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, held: bool = True) -> None:
         self.calls: list[list[str]] = []
-        self.refusal = refusal
+        self._held = held
+        self._looked_up: list[str] = []
+        serve_media(monkeypatch, self)
+
+    async def get(self, media_id: str) -> object | None:
+        self._looked_up.append(media_id)
+        if not self._held:
+            return None
+        return SimpleNamespace(media_id=media_id, pending=False, owner_principal=None, kind=None)
 
     async def __call__(self, body: SessionInput, admitted: Collection[str]) -> None:
-        await admitted_by_the_act(body)
-        added = [media_id for media_id in body.attachments if media_id not in admitted]
-        if not added:
-            return
-        self.calls.append(added)
-        if self.refusal is not None:
-            raise BadRequestError(self.refusal)
+        looked_up: list[str] = []
+        self._looked_up = looked_up
+        try:
+            await admitted_by_the_act(body, admitted)
+        finally:
+            if looked_up:
+                self.calls.append(looked_up)
 
 
 def admitting(opening: RouteTurnOpening, admission: MediaAdmission) -> RouteTurnOpening:

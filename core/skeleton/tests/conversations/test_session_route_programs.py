@@ -75,7 +75,7 @@ async def test_the_start_program_builds_the_whole_input_the_turn_is_handed(conve
         operator_send("o1", THREAD_BASE_EPOCH + 1),
         delivered_message("m1", THREAD_BASE_EPOCH + 2),
     )
-    admitted = MediaAdmission()
+    admitted = MediaAdmission(monkeypatch)
 
     opening = admitting(turn_opening("m1", "hi"), admitted)
     opening = replace(opening, body=opening.body.model_copy(update={"attachments": [X2]}))
@@ -234,7 +234,7 @@ async def test_a_media_the_input_act_refuses_fails_the_opening(conversations_env
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, _program_route(target_kind, f'{{text: "see", attachments: ["{X1}"]}}'))
     await seed(delivered_message("m1", THREAD_BASE_EPOCH))
-    admitted = MediaAdmission(refusal=f"media {X1} is unknown, expired or not yours")
+    admitted = MediaAdmission(monkeypatch, held=False)
 
     with pytest.raises(StartProgramError, match="is unknown, expired or not yours"):
         await RouteTurns().open(admitting(turn_opening("m1", "hi"), admitted))
