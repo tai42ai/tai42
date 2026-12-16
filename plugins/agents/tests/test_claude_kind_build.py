@@ -362,7 +362,8 @@ def test_a_build_after_one_stopped_part_way_removes_what_the_stopped_version_wro
     _build(disk, agent_template(version=3), built, stopped)
     assert _tree(tmp_path) == {
         "home": None,
-        "home/plugins": None,
+        "home/.tai42": None,
+        "home/.tai42/plugins": None,
         "workspace": None,
         "workspace/.claude": None,
         "workspace/.claude/commands": None,
