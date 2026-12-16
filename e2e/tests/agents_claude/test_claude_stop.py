@@ -10,8 +10,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import close, event, state
+from tai42_e2e.session_driving import SESSION_DEADLINE, close, event, events_named, state
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.waiting import wait_for_async
 
 from ._claude_support import (
     BASH_ALLOWED,
@@ -104,22 +105,26 @@ async def test_a_turn_of_the_engine_s_own_is_stopped_as_a_platform_turn_is(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     background = tool_call("Bash", command="sleep 8", run_in_background=True, description="Wait")
-    llm_stub.script([background, DONE, DONE])
+    # The turn the task's end begins runs a command that outlasts the stop.
+    llm_stub.script(
+        [background, DONE, tool_call("Bash", command="timeout 60 tail -f /dev/null", description="Wait"), DONE]
+    )
     api = await signed_in(claude_agent_stack, uniq)
     session_id = await claude_session(api, uniq, keep_running=True, kind_settings=BASH_ALLOWED)
     number = await sent_turn(api, session_id, "wait in the background")
     await turn_ended(api, session_id, number)
-    # The model of the turn the task's end begins is held past the stop.
-    llm_stub.hold()
 
     own = number + 1
     started = await turn_started(api, session_id, own)
     assert started["data"]["origin"]["source"] == "engine"
-    await model_held(llm_stub)
+
+    async def own_command_runs() -> bool:
+        return any(frame["turn"] == own for frame in await events_named(api, session_id, "tool.call"))
+
+    await wait_for_async(own_command_runs, deadline=SESSION_DEADLINE, message=f"turn {own} never ran its command")
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": own}
 
     assert (await turn_ended(api, session_id, own))["data"]["stopped"] is True
-    llm_stub.release()
     await state(api, session_id, "idle")
     await close(api, session_id)
 
