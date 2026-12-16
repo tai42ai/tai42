@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -78,6 +80,20 @@ async def test_a_text_turn_logs_its_final_and_ends_with_the_model_s_figures_in_o
     row = await turn_row(api, session_id, number, ended=True)
     assert (row["inputTokens"], row["outputTokens"], row["costUsd"]) == (3, 5, usage["cost_usd"]), row
     await state(api, session_id, "idle")
+    await close(api, session_id)
+
+
+async def test_claude_code_reads_no_instructions_file_of_the_host(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    llm_stub.script([_DONE])
+    api, session_id, _ = await _turn(claude_agent_stack, uniq)
+
+    (asked,) = llm_stub.message_turns
+    # Claude Code hands the model each instructions file it read as "Contents of <path> (<whose>)".
+    read = [Path(path) for path in re.findall(r"Contents of (\S+) \(", json.dumps(asked))]
+    workspace = session_workspace(claude_agent_stack, session_id)
+    assert [path for path in read if not path.is_relative_to(workspace)] == [], read
     await close(api, session_id)
 
 

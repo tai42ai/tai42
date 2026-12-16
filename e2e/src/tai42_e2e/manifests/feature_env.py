@@ -23,6 +23,17 @@ if TYPE_CHECKING:
 PUBLIC_BASE_URL = "https://e2e.local"
 
 
+#: The parent of every stack's fake sandbox disks: one with no home among its own parents. A program a session
+#: runs reads its working directory's parents, as Claude Code reads each parent's ``CLAUDE.md`` and ``.claude``,
+#: so a disk under a home would hand the session that home's files.
+SANDBOX_FAKE_PARENT = "/tmp"
+
+
+def sandbox_fake_root(res: StackResources) -> str:
+    """The directory of the stack's fake sandbox disks."""
+    return os.path.join(SANDBOX_FAKE_PARENT, f"{res.bus_namespace}-sandbox-fake")
+
+
 def _switch() -> HarnessSettings:
     """The REAL/MOCK switch for this pytest process, read fresh from the ambient
     ``TAI_E2E_`` env (the same construction the published plugin uses). Empty
@@ -205,7 +216,7 @@ def _base_env(res: StackResources, variants: Variants) -> dict[str, str]:
     env["TAI_URL_GUARD_ALLOW_CIDRS"] = json.dumps(["127.0.0.0/8", "::1/128"])
     # The process-based fake sandbox's disks, on a per-stack dir every worker of the stack
     # shares, as its workers share the stack's sandbox ledger.
-    env[ROOT_SETTING] = os.path.join(res.storage_root, "sandbox-fake")
+    env[ROOT_SETTING] = sandbox_fake_root(res)
     # Every skeleton store (versioning, tool_meta, connectors, marketplace, access
     # control) binds to the ``default`` named database, which points at this stack's
     # isolated PG clone. Declaring the default database configures them all — a store

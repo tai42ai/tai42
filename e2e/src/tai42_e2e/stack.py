@@ -190,6 +190,10 @@ class TaiStack:
         self.procs.clear()
         if not self.infra.settings.keep_stacks:
             shutil.rmtree(self.root, ignore_errors=True)
+            # The fake sandbox's disks lie outside the stack's own directory.
+            sandbox_root = self.config.env.get(ROOT_SETTING)
+            if sandbox_root is not None:
+                shutil.rmtree(sandbox_root, ignore_errors=True)
         if errors:
             raise RuntimeError("stack teardown found leaks:\n  " + "\n  ".join(errors))
 
