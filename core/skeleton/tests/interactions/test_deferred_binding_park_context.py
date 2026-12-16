@@ -48,7 +48,7 @@ from tai42_skeleton.states.context import current_state_context
 
 from .._interactions_store import configure_interactions_store
 from ..tools._fake_states_facet import FakeStates, fake_app
-from ._continuation_support import await_continuation_tasks, make_wired
+from ._continuation_support import await_continuation_tasks, make_wired, owe_continuation
 from .test_park_deferred_binding import _seed_ticket, _terminal_stub
 
 _PARK_CONTEXT = StateContext(
@@ -185,7 +185,7 @@ async def test_a_give_up_applies_the_update_under_the_parks_context(wired, tools
 
     register_park_giveup_handler(_give_up)
 
-    await giveup_delivery.deliver_park_giveup(wired.store, _parked_request(subject_expr), fingerprint=None)
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _parked_request(subject_expr)))
 
     _assert_applied_once_and_delivered(states, tools)
 
@@ -208,7 +208,7 @@ async def test_a_give_up_delivers_a_typed_outcome_as_the_json_a_drive_delivers(w
         }
     )
 
-    await giveup_delivery.deliver_park_giveup(wired.store, request, fingerprint=None)
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request))
 
     ((_state, subject, ops, _op_id, _origin),) = states.apply_calls
     assert subject == _PARK_SUBJECT

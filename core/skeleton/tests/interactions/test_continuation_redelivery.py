@@ -1,7 +1,8 @@
 """The reaper's continuation-due redelivery: the ``due_continuations`` scan, the
 ``claim_continuation_retry`` backoff (idempotent within a window), orphan
 reconciliation (``CONTINUATION_DROPPED``) with the loud terminal give-up, and
-per-pass resilience to a poison member.
+per-pass resilience to a poison member; the resume's deadline, its give-up stage and its close at
+the bound; and a drive's end completing the kills its taken-down run owes.
 """
 
 from __future__ import annotations
@@ -9,12 +10,27 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import InteractionResponse, SuspendedInteraction
+from tai42_contract.app import tai42_app
+from tai42_contract.interactions import (
+    PARK_COMPLETION_FAILED,
+    PARK_COMPLETION_SUCCEEDED,
+    AnswerFormat,
+    DeliveryAddress,
+    InteractionRequest,
+    InteractionResponse,
+    ParkRunTakenDownError,
+    RunTerminalFailed,
+    SuspendedInteraction,
+)
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.interactions import park_giveup, park_kill
+from tai42_kit.interactions.park_index import DriveInProgressError
 
+from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -25,8 +41,19 @@ from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.hooks_manager import RecordingHooksManager
 from .._interactions_store import configure_interactions_store
-from ._continuation_support import async_req, await_continuation_tasks, drain, make_wired, record_frame_binds, seed_due
+from ._continuation_support import (
+    async_req,
+    await_continuation_tasks,
+    bind_no_identity,
+    drain,
+    drive_resumed_run,
+    make_wired,
+    owe_continuation,
+    record_frame_binds,
+    seed_due,
+)
 
 # A park that captured a subject and an actor, and the context its resumed run drives under.
 _CAPTURED = StateContext(
@@ -192,7 +219,7 @@ async def test_redelivery_reconciles_orphan_index_member(wired):
     assert await wired.store.due_continuations(wired.fake, now + timedelta(hours=1)) == []
 
 
-async def test_redelivery_pass_logs_loud_terminal_drop(wired, caplog):
+async def test_redelivery_pass_logs_loud_terminal_drop_and_emits_the_resume_abandoned_event(wired, caplog, events):
     # When a due record's retention horizon has lapsed (its hash TTL-expired, leaving an
     # orphan index member), the redelivery pass reconciles it AND emits a LOUD terminal
     # give-up — never 24h of errors then silence. It fires nothing and returns 0.
@@ -201,8 +228,11 @@ async def test_redelivery_pass_logs_loud_terminal_drop(wired, caplog):
     await wired.fake.zadd(wired.store.continuation_due_index_key, {"ghost": now_ms - 1000})
     caplog.set_level(logging.ERROR)
     assert await reaper_module.redeliver_due_continuations_once() == 0
-    assert any("ghost" in rec.message and "permanently dropped" in rec.message for rec in caplog.records)
+    assert any("ghost" in rec.message and "aged out" in rec.message for rec in caplog.records)
     assert await wired.store.due_continuations(wired.fake, now + timedelta(hours=1)) == []
+    assert [(e.topic, e.payload) for e in events.events] == [
+        (reaper_module.RESUME_ABANDONED_EVENT_TOPIC, {"interaction_id": "ghost", "run_delivery_id": None})
+    ]
 
 
 async def test_redelivery_pass_survives_a_poison_member(wired, monkeypatch, caplog):
@@ -230,3 +260,247 @@ async def test_redelivery_pass_survives_a_poison_member(wired, monkeypatch, capl
     assert await reaper_module.redeliver_due_continuations_once() == 1
     assert fired == ["healthy"]
     assert any("poison" in rec.message and "skipping it this pass" in rec.message for rec in caplog.records)
+
+
+# --- the resume's deadline, its give-up and its bound -------------------------------------------
+
+_ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
+_K1 = "tai42:chained-park:k1"
+
+
+@pytest.fixture
+def events(monkeypatch) -> RecordingHooksManager:
+    hooks = RecordingHooksManager()
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    return hooks
+
+
+@pytest.fixture
+def tools(monkeypatch) -> list[dict[str, Any]]:
+    """Every address fire, recorded; the run's address is ``deliver_tool``."""
+    fired: list[dict[str, Any]] = []
+
+    async def run_tool(key, arguments, *, offload_sync=False, continues_chain=None):
+        fired.append({"key": key, **dict(arguments)})
+
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=SimpleNamespace(run_tool=run_tool), channels=None))
+    return fired
+
+
+@pytest.fixture
+def seams(monkeypatch) -> SimpleNamespace:
+    """Isolated give-up and kill seams; the frame binds no identity."""
+    monkeypatch.setattr(park_giveup, "_park_giveup_handlers", [])
+    monkeypatch.setattr(park_kill, "_park_kill_handlers", [])
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    return SimpleNamespace(giveup=park_giveup.register_park_giveup_handler, kill=park_kill.register_park_kill_handler)
+
+
+def _now_ms() -> int:
+    return int(datetime.now(UTC).timestamp() * 1000)
+
+
+def _addressed(iid: str, run_delivery_id: str, *, chain_keys: list[str] | None = None) -> InteractionRequest:
+    now = datetime.now(UTC)
+    return InteractionRequest(
+        interaction_id=iid,
+        group_id="ag",
+        question="?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=f"reply:{iid}",
+        created_at=now,
+        timeout_at=now + timedelta(hours=1),
+        mode="async",
+        continuation_tool="resume_tool",
+        continuation_identity="svc-key",
+        expiry_at=now + timedelta(hours=1),
+        run_delivery_id=run_delivery_id,
+        delivery=_ADDRESS,
+        chain_keys=chain_keys or [],
+    )
+
+
+async def test_a_resume_past_its_deadline_opens_its_give_up_once_then_closes_at_its_bound(
+    wired, monkeypatch, tools, seams, events
+):
+    monkeypatch.setattr(reaper_module, "InteractionStore", lambda _prefix: wired.store)
+
+    async def _never(interaction_id, failure):
+        raise RuntimeError("the give-up never completes")
+
+    seams.giveup(_never)
+    horizon_ms = wired.settings.idle_ttl_seconds * 1000
+    before = _now_ms()
+    await owe_continuation(wired, _addressed("ow", "rd-ow"))
+    record = await wired.fake.hgetall(wired.store.continuation_due_key("ow"))
+    assert before + horizon_ms <= int(record["deadline_ms"]) <= _now_ms() + horizon_ms
+    assert await wired.fake.ttl(wired.store.continuation_due_key("ow")) > wired.settings.idle_ttl_seconds
+
+    # Past the deadline: the give-up stage opens once, its backoff restarting at the base delay.
+    await wired.fake.hset(wired.store.continuation_due_key("ow"), "deadline_ms", str(_now_ms() - 1000))
+    pass_at = _now_ms()
+    await reaper_module.redeliver_due_continuations_once()
+    record = await wired.fake.hgetall(wired.store.continuation_due_key("ow"))
+    assert int(record["giveup_since"]) >= pass_at
+    assert record["attempts"] == "0"
+    base_ms = int(wired.settings.redelivery_delay_seconds * 1000)
+    next_at = await wired.fake.zscore(wired.store.continuation_due_index_key, "ow")
+    assert pass_at + base_ms <= next_at <= _now_ms() + base_ms
+    assert tools == []
+
+    # At the deadline plus one horizon: the run's FAILED, the event once, the record and the member cleared.
+    await wired.fake.hset(wired.store.continuation_due_key("ow"), "deadline_ms", str(_now_ms() - horizon_ms - 1000))
+    await wired.fake.zadd(wired.store.continuation_due_index_key, {"ow": 0})
+    await reaper_module.redeliver_due_continuations_once()
+
+    assert [(f["key"], f["status"]) for f in tools] == [("deliver_tool", PARK_COMPLETION_FAILED)]
+    assert [e.topic for e in events.events] == [reaper_module.RESUME_ABANDONED_EVENT_TOPIC]
+    assert not await wired.store.continuation_due_present(wired.fake, "ow")
+    assert await wired.store.run_members(wired.fake, "rd-ow") == []
+    assert await wired.store.due_continuations(wired.fake, datetime.now(UTC) + timedelta(days=9)) == []
+
+
+async def test_a_give_up_a_live_drive_turns_away_moves_the_deadline_and_the_drives_end_lands_whole(
+    wired, monkeypatch, tools, seams, events
+):
+    monkeypatch.setattr(reaper_module, "InteractionStore", lambda _prefix: wired.store)
+
+    async def _live(interaction_id, failure):
+        raise DriveInProgressError("thread-1", interaction_id)
+
+    seams.giveup(_live)
+    await owe_continuation(wired, _addressed("lv", "rd-lv"), deadline_ms=_now_ms() - 1000)
+    await wired.fake.hset(wired.store.continuation_due_key("lv"), "giveup_since", str(_now_ms() - 500))
+    before = _now_ms()
+
+    await reaper_module.redeliver_due_continuations_once()
+
+    record = await wired.fake.hgetall(wired.store.continuation_due_key("lv"))
+    assert int(record["deadline_ms"]) >= before + wired.settings.idle_ttl_seconds * 1000
+    assert "giveup_since" not in record
+    assert tools == []
+
+    async def _terminal(*_args, **_kwargs):
+        return {"done": True}
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _terminal)
+    await drive_resumed_run(
+        wired, tool="resume_tool", interaction_id="lv", delivery=_ADDRESS, run_delivery_id="rd-lv", ticket=False
+    )
+    assert [(f["key"], f["status"]) for f in tools] == [("deliver_tool", PARK_COMPLETION_SUCCEEDED)]
+    assert not await wired.store.continuation_due_present(wired.fake, "lv")
+    assert events.events == []
+
+
+async def _ends_with_a_terminal() -> Any:
+    return {"done": True}
+
+
+async def _ends_with_a_failure() -> Any:
+    raise RunTerminalFailed({"why": "failed"})
+
+
+async def _ends_with_a_plain_raise() -> Any:
+    raise RuntimeError("the drive broke")
+
+
+async def _ends_finding_the_run_taken_down() -> Any:
+    raise ParkRunTakenDownError("its run was taken down")
+
+
+@pytest.mark.parametrize("chained", [False, True], ids=["unchained", "chained"])
+@pytest.mark.parametrize("receives_outcome", [False, True], ids=["receiver-less", "live receiver"])
+@pytest.mark.parametrize(
+    ("ending", "raises"),
+    [
+        (_ends_with_a_terminal, (None, None)),
+        (_ends_with_a_failure, (None, RunTerminalFailed)),
+        (_ends_with_a_plain_raise, (RuntimeError, RuntimeError)),
+        (_ends_finding_the_run_taken_down, (None, ParkRunTakenDownError)),
+    ],
+    ids=["terminal", "failure", "plain raise", "run taken down"],
+)
+async def test_a_drive_ending_under_a_taken_down_run_completes_the_kills_it_owes(
+    wired, monkeypatch, tools, seams, events, ending, raises, receives_outcome, chained
+):
+    from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
+
+    from tai42_skeleton.interactions.kill import kill_park
+
+    monkeypatch.setattr(reaper_module, "InteractionStore", lambda _prefix: wired.store)
+    chain_keys = [_K1] if chained else []
+    holding = {"on": False}
+    ended: list[str] = []
+
+    async def _driver(key: str, reason: str) -> bool:
+        if key == "dk" and holding["on"]:
+            raise DriveInProgressError("thread-1", key)
+        ended.append(key)
+        return True
+
+    seams.kill(_driver, continuation_tool="resume_tool")
+    await owe_continuation(
+        wired, _addressed("dk", "rd-dk", chain_keys=chain_keys), first_attempt_at_ms=_now_ms() + 60_000
+    )
+
+    async def _drive(*_args, **_kwargs):
+        holding["on"] = True
+        try:
+            await kill_park(wired.fake, wired.store, "dk", None, reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN)
+            assert await wired.store.read_kill_due(wired.fake, "dk") is not None
+            return await ending()
+        finally:
+            holding["on"] = False
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _drive)
+    expected = raises[1] if receives_outcome else raises[0]
+    drive = drive_resumed_run(
+        wired,
+        tool="resume_tool",
+        interaction_id="dk",
+        delivery=_ADDRESS,
+        run_delivery_id="rd-dk",
+        ticket=False,
+        receives_outcome=receives_outcome,
+    )
+    if expected is None:
+        await drive
+    else:
+        with pytest.raises(expected):
+            await drive
+
+    assert ended == ["dk", *chain_keys]
+    assert [(f["key"], f["status"]) for f in tools] == [("deliver_tool", PARK_COMPLETION_WITHDRAWN)]
+    assert await wired.store.read_kill_due(wired.fake, "dk") is None
+    assert await wired.store.run_members(wired.fake, "rd-dk") == []
+    assert await wired.store.due_kills(wired.fake, datetime.now(UTC) + timedelta(days=9)) == []
+    assert await reaper_module.redeliver_due_kills_once() == 0
+    assert events.events == []
+
+
+async def test_an_ordinary_drives_end_reads_the_runs_mark_once_and_completes_nothing(wired, monkeypatch, tools, seams):
+    reads: list[str] = []
+    real = wired.store.run_killed
+
+    async def _run_killed(r, run_delivery_id):
+        reads.append(run_delivery_id)
+        return await real(r, run_delivery_id)
+
+    monkeypatch.setattr(wired.store, "run_killed", _run_killed)
+    fired: list[str] = []
+
+    async def _driver(key: str, reason: str) -> bool:
+        fired.append(key)
+        return True
+
+    seams.kill(_driver, continuation_tool="resume_tool")
+
+    async def _terminal(*_args, **_kwargs):
+        return {"done": True}
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _terminal)
+    await drive_resumed_run(wired, tool="resume_tool", interaction_id="od", delivery=_ADDRESS, run_delivery_id="rd-od")
+
+    assert reads == ["rd-od"]
+    assert fired == []
+    assert [(f["key"], f["status"]) for f in tools] == [("deliver_tool", PARK_COMPLETION_SUCCEEDED)]

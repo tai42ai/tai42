@@ -340,6 +340,28 @@ def _kill_due_mapping(
     return mapping
 
 
+def decode_kill_due(interaction_id: str, fields: dict[str, str]) -> KillDue:
+    """The :class:`KillDue` a record's ``fields`` hold; a field every writer sets (``terminal``) is required."""
+    raw_delivery = fields.get("delivery")
+    raw_subjects = fields.get("subjects")
+    raw_context = fields.get("state_context")
+    return KillDue(
+        interaction_id=interaction_id,
+        reason=fields.get("reason", ""),
+        attempts=int(fields["attempts"]),
+        deadline_ms=int(fields["deadline_ms"]),
+        terminal=fields["terminal"],
+        delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
+        run_delivery_id=fields.get("run_delivery_id"),
+        subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
+        chain_keys=decode_chain_keys(fields),
+        continuation_tool=fields.get("continuation_tool"),
+        identity=fields.get("identity"),
+        fingerprint=fields.get("fingerprint"),
+        state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
+    )
+
+
 @dataclass(frozen=True)
 class SettleDue:
     """The settle a question's end owes the channel that delivered it — the channel settle's outbox.

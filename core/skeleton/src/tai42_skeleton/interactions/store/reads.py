@@ -30,8 +30,10 @@ from . import serde, ttl
 from .keys import _StoreKeys
 from .pending_order import PendingPosition, PendingQuestion
 from .records import (
+    KillDue,
     KillTarget,
     decode_chain_keys,
+    decode_kill_due,
     subjects_descriptor,
 )
 
@@ -227,6 +229,13 @@ class _StoreReads(_StoreKeys):
         it when the run is taken down.
         """
         return bool(await r.exists(self.continuation_due_key(interaction_id)))
+
+    async def read_kill_due(self, r: Redis, interaction_id: str) -> KillDue | None:
+        """``interaction_id``'s kill-due record, ``None`` where none stands."""
+        raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.kill_due_key(interaction_id)))
+        if not raw:
+            return None
+        return decode_kill_due(interaction_id, {serde.as_str(k): serde.as_str(v) for k, v in raw.items()})
 
     async def read_kill_target(self, r: Redis, interaction_id: str) -> KillTarget | None:
         """Read the run's delivery identity + subjects off whichever record survives, for a whole-run kill.

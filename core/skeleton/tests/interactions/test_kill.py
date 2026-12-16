@@ -26,6 +26,7 @@ from tai42_contract.interactions import (
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.interactions import park_kill as kit_park_kill
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_kill import register_park_kill_handler
 from tests._fakes.addressing_channels import AddressingChannel
 from tests._fakes.settling_channel import settle_deadline
@@ -537,37 +538,246 @@ async def test_a_kill_redelivered_off_its_record_delivers_the_terminal_as_the_pa
     assert wired.bound_identities == [("svc-key", "fp")]
 
 
-async def test_kill_due_abandoned_past_the_deadline_emits_once_and_commits_no_failed(wired, monkeypatch, kill_handlers):
+@pytest.fixture
+def events(monkeypatch) -> RecordingHooksManager:
     from tai42_skeleton.hooks import cache as hooks_cache
 
     hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    return hooks
+
+
+def _now_ms() -> int:
+    return int(datetime.now(UTC).timestamp() * 1000)
+
+
+async def _past_its_deadline(wired, iid: str) -> None:
+    """Put ``iid``'s kill-due record past its deadline and make it due now."""
+    await wired.fake.hset(wired.store.kill_due_key(iid), "deadline_ms", str(_now_ms() - 1000))
+    await wired.fake.zadd(wired.store.kill_due_index_key, {iid: 0})
+
+
+async def test_past_its_deadline_a_kill_fires_every_key_once_more_and_delivers_its_terminal(
+    wired, monkeypatch, kill_handlers, events, caplog
+):
+    import logging
+
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
-    _register(_recording_handler([]))
-    # A kill-due record already PAST its give-up deadline (the teardown never completed).
-    await wired.fake.hset(
-        wired.store.kill_due_key("dead"),
-        mapping={
-            "reason": "cancelled",
-            "terminal": PARK_COMPLETION_FAILED,
-            "attempts": "3",
-            "deadline_ms": str(int(datetime.now(UTC).timestamp() * 1000) - 1000),
-            "run_delivery_id": "rd-7",
-        },
+    seen: list[str] = []
+    attempts = {"n": 0}
+
+    async def _handler(key: str, reason: str) -> bool:
+        seen.append(key)
+        if key == _K1:
+            raise RuntimeError("the caller's driver cannot end its step")
+        if key == "bd":
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("not yet")
+        return True
+
+    _register(_handler)
+    await _add_park(wired, iid="bd", delivery=_ADDRESS, run_delivery_id="rd-bd", chain_keys=[_K2, _K1])
+    with caplog.at_level(logging.ERROR):
+        await kill_park(wired.fake, wired.store, "bd", "kg", reason="cancelled")
+    assert seen == ["bd"]
+    await _past_its_deadline(wired, "bd")
+    seen.clear()
+
+    with caplog.at_level(logging.ERROR):
+        assert await reaper_module.redeliver_due_kills_once() == 1
+
+    # The attempt fires bd, then K1 raises; the close at the bound fires every key once more.
+    assert seen == ["bd", _K1, "bd", _K1, _K2]
+    assert any(_K1 in rec.getMessage() and "the close goes on" in rec.getMessage() for rec in caplog.records)
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert [(e.topic, e.payload) for e in events.events] == [
+        (reaper_module.KILL_ABANDONED_EVENT_TOPIC, {"interaction_id": "bd", "run_delivery_id": "rd-bd"})
+    ]
+    assert not await _kill_due_present(wired, "bd")
+    assert await wired.store.run_members(wired.fake, "rd-bd") == []
+    assert await reaper_module.redeliver_due_kills_once() == 0
+    assert len(events.events) == 1
+
+
+def _live_drive_handler(holding: dict[str, bool], key: str):
+    """A neutral driver whose step ``key`` a live drive holds while ``holding["on"]``."""
+
+    async def _handler(fired: str, reason: str) -> bool:
+        if fired == key and holding["on"]:
+            raise DriveInProgressError("thread-1", fired)
+        return True
+
+    return _handler
+
+
+async def test_a_kill_a_live_drive_turns_away_moves_its_deadline_and_never_reaches_the_bound(
+    wired, monkeypatch, kill_handlers, events
+):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    holding = {"on": True}
+    _register(_live_drive_handler(holding, "lv"))
+    await _add_park(wired, iid="lv", delivery=_ADDRESS, run_delivery_id="rd-lv")
+    await kill_park(wired.fake, wired.store, "lv", "kg", reason="cancelled")
+
+    for _ in range(3):
+        await _past_its_deadline(wired, "lv")
+        before = _now_ms()
+        assert await reaper_module.redeliver_due_kills_once() == 1
+        due = await wired.store.read_kill_due(wired.fake, "lv")
+        assert due is not None
+        assert due.deadline_ms >= before + wired.settings.idle_ttl_seconds * 1000
+
+    assert _deliver_statuses(tools) == []
+    assert events.events == []
+
+
+async def test_a_kill_whose_driver_is_not_ready_moves_nothing_and_closes_at_the_bound(
+    wired, monkeypatch, kill_handlers, events
+):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_owning_handler(set(), [], not_ready={"nr2"}))
+    await _add_park(wired, iid="nr2", delivery=_ADDRESS, run_delivery_id="rd-nr2")
+    await kill_park(wired.fake, wired.store, "nr2", "kg", reason="cancelled")
+    deadline = (await wired.store.read_kill_due(wired.fake, "nr2")).deadline_ms
+
+    await wired.fake.zadd(wired.store.kill_due_index_key, {"nr2": 0})
+    assert await reaper_module.redeliver_due_kills_once() == 1
+    assert (await wired.store.read_kill_due(wired.fake, "nr2")).deadline_ms == deadline
+
+    await _past_its_deadline(wired, "nr2")
+    assert await reaper_module.redeliver_due_kills_once() == 1
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert [e.topic for e in events.events] == [reaper_module.KILL_ABANDONED_EVENT_TOPIC]
+    assert not await _kill_due_present(wired, "nr2")
+
+
+async def test_a_second_revoke_of_a_park_whose_kill_is_owed_writes_nothing(wired, monkeypatch, kill_handlers):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_owning_handler(set(), [], not_ready={"rv"}))
+    from tai42_contract.interactions import InteractionResponse
+
+    await _add_park(wired, iid="rv", delivery=_ADDRESS, run_delivery_id="rd-rv")
+    now = datetime.now(UTC)
+    await wired.store.record_answer(
+        wired.fake,
+        InteractionResponse(interaction_id="rv", answer="y", answered_by="op", answered_at=now),
+        "kg",
+        60,
+        continuation_horizon=3600,
+        continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
-    await wired.fake.zadd(wired.store.kill_due_index_key, {"dead": 0})
+    await kill_park(wired.fake, wired.store, "rv", "kg", reason="cancelled")
+    # The answered park's state stands, so a second revoke reaches the store's kill write.
+    assert await wired.store.get_state(wired.fake, "rv") is not None
+    first = await wired.fake.hgetall(wired.store.kill_due_key("rv"))
+    await wired.fake.hset(wired.store.kill_due_key("rv"), "attempts", "2")
 
-    assert await reaper_module.redeliver_due_kills_once() == 0
+    assert await kill_park(wired.fake, wired.store, "rv", "kg", reason="cancelled") == "gone"
 
-    # Emitted ONCE, carrying the run identity; NO door FAILED committed; the record is cleared.
-    assert len(hooks.events) == 1
-    assert hooks.events[0].topic == reaper_module.KILL_ABANDONED_EVENT_TOPIC == "interactions_kill_abandoned"
-    assert hooks.events[0].payload == {"interaction_id": "dead", "run_delivery_id": "rd-7"}
-    assert not any(c["key"] == "deliver_tool" for c in tools.calls)
-    assert not await _kill_due_present(wired, "dead")
-    # No later pass redelivers it.
-    assert await reaper_module.redeliver_due_kills_once() == 0
-    assert len(hooks.events) == 1
+    second = await wired.fake.hgetall(wired.store.kill_due_key("rv"))
+    assert second["deadline_ms"] == first["deadline_ms"]
+    assert second["attempts"] == "2"
+
+
+async def test_two_answered_parks_of_one_run_close_at_the_bound_with_the_index_empty(
+    wired, monkeypatch, kill_handlers, events
+):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_owning_handler(set(), [], not_ready={"a1", "a2"}))
+    await _answered_park_with_expired_state(wired, iid="a1", run_delivery_id="rd-aa")
+    await _answered_park_with_expired_state(wired, iid="a2", run_delivery_id="rd-aa")
+    await kill_park(wired.fake, wired.store, "a1", "kg", reason="cancelled")
+    assert sorted(await wired.store.run_members(wired.fake, "rd-aa")) == ["a1", "a2"]
+
+    await _past_its_deadline(wired, "a1")
+    await _past_its_deadline(wired, "a2")
+    assert await reaper_module.redeliver_due_kills_once() == 2
+
+    assert await wired.store.run_members(wired.fake, "rd-aa") == []
+    assert not await _kill_due_present(wired, "a1")
+    assert not await _kill_due_present(wired, "a2")
+    # Each close delivers the run's one terminal, keyed by the run's completion id, so it lands once.
+    fires = [c["arguments"] for c in tools.calls if c["key"] == "deliver_tool"]
+    assert {(f["status"], f["completion_id"]) for f in fires} == {(PARK_COMPLETION_FAILED, run_completion_id("rd-aa"))}
+    assert sorted(e.payload["interaction_id"] for e in events.events) == ["a1", "a2"]
+
+
+async def test_an_attempt_failing_before_any_handler_on_every_pass_closes_at_the_bound(
+    wired, monkeypatch, kill_handlers, events
+):
+    from tai42_skeleton.interactions import park_turn_writes
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    seen: list[str] = []
+    _register(_owning_handler({"fb", _K1}, seen))
+
+    async def _finish(turn_id: str) -> int:
+        raise ConnectionError("states store down")
+
+    monkeypatch.setattr(park_turn_writes, "finish_outcome_writes_unmade", _finish)
+    await _add_park(wired, iid="fb", delivery=_ADDRESS, run_delivery_id="rd-fb", turn_id="t-9", chain_keys=[_K1])
+    await kill_park(wired.fake, wired.store, "fb", "kg", reason="cancelled")
+    await wired.fake.zadd(wired.store.kill_due_index_key, {"fb": 0})
+    assert await reaper_module.redeliver_due_kills_once() == 1
+    assert seen == []
+    assert await _kill_due_present(wired, "fb")
+
+    await _past_its_deadline(wired, "fb")
+    assert await reaper_module.redeliver_due_kills_once() == 1
+
+    assert seen == ["fb", _K1]
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert not await _kill_due_present(wired, "fb")
+    assert await wired.store.run_members(wired.fake, "rd-fb") == []
+
+
+async def test_a_kill_held_off_by_a_live_drive_keeps_its_run_refused_until_the_drive_ends_and_completes_it(
+    wired, monkeypatch, kill_handlers, events
+):
+    from tai42_contract.interactions import ParkRunTakenDownError, SuspendedInteraction
+    from tai42_contract.tools import RunDelivery, run_delivery
+
+    from tai42_skeleton.runs.chokepoint import resume_origin
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    holding = {"on": True}
+    _register(_live_drive_handler(holding, "hd"))
+    await _answered_park_with_expired_state(wired, iid="hd", run_delivery_id="rd-hd")
+    await kill_park(wired.fake, wired.store, "hd", "kg", reason="cancelled")
+    mark = wired.store.run_killed_key("rd-hd")
+    record = wired.store.kill_due_key("hd")
+
+    for _ in range(3):
+        # Time passes: the mark and the record near their ends while the drive holds the step.
+        await wired.fake.expire(mark, 5)
+        await wired.fake.expire(record, 5)
+        await _past_its_deadline(wired, "hd")
+        assert await reaper_module.redeliver_due_kills_once() == 1
+        assert await wired.fake.ttl(record) > 5
+        assert await wired.fake.ttl(mark) >= await wired.fake.ttl(record)
+
+    with resume_origin("hd"), run_delivery(RunDelivery("rd-hd", _ADDRESS)), pytest.raises(ParkRunTakenDownError):
+        await authorization.assert_resume_authorized("hd")
+    with pytest.raises(ParkRunTakenDownError):
+        await _add_park(wired, iid="new", delivery=_ADDRESS, run_delivery_id="rd-hd")
+    assert await wired.store.get_state(wired.fake, "new") is None
+    assert _deliver_statuses(tools) == []
+
+    async def _drive_ends(*_args: Any, **_kwargs: Any) -> Any:
+        holding["on"] = False
+        return SuspendedInteraction(interaction_id="hd")
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _drive_ends)
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    await drive_resumed_run(
+        wired, tool="resume_tool", interaction_id="hd", delivery=_ADDRESS, run_delivery_id="rd-hd", ticket=False
+    )
+
+    assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
+    assert not await _kill_due_present(wired, "hd")
+    assert await wired.store.run_members(wired.fake, "rd-hd") == []
+    assert events.events == []
 
 
 # --- expiry: kill vs resume --------------------------------------------------------------

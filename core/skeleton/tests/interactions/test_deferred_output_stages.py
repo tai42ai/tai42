@@ -52,7 +52,13 @@ from tai42_skeleton.tools.stage_frames import (
 )
 
 from .._interactions_store import configure_interactions_store
-from ._continuation_support import await_continuation_tasks, bind_identity_without_authentication, make_wired, seed_due
+from ._continuation_support import (
+    await_continuation_tasks,
+    bind_identity_without_authentication,
+    make_wired,
+    owe_continuation,
+    seed_due,
+)
 
 KEY = "tai42:chained-park:k"
 MAP_FAILED = "preset 'p' output map failed"
@@ -425,7 +431,7 @@ async def test_a_give_up_success_passes_the_terminal_stage(wired, monkeypatch) -
 
     register_park_giveup_handler(_handler)
     stages = PresetParkStages(terminal=[_mapping("{v: .}")])
-    await giveup_delivery.deliver_park_giveup(wired.store, _request(stages), fingerprint=None)
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request(stages)))
     fire = _delivered(tools)
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == {"v": "the caller's answer"}
@@ -439,7 +445,7 @@ async def test_a_give_up_success_the_terminal_stage_refuses_is_delivered_failed(
 
     register_park_giveup_handler(_handler)
     await giveup_delivery.deliver_park_giveup(
-        wired.store, _request(PresetParkStages(terminal=[_failing()])), fingerprint=None
+        wired.store, await owe_continuation(wired, _request(PresetParkStages(terminal=[_failing()])))
     )
     fire = _delivered(tools)
     assert fire["status"] == PARK_COMPLETION_FAILED
@@ -456,7 +462,7 @@ async def test_a_give_up_handler_reads_the_chained_stages_of_the_park(wired, mon
 
     register_park_giveup_handler(_handler)
     stages = PresetParkStages(chained={KEY: [_mapping("{v: .}")]})
-    await giveup_delivery.deliver_park_giveup(wired.store, _request(stages), fingerprint=None)
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request(stages)))
     assert seen == [RunFailed(outcome={"tai42:resume_abandoned": True})]
 
 

@@ -60,6 +60,7 @@ from tai42_skeleton.interactions.delivery_ladder import (
     end_unbound_park,
     is_nonterminal,
 )
+from tai42_skeleton.interactions.drive_end import completing_owed_kills
 from tai42_skeleton.interactions.park_turn_writes import (
     finish_turn_writes_unmade,
     held_turn,
@@ -542,6 +543,10 @@ async def drive_and_deliver(
     so a run that parked to ask writes the door updates the pause dropped; never on a
     ``RunTerminalFailed`` or a re-park, matching the live apply which runs only on a clean output.
 
+    Past its whole body, its frame left, a drive of a park with a run completes the kills its run
+    owes where the run was taken down meanwhile (:func:`completing_owed_kills`), at every return and
+    every raise it ends through.
+
     A receiver-less terminal is delivered only while the resume's continuation-due ticket stands;
     the kill seam clears the ticket of every park it reaches — siblings and nested runs alike — so
     a resume that was already driving when the kill landed delivers nothing. A drive the facet
@@ -593,7 +598,7 @@ async def drive_and_deliver(
         if receives_outcome or run_delivery_id is None or delivery is None or park_thread is None
         else working_signal.hold(run_completion_id(run_delivery_id), thread_id=park_thread)
     )
-    async with AsyncExitStack() as frame:
+    async with completing_owed_kills(store, run_delivery_id), AsyncExitStack() as frame:
         try:
             await frame.enter_async_context(
                 _continuation_scope(

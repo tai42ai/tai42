@@ -59,7 +59,12 @@ from tai42_skeleton.runs.chokepoint import get_resume_lineage, get_resume_origin
 from tai42_skeleton.tools.stage_frames import stage_frame
 
 from .._interactions_store import configure_interactions_store
-from ._continuation_support import await_continuation_tasks, bind_identity_without_authentication, make_wired
+from ._continuation_support import (
+    await_continuation_tasks,
+    bind_identity_without_authentication,
+    make_wired,
+    owe_parked_continuation,
+)
 
 OUTER = "tai42:chained-park:outer"
 INNER = "tai42:chained-park:inner"
@@ -258,7 +263,7 @@ async def _inline_visit(wired: SimpleNamespace, state: InteractionState) -> None
 
 async def _give_up(wired: SimpleNamespace, state: InteractionState, probe: _ProbeDriver) -> None:
     register_park_giveup_handler(probe.give_up)
-    await giveup_delivery.deliver_park_giveup(wired.store, state.request, fingerprint="fp-1")
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_parked_continuation(wired, state.request))
 
 
 async def _drive(door: str, wired: SimpleNamespace, state: InteractionState, probe: _ProbeDriver) -> None:
@@ -420,7 +425,7 @@ async def test_the_give_up_runs_its_handler_under_the_parks_lineage(wired, probe
         seen.append(get_resume_lineage())
 
     register_park_giveup_handler(_handler)
-    await giveup_delivery.deliver_park_giveup(wired.store, state.request, fingerprint="fp-1")
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_parked_continuation(wired, state.request))
     assert seen == [(OUTER, INNER)]
     assert get_resume_lineage() == ()
 

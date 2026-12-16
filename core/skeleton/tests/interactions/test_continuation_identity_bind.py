@@ -54,7 +54,7 @@ from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._interactions_store import configure_interactions_store
 from ..access_control.conftest import FakeAccessControlPg, install_access_control_stores
 from ..access_control.conftest import FakeRedis as AccessControlRedis
-from ._continuation_support import make_wired, seed_due
+from ._continuation_support import make_wired, owe_continuation, seed_due
 
 _OWNER = "acct-owner"
 _KEY = "svc-key"
@@ -280,7 +280,7 @@ async def test_a_direct_kill_of_an_addressed_run_fires_as_the_parks_pair(wired, 
 
 async def test_the_give_up_fires_as_the_parks_pair(wired, monkeypatch, keys):
     tools = _wire_tools(monkeypatch, {})
-    await deliver_park_giveup(wired.store, _giveup_request(), fingerprint=_FINGERPRINT)
+    await deliver_park_giveup(wired.store, await owe_continuation(wired, _giveup_request(), fingerprint=_FINGERPRINT))
     assert [(c["key"], c["principal"], c["pair"]) for c in tools.calls] == [
         ("deliver_tool", _OWNER, (_KEY, _FINGERPRINT))
     ]
@@ -329,7 +329,7 @@ async def test_a_refused_give_up_asks_no_handler_and_ends_failed_on_its_subject(
 
     park_giveup.register_park_giveup_handler(_handler)
 
-    await deliver_park_giveup(wired.store, _giveup_request(), fingerprint=_FINGERPRINT)
+    await deliver_park_giveup(wired.store, await owe_continuation(wired, _giveup_request(), fingerprint=_FINGERPRINT))
 
     assert asked == []
     assert tools.calls == []

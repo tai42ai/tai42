@@ -48,7 +48,14 @@ from tai42_skeleton.states.context import current_state_context
 
 from .._interactions_store import configure_interactions_store
 from ..states.conftest import FakeStatesPg
-from ._continuation_support import PARK_DOOR, bind_no_identity, drive_resumed_run, make_wired, seed_due
+from ._continuation_support import (
+    PARK_DOOR,
+    bind_no_identity,
+    drive_resumed_run,
+    make_wired,
+    owe_continuation,
+    seed_due,
+)
 from ._states_chokepoint import completed_origins, door_binding, serve_states_chokepoint
 
 # A park that captured a subject and an actor, and the context its run resumes under.
@@ -848,7 +855,7 @@ async def test_permanent_giveup_delivers_failed_off_the_stored_delivery(wired, m
         run_delivery_id="rd-g",
         delivery=DeliveryAddress(tool="deliver_tool", context=None),
     )
-    await giveup_delivery.deliver_park_giveup(wired.store, request, fingerprint=None)
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request))
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
     assert fire["arguments"]["status"] == PARK_COMPLETION_FAILED
     assert fire["arguments"]["completion_id"] == run_completion_id("rd-g")
