@@ -1,7 +1,9 @@
 """Writes and deletes of the template store that keep the render state consistent with it.
 
-Every write evicts the render state of what it replaced, so the next render reads the new
-content; every delete first refuses an object a stored object still names.
+Every write first refuses content a stored object that uses the written id does not accept, then
+evicts the render state of what it replaced, so the next render reads the new content; every
+delete first refuses an object a holder still names, directly or through a held text that
+includes, extends or imports it at any depth.
 """
 
 import logging
@@ -11,7 +13,13 @@ from tai42_contract.errors import OperationError
 from tai42_contract.storage import Storage, assert_not_root
 from tai42_contract.tools import ReferenceHolder
 
-from tai42_skeleton.template.errors import HolderUnreadableError, PartialDirectoryDeleteError, StoredObjectHeldError
+from tai42_skeleton.template.errors import (
+    HoldersRefusalError,
+    HolderUnreadableError,
+    PartialDirectoryDeleteError,
+    StoredObjectHeldError,
+    StoredTextRefusedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,63 +28,105 @@ class StoreWrites:
     """Upload and delete stored objects, evicting what each write made stale.
 
     ``storage`` returns the active Storage provider, raising when none is registered;
-    ``held_by`` answers every holder of a set of stored ids (the composition layer's referee
-    gather); ``evict_id`` drops the render state of one id and ``evict_dir`` of everything
-    under a directory.
+    ``held_templates`` answers every held stored id with its holders (the composition layer's
+    referee gather); ``roots_reaching`` answers which of a set of stored texts include, extend or
+    import one of a set of ids at any depth; ``write_refused_by`` answers every holder of a stored
+    id that refuses a new content for it (the composition layer's write referee); ``evict_id``
+    drops the render state of one id and ``evict_dir`` of everything under a directory.
     """
 
     def __init__(
         self,
         storage: Callable[[], Storage],
         *,
-        held_by: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]],
+        held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
+        roots_reaching: Callable[[frozenset[str], frozenset[str]], Awaitable[frozenset[str]]],
+        write_refused_by: Callable[[str, str | bytes], Awaitable[list[ReferenceHolder]]],
         evict_id: Callable[[str], None],
         evict_dir: Callable[[str], None],
     ) -> None:
-        """Write through the provider ``storage`` returns, checking deletes against ``held_by``."""
+        """Write through the provider ``storage`` returns.
+
+        A write is checked against ``write_refused_by``; a delete against ``held_templates``, walked
+        forward from the held ids through ``roots_reaching``.
+        """
         self._storage = storage
-        self._held_by = held_by
+        self._held_templates = held_templates
+        self._roots_reaching = roots_reaching
+        self._write_refused_by = write_refused_by
         self._evict_id = evict_id
         self._evict_dir = evict_dir
 
-    async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
-        """Raise :class:`StoredObjectHeldError` naming every holder of one of ``ids``; nothing held passes.
+    @staticmethod
+    async def _gathered[T](gather: Awaitable[T], head: str) -> T:
+        """What ``gather`` answers about the holders.
 
         A referee's own ``OperationError`` propagates as it is. Any other fault is logged and
         raised as :class:`HolderUnreadableError`, whose text carries only the fault's type.
         """
         try:
-            holders = await self._held_by(ids)
+            return await gather
         except OperationError:
             raise
         except Exception as exc:
             logger.exception("%s: a holder could not be read", head)
             raise HolderUnreadableError(head, type(exc).__name__) from exc
+
+    @staticmethod
+    def _refuse(holders: list[ReferenceHolder], head: str, refusal: type[HoldersRefusalError]) -> None:
+        """Raise ``refusal`` naming ``holders``; no holder passes."""
         if holders:
-            raise StoredObjectHeldError(head, holders)
+            raise refusal(head, holders)
+
+    async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
+        """Raise :class:`StoredObjectHeldError` naming each holder of one of ``ids`` or of a held text reaching them.
+
+        Deleting one of ``ids`` breaks every such holder; nothing held passes. Only the held texts
+        and what they include are read from the store, after the holders answer and outside their
+        fault mapping, so a store fault propagates as itself.
+        """
+        held = await self._gathered(self._held_templates(), head)
+        reaching = await self._roots_reaching(frozenset(held) - ids, ids)
+        self._refuse(
+            [holder for root, holders in held.items() if root in ids or root in reaching for holder in holders],
+            head,
+            StoredObjectHeldError,
+        )
+
+    async def _refuse_write(self, path: str, content: str | bytes) -> None:
+        """Raise :class:`StoredTextRefusedError` naming every holder of ``path`` that refuses ``content``."""
+        head = f"stored text '{path}' cannot be written"
+        self._refuse(await self._gathered(self._write_refused_by(path, content), head), head, StoredTextRefusedError)
 
     async def upload_template(self, path: str, content: str) -> None:
         """Store ``content`` at ``path`` and evict its compiled entry.
+
+        Every write of a stored object goes through here or :meth:`upload_bytes`, save media
+        ingest's, which stores each ingested object at a fresh random id no stored object can
+        name yet. Content a holder of ``path`` refuses raises :class:`StoredTextRefusedError` naming those holders
+        and writes nothing; a holder that cannot be read raises :class:`HolderUnreadableError`.
 
         The compiled-template cache keys entries by ``path`` and holds them until
         the cache TTL, so the single key is evicted after a successful upload to
         keep renders consistent with storage — the next render recompiles the new
         content.
         """
+        await self._refuse_write(path, content)
         await self._storage().upload(path, content)
         self._evict_id(path)
 
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         """Store raw ``data`` at ``path`` with ``content_type`` and evict its compiled entry.
 
-        The bytes twin of :meth:`upload_template`. A text-only provider refuses bytes
-        that are not UTF-8 with ``UnicodeDecodeError``, which propagates.
+        The bytes twin of :meth:`upload_template`, refused the same way. A text-only provider
+        refuses bytes that are not UTF-8 with ``UnicodeDecodeError``, which propagates.
         """
+        await self._refuse_write(path, data)
         await self._storage().upload_bytes(path, data, content_type)
         self._evict_id(path)
 
     async def delete_object(self, path: str) -> None:
-        """Delete the stored object at ``path`` unless a stored object still names it.
+        """Delete the stored object at ``path`` unless a holder names it, directly or through a held text.
 
         Every delete of a stored object goes through here or :meth:`delete_template_dir`.
         A held object raises :class:`StoredObjectHeldError` naming its holders and deletes
@@ -106,11 +156,10 @@ class StoreWrites:
     async def delete_template_dir(self, path: str) -> None:
         """Delete every stored template under ``path/`` and evict their compiled entries.
 
-        A ``path`` naming the store root raises ``ValueError`` before any read. Only the
-        directory's objects are listed (``Storage.list(path)``), never the whole store.
-        Refused with :class:`StoredObjectHeldError`, deleting and evicting nothing, when a stored
-        object names any object under ``path/``. Eviction runs even on a partial-delete failure.
-        A failure once the provider's deletion may have begun is raised as
+        A ``path`` naming the store root raises ``ValueError`` before any read. Refused with
+        :class:`StoredObjectHeldError`, deleting and evicting nothing, when a holder names any
+        object under ``path/``, directly or through a held text that reaches it. Eviction runs even
+        on a partial-delete failure. A failure once the provider's deletion may have begun is raised as
         :class:`PartialDirectoryDeleteError` with the provider's failure as its cause; the
         provider's own pre-deletion ``FileNotFoundError``/``ValueError`` propagate as they are.
         """

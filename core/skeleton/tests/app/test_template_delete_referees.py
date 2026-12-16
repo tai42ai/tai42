@@ -1,4 +1,4 @@
-"""The platform's template-delete referees: one holder per stored row naming a deleted id, by id only."""
+"""The platform's template-delete referees: every id the stored rows name, one holder per row and site."""
 
 from __future__ import annotations
 
@@ -39,8 +39,6 @@ from tai42_skeleton.tools.holder_kinds import HolderKind
 from .._fakes.caller_reach import bound_caller
 from ..template._manager_fixtures import _manager
 
-GATE = frozenset({"jq/gate"})
-OTHER = frozenset({"jq/other"})
 _BY_ID = TemplatedText(id="jq/gate")
 _INLINE = TemplatedText(content=".a")
 
@@ -52,11 +50,11 @@ _MANIFEST = {
 }
 
 
-def _holder(kind: HolderKind, name: str, site: str, **locator: Any) -> ReferenceHolder:
+def _holder(kind: HolderKind, name: str, site: str, template: str = "jq/gate", **locator: Any) -> ReferenceHolder:
     return kind.holder(
         name=name,
-        locator={"template": "jq/gate", "site": site, **locator},
-        summary=f"{kind.kind} {name!r} names 'jq/gate' at {site}",
+        locator={"template": template, "site": site, **locator},
+        summary=f"{kind.kind} {name!r} names {template!r} at {site}",
     )
 
 
@@ -128,12 +126,13 @@ def test_the_preset_referee_answers_a_schema_id_a_fixed_kwargs_id_and_a_binding_
             fixed_kwargs={"jq_expression": {"content": ".a"}},
             state_binding=_binding(_INLINE),
         )
-        assert await template_delete_referees._preset_referee(GATE) == [
-            _holder(holder_kinds.PRESET, "p", "output_schema"),
-            _holder(holder_kinds.PRESET, "p", "jq_expression"),
-            _holder(holder_kinds.PRESET, "p", "states[0].subject_expr"),
-        ]
-        assert await template_delete_referees._preset_referee(OTHER) == []
+        assert await template_delete_referees._preset_referee() == {
+            "jq/gate": [
+                _holder(holder_kinds.PRESET, "p", "output_schema"),
+                _holder(holder_kinds.PRESET, "p", "jq_expression"),
+                _holder(holder_kinds.PRESET, "p", "states[0].subject_expr"),
+            ]
+        }
 
     _within_app(body)
 
@@ -141,13 +140,13 @@ def test_the_preset_referee_answers_a_schema_id_a_fixed_kwargs_id_and_a_binding_
 async def test_the_preset_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
     monkeypatch.setattr(type(instance.app._presets_facet), "list_active_bodies", _never)
-    assert await template_delete_referees._preset_referee(GATE) == []
+    assert await template_delete_referees._preset_referee() == {}
 
 
 async def test_the_preset_referee_propagates_a_store_fault(presets, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(type(instance.app._presets_facet), "list_active_bodies", _boom)
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._preset_referee(GATE)
+        await template_delete_referees._preset_referee()
 
 
 # -- hook --------------------------------------------------------------------------------------
@@ -164,18 +163,20 @@ def _hook(name: str, expr: TemplatedText) -> HookParams:
     )
 
 
-async def test_the_hook_referee_answers_the_hook_naming_the_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    rows = {"h": _hook("h", _BY_ID), "i": _hook("i", _INLINE)}
+async def test_the_hook_referee_answers_every_id_a_hook_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = {"h": _hook("h", _BY_ID), "i": _hook("i", _INLINE), "j": _hook("j", TemplatedText(id="jq/other"))}
     manager = SimpleNamespace(list_hooks=lambda: _answer(rows))
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
-    assert await template_delete_referees._hook_referee(GATE) == [_holder(holder_kinds.HOOK, "h", "condition")]
-    assert await template_delete_referees._hook_referee(OTHER) == []
+    assert await template_delete_referees._hook_referee() == {
+        "jq/gate": [_holder(holder_kinds.HOOK, "h", "condition")],
+        "jq/other": [_holder(holder_kinds.HOOK, "j", "condition", "jq/other")],
+    }
 
 
 async def test_the_hook_referee_propagates_a_store_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=_boom))
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._hook_referee(GATE)
+        await template_delete_referees._hook_referee()
 
 
 def test_the_hook_referee_reads_the_tool_arguments_at_the_site_the_walk_names(monkeypatch) -> None:
@@ -190,7 +191,9 @@ def test_the_hook_referee_reads_the_tool_arguments_at_the_site_the_walk_names(mo
         )
         manager = SimpleNamespace(list_hooks=lambda: _answer({"h": hook}))
         monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
-        assert await template_delete_referees._hook_referee(GATE) == [_holder(holder_kinds.HOOK, "h", "jq_expression")]
+        assert await template_delete_referees._hook_referee() == {
+            "jq/gate": [_holder(holder_kinds.HOOK, "h", "jq_expression")]
+        }
 
     _within_app(body)
 
@@ -214,10 +217,9 @@ async def test_the_schedule_referee_answers_the_schedule_naming_the_id(monkeypat
         _schedule("t", {SCHEDULE_STATE_BINDING_ARG: _binding(_INLINE).model_dump(mode="json")}),
     ]
     monkeypatch.setattr(schedules_ops, "export_schedules_raw", lambda: _answer(rows))
-    assert await template_delete_referees._schedule_referee(GATE) == [
-        _holder(holder_kinds.SCHEDULE, "s", "states[0].subject_expr")
-    ]
-    assert await template_delete_referees._schedule_referee(OTHER) == []
+    assert await template_delete_referees._schedule_referee() == {
+        "jq/gate": [_holder(holder_kinds.SCHEDULE, "s", "states[0].subject_expr")]
+    }
 
 
 async def test_the_schedule_referee_with_no_backend_answers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,13 +227,13 @@ async def test_the_schedule_referee_with_no_backend_answers_nothing(monkeypatch:
         raise NotSupportedError("no schedules backend")
 
     monkeypatch.setattr(schedules_ops, "export_schedules_raw", _off)
-    assert await template_delete_referees._schedule_referee(GATE) == []
+    assert await template_delete_referees._schedule_referee() == {}
 
 
 async def test_the_schedule_referee_propagates_a_store_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(schedules_ops, "export_schedules_raw", _boom)
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._schedule_referee(GATE)
+        await template_delete_referees._schedule_referee()
 
 
 # -- conversation route and config -------------------------------------------------------------
@@ -257,10 +259,9 @@ def _conversations(monkeypatch: pytest.MonkeyPatch, **manager: Any) -> None:
 async def test_the_route_referee_answers_the_route_naming_the_id(monkeypatch: pytest.MonkeyPatch) -> None:
     routes = {"r": _route("r", _BY_ID), "s": _route("s", _INLINE)}
     _conversations(monkeypatch, list_routes=lambda: _answer((routes, 0)))
-    assert await template_delete_referees._conversation_route_referee(GATE) == [
-        _holder(holder_kinds.CONVERSATION_ROUTE, "r", "reply_expr")
-    ]
-    assert await template_delete_referees._conversation_route_referee(OTHER) == []
+    assert await template_delete_referees._conversation_route_referee() == {
+        "jq/gate": [_holder(holder_kinds.CONVERSATION_ROUTE, "r", "reply_expr")]
+    }
 
 
 async def test_the_route_referee_with_no_backend_answers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -268,16 +269,16 @@ async def test_the_route_referee_with_no_backend_answers_nothing(monkeypatch: py
         raise NotSupportedError("no routes backend")
 
     _conversations(monkeypatch, list_routes=_off)
-    assert await template_delete_referees._conversation_route_referee(GATE) == []
+    assert await template_delete_referees._conversation_route_referee() == {}
 
 
 async def test_the_route_referee_raises_on_a_fault_or_an_unreadable_row(monkeypatch: pytest.MonkeyPatch) -> None:
     _conversations(monkeypatch, list_routes=_boom)
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._conversation_route_referee(GATE)
+        await template_delete_referees._conversation_route_referee()
     _conversations(monkeypatch, list_routes=lambda: _answer(({}, 2)))
     with pytest.raises(RuntimeError, match="2 stored conversation route"):
-        await template_delete_referees._conversation_route_referee(GATE)
+        await template_delete_referees._conversation_route_referee()
 
 
 def _config(name: str, expr: TemplatedText) -> TargetConversationConfig:
@@ -288,24 +289,23 @@ async def test_the_config_referee_answers_the_config_naming_the_id(monkeypatch: 
     configs = {("tool", "echo"): _config("echo", _BY_ID), ("tool", "plain"): _config("plain", _INLINE)}
     store = SimpleNamespace(list=lambda: _answer((configs, 0)))
     _conversations(monkeypatch, durable=True, target_configs=store)
-    assert await template_delete_referees._conversation_config_referee(GATE) == [
-        _holder(holder_kinds.CONVERSATION_CONFIG, "echo", "states[0].subject_expr", target_kind="tool")
-    ]
-    assert await template_delete_referees._conversation_config_referee(OTHER) == []
+    assert await template_delete_referees._conversation_config_referee() == {
+        "jq/gate": [_holder(holder_kinds.CONVERSATION_CONFIG, "echo", "states[0].subject_expr", target_kind="tool")]
+    }
 
 
 async def test_the_config_referee_with_no_durable_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _conversations(monkeypatch, durable=False, target_configs=SimpleNamespace(list=_never))
-    assert await template_delete_referees._conversation_config_referee(GATE) == []
+    assert await template_delete_referees._conversation_config_referee() == {}
 
 
 async def test_the_config_referee_raises_on_a_fault_or_an_unreadable_row(monkeypatch: pytest.MonkeyPatch) -> None:
     _conversations(monkeypatch, durable=True, target_configs=SimpleNamespace(list=_boom))
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._conversation_config_referee(GATE)
+        await template_delete_referees._conversation_config_referee()
     _conversations(monkeypatch, durable=True, target_configs=SimpleNamespace(list=lambda: _answer(({}, 1))))
     with pytest.raises(RuntimeError, match="1 stored conversation config"):
-        await template_delete_referees._conversation_config_referee(GATE)
+        await template_delete_referees._conversation_config_referee()
 
 
 # -- state declaration and state template ------------------------------------------------------
@@ -323,41 +323,39 @@ def _declaration(name: str, schema: TemplatedText) -> StateDeclaration:
 async def test_the_declaration_referee_answers_the_declaration_naming_the_id(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [_declaration("status", _BY_ID), _declaration("plain", _INLINE)]
     _states(monkeypatch, list_declarations=lambda: _answer(rows))
-    assert await template_delete_referees._state_declaration_referee(GATE) == [
-        _holder(holder_kinds.STATE_DECLARATION, "status", "schema")
-    ]
-    assert await template_delete_referees._state_declaration_referee(OTHER) == []
+    assert await template_delete_referees._state_declaration_referee() == {
+        "jq/gate": [_holder(holder_kinds.STATE_DECLARATION, "status", "schema")]
+    }
 
 
 async def test_the_declaration_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _states(monkeypatch, configured=False, list_declarations=_never)
-    assert await template_delete_referees._state_declaration_referee(GATE) == []
+    assert await template_delete_referees._state_declaration_referee() == {}
 
 
 async def test_the_declaration_referee_propagates_a_store_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     _states(monkeypatch, list_declarations=_boom)
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._state_declaration_referee(GATE)
+        await template_delete_referees._state_declaration_referee()
 
 
 async def test_the_state_template_referee_answers_the_template_naming_the_id(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [StateTemplateDocument(name="t", schema=_BY_ID), StateTemplateDocument(name="u", schema=_INLINE)]
     _states(monkeypatch, list_templates=lambda: _answer(rows))
-    assert await template_delete_referees._state_template_referee(GATE) == [
-        _holder(holder_kinds.STATE_TEMPLATE, "t", "schema")
-    ]
-    assert await template_delete_referees._state_template_referee(OTHER) == []
+    assert await template_delete_referees._state_template_referee() == {
+        "jq/gate": [_holder(holder_kinds.STATE_TEMPLATE, "t", "schema")]
+    }
 
 
 async def test_the_state_template_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _states(monkeypatch, configured=False, list_templates=_never)
-    assert await template_delete_referees._state_template_referee(GATE) == []
+    assert await template_delete_referees._state_template_referee() == {}
 
 
 async def test_the_state_template_referee_propagates_a_store_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     _states(monkeypatch, list_templates=_boom)
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._state_template_referee(GATE)
+        await template_delete_referees._state_template_referee()
 
 
 # -- access control and roles ------------------------------------------------------------------
@@ -375,29 +373,30 @@ async def test_the_access_control_referee_answers_an_api_key_and_a_principal(mon
     principal = {"condition": {"id": "jq/gate"}, "policy_data": {}}
     inline = {"condition": {"content": ".a"}, "policy_data": {}}
     _policies(monkeypatch, rows=[("alice", principal), ("key-1", minted), ("bob", inline)])
-    assert await template_delete_referees._access_control_referee(GATE) == [
-        _holder(holder_kinds.PRINCIPAL, "alice", "condition"),
-        _holder(holder_kinds.API_KEY, "key-1", "condition"),
-    ]
-    assert await template_delete_referees._access_control_referee(OTHER) == []
+    assert await template_delete_referees._access_control_referee() == {
+        "jq/gate": [
+            _holder(holder_kinds.PRINCIPAL, "alice", "condition"),
+            _holder(holder_kinds.API_KEY, "key-1", "condition"),
+        ]
+    }
 
 
 async def test_the_access_control_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _policies(monkeypatch, configured=False, rows=_never)
-    assert await template_delete_referees._access_control_referee(GATE) == []
+    assert await template_delete_referees._access_control_referee() == {}
 
 
 async def test_the_access_control_referee_propagates_a_store_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     _policies(monkeypatch, rows=_boom)
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._access_control_referee(GATE)
+        await template_delete_referees._access_control_referee()
 
 
 async def _refused_template_delete(monkeypatch: pytest.MonkeyPatch) -> ConflictError:
     minted = {"condition": {"id": "jq/gate"}, "policy_data": {KEY_FINGERPRINT_CLAIM: "fp"}}
     principal = {"condition": {"id": "jq/gate"}, "policy_data": {}}
     _policies(monkeypatch, rows=[("alice", principal), ("key-1", minted), ("bob", principal)])
-    manager, _store = _manager({"jq/gate": "x"}, held_by=template_delete_referees._access_control_referee)
+    manager, _store = _manager({"jq/gate": "x"}, held_templates=template_delete_referees._access_control_referee)
     with pytest.raises(ConflictError) as refused:
         async with template_door():
             await manager.delete_object("jq/gate")
@@ -436,19 +435,20 @@ def _roles(monkeypatch: pytest.MonkeyPatch, *, configured: bool = True, reader: 
 async def test_the_role_referee_answers_the_role_naming_the_id(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [{"name": "viewer", "condition": {"id": "jq/gate"}}, {"name": "editor", "condition": {"content": ".a"}}]
     _roles(monkeypatch, reader=lambda: _answer(rows))
-    assert await template_delete_referees._role_referee(GATE) == [_holder(holder_kinds.ROLE, "viewer", "condition")]
-    assert await template_delete_referees._role_referee(OTHER) == []
+    assert await template_delete_referees._role_referee() == {
+        "jq/gate": [_holder(holder_kinds.ROLE, "viewer", "condition")]
+    }
 
 
 async def test_the_role_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _roles(monkeypatch, configured=False, reader=_never)
-    assert await template_delete_referees._role_referee(GATE) == []
+    assert await template_delete_referees._role_referee() == {}
 
 
 async def test_the_role_referee_propagates_a_store_fault(monkeypatch: pytest.MonkeyPatch) -> None:
     _roles(monkeypatch, reader=_boom)
     with pytest.raises(RuntimeError, match="store read failed"):
-        await template_delete_referees._role_referee(GATE)
+        await template_delete_referees._role_referee()
 
 
 # -- setting -----------------------------------------------------------------------------------
@@ -460,26 +460,25 @@ _SETTING = _holder(holder_kinds.SETTING, _PROMPT_ENV, "summary_prompt")
 @pytest.mark.parametrize(
     ("value", "methods", "expected"),
     [
-        ({"id": "jq/gate"}, None, [_SETTING]),
-        ({"id": "jq/gate"}, ["context_editing"], [_SETTING]),
-        ({"id": "other"}, None, []),
-        (None, None, []),
-        ({"content": "Summarize."}, None, []),
+        ({"id": "jq/gate"}, None, {"jq/gate": [_SETTING]}),
+        ({"id": "jq/gate"}, ["context_editing"], {"jq/gate": [_SETTING]}),
+        (None, None, {}),
+        ({"content": "Summarize."}, None, {}),
     ],
 )
 async def test_the_setting_referee_reads_the_summary_prompt(
-    monkeypatch: pytest.MonkeyPatch, value: Any, methods: Any, expected: list[ReferenceHolder]
+    monkeypatch: pytest.MonkeyPatch, value: Any, methods: Any, expected: dict[str, list[ReferenceHolder]]
 ) -> None:
     if value is not None:
         monkeypatch.setenv(_PROMPT_ENV, json.dumps(value))
     if methods is not None:
         monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", json.dumps(methods))
     reset_all_settings()
-    assert await template_delete_referees._summary_prompt_referee(GATE) == expected
+    assert await template_delete_referees._summary_prompt_referee() == expected
 
 
 async def test_the_setting_referee_propagates_a_malformed_value(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(_PROMPT_ENV, json.dumps({"id": "jq/gate", "content": ".a"}))
     reset_all_settings()
     with pytest.raises(ValidationError):
-        await template_delete_referees._summary_prompt_referee(GATE)
+        await template_delete_referees._summary_prompt_referee()

@@ -373,6 +373,23 @@ async def test_stat_size_of_a_directory_raises_file_not_found(tmp_path):
     assert await _driver(tmp_path).stat_size("jq/fetch.jq") == 6
 
 
+_READS = {
+    "read_file": lambda driver, path: driver.read_file(path),
+    "read_bytes": lambda driver, path: driver.read_bytes(path),
+    "stat_size": lambda driver, path: driver.stat_size(path),
+    "read_range": lambda driver, path: driver.read_range(path, 0, 4),
+}
+
+
+@pytest.mark.parametrize("read", list(_READS))
+@pytest.mark.parametrize("path", ["jq", "jq/fetch.jq/inner"], ids=["a-directory", "under-a-file"])
+async def test_a_read_of_an_id_that_is_not_a_regular_file_raises_file_not_found(tmp_path, read, path):
+    (tmp_path / "jq").mkdir()
+    (tmp_path / "jq" / "fetch.jq").write_text(".items")
+    with pytest.raises(FileNotFoundError, match=f"^Object not found: {path}$"):
+        await _READS[read](_driver(tmp_path), path)
+
+
 async def test_read_range_reads_from_start(tmp_path):
     (tmp_path / "blob.bin").write_bytes(b"0123456789")
     driver = _driver(tmp_path)

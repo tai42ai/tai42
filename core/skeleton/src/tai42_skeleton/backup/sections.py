@@ -20,14 +20,11 @@ the fleet report and roll it still ran, so the roll is never lost to a zero-coun
 
 from __future__ import annotations
 
-import base64
-import binascii
 import logging
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, model_validator
-from pydantic_core import PydanticCustomError
+from pydantic import TypeAdapter, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.app.responses import FanoutSummary, RecycleRoll
 from tai42_contract.backend import (
@@ -45,11 +42,11 @@ from tai42_contract.states.errors import StatesError
 from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG, SCHEDULE_STATE_BINDING_ARG
 
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
+from tai42_skeleton.backup.storage_section import export_storage, import_storage
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
 from tai42_skeleton.operations.errors import translate_orphan_env_write
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
-from tai42_skeleton.storage.prefix_marks import covering_prefix
 from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal
 
 if TYPE_CHECKING:
@@ -252,134 +249,6 @@ async def _import_conversation_target_config(payload: dict[str, Any]) -> BackupS
     from tai42_skeleton.conversations.target_config_backup import import_target_configs
 
     return await import_target_configs(payload, current_import_mode())
-
-
-# -- storage -----------------------------------------------------------------
-
-
-class _StoredObjectEntry(BaseModel):
-    """One stored object in the ``storage`` section: its bytes as UTF-8 text or as base64, and its content type."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    content_text: str | None = None
-    content_base64: str | None = None
-    content_type: str | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _an_object(cls, value: object) -> object:
-        if not isinstance(value, dict):
-            raise PydanticCustomError("entry_type", "entry must be an object carrying content_text or content_base64")
-        return value
-
-    @model_validator(mode="after")
-    def _exactly_one_content(self) -> Self:
-        if (self.content_text is None) == (self.content_base64 is None):
-            raise PydanticCustomError(
-                "content_one_of", "entry must carry exactly one of content_text or content_base64"
-            )
-        return self
-
-
-def _entry_problem(exc: ValidationError) -> str:
-    return "; ".join(
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" if error["loc"] else error["msg"]
-        for error in exc.errors()
-    )
-
-
-def _stored_object_entry(data: bytes, content_type: str | None) -> dict[str, Any]:
-    # Strict UTF-8 is the store's own definition of text; the decode is lossless, so
-    # ``content_text`` reproduces the bytes exactly.
-    try:
-        return {"content_text": data.decode("utf-8"), "content_type": content_type}
-    except UnicodeDecodeError:
-        return {"content_base64": base64.b64encode(data).decode("ascii"), "content_type": content_type}
-
-
-async def _export_storage() -> dict[str, dict[str, Any]]:
-    resource_manager = tai42_app.storage.resource_manager
-    not_backed_up = tai42_app.storage.not_backed_up_prefixes()
-    payload: dict[str, dict[str, Any]] = {}
-    for path in await resource_manager.list_resources():
-        if covering_prefix(path, not_backed_up) is not None:
-            continue
-        data, content_type = await resource_manager.load_stored(path)
-        payload[path] = _stored_object_entry(data, content_type)
-    return payload
-
-
-def _reject_template(report: BackupSectionReport, path: str, reason: object) -> None:
-    # A per-path rejection is recorded loudly and the rest of the section still restores.
-    report.errors.append(f"template {path!r}: {reason}")
-    report.skipped += 1
-    logger.warning("backup restore skipped template path %r: %s", path, reason)
-
-
-def _accepted_storage_row(
-    report: BackupSectionReport, path: str, raw_entry: Any, not_backed_up: frozenset[str]
-) -> tuple[bytes, str | None] | None:
-    """The bytes and content type a backup row restores, or ``None`` after recording its refusal."""
-    from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
-
-    try:
-        # An untrusted backup can carry a traversal key writing outside the store
-        # root; guard each key BEFORE the write.
-        safe_template_path(path)
-    except UnsafeTemplatePathError as exc:
-        _reject_template(report, path, exc)
-        return None
-    prefix = covering_prefix(path, not_backed_up)
-    if prefix is not None:
-        _reject_template(report, path, f"path is under {prefix!r}, which is marked not backed up")
-        return None
-    try:
-        entry = _StoredObjectEntry.model_validate(raw_entry)
-    except ValidationError as exc:
-        _reject_template(report, path, _entry_problem(exc))
-        return None
-    if entry.content_text is not None:
-        return entry.content_text.encode("utf-8"), entry.content_type
-    try:
-        return base64.b64decode(entry.content_base64 or "", validate=True), entry.content_type
-    except binascii.Error as exc:
-        _reject_template(report, path, f"content_base64 is not valid base64 ({exc})")
-        return None
-
-
-async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
-    from tai42_contract.storage import StoragePathConflictError
-
-    resource_manager = tai42_app.storage.resource_manager
-    not_backed_up = tai42_app.storage.not_backed_up_prefixes()
-    existing = set(await resource_manager.list_resources())
-    mode = current_import_mode()
-    report = _empty_report()
-    for path, raw_entry in payload.items():
-        accepted = _accepted_storage_row(report, path, raw_entry, not_backed_up)
-        if accepted is None:
-            continue
-        data, content_type = accepted
-        if path in existing and mode == "skip":
-            # Existing object (keyed by path) left untouched.
-            report.details["skipped_existing"] += 1
-            continue
-        try:
-            await resource_manager.upload_bytes(path, data, content_type)
-        except StoragePathConflictError as exc:
-            # A key colliding with a directory that still holds objects.
-            _reject_template(report, path, exc)
-            continue
-        except UnicodeDecodeError:
-            # A text-only store's bytes write strict-decodes UTF-8 and cannot hold this object.
-            _reject_template(report, path, "the storage provider holds text only and cannot store this object")
-            continue
-        if path in existing:
-            report.updated += 1
-        else:
-            report.created += 1
-    return report
 
 
 # -- schedules ---------------------------------------------------------------
@@ -611,7 +480,7 @@ def register_core_sections(registry: Any) -> None:
     # Before every section whose records name a stored resource by id (access control,
     # states, webhooks, conversations, schedules): they are checked against the objects
     # this section restores.
-    registry.register_section("storage", _export_storage, _import_storage)
+    registry.register_section("storage", export_storage, import_storage)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
     registry.register_section("sub_mcp", _export_sub_mcp, _import_sub_mcp)
     # States before every section that restores a binding: a restored binding attaches templates

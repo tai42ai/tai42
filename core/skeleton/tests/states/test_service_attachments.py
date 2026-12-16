@@ -210,7 +210,7 @@ async def test_a_root_programs_attach_on_a_state_with_no_own_property_keeps_the_
 
 
 async def test_validate_attach_values_parameter_branches(svc: StatesService) -> None:
-    param_template = await validate_template(
+    param_template = validate_template(
         {
             "kind": "state-template",
             "name": "m",
@@ -227,13 +227,13 @@ async def test_validate_attach_values_parameter_branches(svc: StatesService) -> 
 
 
 async def test_validate_attach_values_declaration_branches(svc: StatesService) -> None:
-    plain = await validate_template(
+    plain = validate_template(
         {"kind": "state-template", "name": "m", "schema": {"type": "object", "properties": {"x": {"type": "string"}}}}
     )
     with pytest.raises(TemplateValidationError, match="declares no declarations section"):
         await svc._validate_attach_values(plain, {}, {"x": 1})
 
-    checked = await validate_template(
+    checked = validate_template(
         {
             "kind": "state-template",
             "name": "m",
@@ -253,7 +253,7 @@ async def test_validate_attach_values_declaration_branches(svc: StatesService) -
 
 
 async def test_validate_attach_values_check_string_message_and_eval_error(svc: StatesService) -> None:
-    stringy = await validate_template(
+    stringy = validate_template(
         {
             "kind": "state-template",
             "name": "m",
@@ -267,7 +267,7 @@ async def test_validate_attach_values_check_string_message_and_eval_error(svc: S
     with pytest.raises(TemplateValidationError, match="n must be positive"):
         await svc._validate_attach_values(stringy, {}, {"n": -1})
 
-    erroring = await validate_template(
+    erroring = validate_template(
         {
             "kind": "state-template",
             "name": "m",
@@ -288,7 +288,7 @@ async def test_a_pool_fault_in_the_declarations_check_is_not_the_author_s_error(
     async def _worker_lost(*_args: object, **_kwargs: object) -> object:
         raise ComputeWorkerLostError("the compute worker ended before it returned a result")
 
-    checked = await validate_template(
+    checked = validate_template(
         {
             "kind": "state-template",
             "name": "m",
@@ -310,7 +310,7 @@ async def test_a_declarations_check_past_its_budget_is_the_author_s_refusal(
     async def _budget_exceeded(*_args: object, **_kwargs: object) -> object:
         raise JqBudgetExceededError("jq evaluation exceeded 10s (JQ_TIMEOUT_SECONDS); its worker was killed")
 
-    checked = await validate_template(
+    checked = validate_template(
         {
             "kind": "state-template",
             "name": "m",

@@ -191,11 +191,12 @@ class AppStorage(Protocol):
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:
         """Register a :data:`~tai42_contract.tools.TemplateDeleteReferee` consulted before a stored-template delete.
 
-        Called with the set of ids a delete would remove, a referee answers one
-        :class:`~tai42_contract.tools.ReferenceHolder` per place a stored object it owns
-        names one of them, ``[]`` for none, and changes nothing. Any non-empty answer
-        blocks the delete and the holders are named. A referee that cannot answer raises,
-        and the delete fails. Registering the same referee object twice raises loudly.
+        A referee is asked nothing: it answers every stored template id its owner's rows
+        name, each with one :class:`~tai42_contract.tools.ReferenceHolder` per place that
+        names it, ``{}`` for none, and changes nothing. A delete is refused, naming the
+        holders, when it removes a held id or an id a held text includes, extends or
+        imports at any depth. A referee that cannot answer raises, and the delete fails.
+        Registering the same referee object twice raises loudly.
         """
         ...
 

@@ -14,33 +14,44 @@ from tai42_contract.tools import ReferenceHolder
 FILES_NOT_CONFIGURED_CODE = "files-not-configured"
 
 
-class StoredObjectHeldError(Exception):
-    """A delete refused because stored objects still name what it would remove.
+class HoldersRefusalError(Exception):
+    """A store change refused over the stored objects that hold what it would change.
 
-    ``head`` says what cannot be deleted; ``holders`` are every place that names it, in the
-    referees' order. Nothing was deleted.
+    ``head`` says what cannot be changed; ``holders`` are every place that refuses it, in the
+    referees' order. Nothing was changed.
     """
 
     __tai_error_kind__ = ErrorKind.CONFLICT
 
     def __init__(self, head: str, holders: Sequence[ReferenceHolder]) -> None:
-        """Refuse the delete ``head`` names over ``holders``."""
+        """Refuse the change ``head`` names over ``holders``."""
         self.head = head
         self.holders = list(holders)
         super().__init__("\n".join([head, *(holder.summary for holder in self.holders)]))
 
 
+class StoredObjectHeldError(HoldersRefusalError):
+    """A delete refused because stored objects still name what it would remove."""
+
+
+class StoredTextRefusedError(HoldersRefusalError):
+    """A write refused because stored objects that use the stored text do not accept its new content.
+
+    Each holder's summary says why it refuses the content.
+    """
+
+
 class HolderUnreadableError(Exception):
-    """A delete refused because a holder of what it would remove could not be read.
+    """A write or delete refused because a holder of what it would change could not be read.
 
     The text carries only the fault's type name, never its message (a settings validation
-    error quotes the value); the fault is the cause. Nothing was deleted.
+    error quotes the value); the fault is the cause. Nothing was written or deleted.
     """
 
     __tai_error_kind__ = ErrorKind.UPSTREAM_ERROR
 
     def __init__(self, head: str, fault_type: str) -> None:
-        """Refuse the delete ``head`` names because a holder raised a ``fault_type``."""
+        """Refuse the write or delete ``head`` names because a holder raised a ``fault_type``."""
         self.head = head
         super().__init__(f"{head}: a holder could not be read ({fault_type})")
 

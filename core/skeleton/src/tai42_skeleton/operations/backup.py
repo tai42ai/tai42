@@ -29,7 +29,7 @@ from tai42_contract.backup import BackupSectionReport
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import ClearTemplateCache
-from tai42_skeleton.backup.registry import BackupMode, import_mode
+from tai42_skeleton.backup.registry import BackupMode, import_mode, restoring
 from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations._broadcast import broadcast, fleet_fanout
 from tai42_skeleton.operations.response_models.backup import BackupImportResult, BackupSectionListing
@@ -120,9 +120,10 @@ async def import_backup(document: dict[str, Any], sections: list[str], mode: Bac
     registered = _registered_section_names()
     reports: dict[str, BackupSectionReport] = {}
     ok = True
-    # One mode for the whole import, read from the request-scoped context (the
-    # ``import_section`` seam carries no mode arg).
-    with import_mode(mode):
+    # One mode for the whole import, and the payloads of the sections it restores, read from the
+    # request-scoped context (the ``import_section`` seam carries neither).
+    restored = {name: document_sections[name] for name in sections if name in registered and name in document_sections}
+    with import_mode(mode), restoring(restored):
         for name in _import_order(sections):
             if name not in registered:
                 # Unknown section in a well-formed request — a report error, not a transport failure.

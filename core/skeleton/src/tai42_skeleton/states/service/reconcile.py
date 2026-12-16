@@ -43,7 +43,7 @@ class _ReconcileMixin(_StatesServiceBase):
         resolved_body, _by_id = await self._resolve_template_body(
             context.template.name, context.template.model_dump(by_alias=True)
         )
-        template = await validate_template(resolved_body)
+        template = validate_template(resolved_body)
         if template.reconcile is None:
             return
         path = await self._reconcile_attach_path(context.state, context.template.name)

@@ -89,15 +89,26 @@ class _InMemoryStorage(Storage):
         return (await self.load_bytes(path))[start : start + length]
 
 
-async def _no_holders(ids: frozenset[str]) -> list[ReferenceHolder]:
+async def _no_holders() -> dict[str, list[ReferenceHolder]]:
+    return {}
+
+
+async def _no_write_refusals(template_id: str, content: str | bytes) -> list[ReferenceHolder]:
     return []
 
 
 def _manager(
     items: dict[str, str] | None = None,
-    held_by: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]] = _no_holders,
+    held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]] = _no_holders,
+    write_refused_by: Callable[[str, str | bytes], Awaitable[list[ReferenceHolder]]] = _no_write_refusals,
 ) -> tuple[ResourceManager, _InMemoryStorage]:
     registry = StorageRegistry()
     store = _InMemoryStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=held_by), store
+    manager = ResourceManager(
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=held_templates,
+        write_refused_by=write_refused_by,
+    )
+    return manager, store

@@ -71,7 +71,8 @@ from .._fakes.template_holders import (
     HELD_TEMPLATE_REFUSAL,
     STORE_UNAVAILABLE_FAULT,
     STORED_PRESET_FAULT,
-    app_held_by,
+    app_held_templates,
+    app_write_refused_by,
     fresh_referees,
     hold_jq_gate,
     hook_referee,
@@ -193,7 +194,12 @@ def entry_store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
     """A recording provider behind the real resource manager, read by ``get_template``."""
     provider = RecordingStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
-    tm = ResourceManager(provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    tm = ResourceManager(
+        provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     return provider
 
@@ -459,7 +465,12 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
     evicted: list[object] = []
     bus = _install(
         monkeypatch,
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),  # type: ignore[arg-type]
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+        ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
 
@@ -492,7 +503,12 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     evicted: list[object] = []
     bus = _install(
         monkeypatch,
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),  # type: ignore[arg-type]
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+        ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
     return SimpleNamespace(provider=provider, evicted=evicted, bus=bus)
