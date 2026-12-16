@@ -861,16 +861,16 @@ def test_an_act_the_hold_end_cuts_is_answered_nothing_and_reported_to_none(
     assert [record for record in caplog.records if record.levelname == "ERROR"] == []
 
 
-def test_a_platform_that_refuses_the_failure_ends_the_relays(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _refuse(self: FakeSessionRuntime, code: str, message: str) -> None:
-        raise RuntimeError("the hold ended")
+def test_a_failure_whose_report_raises_ends_the_relays(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _raise(self: FakeSessionRuntime, code: str, message: str) -> None:
+        raise RuntimeError("the store is down")
 
-    monkeypatch.setattr(FakeSessionRuntime, "fail", _refuse)
+    monkeypatch.setattr(FakeSessionRuntime, "fail", _raise)
 
     async def scenario(hold: Hold) -> None:
         handle = await hold.opened(FailFrame(seq=1, code="resume_failed", message="no"))
         await hold.wait_closed()
-        assert hold.kind.ends == [("act_failed", "the hold ended")]
+        assert hold.kind.ends == [("act_failed", "the store is down")]
         assert handle.written.empty()
 
     run(scenario)
