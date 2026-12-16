@@ -17,7 +17,7 @@ from tai42_agents.claude_code.kind.fork import ForkError, fork_conversation
 from tai42_agents.claude_code.kind.home import SessionCommandError
 from tai42_agents.claude_code.settings import claude_code_settings
 
-from ._session_runtime_fake import SESSION_HOME, ExecCall, FakeSessionRuntime, FakeSessionSandbox, exited
+from ._session_runtime_fake import HOME_READ, SESSION_HOME, ExecCall, FakeSessionRuntime, FakeSessionSandbox, exited
 
 HOME = SESSION_HOME
 ENGINE = ["python3", "-m", "engine.tai_engine"]
@@ -130,6 +130,7 @@ def read_of(offset: int, length: int) -> list[str]:
 def test_the_copy_is_carried_piece_by_piece_and_its_id_stored(source: Source, forked: Forked) -> None:
     fork(source, forked, 3)
     assert source.argvs == [
+        HOME_READ,
         WRITE_CODE,
         [*ENGINE, "fork", "3"],
         read_of(0, 300),
@@ -137,7 +138,7 @@ def test_the_copy_is_carried_piece_by_piece_and_its_id_stored(source: Source, fo
         read_of(600, 169),
         REMOVE_COPY,
     ]
-    assert forked.argvs == [MAKE_DIRECTORY, APPEND, APPEND, APPEND, STORE_ID]
+    assert forked.argvs == [HOME_READ, MAKE_DIRECTORY, APPEND, APPEND, APPEND, STORE_ID]
     assert forked.files == {
         f".claude/projects/-workspace/{COPY_ID}.jsonl": COPY,
         ".tai42/sdk-session-id": f"{COPY_ID}\n".encode(),
@@ -158,7 +159,7 @@ def test_every_command_has_the_settings_deadline_and_the_engines_its_home_and_wo
 
 def test_with_no_turn_the_conversation_is_copied_as_it_stands(source: Source, forked: Forked) -> None:
     fork(source, forked)
-    assert source.argvs[1] == [*ENGINE, "fork", "all"]
+    assert source.argvs[2] == [*ENGINE, "fork", "all"]
 
 
 def test_the_id_is_stored_once_the_sources_copy_is_removed(source: Source, forked: Forked) -> None:
@@ -181,14 +182,14 @@ def test_a_pieces_base64_is_the_longest_under_the_output_setting(
     set_output_bytes(monkeypatch, output_bytes)
     source.copy = b"x" * (piece + 1)
     fork(source, forked)
-    assert source.argvs[2:4] == [read_of(0, piece), read_of(piece, 1)]
+    assert source.argvs[3:5] == [read_of(0, piece), read_of(piece, 1)]
     assert forked.files[f".claude/projects/-workspace/{COPY_ID}.jsonl"] == source.copy
 
 
 def test_a_copy_of_whole_pieces_asks_for_none_past_its_end(source: Source, forked: Forked) -> None:
     source.copy = b"x" * 600
     fork(source, forked)
-    assert source.argvs[2:] == [read_of(0, 300), read_of(300, 300), REMOVE_COPY]
+    assert source.argvs[3:] == [read_of(0, 300), read_of(300, 300), REMOVE_COPY]
 
 
 def test_run_again_it_leaves_the_last_copy_alone(source: Source, forked: Forked) -> None:
@@ -224,7 +225,7 @@ def test_with_nothing_to_copy_nothing_is_written_in_the_new_session(
 ) -> None:
     source.answers["fork"] = lambda: ok(printed)
     fork(source, forked, 1)
-    assert source.argvs == [WRITE_CODE, [*ENGINE, "fork", "1"]]
+    assert source.argvs == [HOME_READ, WRITE_CODE, [*ENGINE, "fork", "1"]]
     assert forked.argvs == []
 
 
@@ -290,7 +291,7 @@ def test_a_piece_the_sandbox_cut_is_refused(source: Source, forked: Forked) -> N
         f"the output of python3 -m engine.tai_engine fork-read {COPY_ID} 0 300 passed the sandbox exec bound; set "
         "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES under TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
     )
-    assert forked.argvs == [MAKE_DIRECTORY]
+    assert forked.argvs == [HOME_READ, MAKE_DIRECTORY]
 
 
 @pytest.mark.parametrize(
@@ -310,7 +311,7 @@ def test_a_piece_that_is_not_the_one_asked_for_is_refused(
     with pytest.raises(ForkError) as raised:
         fork(source, forked)
     assert str(raised.value) == f"the piece of the conversation's copy at byte 0 {text}"
-    assert forked.argvs == [MAKE_DIRECTORY]
+    assert forked.argvs == [HOME_READ, MAKE_DIRECTORY]
 
 
 @pytest.mark.parametrize(
