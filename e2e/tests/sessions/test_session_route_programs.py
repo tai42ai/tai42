@@ -239,16 +239,13 @@ async def test_a_reply_program_builds_an_engine_originated_turn_s_reply(
     ownership_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    script = {"engine_event": "scheduled-wakeup", "engine_event_at": "rewind"}
+    script = {"engine_event": "scheduled-wakeup", "engine_event_at": "between_turns"}
     agent = await template(api, uniq, keep_running=True, kind_settings=script)
     route = uniq("program-route").replace("_", "-")
     await api_route(api, route, "agent", agent, runs_as, reply_expr=_program(_REPLIES))
 
     await route_message(api, route, uniq("program-user"), "hello", wait_seconds=0)
     session_id = await route_opened_session(api, route)
-    await event(api, session_id, "turn.ended")
-    # The engine raises its event while the holder waits on the rewind: no turn of the route's runs before it opens.
-    await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": 1})
     final = await engine_turn_final(api, session_id)
     reply = await route_reply(api, route, f"session-{session_id}-{final['seq']}")
 
