@@ -26,7 +26,8 @@ from ._credential_ways import KEYLESS_FOUNDRY_GATEWAY, WAYS, connection
 from ._engine_life import an_attached_life
 from ._session_home import enter_session_home
 
-#: The ways the end-to-end cases run turns under; every other way is proven here up to the connect.
+#: Anthropic's own ways, left out here: each way's files are proven placed apart, and the connect reads its variables
+#: from the placed files by one path for every way, which the other ways prove.
 _MODEL_WAYS = frozenset({"api_key", "auth_token", "setup_token", "login"})
 #: Each provider and gateway way: the fields of its credential, and the files the kind places for them.
 _STARTED: dict[str, tuple[dict[str, str], dict[str, str]]] = {
