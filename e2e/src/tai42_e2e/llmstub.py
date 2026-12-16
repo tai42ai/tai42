@@ -46,7 +46,8 @@ class LlmStub:
     turn ``{"refusal": {"status", "type", "message"}}`` is the service's error answer:
     that HTTP status, with an error body of that type and message. :meth:`refuse_authentication` answers every
     Messages call as the service refuses a credential it does not accept, until reset.
-    :meth:`hold` keeps each Messages reply unsent until :meth:`release`. :meth:`script_agent`
+    :meth:`hold` keeps each scripted Messages reply unsent until :meth:`release`; a refusal, an
+    error answer and the naming call are answered at once. :meth:`script_agent`
     keeps a queue of its own for the Messages calls of one subagent, told apart by the prompt it
     was given, so its calls and the main thread's, in flight at once, each take their own turns.
 
@@ -141,7 +142,8 @@ class LlmStub:
         self._classifier_overrides.clear()
 
     def hold(self) -> None:
-        """Keep every Messages reply unsent, its request recorded, until :meth:`release`."""
+        """Keep each scripted Messages reply unsent, its request recorded, until :meth:`release`; a refusal,
+        an error answer and the naming call are answered at once."""
         self._released.clear()
 
     def release(self) -> None:
@@ -242,7 +244,7 @@ class LlmStub:
             self._in_flight_completions -= 1
 
     async def _serve_messages(self, body: dict[str, Any]) -> Any:
-        """Serve one scripted turn on the Messages wire, once a hold is released."""
+        """Serve one scripted turn on the Messages wire; a scripted reply waits for a held stub's release."""
         self._requests.append(body)
         if self._refuse_authentication:
             return JSONResponse(
