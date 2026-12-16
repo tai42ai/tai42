@@ -40,14 +40,10 @@ from ._claude_conversation import (
     call_texts,
     cleared,
     compacted,
-    conversation,
     conversing,
     folded,
     forked,
-    ledger,
-    lines_below,
     notified,
-    recorded_rewind,
     rewind_refused,
     rewound,
     said,
@@ -55,6 +51,7 @@ from ._claude_conversation import (
     session_start_hook,
     wrote,
 )
+from ._claude_home import conversation, ledger, lines_below, recorded_rewind
 from ._claude_support import BASH_ALLOWED, claude_code_killed, engine_home, session_workspace
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")

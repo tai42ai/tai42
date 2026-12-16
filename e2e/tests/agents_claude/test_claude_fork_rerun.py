@@ -15,13 +15,8 @@ from tai42_e2e.session_driving import TAKE_OVER_DEADLINE, close, event, event_na
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_conversation import (
-    SHORT_LEASES,
-    conversation,
-    conversing,
-    copied,
-    long_reply,
-)
+from ._claude_conversation import SHORT_LEASES, conversing, long_reply
+from ._claude_home import conversation, copied
 from ._claude_support import engine_home
 
 pytestmark = pytest.mark.needs(

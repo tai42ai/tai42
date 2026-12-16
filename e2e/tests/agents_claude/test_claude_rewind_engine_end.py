@@ -24,15 +24,14 @@ from ._claude_conversation import (
     WRITES,
     asked,
     coded_error,
-    conversation,
     conversing,
     engine_died,
-    recorded_rewind,
     reply,
     rewound,
     said,
     wrote,
 )
+from ._claude_home import conversation, recorded_rewind
 from ._claude_support import (
     ENGINE_ENDED,
     claude_code_pids,

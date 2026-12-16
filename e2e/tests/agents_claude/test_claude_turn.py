@@ -21,7 +21,8 @@ from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, event_names, events, file_put, media_upload, state, turn_row
 from tai42_e2e.stack import TaiStack
 
-from ._claude_conversation import conversing, ledger, lines_below, recorded_rewind, rewound, said
+from ._claude_conversation import conversing, rewound, said
+from ._claude_home import ledger, lines_below, recorded_rewind
 from ._claude_support import (
     DONE,
     asked_blocks,

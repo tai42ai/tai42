@@ -22,20 +22,8 @@ from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, file_put, input_reply, opened, person, template
 from tai42_e2e.stack import TaiStack
 
-from ._claude_conversation import (
-    SAID,
-    asked,
-    conversation,
-    conversing,
-    copied,
-    copied_entries,
-    forked,
-    kept_entries,
-    ledger,
-    long_reply,
-    reply,
-    said,
-)
+from ._claude_conversation import SAID, asked, conversing, forked, long_reply, reply, said
+from ._claude_home import conversation, copied, copied_entries, kept_entries, ledger
 from ._claude_support import (
     BASH_ALLOWED,
     CLAUDE_CODE,

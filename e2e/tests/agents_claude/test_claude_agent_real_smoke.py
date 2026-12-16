@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, SystemMessage, query
 
+from tai42_e2e.engine_home_files import claude_code_projects
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CLAUDE_CODE, CLAUDE_GATEWAY_MODEL
 from tai42_e2e.real_claude_code import (
@@ -54,7 +55,7 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
-from ._claude_conversation import claude_code_projects, copied_entries, first_message, kept_entries, ledger
+from ._claude_home import copied_entries, first_message, kept_entries, ledger
 from ._claude_support import claude_session, engine_home, session_home
 
 pytestmark = REAL_LEG
