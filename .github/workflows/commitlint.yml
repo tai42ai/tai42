@@ -28,8 +28,17 @@ jobs:
           node-version: "22"
       - name: Test the commitlint config
         run: node --test commitlint.config.test.mjs
+      # The commitlint action is a Docker action whose image lives on Docker Hub; it
+      # runs here from the mirror, by the image's digest, with the action's inputs.
       - name: Lint commits
-        uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
+        uses: docker://mirror.gcr.io/wagoid/commitlint-github-action@sha256:86a04e0a99128551a7555c269d2b675c3c85f61358cf7dd558f6b873b66f561a # v6.2.1
+        with:
+          configFile: ./commitlint.config.mjs
+          failOnWarnings: "false"
+          failOnErrors: "true"
+          helpURL: https://github.com/conventional-changelog/commitlint/#what-is-commitlint
+          commitDepth: ""
+          token: ${{ github.token }}
       # The PR title becomes the squash subject of a multi-commit PR and a single
       # commit's subject that of a single-commit PR, so both carry the same
       # markup-angle constraint; the pattern and its error text come from the

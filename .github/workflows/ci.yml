@@ -393,7 +393,7 @@ jobs:
       # tests need the Redis service too, and the Celery backend's live
       # prefork-turnover test uses it as its broker.
       postgres:
-        image: postgres:16-alpine
+        image: mirror.gcr.io/library/postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -403,7 +403,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
@@ -411,7 +411,7 @@ jobs:
       # The Redis checkpoint saver needs the JSON and search modules, which Redis 8 ships;
       # the kit and skeleton integration passes run their real-Redis checkpoint suites on it.
       redis-modules:
-        image: redis:8
+        image: mirror.gcr.io/library/redis:8
         ports: ["6380:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
@@ -580,7 +580,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.process_namespace_matrix) }}
     container:
-      image: python:3.13-slim
+      image: mirror.gcr.io/library/python:3.13-slim
       options: --init
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -765,13 +765,13 @@ jobs:
       # The services back the stacks this job builds; a run against a target builds
       # none and touches no store, so their images are empty and they do not start.
       redis:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'redis:7-alpine' || '' }}
+        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'postgres:16-alpine' || '' }}
+        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -781,7 +781,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
       redis-agents:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'redis:8' || '' }}
+        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:8' || '' }}
         ports: ["6380:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
@@ -802,6 +802,8 @@ jobs:
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Pull Docker Hub images through the mirror
+        uses: ./.github/actions/docker-hub-mirror
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "0.11.26"
@@ -932,6 +934,8 @@ jobs:
           # RFC1918-drop negative dials (the `sandbox-ctrl-listener` compose service
           # at its static IP); without it that negative skips instead of asserting.
           SANDBOX_DOCKER_BLOCKED_ADDR: 10.111.0.9:9000
+          # The inner engine pulls the session image itself; read it from the mirror.
+          SANDBOX_DOCKER_TEST_IMAGE: mirror.gcr.io/library/busybox:latest
         run: |
           # Ubuntu-24.04 runners ship kernel.apparmor_restrict_unprivileged_userns=1,
           # which blocks rootlesskit from clone()-ing the user namespace the rootless
@@ -994,13 +998,13 @@ jobs:
       # The services back the stack this job boots; with the e2e target set no stack
       # is built, so their images are empty and they do not start.
       redis:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'redis:7-alpine' || '' }}
+        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'postgres:16-alpine' || '' }}
+        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1173,13 +1177,13 @@ jobs:
     timeout-minutes: 30
     services:
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: postgres:16-alpine
+        image: mirror.gcr.io/library/postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1261,7 +1265,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16-alpine
+        image: mirror.gcr.io/library/postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1271,7 +1275,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
@@ -1378,7 +1382,7 @@ jobs:
       matrix: ${{ fromJSON(needs.consumer-boot-gate-plan.outputs.matrix) }}
     services:
       postgres:
-        image: postgres:16-alpine
+        image: mirror.gcr.io/library/postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1388,7 +1392,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
