@@ -48,6 +48,9 @@ EXEC_DEADLINE_SECONDS = 5
 #: The setting that bounds every command the kind runs in a session.
 EXEC_DEADLINE_SETTING = "TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS"
 
+#: The cause of an engine's end that wrote no ``fatal``.
+ENGINE_ENDED: Final = "the engine's process ended unexpectedly; the next turn starts it again"
+
 
 _GATEWAY = "https://gateway.acme.test/models"
 _AWS_KEYS = {"aws_access_key_id": "acme-id", "aws_secret_access_key": "acme-secret", "aws_region": "eu-west-1"}

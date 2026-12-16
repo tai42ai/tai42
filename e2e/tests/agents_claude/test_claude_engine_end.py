@@ -21,6 +21,7 @@ from tai42_e2e.waiting import wait_for_async
 from ._claude_support import (
     BASH_ALLOWED,
     DONE,
+    ENGINE_ENDED,
     claude_session,
     engine_daemon,
     kind_events,
@@ -36,7 +37,6 @@ from ._claude_support import (
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
-_ENGINE_ENDED = "the engine's process ended unexpectedly; the next turn starts it again"
 _RELAY_KILLED = (
     "the relay's output passed the sandbox exec bound; set TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES under "
     "TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
@@ -72,7 +72,7 @@ async def test_an_engine_killed_while_its_model_answers_ends_the_turn_engine_gon
     ended = await turn_ended(api, session_id, number)
     llm_stub.release()
     assert (ended["data"]["stopped"], ended["data"]["cause"]) == (True, "engine gone")
-    assert await _errors_at_turn_0(api, session_id) == [{"code": "engine_gone", "message": _ENGINE_ENDED}]
+    assert await _errors_at_turn_0(api, session_id) == [{"code": "engine_gone", "message": ENGINE_ENDED}]
     (logged,) = await events_named(api, session_id, "usage")
     assert logged["data"] == _NO_FIGURES
     await state(api, session_id, "idle")
@@ -89,7 +89,7 @@ async def test_an_engine_killed_between_turns_is_the_session_s_error_and_the_nex
     assert first is not None
     signal_engine_daemon(claude_agent_stack, session_id, signal.SIGKILL)
     (gone,) = await _gone_errors(api, session_id)
-    assert gone == {"code": "engine_gone", "message": _ENGINE_ENDED}
+    assert gone == {"code": "engine_gone", "message": ENGINE_ENDED}
     await state(api, session_id, "idle")
 
     await turn_ended(api, session_id, await sent_turn(api, session_id, "again"))

@@ -34,6 +34,7 @@ from ._claude_conversation import (
     wrote,
 )
 from ._claude_support import (
+    ENGINE_ENDED,
     claude_code_pids,
     engine_home,
     kill_engine,
@@ -43,9 +44,6 @@ from ._claude_support import (
 )
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
-
-#: The cause of an engine's end that wrote no ``fatal``.
-ENGINE_ENDED: Final = "the engine's process ended unexpectedly; the next turn starts it again"
 
 #: The ``fatal`` of an engine whose Claude Code, connected for the restore of the files, never answered.
 RESTORE_LOST: Final = "Exception: Control request timeout: initialize"
