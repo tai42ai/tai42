@@ -42,6 +42,7 @@ from tai42_agents.claude_code.engine.protocol import (
     TurnOpenedFrame,
     UpFrame,
 )
+from tai42_agents.claude_code.kind import delivery
 from tai42_agents.claude_code.kind.delivery import (
     ENGINE_ENDED,
     RELAY_KILLED,
@@ -959,6 +960,66 @@ def test_an_act_that_fails_beside_a_close_is_logged_and_the_close_is_the_end(
     with caplog.at_level(logging.ERROR):
         run(scenario)
     assert _logged_failures(caplog, failure) == ["an act failed as the session's hold ended the engine's relays"]
+
+
+async def _cut_beside_as_the_hold_ends(hold: Hold, frame_of: str, cut: HoldEnded) -> None:
+    hold.delivery.act_beside(frame_of, _raise(cut))
+    hold.runtime.end_hold()
+
+
+async def _cut_beside_once_the_hold_ended(hold: Hold, frame_of: str, cut: HoldEnded) -> None:
+    failing = asyncio.get_running_loop().create_future()
+    hold.delivery.act_beside(frame_of, _when(failing))
+    hold.runtime.end_hold()
+    await hold.delivery.wait_end()
+    failing.set_exception(cut)
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [_cut_beside_as_the_hold_ends, _cut_beside_once_the_hold_ended],
+    ids=["as_the_hold_ends", "once_the_hold_ended"],
+)
+def test_an_act_beside_the_reading_the_holds_end_cuts_is_logged_as_the_holds_end(
+    caplog: pytest.LogCaptureFixture, cut: Callable[[Hold, str, HoldEnded], Coroutine[Any, Any, None]]
+) -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        await cut(hold, await _acting_on(hold, handle, call(1)), HoldEnded("the hold ended"))
+        assert isinstance(await hold.delivery.wait_end(), HoldDroppedError)
+        await let_run(10)
+        assert hold.kind.ends == []
+        assert handle.killed
+
+    with caplog.at_level(logging.INFO):
+        run(scenario)
+    assert _delivery_records(caplog) == [("INFO", "the engine's relay ended with the session's hold: the hold ended")]
+
+
+def test_an_act_of_an_engine_replaced_since_that_the_holds_end_cuts_is_logged_as_the_holds_end(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def scenario(hold: Hold) -> None:
+        first = await hold.opened()
+        failing = asyncio.get_running_loop().create_future()
+        hold.delivery.act_beside(await _acting_on(hold, first, call(1)), _when(failing))
+        first.exit(1)
+        second = await hold.relay(HelloFrame(engine_id="next", sdk_version="1", state="idle", unanswered=[]))
+        await let_run(10)
+        hold.runtime.end_hold()
+        failing.set_exception(HoldEnded("the hold ended"))
+        assert isinstance(await hold.delivery.wait_end(), HoldDroppedError)
+        await let_run(10)
+        assert hold.kind.ends == []
+        assert second.killed
+
+    with caplog.at_level(logging.INFO):
+        run(scenario)
+    assert _delivery_records(caplog) == [("INFO", "the engine's relay ended with the session's hold: the hold ended")]
+
+
+def _delivery_records(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
+    return [(record.levelname, record.getMessage()) for record in caplog.records if record.name == delivery.__name__]
 
 
 async def _cut_act(hold: Hold, handle: FakeExecHandle, frame: UpFrame) -> None:

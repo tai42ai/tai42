@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from typing import Any
@@ -34,7 +35,7 @@ from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED
 
 from ._kind_engine import HELLO, REFUSED, final, next_relay, read, send, started, usage
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeTurnRuntime
-from ._waits import DEADLINE_SECONDS, until
+from ._waits import DEADLINE_SECONDS, let_run, until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
 
@@ -130,6 +131,35 @@ def test_an_open_the_holds_end_cuts_is_answered_nothing() -> None:
         assert relay.written.empty()
 
     run(scenario)
+
+
+@pytest.mark.parametrize("steps_before_the_cut", [0, 1, 5])
+def test_an_open_waiting_at_the_holds_end_is_logged_as_the_holds_end(
+    caplog: pytest.LogCaptureFixture, steps_before_the_cut: int
+) -> None:
+    async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(holder, rt)
+        waiting = asyncio.Event()
+
+        async def cut_open(origin: EngineOrigin, frame_id: str) -> TurnRuntime:
+            waiting.set()
+            await rt.wait_hold_end()
+            await let_run(steps_before_the_cut)
+            raise HoldEnded("the hold ended")
+
+        rt.open_turn = cut_open  # type: ignore[method-assign]
+        send(relay, EngineTurnFrame(seq=1, kind="timer"))
+        await waiting.wait()
+        rt.end_hold()
+        await until(lambda: relay.killed)
+        await let_run(10)
+        assert (rt.failures, rt.gone, rt.turns) == ([], [], [])
+        assert relay.written.empty()
+
+    with caplog.at_level(logging.INFO):
+        run(scenario)
+    assert [record for record in caplog.records if record.levelno >= logging.WARNING] == []
+    assert "the engine's relay ended with the session's hold: the hold ended" in caplog.messages
 
 
 def test_an_open_runs_beside_the_reading() -> None:
