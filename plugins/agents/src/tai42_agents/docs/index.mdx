@@ -391,9 +391,10 @@ setting reads at each start, so a change to it reaches a running session from it
 provider way whose host follows its credential's fields (a region, a resource) adds that host to the
 session, read at the session's create from the credential it was created under: a connection, or the
 deployment's fall-back. A changed host reaches the session from its next create (a wake, a version
-move); until then its turns end with Claude Code's error. Any other address Claude Code is sent to,
-by a template's `settings` or a proxy variable, is reached only where the session's network reaches
-it; elsewhere the turn ends with Claude Code's error.
+move); until then, on a tier that does not reach the new host, its turns end with Claude Code's
+error. Any other address Claude Code is sent to, by a template's `settings` or a proxy variable, is
+reached only where the session's network reaches it; elsewhere the turn ends with Claude Code's
+error.
 
 ### System prompt
 
