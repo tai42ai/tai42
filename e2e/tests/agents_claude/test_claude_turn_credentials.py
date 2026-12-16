@@ -6,7 +6,6 @@ gateway way places and Claude Code is started with under it are the plugin's uni
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,7 +19,15 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close, event, event_names, events, opened, person, state, template
 from tai42_e2e.stack import TaiStack
 
-from ._claude_support import CLAUDE_CODE, WAY_FIELDS, engine_home, sent_turn, session_home, turn_ended
+from ._claude_support import (
+    CLAUDE_CODE,
+    WAY_FIELDS,
+    engine_home,
+    sent_turn,
+    session_home,
+    transcript_entries,
+    turn_ended,
+)
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
@@ -114,8 +121,10 @@ async def test_a_changed_option_reaches_claude_code_with_the_next_turn(
     await _ran(api, session_id)
 
     (transcript,) = (session_home(claude_agent_stack, session_id) / ".claude" / "projects").glob("*/*.jsonl")
-    entries = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
-    assert [entry["permissionMode"] for entry in entries if entry["type"] == "user"] == ["default", "plan"]
+    assert [entry["permissionMode"] for entry in transcript_entries(transcript) if entry["type"] == "user"] == [
+        "default",
+        "plan",
+    ]
     await close(api, session_id)
 
 

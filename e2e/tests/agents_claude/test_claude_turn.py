@@ -33,6 +33,7 @@ from ._claude_support import (
     session_workspace,
     signed_in,
     tool_call,
+    transcript_entries,
     turn_ended,
 )
 
@@ -208,8 +209,9 @@ async def test_the_template_s_agents_and_permission_mode_reach_claude_code_with_
     (asked,) = llm_stub.message_turns
     assert "- reviewer: Reviews a change (Tools: All tools)" in "\n".join(asked_texts(asked, "system"))
     (transcript,) = (session_home(claude_agent_stack, session_id) / ".claude" / "projects").glob("*/*.jsonl")
-    entries = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
-    assert [entry["permissionMode"] for entry in entries if entry["type"] == "user"] == [permission_mode]
+    assert [entry["permissionMode"] for entry in transcript_entries(transcript) if entry["type"] == "user"] == [
+        permission_mode
+    ]
     await close(api, session_id)
 
 

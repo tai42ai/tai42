@@ -6,7 +6,6 @@ The engine and Claude Code run as they ship; the model's replies are the stack's
 
 from __future__ import annotations
 
-import json
 import signal
 from collections.abc import Callable, Collection
 from pathlib import Path
@@ -31,6 +30,7 @@ from ._claude_support import (
     signal_claude_code,
     signed_in,
     tool_call,
+    transcript_entries,
     turn_ended,
 )
 
@@ -296,16 +296,11 @@ def transcript(home: Path, conversation_id: str) -> Path:
     return found
 
 
-def entries(path: Path) -> list[dict[str, Any]]:
-    """The entries of the transcript ``path``, in order."""
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-
-
 def kept_entries(home: Path) -> list[dict[str, Any]]:
     """The entries of the conversation the engine of ``home`` goes on with, in order."""
     conversation_id = kept_conversation(home)
     assert conversation_id is not None
-    return entries(transcript(home, conversation_id))
+    return transcript_entries(transcript(home, conversation_id))
 
 
 def spoken(found: list[dict[str, Any]]) -> list[str]:
