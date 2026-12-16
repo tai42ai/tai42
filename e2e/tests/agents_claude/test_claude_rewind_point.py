@@ -113,11 +113,13 @@ async def test_a_rewind_behind_a_last_line_cut_short_drops_the_turns_for_good(
 
 
 def _cut_last_line_short(path: Path) -> None:
-    """Cut the last line of the transcript ``path`` in half, its newline with it, as a kill inside Claude Code's write
-    leaves it."""
+    """Cut the last line of the transcript ``path`` short inside a string value, as a kill inside Claude Code's write
+    may leave it. Cut where a value is still awaited, the line would take in what is written behind it."""
     whole = path.read_text(encoding="utf-8").removesuffix("\n")
     last = whole.rpartition("\n")[2]
-    path.write_text(whole[: len(whole) - len(last) // 2], encoding="utf-8")
+    key = '"type":"'
+    inside = last.index(key) + len(key) + 1
+    path.write_text(whole[: len(whole) - len(last) + inside], encoding="utf-8")
 
 
 async def test_a_rewind_to_before_the_first_turn_keeps_the_conversation_and_sends_the_model_the_next_input_alone(
