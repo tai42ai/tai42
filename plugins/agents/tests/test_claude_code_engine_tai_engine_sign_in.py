@@ -34,7 +34,7 @@ from ._claude_login_process import (
     read_record,
     write_claude_commands,
 )
-from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested
+from ._claude_sdk_fake import UNREADABLE_LINE, Connected, Disconnected, Queried, Requested
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import Session
 from ._engine_home import runs, start_of
@@ -488,6 +488,23 @@ async def test_a_claude_code_that_dies_while_the_terminal_starts_is_the_engines_
         assert isinstance(last, FatalFrame)
         assert last.message.startswith("ProcessError: Command failed with exit code 3")
         assert life.disconnects() == 1
+
+
+@asynchronous
+async def test_a_line_the_sdk_cannot_take_while_the_terminal_starts_fails_the_turn(
+    claude_auth: Callable[..., None],
+) -> None:
+    claude_auth(status=SIGNED_IN)
+    async with a_life(frame=WITH_TERMINAL) as (life, holder):
+        life.claude.hold("remote_control")
+        holder.send(on_login("login"), turn_frame(1))
+        await life.claude.next(Requested)
+        life.claude.write_unreadable_line()
+        await holder.next(TurnDoneFrame)
+        assert holder.events() == [(1, "error", UNREADABLE_LINE)]
+        assert life.disconnects() == 1
+        life.claude.answer("remote_control", {})
+        await a_signed_in_turn(life, holder, 2)
 
 
 # --- Beside the conversation's acts ---------------------------------------------------------

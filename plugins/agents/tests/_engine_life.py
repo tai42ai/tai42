@@ -168,6 +168,10 @@ class Life:
         """Wait until nothing the engine runs on a frame goes on."""
         await until(lambda: not self.engine._acts)
 
+    async def acted_but_for_turn(self) -> None:
+        """Wait until nothing the engine runs on a frame goes on but the turn that runs."""
+        await until(lambda: len(self.engine._acts) == 1)
+
     def disconnects(self) -> int:
         return sum(isinstance(act, Disconnected) for act in self.claude.acts)
 

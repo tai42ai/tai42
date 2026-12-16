@@ -1,0 +1,407 @@
+"""A line of Claude Code's the SDK cannot take, after which the SDK reads nothing more of that process."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal
+
+import pytest
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, CLIJSONDecodeError
+
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
+from tai42_agents.claude_code.engine.protocol import (
+    EngineTurnFrame,
+    EventFrame,
+    FailFrame,
+    FatalFrame,
+    FiguresFrame,
+    InterruptFrame,
+    TurnDoneFrame,
+    TurnOpenedFrame,
+)
+
+from . import _claude_sdk_frames as frames
+from ._asynchronous import asynchronous, let_pass
+from ._claude_process import BUFFER_BYTES, claude_process
+from ._claude_sdk_fake import UNREADABLE_LINE, Connected, Disconnected, ScriptedClaude, unreadable_line
+from ._claude_turn_engine import TurnEngine, turn_frame
+from ._engine_home import start_frame
+from ._engine_life import Holder, Life, a_first_turn, a_life, credentials, sent
+from ._session_home import enter_session_home
+from ._waits import let_run, until
+
+FATAL = f"CLIJSONDecodeError: {UNREADABLE_LINE}"
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    enter_session_home(tmp_path, monkeypatch)
+    monkeypatch.setenv(WORKSPACE_VARIABLE, str(tmp_path))
+
+
+def codes(holder: Holder) -> list[tuple[int, str]]:
+    return [(frame.turn, frame.event.data["code"]) for frame in sent(holder, EventFrame) if frame.event.name == "error"]
+
+
+async def runs_turn(life: Life, holder: Holder, number: int) -> None:
+    """Run a turn to its result, on whatever Claude Code the engine has for it."""
+    ended = len(sent(holder, TurnDoneFrame))
+    holder.send(turn_frame(number))
+    life.claude.play(frames.result(await life.next_message()))
+    assert (await holder.next(TurnDoneFrame, ended + 1)).turn == number
+
+
+async def assert_fatal(life: Life, holder: Holder) -> None:
+    assert await holder.to_the_end() == FatalFrame(message=FATAL)
+    with pytest.raises(CLIJSONDecodeError):
+        await life.running
+    assert life.disconnects() == 1
+
+
+# --- On the SDK's own transport -------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_line_past_the_buffer_fails_its_turn_and_the_next_runs_on_another_claude_code(tmp_path: Path) -> None:
+    make_client, log = claude_process(tmp_path, writes_long_line_at="turn")
+    async with a_life(make_client) as (life, holder):
+        Path("engine.log").write_text("claude: warning: a long line\n")
+        holder.send(turn_frame(1))
+        await holder.next(TurnDoneFrame)
+        error = f"Failed to decode JSON: JSON message exceeded maximum buffer size of {BUFFER_BYTES} bytes..."
+        assert holder.events() == [(1, "error", f"{error}\nclaude: warning: a long line")]
+        assert codes(holder) == [(1, "engine_result_error")]
+        assert sent(holder, FiguresFrame) == []
+        holder.send(turn_frame(2))
+        await holder.next(TurnDoneFrame, 2)
+        assert holder.events()[1:] == [(2, "message.final", "short")]
+        assert not life.running.done()
+        # The first process ended before the second began, which resumes its conversation.
+        first, second = log.read_text().split("end\n")
+        assert first == "start \nmessage\n"
+        assert second == "start --resume=c0000000-0000-4000-8000-000000000001\nmessage\n"
+
+
+@pytest.mark.parametrize("moment", ["connect", "connected"])
+@asynchronous
+async def test_a_line_past_the_buffer_as_a_turn_connects_fails_that_turn(
+    tmp_path: Path, moment: Literal["connect", "connected"]
+) -> None:
+    make_client, log = claude_process(tmp_path, writes_long_line_at=moment)
+    async with a_life(make_client) as (life, holder):
+        holder.send(turn_frame(1))
+        await holder.next(TurnDoneFrame)
+        assert codes(holder) == [(1, "engine_result_error")]
+        holder.send(turn_frame(2))
+        await holder.next(TurnDoneFrame, 2)
+        assert [line.split()[0] for line in log.read_text().splitlines() if line != "message"] == [
+            "start",
+            "end",
+            "start",
+        ]
+        assert holder.events()[1:] == [(2, "message.final", "short")]
+        assert not life.running.done()
+
+
+# --- The turn it fails ----------------------------------------------------------------------
+
+
+@asynchronous
+async def test_what_was_read_before_the_line_stays_the_turns(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.sent_turn(1)
+        engine.claude.play(frames.text_delta("half"))
+        engine.claude.write_unreadable_line()
+        await assert_turn_fails(engine)
+        assert engine.log() == ["1 message.delta half", f"1 error {UNREADABLE_LINE}", "1 done"]
+
+
+async def assert_turn_fails(engine: TurnEngine) -> None:
+    """Read to the line, and fail the turn by it as the engine does."""
+    reading = engine.tasks.pop(0)
+    with pytest.raises(CLIJSONDecodeError) as raised:
+        await reading
+    assert await engine.drive.fail_turn(str(raised.value))
+
+
+@asynchronous
+async def test_no_turn_is_failed_where_none_runs(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        assert not await engine.drive.fail_turn("x")
+        assert engine.log() == []
+
+
+@asynchronous
+async def test_a_turn_whose_frame_was_just_taken_is_failed_and_begins_no_second_time(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.text_delta("held"))
+        run = engine.drive.run_turn(turn_frame(2))
+        assert await engine.drive.fail_turn("x")
+        await run
+        assert engine.log() == ["engine_turn None", "2 message.delta held", "2 error x", "2 done"]
+        assert engine.reaches == []
+        assert not engine.drive.runs_turn
+
+
+@asynchronous
+async def test_an_engines_turn_just_numbered_is_failed_and_begins_no_second_time(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.text_delta("held"))
+        run = engine.drive.run_engine_turn(TurnOpenedFrame(seq=engine.asked()[0].seq, turn=1))
+        assert await engine.drive.fail_turn("x")
+        await run
+        assert engine.log() == ["engine_turn None", "1 message.delta held", "1 error x", "1 done None"]
+
+
+@asynchronous
+async def test_an_engines_turn_whose_result_was_held_is_not_failed(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.read(frames.result(text="whole"))
+        run = engine.drive.run_engine_turn(TurnOpenedFrame(seq=engine.asked()[0].seq, turn=1))
+        assert not await engine.drive.fail_turn("x")
+        await run
+        assert engine.errors() == []
+        assert engine.is_done(1)
+
+
+@asynchronous
+async def test_a_turn_whose_connect_waits_is_failed_and_its_connect_ends(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        never = asyncio.Event()
+        engine.connect = never.wait
+        turn = engine.turn(1)
+        await engine.until(lambda: engine.reaches != [])
+        assert await engine.drive.fail_turn("x")
+        await turn
+        assert engine.log() == ["1 error x", "1 done"]
+
+
+def _raise(*_: object) -> Any:
+    raise OSError("no log")
+
+
+@asynchronous
+async def test_a_log_that_cannot_be_read_is_raised(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path, with_log_tail=_raise).running() as engine:
+        await engine.sent_turn(1)
+        with pytest.raises(OSError, match=r"^no log$"):
+            await engine.drive.fail_turn("x")
+
+
+@asynchronous
+async def test_what_a_turns_end_is_told_to_raises_once_the_turn_has_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.sent_turn(1)
+        monkeypatch.setattr(engine.drive, "_on_quieter", _raise)
+        with pytest.raises(OSError, match=r"^no log$"):
+            await engine.drive.fail_turn("x")
+        assert engine.is_done(1)
+
+
+@asynchronous
+async def test_a_failing_cancelled_before_it_has_the_turn_leaves_it_open(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await engine.sent_turn(1)
+        async with engine.drive._one_at_a_time:
+            failing = asyncio.create_task(engine.drive.fail_turn("x"))
+            await let_run(3)
+            failing.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await failing
+        assert engine.log() == []
+        assert engine.drive.runs_turn
+
+
+# --- The engine after it --------------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_turn_sent_behind_the_failed_one_waits_for_its_claude_codes_end() -> None:
+    may_end = asyncio.Event()
+
+    class SlowlyEnding:
+        """A client whose process ends once the test lets it."""
+
+        def __init__(self, client: ClaudeSDKClient) -> None:
+            self._client = client
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._client, name)
+
+        async def disconnect(self) -> None:
+            await may_end.wait()
+            await self._client.disconnect()
+
+    def make_client(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
+        return SlowlyEnding(claude.client(options))
+
+    async with a_life(make_client) as (life, holder):
+        holder.send(turn_frame(1))
+        await life.next_message()
+        # A restart falls due in the turn: the failed one's process is ended once, all the same.
+        holder.send(credentials("c-2", model="two"))
+        await holder.taken("c-2")
+        life.claude.write_unreadable_line()
+        await holder.next(TurnDoneFrame)
+        second = turn_frame(2)
+        holder.send(second)
+        await holder.taken(second.id)
+        await let_run(20)
+        assert len(life.clients) == 1
+        may_end.set()
+        life.claude.play(frames.result(await life.next_message()))
+        await holder.next(TurnDoneFrame, 2)
+        acts = [type(act) for act in life.claude.acts if isinstance(act, Connected | Disconnected)]
+        assert acts == [Connected, Disconnected, Connected]
+        assert life.clients[1].options.model == "two"
+        assert codes(holder) == [(1, "engine_result_error")]
+
+
+@asynchronous
+async def test_an_engines_turn_is_failed_by_it_and_the_engine_lives_on() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.claude.play(frames.text_delta("by itself"))
+        asked = await holder.next(EngineTurnFrame)
+        holder.send(TurnOpenedFrame(seq=asked.seq, turn=2))
+        await holder.until(lambda: (2, "message.delta", "by itself") in holder.events())
+        life.claude.write_unreadable_line()
+        assert (await holder.next(TurnDoneFrame, 2)).turn == 2
+        assert codes(holder) == [(2, "engine_result_error")]
+        await runs_turn(life, holder, 3)
+
+
+@pytest.mark.parametrize("is_answered_first", [True, False])
+@asynchronous
+async def test_a_stopped_turn_is_failed_by_it_and_its_stop_is_over(is_answered_first: bool) -> None:
+    async with a_life() as (life, holder):
+        life.claude.hold("interrupt")
+        holder.send(turn_frame(1))
+        await life.next_message()
+        holder.send(InterruptFrame(id="stop", turn=1))
+        await life.requested()
+        if is_answered_first:
+            life.claude.answer("interrupt", {"cancelled": []})
+            await life.acted_but_for_turn()
+        life.claude.write_unreadable_line()
+        await holder.next(TurnDoneFrame)
+        assert codes(holder) == [(1, "engine_result_error")]
+        await life.acted()
+        await runs_turn(life, holder, 2)
+
+
+@asynchronous
+async def test_a_turn_past_its_time_names_both() -> None:
+    async with a_life() as (life, holder):
+        life.claude.hold("interrupt")
+        holder.send(turn_frame(1))
+        await life.next_message()
+        let_pass(start_frame().turn_timeout_seconds)
+        await life.requested()
+        life.claude.write_unreadable_line()
+        await holder.next(TurnDoneFrame)
+        assert codes(holder) == [(1, "turn_timeout"), (1, "engine_result_error")]
+        await runs_turn(life, holder, 2)
+
+
+@asynchronous
+async def test_a_disconnect_that_fails_after_it_is_the_engines_end() -> None:
+    class Stuck:
+        """A client whose process does not end."""
+
+        def __init__(self, client: ClaudeSDKClient) -> None:
+            self._client = client
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._client, name)
+
+        async def disconnect(self) -> None:
+            await self._client.disconnect()
+            raise OSError("it does not end")
+
+    def make_client(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
+        return Stuck(claude.client(options))
+
+    async with a_life(make_client) as (life, holder):
+        holder.send(turn_frame(1))
+        await life.next_message()
+        life.claude.write_unreadable_line()
+        assert await holder.to_the_end() == FatalFrame(message="OSError: it does not end")
+        assert codes(holder) == [(1, "engine_result_error")]
+        assert len(sent(holder, TurnDoneFrame)) == 1
+
+
+# --- What only the engine's end can tell ----------------------------------------------------
+
+
+@asynchronous
+async def test_with_work_open_the_turn_is_failed_and_the_engine_ends() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn_frame(1))
+        await life.next_message()
+        life.claude.play(frames.agent_call("a"), frames.task_started("k", run_id="r", tool_use_id="a"))
+        await holder.until(lambda: any(frame.event.name == "background.started" for frame in sent(holder, EventFrame)))
+        life.claude.write_unreadable_line()
+        await assert_fatal(life, holder)
+        assert codes(holder) == [(1, "engine_result_error")]
+        assert [frame.turn for frame in sent(holder, TurnDoneFrame)] == [1]
+
+
+async def _in_no_turn(life: Life, holder: Holder) -> None:
+    """Leave the engine idle."""
+
+
+async def _in_an_unnumbered_turn(life: Life, holder: Holder) -> None:
+    life.claude.play(frames.text_delta("by itself"))
+    await holder.next(EngineTurnFrame)
+
+
+async def _in_a_refused_turn(life: Life, holder: Holder) -> None:
+    life.claude.hold("interrupt")
+    await _in_an_unnumbered_turn(life, holder)
+    holder.send(TurnOpenedFrame(seq=sent(holder, EngineTurnFrame)[0].seq, error="no"))
+    await life.requested()
+
+
+@pytest.mark.parametrize("bring", [_in_no_turn, _in_an_unnumbered_turn, _in_a_refused_turn])
+@asynchronous
+async def test_where_no_numbered_turn_runs_it_is_the_engines_end(bring: Callable[[Life, Holder], Any]) -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        await bring(life, holder)
+        life.claude.write_unreadable_line()
+        await assert_fatal(life, holder)
+        assert codes(holder) == []
+
+
+# --- A connect that meets it ----------------------------------------------------------------
+
+
+@asynchronous
+async def test_a_connect_between_turns_that_meets_it_is_told_on_the_next_turn_which_connects_again() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.claude.refuse_connect(unreadable_line())
+        holder.send(credentials("c-2", model="two"))
+        await until(lambda: len(life.clients) == 2)
+        await life.acted()
+        assert codes(holder) == []
+        await runs_turn(life, holder, 2)
+        assert codes(holder) == [(2, "engine_result_error")]
+        assert len(life.clients) == 3
+        assert sent(holder, FailFrame) == []
+
+
+@asynchronous
+async def test_a_log_that_cannot_be_read_at_such_a_connect_is_the_engines_end() -> None:
+    async with a_life() as (life, holder):
+        Path("engine.log").unlink()
+        Path("engine.log").mkdir()
+        life.claude.refuse_connect(unreadable_line())
+        holder.send(turn_frame(1))
+        await asyncio.wait({life.running})
+        assert isinstance(life.running.exception(), IsADirectoryError)

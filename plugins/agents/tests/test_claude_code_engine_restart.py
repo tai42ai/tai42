@@ -348,6 +348,42 @@ def test_the_subprocess_held_is_ended_by_its_holder_alone() -> None:
     _run(body)
 
 
+# --- A subprocess nothing more is read of ---------------------------------------------------
+
+
+def test_an_abandoned_subprocess_ends_once_and_the_next_turn_waits_for_it_and_connects_another() -> None:
+    async def body(daemon: _Daemon) -> None:
+        daemon.subprocess.abandon()
+        await daemon.start()
+        daemon.may_end = asyncio.Event()
+        daemon.subprocess.abandon()
+        daemon.subprocess.abandon()
+        assert daemon.subprocess.started is None
+        turn = asyncio.create_task(daemon.subprocess.connect_for_turn([]))
+        assert await _is_waiting(turn)
+        assert daemon.acts == STARTED
+        daemon.may_end.set()
+        assert await turn
+        assert daemon.acts == RESTARTED
+
+    _run(body)
+
+
+def test_a_subprocess_abandoned_under_its_holder_has_ended_once_the_holder_ended_it() -> None:
+    async def body(daemon: _Daemon) -> None:
+        await daemon.start()
+        daemon.may_end = asyncio.Event()
+        async with daemon.subprocess.held() as end_subprocess:
+            daemon.subprocess.abandon()
+            ending = asyncio.ensure_future(end_subprocess())
+            assert await _is_waiting(ending)
+            daemon.may_end.set()
+            await ending
+            assert daemon.acts == ["Connected", "Disconnected"]
+
+    _run(body)
+
+
 # --- A restart that fails -------------------------------------------------------------------
 
 

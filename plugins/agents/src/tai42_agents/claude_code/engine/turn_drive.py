@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from claude_agent_sdk import (
     ClaudeSDKClient,
+    CLIJSONDecodeError,
     ConversationResetMessage,
     Message,
     ResultMessage,
@@ -300,15 +301,32 @@ class TurnDrive:
     async def end_cut_turn(self) -> None:
         """End the open turn, where there is one, with what was read of it: its subprocess was disconnected.
 
-        One whose frame was taken and whose run was cancelled before it began is open too.
+        One whose frame was taken and whose run has not begun it yet is open too.
         """
+        await self._end_open_turn(None)
+
+    async def fail_turn(self, message: str) -> bool:
+        """End the open turn by the error its client's messages ended with, and let the client go.
+
+        Returns:
+            Whether a turn was open, as ``end_cut_turn`` has it.
+        """
+        self.release_subprocess()
+        return await self._end_open_turn(error_event(ErrorCode.ENGINE_RESULT_ERROR, self._with_log_tail(message)))
+
+    async def _end_open_turn(self, because: EngineEvent | None) -> bool:
         async with self._one_at_a_time:
             if self._unbegun is not None:
                 await self._begin(self._unbegun)
-            if self._turn is not None:
-                if self._turn.sending is not None:
-                    self._turn.sending.cancel()
-                self._end_turn(None)
+            turn = self._turn
+            if turn is None:
+                return False
+            if because is not None:
+                self._send_event(because, turn.number)
+            if turn.sending is not None:
+                turn.sending.cancel()
+            self._end_turn(None)
+            return True
 
     def report_error(self, code: ErrorCode, message: str) -> None:
         """Write an error of the engine's on the turn that runs, or first on the next one where none does."""
@@ -339,6 +357,9 @@ class TurnDrive:
 
     async def _run_turn(self, frame: TurnFrame, message: str, begin: Callable[[], Awaitable[_Turn]]) -> None:
         async with self._one_at_a_time:
+            if self._unbegun is not begin:
+                # It was begun and ended with the client that failed.
+                return
             turn = await self._begin(begin)
         turn.sending = asyncio.create_task(self._send_message(turn, frame, message))
         timing = asyncio.create_task(self._stop_at_timeout(turn))
@@ -377,6 +398,9 @@ class TurnDrive:
 
     async def _run_engine_turn(self, begin: Callable[[], Awaitable[_Turn | None]]) -> None:
         async with self._one_at_a_time:
+            if self._unbegun is not begin:
+                # It was begun and ended with the client that failed.
+                return
             turn = await self._begin(begin)
             if turn is None:
                 return
@@ -487,7 +511,7 @@ class TurnDrive:
                 self._end_unread(turn)
 
     async def _interrupt(self, members: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Claude Code's answer to an interrupt, ``None`` where its subprocess was released before it gave one."""
+        """Claude Code's answer to an interrupt, ``None`` where its messages were over before it gave one."""
         # The SDK's own ``interrupt`` does not return the answer, which names the messages this cancelled, and a
         # disconnect leaves the request waiting.
         query: Any = self._connected()._query
@@ -498,7 +522,13 @@ class TurnDrive:
         finally:
             self._requests.discard(request)
             request.cancel()
-        return None if request.cancelled() else request.result()
+        if request.cancelled():
+            return None
+        try:
+            return request.result()
+        except CLIJSONDecodeError:
+            # What ended the messages is raised by their reading too, which ends the turn or the engine by it.
+            return None
 
     def _end_unread(self, turn: _Turn) -> None:
         """End a turn whose message Claude Code will never read: at once, or with the turn that runs in its window."""

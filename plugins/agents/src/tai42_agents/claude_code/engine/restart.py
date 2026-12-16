@@ -123,6 +123,15 @@ class ClaudeCodeSubprocess:
         async with self._alone():
             await self._end()
 
+    def abandon(self) -> None:
+        """Begin the end of a subprocess whose messages are over, where there is one; the next call waits for it.
+
+        The end waits for the task that read the messages, so that task can call this and not ``disconnect``.
+        """
+        if self._started is not None:
+            self._started = None
+            self._ending = asyncio.ensure_future(self._disconnect())
+
     @asynccontextmanager
     async def held(self) -> AsyncIterator[Callable[[], Awaitable[None]]]:
         """Keep every other call waiting until the block ends; what it is given ends the subprocess, as ``disconnect``.
@@ -135,10 +144,7 @@ class ClaudeCodeSubprocess:
     @asynccontextmanager
     async def _alone(self) -> AsyncIterator[None]:
         async with self._one_at_a_time:
-            if self._ending is not None:
-                # Two subprocesses would write one transcript.
-                await asyncio.shield(self._ending)
-                self._ending = None
+            await self._wait_for_ending()
             yield
 
     def _is_outdated(self, started: SubprocessStart) -> bool:
@@ -172,10 +178,12 @@ class ClaudeCodeSubprocess:
             await self._disconnect()
 
     async def _end(self) -> None:
-        if self._started is not None:
-            self._started = None
-            # A call cancelled here leaves the subprocess ending.
-            self._ending = asyncio.ensure_future(self._disconnect())
+        self.abandon()
+        await self._wait_for_ending()
+
+    async def _wait_for_ending(self) -> None:
+        if self._ending is not None:
+            # Two subprocesses would write one transcript. A call cancelled here leaves the subprocess ending.
             await asyncio.shield(self._ending)
             self._ending = None
 
