@@ -282,12 +282,6 @@ def session_home(stack: TaiStack, session_id: str) -> Path:
     return Path(home_disk(stack.config.env[ROOT_SETTING], session_id))
 
 
-def transcript_entries(path: Path) -> list[dict[str, Any]]:
-    """The entries of Claude Code's transcript ``path``, in order: one per newline, as Claude Code and the engine
-    write them (a row may hold U+2028 or another line separator), an empty line holding none."""
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
-
-
 def session_workspace(stack: TaiStack, session_id: str) -> Path:
     """The workspace of ``session_id``, its commands' working directory: the fake provider's workspace disk of the
     session, on the host."""

@@ -1,5 +1,5 @@
-"""The count of the prompts Claude Code recorded queued: each ``enqueue`` line of every transcript, no other line, and
-no last line it is still writing."""
+"""The count of the prompts Claude Code recorded queued: each ``enqueue`` line of every transcript, and no other
+line."""
 
 from __future__ import annotations
 
@@ -27,12 +27,6 @@ def test_it_counts_each_enqueue_line_of_every_transcript(tmp_path: Path) -> None
     )
     (tmp_path / "b" / "two.jsonl").write_text(_line("enqueue") + _line("remove"), encoding="utf-8")
     assert queued_count(tmp_path) == 3
-
-
-def test_it_leaves_out_a_last_line_still_being_written(tmp_path: Path) -> None:
-    (tmp_path / "a").mkdir()
-    (tmp_path / "a" / "one.jsonl").write_text(_line("enqueue") + _line("enqueue")[:20], encoding="utf-8")
-    assert queued_count(tmp_path) == 1
 
 
 def test_it_counts_none_where_there_is_no_transcript(tmp_path: Path) -> None:

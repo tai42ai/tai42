@@ -8,18 +8,15 @@ tells its prompt queued by the count of those lines.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+
+from tai42_e2e.claude_code_transcript import transcript_entries
 
 
 def queued_count(projects: Path) -> int:
-    """How many prompts the transcripts under ``projects``, Claude Code's projects folder, record queued.
-
-    A last line without its newline is one Claude Code is still writing, and is not read.
-    """
-    count = 0
-    for transcript in projects.glob("*/*.jsonl"):
-        for line in transcript.read_text(encoding="utf-8").split("\n")[:-1]:
-            entry = json.loads(line) if line else {}
-            count += entry.get("type") == "queue-operation" and entry.get("operation") == "enqueue"
-    return count
+    """How many prompts the transcripts under ``projects``, Claude Code's projects folder, record queued."""
+    return sum(
+        entry.get("type") == "queue-operation" and entry.get("operation") == "enqueue"
+        for transcript in projects.glob("*/*.jsonl")
+        for entry in transcript_entries(transcript)
+    )

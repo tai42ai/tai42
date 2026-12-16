@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any, Final
 
 from tai42_e2e.claude_code_queue import queued_count
-from tai42_e2e.engine_code import conversation_end, conversation_files, rewind_record, turns_ledger
-from tai42_e2e.engine_code import transcript as engine_transcript
+from tai42_e2e.claude_code_transcript import transcript_entries
+from tai42_e2e.engine_code import rewind_record, turns_ledger
+from tai42_e2e.engine_home_files import claude_code_projects, kept_conversation, transcript, transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
@@ -31,7 +32,6 @@ from ._claude_support import (
     signal_claude_code,
     signed_in,
     tool_call,
-    transcript_entries,
     turn_ended,
 )
 
@@ -165,7 +165,8 @@ async def said(api: ApiClient, llm_stub: LlmStub, session_id: str, *texts: str) 
     """Run a turn of each text, in order, each answered ``reply to <its text>``."""
     for text in texts:
         llm_stub.script([reply(text)])
-        assert await input_reply(api, session_id, text) == f"reply to {text}"
+        answered = await input_reply(api, session_id, text)
+        assert answered == f"reply to {text}", f"the turn of {text!r} of {session_id} was answered {answered!r}"
 
 
 #: A reply that passes the sandbox's output bound many times over.
@@ -176,7 +177,11 @@ async def long_reply(api: ApiClient, llm_stub: LlmStub, stack: TaiStack, session
     """Run a turn of ``text``, answered with ten mebibytes, which the conversation keeps."""
     llm_stub.script([{"content": _LONG_REPLY}])
     await ran_to_end(api, session_id, text)
-    assert conversation(engine_home(stack, session_id))[-2:] == [text, _LONG_REPLY]
+    last = conversation(engine_home(stack, session_id))[-2:]
+    assert last == [text, _LONG_REPLY], (
+        f"the conversation of {session_id} does not end with {text!r} and the long reply: its last messages begin "
+        f"{[message[:80] for message in last]}"
+    )
 
 
 async def wrote(api: ApiClient, llm_stub: LlmStub, stack: TaiStack, session_id: str, *texts: str) -> None:
@@ -185,8 +190,10 @@ async def wrote(api: ApiClient, llm_stub: LlmStub, stack: TaiStack, session_id: 
     notes = session_workspace(stack, session_id) / NOTES
     for text in texts:
         llm_stub.script([tool_call("Write", file_path=str(notes), content=text), reply(text)])
-        assert await input_reply(api, session_id, text) == f"reply to {text}"
-        assert notes.read_text(encoding="utf-8") == text
+        answered = await input_reply(api, session_id, text)
+        assert answered == f"reply to {text}", f"the turn of {text!r} of {session_id} was answered {answered!r}"
+        written = notes.read_text(encoding="utf-8")
+        assert written == text, f"the turn of {text!r} of {session_id} left {NOTES} holding {written!r}"
 
 
 async def cleared(api: ApiClient, session_id: str) -> None:
@@ -260,7 +267,7 @@ async def rewound(api: ApiClient, session_id: str, turn: int, *, count: int = 1)
     """Rewind the session to before ``turn``, its ``count``-th rewind; whether its files were restored."""
     await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": turn})
     marked = await event(api, session_id, "session.rewound", count=count)
-    assert marked["data"]["turn"] == turn
+    assert marked["data"]["turn"] == turn, f"the rewind of {session_id} to before {turn} was marked {marked['data']}"
     return bool(marked["data"]["files_restored"])
 
 
@@ -271,7 +278,7 @@ async def rewind_refused(
     seconds; the refusal's text."""
     await api.post(f"/api/sessions/{session_id}/rewind", json={"turn": turn})
     refused = await coded_error(api, session_id, "rewind_refused", count=count, deadline=deadline)
-    assert refused["turn"] == 0
+    assert refused["turn"] == 0, f"the refused rewind of {session_id} was logged under turn {refused['turn']}"
     return str(refused["data"]["message"])
 
 
@@ -281,8 +288,10 @@ async def fork_refused(api: ApiClient, source: str, turn: int) -> str:
     fork = str((await api.post(f"/api/sessions/{source}/fork", json={"turn": turn}))["id"])
     failed = await event(api, fork, "session.failed")
     refused = await coded_error(api, source, "fork_failed")
-    assert failed["data"] == refused["data"]
-    assert "session.forked" not in await event_names(api, source)
+    assert failed["data"] == refused["data"], (
+        f"the fork {fork} failed {failed['data']}, its source told {refused['data']}"
+    )
+    assert "session.forked" not in await event_names(api, source), f"{source} marked the refused fork {fork} made"
     return str(failed["data"]["message"])
 
 
@@ -315,33 +324,10 @@ def _texts_of(messages: list[dict[str, Any]]) -> list[str]:
     return [text for message in messages for text in content_texts(message["content"])]
 
 
-def kept_conversation(home: Path) -> str | None:
-    """The id of the conversation the engine of ``home`` goes on with; ``None`` where it has none."""
-    stored = home / conversation_files.CONVERSATION_ID_FILE
-    return stored.read_text(encoding="utf-8").strip() if stored.exists() else None
-
-
-def claude_code_projects(home: Path) -> Path:
-    """The folder of Claude Code's projects on the home of the engine's ``home``, each project's transcripts in it."""
-    return conversation_files.projects_directory(home.parent / conversation_files.CLAUDE_CODE_DIRECTORY)
-
-
-def transcripts(home: Path) -> list[Path]:
-    """Every transcript Claude Code keeps on the home of the engine's ``home``."""
-    return sorted(claude_code_projects(home).glob("*/*.jsonl"))
-
-
-def transcript(home: Path, conversation_id: str) -> Path:
-    """The one transcript of the conversation ``conversation_id`` on the home of the engine's ``home``."""
-    name = conversation_files.transcript_name(conversation_id)
-    (found,) = [path for path in transcripts(home) if path.name == name]
-    return found
-
-
 def kept_entries(home: Path) -> list[dict[str, Any]]:
     """The entries of the conversation the engine of ``home`` goes on with, in order."""
     conversation_id = kept_conversation(home)
-    assert conversation_id is not None
+    assert conversation_id is not None, f"the engine of {home} goes on with no conversation"
     return transcript_entries(transcript(home, conversation_id))
 
 
@@ -368,22 +354,19 @@ def conversation(home: Path) -> list[str]:
 
 
 def copied_entries(stack: TaiStack, fork: str) -> list[dict[str, Any]]:
-    """The entries the fork ``fork`` was given of its source's conversation that the conversation Claude Code loads
-    holds, in the file's order: a copied row no entry leads back to from the conversation's end is not loaded. None
-    where nothing was given."""
+    """The entries the fork ``fork`` was given of its source's conversation, in the file's order; none where nothing
+    was given."""
     home = engine_home(stack, fork)
     conversation_id = kept_conversation(home)
     if conversation_id is None:
-        assert transcripts(home) == []
+        kept = transcripts(home)
+        assert kept == [], f"the fork {fork} goes on with no conversation, yet Claude Code keeps {kept}"
         return []
-    written = engine_transcript.parse_transcript(transcript(home, conversation_id).read_bytes())
-    loaded = conversation_end.read_conversation_chain(written, conversation_end.read_conversation_end(written))
-    return [entry for entry in written.entries if "forkedFrom" in entry and entry.get("uuid") in loaded]
+    return [entry for entry in kept_entries(home) if "forkedFrom" in entry]
 
 
 def copied(stack: TaiStack, fork: str) -> list[str]:
-    """What each message the fork ``fork`` was given of its source's conversation, as Claude Code loads it, says;
-    none where nothing was."""
+    """What each message the fork ``fork`` was given of its source's conversation says; none where nothing was."""
     return spoken(copied_entries(stack, fork))
 
 

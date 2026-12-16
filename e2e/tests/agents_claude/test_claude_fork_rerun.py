@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tai42_e2e.engine_home_files import kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import TAKE_OVER_DEADLINE, close, event, event_names, lose_the_holder
@@ -19,9 +20,7 @@ from ._claude_conversation import (
     conversation,
     conversing,
     copied,
-    kept_conversation,
     long_reply,
-    transcripts,
 )
 from ._claude_support import engine_home
 

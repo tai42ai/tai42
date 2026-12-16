@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.engine_home_files import engine_down, leave_half_cut
+from tai42_e2e.engine_home_files import engine_down, kept_conversation, leave_half_cut, transcript
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close
 from tai42_e2e.stack import TaiStack
@@ -39,10 +39,8 @@ from ._claude_conversation import (
     compacted,
     conversation,
     conversing,
-    copied,
     folded,
     forked,
-    kept_conversation,
     ledger,
     lines_below,
     notified,
@@ -51,7 +49,6 @@ from ._claude_conversation import (
     rewound,
     said,
     sent_nothing,
-    transcript,
     wrote,
 )
 from ._claude_support import BASH_ALLOWED, claude_code_killed, engine_home, session_workspace
@@ -101,13 +98,15 @@ async def test_a_rewind_behind_a_last_line_cut_short_drops_the_turns_for_good(
     assert asked(llm_stub, "three", SAID) == ["one", "reply to one", "three"]
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]
     fork = await forked(api, session_id)
-    assert [text for text in copied(stack, fork) if text in SAID] == [
+    await said(api, llm_stub, fork, "next")
+    assert asked(llm_stub, "next", (*SAID, "next")) == [
         "one",
         "reply to one",
         "three",
         "reply to three",
         "four",
         "reply to four",
+        "next",
     ]
     await close(api, fork)
     await close(api, session_id)
@@ -234,10 +233,7 @@ async def test_a_rewind_to_before_a_turn_the_half_cut_state_left_its_line_is_ref
     api, session_id = await conversing(stack, uniq)
     await said(api, llm_stub, session_id, "one", "two", "three")
     home = engine_home(stack, session_id)
-    engine_down(home)
-    conversation_id = kept_conversation(home)
-    assert conversation_id is not None
-    leave_half_cut(home, 2, conversation_id=conversation_id, transcript_file=transcript(home, conversation_id))
+    leave_half_cut(home, 2)
     before = (ledger(home), recorded_rewind(home))
     assert await rewind_refused(api, session_id, 3) == CUT.format(3)
     assert (ledger(home), recorded_rewind(home)) == before
@@ -303,13 +299,15 @@ async def test_a_rewind_to_before_a_prompt_folded_into_a_turn_of_claude_code_s_o
     assert asked(llm_stub, "three", SAID) == ["one", "reply to one", "three"]
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]
     fork = await forked(api, session_id)
-    assert [text for text in copied(stack, fork) if text in SAID] == [
+    await said(api, llm_stub, fork, "next")
+    assert asked(llm_stub, "next", (*SAID, "next")) == [
         "one",
         "reply to one",
         "three",
         "reply to three",
         "four",
         "reply to four",
+        "next",
     ]
     await close(api, fork)
     await close(api, session_id)

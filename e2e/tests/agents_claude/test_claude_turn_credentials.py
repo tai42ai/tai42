@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.claude_code_transcript import transcript_entries
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import credentials
 from tai42_e2e.httpapi import ApiClient
@@ -25,7 +26,6 @@ from ._claude_support import (
     engine_home,
     sent_turn,
     session_home,
-    transcript_entries,
     turn_ended,
 )
 

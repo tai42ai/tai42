@@ -13,6 +13,7 @@ from tai42_kit.sandbox.settings import SandboxSettings
 
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import conversation_files
+from tai42_e2e.engine_home_files import kept_conversation, transcript, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, file_put, opened, person, template
@@ -25,12 +26,9 @@ from ._claude_conversation import (
     conversing,
     copied,
     forked,
-    kept_conversation,
     ledger,
     long_reply,
     said,
-    transcript,
-    transcripts,
 )
 from ._claude_support import (
     CLAUDE_CODE,

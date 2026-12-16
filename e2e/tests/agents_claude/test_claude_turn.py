@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.claude_code_transcript import transcript_entries
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, event_names, events, file_put, media_upload, state, turn_row
@@ -33,7 +34,6 @@ from ._claude_support import (
     session_workspace,
     signed_in,
     tool_call,
-    transcript_entries,
     turn_ended,
 )
 

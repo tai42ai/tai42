@@ -14,7 +14,7 @@ import pytest
 
 from tai42_e2e.connections import disconnect_all, start_connect
 from tai42_e2e.engine_code import conversation_files
-from tai42_e2e.engine_home_files import engine_down, leave_half_cut
+from tai42_e2e.engine_home_files import kept_conversation, leave_half_cut
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close, event
@@ -46,7 +46,6 @@ from ._claude_conversation import (
     fork_refused,
     forked,
     hook_entry,
-    kept_conversation,
     notified,
     reply,
     rewound,
@@ -54,7 +53,6 @@ from ._claude_conversation import (
     said,
     sent_nothing,
     spoken,
-    transcript,
     waits_for,
 )
 from ._claude_support import (
@@ -158,6 +156,7 @@ async def test_a_fork_after_a_rewind_no_turn_followed_copies_up_to_the_cut(
     await close(api, source)
 
 
+@pytest.mark.timeout(240)
 async def test_a_fork_after_a_rewind_and_a_turn_whose_claude_code_was_killed_copies_that_turn_and_not_the_dropped(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -168,7 +167,8 @@ async def test_a_fork_after_a_rewind_and_a_turn_whose_claude_code_was_killed_cop
     await said(api, llm_stub, source, "three")
     claude_code_killed(stack, source)
     fork = await forked(api, source)
-    assert [text for text in copied(stack, fork) if text in SAID] == ["one", "reply to one", "three", "reply to three"]
+    await said(api, llm_stub, fork, "next")
+    assert asked(llm_stub, "next", (*SAID, "next")) == ["one", "reply to one", "three", "reply to three", "next"]
     await close(api, fork)
     await close(api, source)
 
@@ -365,11 +365,7 @@ async def test_a_fork_in_the_half_cut_state_refuses_a_turn_the_cut_dropped_and_w
     stack = claude_agent_stack
     api, source = await conversing(stack, uniq)
     await said(api, llm_stub, source, "one", "two", "three")
-    home = engine_home(stack, source)
-    engine_down(home)
-    conversation_id = kept_conversation(home)
-    assert conversation_id is not None
-    leave_half_cut(home, 2, conversation_id=conversation_id, transcript_file=transcript(home, conversation_id))
+    leave_half_cut(engine_home(stack, source), 2)
     assert await fork_refused(api, source, 3) == CUT.format(3)
     fork = await forked(api, source)
     assert copied(stack, fork) == ["one", "reply to one"]

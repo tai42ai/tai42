@@ -1,5 +1,6 @@
-"""A ``claude_code`` engine's home as a case reads and changes it: whether an engine lives on it, what a life that
-ended can leave on it, and what keeps the next shutdown from paying it.
+"""A ``claude_code`` engine's home as a case reads and changes it: whether an engine lives on it, the conversation it
+goes on with and where Claude Code keeps its transcripts beside it, what a life that ended can leave on it, and what
+keeps the next shutdown from paying it.
 
 Each way a step is kept from its end is the home's own state, so it meets whatever user the engine runs as.
 """
@@ -19,10 +20,10 @@ from tai42_e2e.engine_code import (
     placed_values,
     redaction,
     rewind_record,
-    transcript,
     turn_point,
     turns_ledger,
 )
+from tai42_e2e.engine_code import transcript as engine_transcript
 from tai42_e2e.session_driving import SESSION_DEADLINE
 from tai42_e2e.waiting import wait_for
 
@@ -51,6 +52,29 @@ def engine_down(home: Path) -> None:
     wait_for(lambda: not engine_lives(home), deadline=SESSION_DEADLINE, message=f"an engine still runs on {home}")
 
 
+def kept_conversation(home: Path) -> str | None:
+    """The id of the conversation the engine of ``home`` goes on with; ``None`` where it has none."""
+    stored = home / conversation_files.CONVERSATION_ID_FILE
+    return stored.read_text(encoding="utf-8").strip() if stored.exists() else None
+
+
+def claude_code_projects(home: Path) -> Path:
+    """The folder of Claude Code's projects on the home of the engine's ``home``, each project's transcripts in it."""
+    return conversation_files.projects_directory(home.parent / conversation_files.CLAUDE_CODE_DIRECTORY)
+
+
+def transcripts(home: Path) -> list[Path]:
+    """Every transcript Claude Code keeps on the home of the engine's ``home``."""
+    return sorted(claude_code_projects(home).glob("*/*.jsonl"))
+
+
+def transcript(home: Path, conversation_id: str) -> Path:
+    """The one transcript of the conversation ``conversation_id`` on the home of the engine's ``home``."""
+    name = conversation_files.transcript_name(conversation_id)
+    (found,) = [path for path in transcripts(home) if path.name == name]
+    return found
+
+
 #: The value that was placed, as the kept transcript holds it.
 PLACED_VALUE: Final = "acme-placed-value"
 
@@ -75,10 +99,7 @@ def leave_placed_values(home: Path) -> None:
 def kept_transcript(home: Path) -> Path:
     """The transcript Claude Code keeps beside the engine's ``home``, its folder made."""
     # The engine's own home is the working directory, whose parent a relative path does not name.
-    transcript = (
-        conversation_files.projects_directory(home.absolute().parent / conversation_files.CLAUDE_CODE_DIRECTORY)
-        / "kept.jsonl"
-    )
+    transcript = claude_code_projects(home.absolute()) / "kept.jsonl"
     transcript.parent.mkdir(parents=True, exist_ok=True)
     return transcript
 
@@ -106,26 +127,28 @@ def leave_endless_placed_values(home: Path) -> None:
     os.mkfifo(home / placed_values.PLACED_VALUES_FILE)
 
 
-def leave_half_cut(home: Path, turn: int, *, conversation_id: str, transcript_file: Path) -> None:
-    """Leave a rewind to before ``turn`` that died between the cut's two writes: the act's record with its files'
-    part over, the conversation ``conversation_id``, kept in ``transcript_file``, cut where the engine cuts it, and
-    the turns ledger as it stood, ``turn``'s line among it. The engine is down and the template keeps no checkpoints.
+def leave_half_cut(home: Path, turn: int) -> None:
+    """Leave, once no engine runs on ``home``, a rewind to before ``turn`` that died between the cut's two writes: the
+    act's record with its files' part over, the conversation the engine goes on with cut where the engine cuts it, and
+    the turns ledger as it stood, ``turn``'s line among it. The template keeps no checkpoints.
 
     A case cannot time a kill between those two writes, so the state is made by writing them.
 
     Raises:
-        RuntimeError: an engine runs on ``home``.
+        WaitTimeoutError: an engine still runs on ``home`` at the session's deadline.
+        ValueError: the engine of ``home`` goes on with no conversation.
         NoTurnPointError: the engine would refuse a rewind to before ``turn``.
     """
-    if engine_lives(home):
-        raise RuntimeError(f"an engine runs on {home}")
+    engine_down(home)
+    conversation_id = kept_conversation(home)
+    if conversation_id is None:
+        raise ValueError(f"the engine of {home} goes on with no conversation to cut")
+    kept = transcript(home, conversation_id)
     found = turn_point.find_turn_point(
         turn,
         turns_ledger.TurnsLedger(home).read().first_message(turn),
-        transcript.parse_transcript(transcript_file.read_bytes()),
+        engine_transcript.parse_transcript(kept.read_bytes()),
     )
     record = rewind_record.RewindRecord(home)
     record.end_files(record.begin(turn, files_restored=False))
-    conversation_end.append_cut_record(
-        transcript_file, conversation_id=conversation_id, point=found.point, cut_entry=found.entry
-    )
+    conversation_end.append_cut_record(kept, conversation_id=conversation_id, point=found.point, cut_entry=found.entry)
