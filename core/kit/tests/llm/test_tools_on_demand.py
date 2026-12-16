@@ -13,6 +13,7 @@ from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, Overwrite
+from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused
 from tai42_contract.agent_kinds.runtime import BridgeTool, BridgeToolDefinition
 
 from tai42_kit.llm.loop import LoopThread, ModelLoop, build_model_loop
@@ -365,12 +366,12 @@ async def test_a_raising_list_form_raises_out_of_start() -> None:
     assert raised.value is failure
 
 
-async def test_a_raising_search_form_ends_the_run_with_its_error() -> None:
-    failure = RuntimeError("the search is down")
+@pytest.mark.parametrize("failure", [RuntimeError("the search is down"), HoldEnded("the holder ended")])
+async def test_a_raising_search_form_ends_the_run_with_its_error(failure: Exception) -> None:
     model = ScriptedChatModel(script=[answer(tool_calls=[_call(TOOL_SEARCH_NAME, {"query": "tool"}, "s1")])])
     loop = await _loop(model, _FakeReach(fails={"search": failure}), _RecordingCall())
 
-    with pytest.raises(RuntimeError) as raised:
+    with pytest.raises(type(failure)) as raised:
         await loop.run([HumanMessage("find a tool")])
 
     assert raised.value is failure
@@ -396,6 +397,42 @@ async def test_a_raising_describe_form_at_a_request_raises_out_of_the_request() 
         await _carried(middleware, _request([*_handles(reach), *middleware.tools], loaded=["tool_001"]))
 
     assert raised.value is failure
+
+
+async def test_a_form_refusal_at_tool_search_is_its_tool_exception_with_the_refusals_text() -> None:
+    refusal = RuntimeRefused("max_results must be at least 1, got 0")
+    middleware = await _middleware(_FakeReach(fails={"search": refusal}))
+
+    with pytest.raises(ToolException) as raised:
+        await _search(middleware, query="tool", max_results=0)
+
+    assert str(raised.value) == "max_results must be at least 1, got 0"
+    assert raised.value.__cause__ is refusal
+
+
+@pytest.mark.parametrize(
+    ("form", "args", "refusal"),
+    [
+        ("search", {"query": "tool", "max_results": 0}, RuntimeRefused("max_results must be at least 1, got 0")),
+        ("describe", {"query": "tool_000"}, RuntimeRefused("tool_000 is not in the reach")),
+    ],
+)
+async def test_a_form_refusal_at_tool_search_is_the_tools_error_and_the_loop_goes_on(
+    form: str, args: dict[str, Any], refusal: RuntimeRefused
+) -> None:
+    model = ScriptedChatModel(
+        script=[
+            answer(tool_calls=[_call(TOOL_SEARCH_NAME, args, "s1")]),
+            answer("done"),
+        ]
+    )
+    loop = await _loop(model, _FakeReach(fails={form: refusal}), _RecordingCall())
+
+    state = await loop.run([HumanMessage("search")])
+
+    results = [message for message in model.sent[1] if isinstance(message, ToolMessage)]
+    assert [(result.content, result.status) for result in results] == [(str(refusal), "error")]
+    assert state["messages"][-1].content == "done"
 
 
 # --- the loop over the reach ---------------------------------------------------------------------

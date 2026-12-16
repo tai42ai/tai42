@@ -20,6 +20,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool, ToolException
 from langgraph.runtime import Runtime
 from langgraph.types import Command, Overwrite
+from tai42_contract.agent_kinds import RuntimeRefused
 from tai42_contract.agent_kinds.runtime import BridgeTool, BridgeToolDefinition
 
 from tai42_kit.llm.platform_tools import check_unique_tool_names
@@ -152,9 +153,12 @@ class ToolsOnDemandMiddleware(AgentMiddleware[ToolsOnDemandState, Any, Any]):
             count = self._search_max_results if max_results is None else max_results
             if count > self._search_max_results:
                 raise ToolException(f"max_results is above TAI_TOOLS_SEARCH_MAX_RESULTS ({self._search_max_results})")
-            found = await self._reach.search(query, count)
-            for entry in found:
-                await self._definition(entry.name)
+            try:
+                found = await self._reach.search(query, count)
+                for entry in found:
+                    await self._definition(entry.name)
+            except RuntimeRefused as refusal:
+                raise ToolException(str(refusal)) from refusal
             answer = json.dumps(
                 [{"name": entry.name, "description": entry.description} for entry in found], ensure_ascii=False
             )
