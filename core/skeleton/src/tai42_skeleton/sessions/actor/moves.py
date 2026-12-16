@@ -9,19 +9,16 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from tai42_contract.agent_kinds import RewindResult
-
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, running_handle, sleep_compute, wake_compute
 from tai42_skeleton.sessions.actor.endings import shutdown_engine_between_turns
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
 from tai42_skeleton.sessions.actor.engine_step import needing_engine
 from tai42_skeleton.sessions.actor.failure import (
-    Ending,
     command_done,
     command_unapplied,
     fail_session,
-    kind_step,
+    kind_call,
     leave_unapplied,
     refuses_as,
 )
@@ -32,7 +29,6 @@ from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.turn_points import turn_point_refusal
 from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
-from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
@@ -119,36 +115,19 @@ async def _rewind_refusal(holder: Holder, turn: int) -> str | None:
     return None if refusal is None else refusal.text
 
 
-async def _rewind(holder: Holder, turn: int, results: list[RewindResult]) -> None:
-    """The kind's ``rewind`` to ``turn``, its result kept in ``results``."""
-    results.append(await holder.held.kind.rewind(holder.runtime, turn))
-
-
-def _rewound(command: Command, token: str, turn: int, result: RewindResult) -> Ending:
-    """The ending of an applied rewind: its command taken, ``session.rewound``, done."""
-
-    async def ending(write: SessionWrite) -> None:
-        await write.take(command.id, token)
-        await write.append(
-            command.session_id, 0, "session.rewound", {"turn": turn, "files_restored": result.files_restored}
-        )
-        await write.done(command.id)
-
-    return ending
-
-
 async def execute_rewind(holder: Holder, command: Command) -> None:
     """Resume the session from before the turn the command names, the engine up for the kind's rewind.
 
-    The whole execution, the kind's ``rewind`` in it, is the step needing the engine, ended by its ``session.rewound``
-    write: the kind's report of its engine's end anywhere in it leaves the rewind unapplied, the command done. The
-    kind's refusal is the command's ``error``; the kind's ``fail`` is the session's failure, the command done.
+    The execution up to the entry of the kind's ``rewind`` call is the step needing the engine: the kind's report of its
+    engine's end in it leaves the rewind unapplied, the command done. From that entry the rewind is the kind's: a report
+    beside or inside the call makes its write and ends nothing of it, and the member's return is read as returned, its
+    result ``session.rewound`` with the command done, its refusal the command's ``error``; the kind's ``fail`` is the
+    session's failure, the command done.
     """
     held = holder.held
     turn = int(command.payload["turn"])
     done = command_done(command, held.token)
     async with needing_engine(held, done) as step:
-        ending = step.ending(done)
         refusal = await _rewind_refusal(holder, turn)
         if step.taken:
             return
@@ -158,15 +137,21 @@ async def execute_rewind(holder: Holder, command: Command) -> None:
         try:
             await wake_compute(held, failure_code="wake_failed")
         except StepFailedError as failure:
-            await fail_session(held, failure.code, failure.message, ending)
+            await fail_session(held, failure.code, failure.message, step.ending(done))
             return
-        if not await start_engine(held, holder.runtime, ending):
+        if not await start_engine(held, holder.runtime, step.ending(done)):
             return
-        results: list[RewindResult] = []
-        rewind = _rewind(holder, turn, results)
-        if not await kind_step(held, ending, rewind, refuses_as(held, "rewind_refused", ending)):
-            return
-        await step.end(held, _rewound(command, held.token, turn, results[0]))
+    # Nothing awaits between the step's end and the call's entry: a report lands in the step or beside the call.
+    async with kind_call(held, done, refuses_as(held, command, "rewind_refused")) as call:
+        result = await held.kind.rewind(holder.runtime, turn)
+    if call.ended:
+        return
+    async with held.fenced() as write:
+        await write.take(command.id, held.token)
+        await write.append(
+            held.session_id, 0, "session.rewound", {"turn": turn, "files_restored": result.files_restored}
+        )
+        await write.done(command.id)
     await held.reread()
 
 

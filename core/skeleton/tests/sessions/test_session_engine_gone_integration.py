@@ -373,19 +373,25 @@ def _rewind_returning_after_a_report(world: SessionWorld, *, beside: bool) -> li
 
 
 @pytest.mark.parametrize("beside", [True, False], ids=["beside", "inside"])
-async def test_a_rewind_returning_after_a_report_of_its_engine_s_end_is_not_applied_and_its_command_done(
+async def test_a_rewind_returning_after_a_report_of_its_engine_s_end_is_applied_and_the_engine_started_again(
     world: SessionWorld, beside: bool
 ) -> None:
     session_id = await world.opened(keep_running=True)
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
     await world.idle(session_id)
+    starts = world.kind.calls.count("start")
     reports = _rewind_returning_after_a_report(world, beside=beside)
     await rewind_session(session_id, turn=1)
     await until_commands_done(world, session_id, "rewind")
     await asyncio.gather(*reports)
-    assert "rewind 1" in world.kind.calls
     assert await _engine_gone_errors(world, session_id) == [{"code": "engine_gone", "message": "process exited"}]
     assert [event.data["code"] for event in await _errors(world, session_id)] == ["engine_gone"]
-    assert "session.rewound" not in await world.event_names(session_id)
+    (rewound,) = await world.events_named(session_id, "session.rewound")
+    assert rewound.data == {"turn": 1, "files_restored": True}
+    names = await world.event_names(session_id)
+    assert _last(names, "error") < names.index("session.rewound")
     assert await commands_taken_and_done(session_id, "rewind") == [(True, True)]
+    await _starts(world, starts + 1)
+    assert world.kind.calls.index("rewind 1") < _last(world.kind.calls, "start")
+    assert await world.state(session_id) == "idle"
