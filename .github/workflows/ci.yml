@@ -213,8 +213,9 @@ jobs:
           # The release-please train PR is the tree that gets tagged and published on
           # merge, so it runs the full CHECK matrix (ruff/pyright/unit for every
           # member) rather than the lock-incidental subset its bookkeeping-only diff
-          # would otherwise select. The heavy e2e / browser lanes add no signal to a
-          # bookkeeping-only tree and are gated off it by needs_heavy below.
+          # would otherwise select. The heavy lanes (e2e, browser, module isolation)
+          # add no signal to a bookkeeping-only tree and are gated off it by
+          # needs_heavy below.
           if [ "$train_branch" = "true" ]; then
             CORE=true
           fi
@@ -611,8 +612,9 @@ jobs:
   # The ``module_isolation``-marked test imports every skeleton module first in a
   # fresh process of its own, with nothing imported before it, so each module's
   # own import order and its dependencies' own state are the ones judged. That
-  # costs minutes of CPU, so the check matrix's skeleton pass deselects it and it
-  # runs here, a heavy lane, gated off a release train and a bookkeeping-only diff.
+  # costs minutes of CPU, so it skips unless TAI42_SKELETON_MODULE_ISOLATION is
+  # set: the check matrix's skeleton pass deselects it, and it runs here, a heavy
+  # lane, gated off a release train and a bookkeeping-only diff.
   module-isolation:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_module_isolation == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
@@ -628,6 +630,8 @@ jobs:
       - run: uv sync --locked --package tai42-skeleton --extra dev
       - name: Pytest
         working-directory: core/skeleton
+        env:
+          TAI42_SKELETON_MODULE_ISOLATION: "1"
         run: uv run --no-sync pytest -m module_isolation
 
   # Frontend gate for members with their own pnpm workspace. The bundle is
