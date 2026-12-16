@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -114,7 +115,7 @@ async def materialise(
         code = process.exit_code()
         if code != 0:
             said = stderr.decode(errors="replace").strip()
-            raise SandboxError(f"the prepare's command {' '.join(command.argv)} exited {code}: {said}")
+            raise SandboxError(f"the prepare's command {shlex.join(command.argv)} exited {code}: {said}")
 
 
 def _markers(cache_key: str) -> EnvironmentMarkers:
