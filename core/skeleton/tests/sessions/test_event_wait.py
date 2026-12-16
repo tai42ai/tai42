@@ -96,6 +96,7 @@ async def test_a_bounded_wait_ends_once_its_bound_passed(monkeypatch: pytest.Mon
         now[0] += block_seconds
         return []
 
+    monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "5")
     _Stream(monkeypatch)
     monkeypatch.setattr(event_wait, "read_stream", read_stream)
     monkeypatch.setattr(event_wait, "time", SimpleNamespace(monotonic=lambda: now[0]))
