@@ -1,10 +1,10 @@
 """The kit sandbox conformance suite against the REAL Docker provider over a live engine.
 
-Every item of the suite — the session lifecycle, the exec seam and its deadline, the stop of
-what a command left in its group, the files verbs and their bounds, the credential channels,
-the disks and their markers, the ledger, the claims and each recovery case, the key's hold, the
-refusals, the prepared environment, and the network items on the three tiers — driven by
-:func:`tai42_kit.sandbox.run_sandbox_conformance` against
+Each item of the suite is its own test on a sandbox of its own: the session lifecycle, the exec
+seam and its deadline, the stop of what a command left in its group, the files verbs and their
+bounds, the credential channels, the disks and their markers, the ledger, the claims and each
+recovery case, the key's hold, the refusals, the prepared environment, and the network items on
+the three tiers, each driven by :class:`tai42_kit.sandbox.SandboxConformanceItem` against
 :class:`~tai42_sandbox_docker.provider.DockerSandbox` connected to the rootless-dind engine the
 harness ``sandbox`` compose profile stands up, its ledger on the job's Redis. The network probes
 dial the profile's private listener and public peers from inside each session;
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.sandbox import ProviderCapabilities, SandboxEnvironmentCapability, SandboxSessionSpec
-from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
+from tai42_kit.sandbox import SANDBOX_CONFORMANCE_ITEMS, SandboxConformanceConfig, SandboxConformanceItem
 
 from ._support import (
     CONFORMANCE_ENVIRONMENT_TEMPLATE,
@@ -42,8 +42,8 @@ _SUPPORTS = ProviderCapabilities(
 
 
 @pytest.mark.needs("no-stack", "helper:docker-engine")
-@pytest.mark.timeout(1800)
-async def test_docker_sandbox_conformance() -> None:
+@pytest.mark.parametrize("item", SANDBOX_CONFORMANCE_ITEMS, ids=lambda item: item.name)
+async def test_docker_sandbox_conformance_item(item: SandboxConformanceItem) -> None:
     # The provider-appropriate reject spec: a `vm` isolation floor is above the container
     # boundary this provider can give, so it must be refused loudly at create — the
     # conformance spec-reject case made real, not stubbed.
@@ -74,4 +74,4 @@ async def test_docker_sandbox_conformance() -> None:
             environment_template=CONFORMANCE_ENVIRONMENT_TEMPLATE,
             reject_specs=(reject_vm,),
         )
-        await run_sandbox_conformance(sandbox, config)
+        assert await item.run(sandbox, config) is None

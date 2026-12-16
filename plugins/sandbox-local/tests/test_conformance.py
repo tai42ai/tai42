@@ -1,14 +1,16 @@
 """The kit sandbox conformance suite, run against a ``LocalSandbox`` on the stand-in tools of :mod:`fake_host`.
 
-The network items probe a session's reach by real dials from inside its namespaces, so they run where
-the host makes those namespaces; here the suite's other items run. A session's ``PATH`` starts with the
-stand-in tools, so a command reading its directory or its temporary directory reads the session's.
+Each item of the suite is its own test, on a sandbox of its own. The network items probe a session's reach
+by real dials from inside its namespaces, so they run where the host makes those namespaces; here the
+config gives no network probe and the suite leaves them out. A session's ``PATH`` starts with the stand-in
+tools, so a command reading its directory or its temporary directory reads the session's.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
     PreparedEnvironment,
@@ -17,7 +19,7 @@ from tai42_contract.sandbox import (
     SandboxEnvironmentCapability,
     SandboxSessionSpec,
 )
-from tai42_kit.sandbox import SandboxConformanceConfig, run_sandbox_conformance
+from tai42_kit.sandbox import SANDBOX_CONFORMANCE_ITEMS, SandboxConformanceConfig, SandboxConformanceItem
 from tai42_kit.sandbox.conformance_harness import EnvironmentTemplate
 
 from tai42_sandbox_local.provider import LocalSandbox
@@ -63,8 +65,9 @@ def _cap_reject_spec() -> SandboxSessionSpec:
     )
 
 
-async def test_local_sandbox_passes_kit_conformance(
-    sandbox: LocalSandbox, local_root: Path, stand_in_path: str
+@pytest.mark.parametrize("item", SANDBOX_CONFORMANCE_ITEMS, ids=lambda item: item.name)
+async def test_local_sandbox_passes_kit_conformance_item(
+    item: SandboxConformanceItem, sandbox: LocalSandbox, local_root: Path, stand_in_path: str
 ) -> None:
     config = SandboxConformanceConfig(
         image="host",
@@ -76,4 +79,5 @@ async def test_local_sandbox_passes_kit_conformance(
         check_persistent_survives=True,
         environment_template=_ENVIRONMENT_TEMPLATE,
     )
-    await run_sandbox_conformance(sandbox, config)
+    line = await item.run(sandbox, config)
+    assert line in (None, f"{item.name} left out: the config gives no network probe")

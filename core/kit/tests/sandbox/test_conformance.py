@@ -4,7 +4,8 @@ A run that returns is the certification of every item it does not name left out:
 :class:`ManagedSandbox` base gives the fake, which writes only its primitives, the whole session
 lifecycle. The fake runs it offering every facet, and again naming each ephemeral compute its own;
 taking no cap and preparing no environment; and keeping no persistent session, lacking the verbs a
-config may name refused and its home path unchecked. Each run names the items it left out. The
+config may name refused and its home path unchecked. Each run names the items it left out. An item
+driven alone binds the suite's policy itself and names itself where its config leaves it out. The
 prepared-environment item, the wake's facets item and the two recovery items on prepared environments
 run too on a directory form that runs no custom image.
 """
@@ -20,9 +21,8 @@ import pytest
 from tai42_contract.sandbox import ProviderCapabilities, SandboxEnvironmentCapability
 
 import tai42_kit.sandbox
-from tai42_kit.sandbox import run_sandbox_conformance
+from tai42_kit.sandbox import SANDBOX_CONFORMANCE_ITEMS, run_sandbox_conformance
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.conformance import _ITEMS
 from tai42_kit.sandbox.conformance_disks import check_a_wake_applies_each_facet_of_the_new_spec
 from tai42_kit.sandbox.conformance_env import check_prepared_environment
 from tai42_kit.sandbox.conformance_harness import REFUSABLE_VERBS, SandboxConformanceConfig, with_permissive_policy
@@ -45,7 +45,7 @@ from .fakes import (
 
 def _left_out(need: str, reason: str) -> list[str]:
     """The lines of the items whose first need is ``need``."""
-    return [f"{item.check.__name__} left out: {reason}" for item in _ITEMS if item.needs[:1] == (need,)]
+    return [f"{item.name} left out: {reason}" for item in SANDBOX_CONFORMANCE_ITEMS if item.needs[:1] == (need,)]
 
 
 _NETWORK_OFF = _left_out("network", "the config gives no network probe")
@@ -125,6 +125,18 @@ async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_a
     assert sorted(left_out) == sorted([*persistent, *environment, *home_path, *_NETWORK_OFF])
 
 
+async def test_an_item_driven_alone_binds_the_permissive_policy_and_runs_its_check() -> None:
+    sandbox = FakeSandbox()
+    item = next(item for item in SANDBOX_CONFORMANCE_ITEMS if item.name == "check_exec_and_env")
+    assert await item.run(sandbox, fake_config(sandbox)) is None
+
+
+async def test_an_item_driven_alone_that_the_config_leaves_out_names_itself_and_its_reason() -> None:
+    item = next(item for item in SANDBOX_CONFORMANCE_ITEMS if item.needs[:1] == ("network",))
+    sandbox = FakeSandbox()
+    assert await item.run(sandbox, fake_config(sandbox)) == f"{item.name} left out: the config gives no network probe"
+
+
 def test_every_check_the_suite_s_modules_define_is_one_of_its_items_once() -> None:
     defined = sorted(
         f"{module.__name__}.{name}"
@@ -134,4 +146,4 @@ def test_every_check_the_suite_s_modules_define_is_one_of_its_items_once() -> No
         for name, member in vars(module).items()
         if name.startswith("check_") and inspect.isfunction(member) and member.__module__ == module.__name__
     )
-    assert sorted(f"{item.check.__module__}.{item.check.__name__}" for item in _ITEMS) == defined
+    assert sorted(f"{item.check.__module__}.{item.check.__name__}" for item in SANDBOX_CONFORMANCE_ITEMS) == defined

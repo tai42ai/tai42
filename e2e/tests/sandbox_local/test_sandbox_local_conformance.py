@@ -1,10 +1,10 @@
 """The kit sandbox conformance suite against the local provider on this host, its network items among it.
 
-Every item of the suite drives a :class:`~tai42_sandbox_local.provider.LocalSandbox` whose sessions are real
-namespaces: each tier's reach probed by real dials from inside a session, the allow-list and its reload
-reaching a running namespace through its holder's door, a session's own way hosts kept through a reload, the
-prepared environment's package on ``PATH``, and the refusals of a cap and of an isolation the provider does
-not give.
+Each item of the suite is its own test and drives a :class:`~tai42_sandbox_local.provider.LocalSandbox`
+whose sessions are real namespaces: each tier's reach probed by real dials from inside a session, the
+allow-list and its reload reaching a running namespace through its holder's door, a session's own way
+hosts kept through a reload, the prepared environment's package on ``PATH``, and the refusals of a cap
+and of an isolation the provider does not give.
 """
 
 from __future__ import annotations
@@ -13,7 +13,12 @@ from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPackages
-from tai42_kit.sandbox import EnvironmentTemplate, SandboxConformanceConfig, run_sandbox_conformance
+from tai42_kit.sandbox import (
+    SANDBOX_CONFORMANCE_ITEMS,
+    EnvironmentTemplate,
+    SandboxConformanceConfig,
+    SandboxConformanceItem,
+)
 from tai42_sandbox_local.testing import session_objects_reader
 
 from ._support import SESSION_HOME, Coordinates, LocalSandbox, session_spec
@@ -29,8 +34,10 @@ _ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
 )
 
 
-@pytest.mark.timeout(1800)
-async def test_local_sandbox_conformance(sandbox: LocalSandbox, local_root: Path, coordinates: Coordinates) -> None:
+@pytest.mark.parametrize("item", SANDBOX_CONFORMANCE_ITEMS, ids=lambda item: item.name)
+async def test_local_sandbox_conformance_item(
+    item: SandboxConformanceItem, sandbox: LocalSandbox, local_root: Path, coordinates: Coordinates
+) -> None:
     ledger_url = sandbox.sandbox_settings().redis_url
     assert ledger_url is not None, "the provider's ledger names no Redis"
     config = SandboxConformanceConfig(
@@ -46,4 +53,4 @@ async def test_local_sandbox_conformance(sandbox: LocalSandbox, local_root: Path
         network_probe=coordinates.network_probe(),
         environment_template=_ENVIRONMENT_TEMPLATE,
     )
-    assert await run_sandbox_conformance(sandbox, config) == []
+    assert await item.run(sandbox, config) is None

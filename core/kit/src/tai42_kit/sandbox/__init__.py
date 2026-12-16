@@ -60,7 +60,7 @@ kit imports and CONSUMES them at the chokepoint.
 
 from tai42_kit.sandbox.base import ManagedSandbox, image_of, workspace_key_of
 from tai42_kit.sandbox.claims import ClaimLostError, ClaimRenewal
-from tai42_kit.sandbox.conformance import run_sandbox_conformance
+from tai42_kit.sandbox.conformance import SANDBOX_CONFORMANCE_ITEMS, SandboxConformanceItem, run_sandbox_conformance
 from tai42_kit.sandbox.conformance_harness import (
     Endpoint,
     EnvironmentTemplate,
@@ -136,6 +136,7 @@ __all__ = [
     "MARKER_WAY_HOSTS",
     "MARKER_WORKSPACE",
     "PRIVATE_RANGES",
+    "SANDBOX_CONFORMANCE_ITEMS",
     "ClaimLostError",
     "ClaimRenewal",
     "ComputeHolder",
@@ -165,6 +166,7 @@ __all__ = [
     "ReachPolicy",
     "ReadyEnvironment",
     "SandboxConformanceConfig",
+    "SandboxConformanceItem",
     "SandboxDiskGoneError",
     "SandboxDispatchSettings",
     "SandboxSettings",
