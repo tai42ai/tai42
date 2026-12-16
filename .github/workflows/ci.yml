@@ -920,7 +920,7 @@ jobs:
           TAI_E2E_STORAGE: github
         run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-github-storage.xml tests/storage
       - name: Run the docker sandbox leg (default leg)
-        # The one docker-gated sandbox leg (tests/sandbox_docker): the real
+        # The one docker-gated sandbox leg: the real
         # sandbox-docker provider driven against a REAL rootless-dind engine, for
         # the kit conformance pass, its network probes on the three tiers, the
         # provider's own filter through reloads and engine restarts, and the

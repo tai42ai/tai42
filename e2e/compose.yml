@@ -1,5 +1,5 @@
 # Local dev infrastructure ONLY. The harness consumes whatever Redis + Postgres
-# these services (or the CI `services:` block) provide and owns only logical
+# it is pointed at, these services or any other, and owns only logical
 # isolation on top of them; the docker sandbox leg alone drives a service here,
 # restarting the `sandbox` profile's engine.
 #
@@ -24,10 +24,10 @@
 #                collector the platform exports through, for the monitoring
 #                suite (`docker compose --profile monitoring up -d`).
 #   sandbox    — opt-in: a rootless Docker-in-Docker engine for the one
-#                docker-gated sandbox leg (`tests/sandbox_docker`), reached over
-#                its mTLS control API published on loopback (`docker compose
-#                --profile sandbox up -d`). Off on every other leg — the
-#                process-based fake sandbox_provider carries the sandbox surface.
+#                docker-gated sandbox leg, reached over its mTLS control API
+#                published on loopback (`docker compose --profile sandbox up
+#                -d`). Off on every other leg — a process-based fake sandbox
+#                carries the sandbox surface there.
 #
 # Every port is env-overridable so a busy host can remap without editing this
 # file.
@@ -353,10 +353,9 @@ services:
       retries: 20
 
   # ---- sandbox profile: rootless-dind coding-session engine ------------
-  # The REAL container engine the one docker-gated sandbox leg
-  # (`tests/sandbox_docker`) runs the sandbox-docker provider against. Off unless
-  # `--profile sandbox`; the process-based fake `sandbox_provider` fixture carries the
-  # sandbox surface on every other leg.
+  # The REAL container engine the one docker-gated sandbox leg runs the
+  # sandbox-docker provider against. Off unless `--profile sandbox`; a
+  # process-based fake sandbox carries the sandbox surface on every other leg.
   #
   # The engine is the deployment's: the same pinned rootless-dind image, the same
   # DOCKER_TLS_CERTDIR and client cert filenames (/certs/client → cert.pem/key.pem/ca.pem).
