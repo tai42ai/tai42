@@ -1,8 +1,8 @@
 """A session's two Redis streams: the live stream its readers join and the commands' wake stream.
 
 Both are fan-outs, never stores: trimmed by count, every read of the facts is of Postgres, and an
-entry the trim passed loses nothing. An entry of the live stream carries the event's frame; a
-``message.delta`` carries the ``seq`` of the newest logged event when it was sent.
+entry the trim passed loses nothing. An entry of the live stream carries the event's frame; a live-only
+event's carries the ``seq`` of the newest logged event when it was sent.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ async def publish_events(session_id: str, events: Sequence[LoggedEvent]) -> None
 
 
 async def publish_delta(event: LoggedEvent, newest_seq: int) -> None:
-    """Add a live-only ``message.delta`` to the session's live stream, behind the log's ``newest_seq``."""
+    """Add a live-only event to the session's live stream, behind the log's ``newest_seq``."""
     async with _redis() as redis:
         await redis.xadd(
             events_key(event.session_id),

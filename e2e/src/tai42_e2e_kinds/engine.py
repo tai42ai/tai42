@@ -70,6 +70,7 @@ from tai42_contract.agent_kinds import (
     MessageDeltaEvent,
     MessageFinalEvent,
     MessageText,
+    ReasoningDeltaEvent,
     ResolvedInput,
     RewindResult,
     RuntimeRefused,
@@ -242,6 +243,7 @@ class ScriptSettings(BaseModel):
     replies: int = Field(default=1, ge=0)
     answer_named_file: bool = False
     deltas: bool = False
+    reasoning: bool = False
     hold: bool = False
     call_tool: str | None = None
     call_arguments: dict[str, Any] = Field(default_factory=dict)
@@ -748,6 +750,11 @@ class ScriptedKind:
             frames.append(EngineFrame(event="tool.call", frame_id=self._frame(rt), call_id=call_id))
             frames.append(EngineFrame(event="tool.result", frame_id=self._frame(rt), call_id=call_id, text="tooled"))
         for reply in _replies(f"{text}{attached}", script.replies):
+            if script.reasoning:
+                frames += [
+                    EngineFrame(event="reasoning.delta", frame_id=self._frame(rt), text=word)
+                    for word in reply.split(" ")
+                ]
             if script.deltas:
                 frames += [
                     EngineFrame(event="message.delta", frame_id=self._frame(rt), text=word) for word in reply.split(" ")
@@ -1132,6 +1139,8 @@ def _kind_event(frame: EngineFrame) -> KindEvent:
         )
     if frame.event == "message.delta":
         return MessageDeltaEvent(frame_id=frame.frame_id, data=MessageText(text=frame.text))
+    if frame.event == "reasoning.delta":
+        return ReasoningDeltaEvent(frame_id=frame.frame_id, data=MessageText(text=frame.text))
     if frame.event == "message.final":
         return MessageFinalEvent(frame_id=frame.frame_id, data=FinalMessage(text=frame.text))
     return UsageEvent(

@@ -9,7 +9,7 @@ program and run under the route's state binding, and the input it leaves and tha
 record in the ``turn.started`` write; one its start program built none for is dropped ``no input`` in that write
 instead. A shaping, or a step after it, that fails writes its ``error`` and ends the turn failed before the kind runs,
 and a turn stopped by then ends as its stop ends it, the kind never called. Every event the kind yields is checked
-against the vocabulary; a ``message.delta`` reaches the live stream alone.
+against the vocabulary; a live-only event, a delta of the message or of the reasoning, reaches the live stream alone.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import has_ended, state_read
 from tai42_skeleton.sessions.input_binding import InputBindingError
 from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input, read_input_in
-from tai42_skeleton.sessions.log import LoggedEvent, bridge_result_of
+from tai42_skeleton.sessions.log import LIVE_ONLY_EVENTS, LoggedEvent, bridge_result_of
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.route_turn import StartProgramError
 from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
@@ -441,7 +441,7 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
     """
     held = holder.held
     data = event.data.model_dump(mode="json")
-    if event.event == "message.delta":
+    if event.event in LIVE_ONLY_EVENTS:
         async with held.acting():
             delta = LoggedEvent(held.session_id, None, turn, _now(), event.event, data, event.frame_id, work_id)
             await publish_delta(delta, await newest_event_seq(held.session_id))

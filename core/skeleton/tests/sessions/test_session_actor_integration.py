@@ -16,6 +16,7 @@ from tai42_contract.agent_kinds import (
     HoldEnded,
     MessageDeltaEvent,
     MessageText,
+    ReasoningDeltaEvent,
     SessionRuntime,
     WorkFinished,
 )
@@ -104,6 +105,23 @@ async def test_an_input_runs_one_turn_and_its_row_carries_the_kind_usage(world: 
     assert detail["state"] == "idle"
     assert "place" in world.kind.calls
     assert "start" in world.kind.calls
+
+
+async def test_a_reasoning_delta_reaches_the_live_stream_alone_with_no_seq_and_no_log_row(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened()
+    world.kind.start_work = "w1"
+    await world.send(session_id, "work")
+    await world.until_event(session_id, "turn.ended")
+    published = deltas_published(monkeypatch)
+
+    await world.runtime.work("w1").emit(ReasoningDeltaEvent(frame_id="fw-thinking", data=MessageText(text="weighing")))
+
+    assert [(delta.event, delta.seq, delta.turn, delta.data) for delta in published] == [
+        ("reasoning.delta", None, 1, {"text": "weighing"})
+    ]
+    assert "reasoning.delta" not in await world.event_names(session_id)
 
 
 async def test_an_input_while_a_turn_runs_queues_and_runs_after_it(world: SessionWorld) -> None:

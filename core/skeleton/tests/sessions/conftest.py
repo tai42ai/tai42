@@ -834,7 +834,7 @@ def bridge_writes_through(monkeypatch: pytest.MonkeyPatch, through: BridgeWriteT
 
 
 def deltas_published(monkeypatch: pytest.MonkeyPatch) -> list[LoggedEvent]:
-    """Each ``message.delta`` the holder publishes to the live stream from now on, in order, each still published."""
+    """Each live-only delta the holder publishes to the live stream from now on, in order, each still published."""
     published: list[LoggedEvent] = []
     publish = turns.publish_delta
 

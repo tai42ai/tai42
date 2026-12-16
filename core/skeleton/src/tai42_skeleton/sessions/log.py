@@ -19,6 +19,9 @@ from tai42_skeleton.sessions.store import sessions_read
 #: The most events one read of the log brings.
 READ_LIMIT: Final = 500
 
+#: The live-only events: the live stream carries them and the log holds none.
+LIVE_ONLY_EVENTS: Final = frozenset({"message.delta", "reasoning.delta"})
+
 _NEXT_SEQ_SQL: Final = "UPDATE sessions SET event_seq = event_seq + 1 WHERE id = %s RETURNING event_seq"
 
 _INSERT_SQL: Final = (
@@ -127,7 +130,7 @@ _REWIND_DROPPING_SQL: Final = (
 
 @dataclass(frozen=True, slots=True)
 class LoggedEvent:
-    """One event of a session's log, ``seq`` its id; a ``message.delta`` is live-only and its ``seq`` ``None``.
+    """One event of a session's log, ``seq`` its id; a live-only event's ``seq`` is ``None``.
 
     ``work_id`` is the open work the event belongs to, ``None`` on a turn's own events and the session's.
     """
@@ -307,6 +310,7 @@ async def log_holds(session_id: str, seq: int) -> bool:
 
 
 __all__ = [
+    "LIVE_ONLY_EVENTS",
     "READ_LIMIT",
     "LoggedEvent",
     "ask_ended",
