@@ -29,6 +29,7 @@ from tai42_contract.sandbox import (
 )
 
 from ._session_runtime_fake import FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox, FakeWorkRuntime, tar_of
+from ._waits import DEADLINE_SECONDS
 
 
 async def _started(sandbox: FakeSessionSandbox) -> FakeExecHandle:
@@ -178,9 +179,9 @@ def test_the_runtime_tells_of_its_holds_end() -> None:
         assert not fake.hold_ended
         assert not waiting.done()
         fake.end_hold()
-        await asyncio.wait_for(waiting, 5)
+        await asyncio.wait_for(waiting, DEADLINE_SECONDS)
         assert fake.hold_ended
-        await asyncio.wait_for(fake.wait_hold_end(), 5)
+        await asyncio.wait_for(fake.wait_hold_end(), DEADLINE_SECONDS)
 
     asyncio.run(scenario())
 
