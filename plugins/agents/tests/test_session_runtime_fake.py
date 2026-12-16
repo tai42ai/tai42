@@ -168,7 +168,7 @@ def test_the_runtime_refuses_a_turn_and_a_dropped_sandbox() -> None:
             await fake.open_turn(EngineOrigin(kind="timer"), "engine:1")
         assert fake.sandbox is fake.compute
         fake.compute = None
-        with pytest.raises(RuntimeError, match=r"^session session-1 has no compute up$"):
+        with pytest.raises(RuntimeRefused, match=r"^session session-1 has no compute up$"):
             _ = fake.sandbox
 
     asyncio.run(scenario())

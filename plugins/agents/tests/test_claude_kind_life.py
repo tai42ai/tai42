@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn
+from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, RuntimeRefused
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
 from tai42_kit.llm.settings import model_replay_settings
 
@@ -345,9 +345,9 @@ def test_a_failure_the_platform_refuses_is_raised(monkeypatch: pytest.MonkeyPatc
 def test_a_hold_that_ended_is_raised_by_both() -> None:
     async def scenario(hold: Hold) -> None:
         hold.runtime.compute = None
-        with pytest.raises(RuntimeError, match=r"^session session-1 has no compute up$"):
+        with pytest.raises(RuntimeRefused, match=r"^session session-1 has no compute up$"):
             await start_engine(hold.runtime, hold.delivery, hold.session_home)
-        with pytest.raises(RuntimeError, match=r"^session session-1 has no compute up$"):
+        with pytest.raises(RuntimeRefused, match=r"^session session-1 has no compute up$"):
             await attach_engine(hold.runtime, hold.delivery, hold.session_home, Acknowledged(frame_id=None, turn=None))
         assert hold.runtime.failures == []
 

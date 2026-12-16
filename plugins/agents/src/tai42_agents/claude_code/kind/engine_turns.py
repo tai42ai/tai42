@@ -30,10 +30,7 @@ class EngineTurns:
         self._running: dict[int, TurnRuntime] = {}
 
     def open(self, rt: SessionRuntime, frame: EngineTurnFrame, frame_id: str) -> None:
-        """Open the turn ``frame`` asks for, and answer it when the open ends.
-
-        The open's command is written before any frame read after it.
-        """
+        """Open the turn ``frame`` asks for beside the reading of frames, and answer it when the open ends."""
         self._delivery.act_beside(frame_id, self._open(rt, frame, frame_id))
 
     async def _open(self, rt: SessionRuntime, frame: EngineTurnFrame, frame_id: str) -> None:

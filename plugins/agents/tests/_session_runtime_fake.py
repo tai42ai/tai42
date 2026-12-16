@@ -468,7 +468,7 @@ class FakeSessionRuntime(_FakeAsker):
     @property
     def sandbox(self) -> FakeSessionSandbox:
         if self.compute is None:
-            raise RuntimeError(f"session {self._session.id} has no compute up")
+            raise RuntimeRefused(f"session {self._session.id} has no compute up")
         return self.compute
 
     @property
