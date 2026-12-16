@@ -7,14 +7,23 @@ import errno
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pytest
 
 from tai42_kit.process_existence import process_exists, process_group_exists
 
 
-def _sleeper(*, own_group: bool = False) -> subprocess.Popen[bytes]:
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=own_group)
+@contextmanager
+def _sleeper(*, own_group: bool = False) -> Iterator[subprocess.Popen[bytes]]:
+    """A sleeping child, killed and reaped on exit whatever the test's verdict."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=own_group)
+    try:
+        yield process
+    finally:
+        process.kill()
+        process.wait()
 
 
 def _kill_and_leave_unreaped(process: subprocess.Popen[bytes]) -> None:
@@ -23,21 +32,21 @@ def _kill_and_leave_unreaped(process: subprocess.Popen[bytes]) -> None:
 
 
 def test_a_process_exists_until_it_is_reaped() -> None:
-    process = _sleeper()
-    assert process_exists(process.pid) is True
-    _kill_and_leave_unreaped(process)
-    assert process_exists(process.pid) is True
-    process.wait()
-    assert process_exists(process.pid) is False
+    with _sleeper() as process:
+        assert process_exists(process.pid) is True
+        _kill_and_leave_unreaped(process)
+        assert process_exists(process.pid) is True
+        process.wait()
+        assert process_exists(process.pid) is False
 
 
 def test_a_process_group_exists_until_its_last_process_is_reaped() -> None:
-    process = _sleeper(own_group=True)
-    assert process_group_exists(process.pid) is True
-    _kill_and_leave_unreaped(process)
-    assert process_group_exists(process.pid) is True
-    process.wait()
-    assert process_group_exists(process.pid) is False
+    with _sleeper(own_group=True) as process:
+        assert process_group_exists(process.pid) is True
+        _kill_and_leave_unreaped(process)
+        assert process_group_exists(process.pid) is True
+        process.wait()
+        assert process_group_exists(process.pid) is False
 
 
 def test_a_process_and_a_group_another_user_owns_exist(monkeypatch: pytest.MonkeyPatch) -> None:
