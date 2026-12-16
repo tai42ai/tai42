@@ -119,15 +119,6 @@ class SessionSandbox(ABC):
     def policy(self) -> SandboxPolicy:
         """The policy the session runs under, read-only: the one place a consumer reads its flags."""
 
-    @property
-    @abstractmethod
-    def workspace_path(self) -> str:
-        """The provider's ABSOLUTE root path for THIS session's workspace.
-
-        Also carried on :class:`SandboxSessionInfo`. Anchors the workspace-relative
-        resolution of ``cwd`` / ``path`` (see the module path contract).
-        """
-
     @abstractmethod
     async def exec(
         self,
