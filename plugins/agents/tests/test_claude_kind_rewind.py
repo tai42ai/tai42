@@ -158,12 +158,12 @@ async def refusal_at_the_end(hold: Hold, *last_frames: UpFrame) -> str:
     return str(raised.value)
 
 
-def test_a_rewind_left_unfinished_says_that_the_files_may_have_moved() -> None:
+def test_a_rewind_left_unfinished_says_that_the_files_and_the_conversation_may_have_moved() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = printed("pending\n")
         assert await refusal_at_the_end(hold) == (
             "the engine ended during the rewind to turn 3; the files may be restored to its point already and the "
-            "conversation is not cut: rewind again to finish it"
+            "conversation may be cut already: rewind again to finish it"
         )
 
     run(scenario)

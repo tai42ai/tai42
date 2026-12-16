@@ -29,7 +29,7 @@ async def rewind_conversation(rt: SessionRuntime, delivery: Delivery, turn: int)
     Asked again for the same turn, it finishes what an engine's end left, or gives the result of what was done.
 
     Raises:
-        RewindRefusedError: The engine refused, or ended and left the conversation as it was, or nothing readable.
+        RewindRefusedError: The engine refused, or ended before the rewind was done, or left nothing readable.
         DeliveryEndedError: The relays ended and the engine did not; how far the rewind got is not known.
     """
     try:
@@ -70,7 +70,7 @@ async def _read_what_was_left(sandbox: SessionSandbox, turn: int, *, engine_end:
     if state is RewindState.PENDING:
         raise RewindRefusedError(
             f"the engine ended during the rewind to turn {turn}; the files may be restored to its point already "
-            "and the conversation is not cut: rewind again to finish it"
+            "and the conversation may be cut already: rewind again to finish it"
         ) from engine_end
     return RewindResult(files_restored=state is RewindState.DONE_WITH_FILES)
 
