@@ -299,7 +299,7 @@ on a machine.
 ### Sandbox requirement
 
 `claude_code` requires a registered sandbox provider. Install one, e.g.
-`tai plugins install tai42-sandbox-docker`. With none registered, no session gets a compute
+`tai marketplace install tai42-sandbox-docker`. With none registered, no session gets a compute
 (`SandboxUnavailableError`).
 
 ### The engine and when it is up
@@ -379,6 +379,18 @@ reaches, by the template's `tools`, each with its full description and argument 
 one runs on the platform as the act of the turn, or of the background work whose agent made it, and
 the platform's own checks decide whether it may run: Claude Code never asks a person about one,
 except in plan mode. A change to the session's tools reaches Claude Code at its next restart.
+
+### Hosts the engine dials
+
+Every session reaches the hosts Claude Code dials for its model calls and its sign-in, whatever its
+network tier: `api.anthropic.com`, `platform.claude.com`, `oauth2.googleapis.com`,
+`www.googleapis.com`, `claude.googleapis.com` and `login.microsoftonline.com`, plus the host of
+`env.ANTHROPIC_BASE_URL` in `TAI_AGENTS_CLAUDE_SETTINGS` where it names one. That host is read as the
+setting reads at each start, so a change to it reaches a running session from its next restart. A
+provider way whose host follows its connection's fields (a region, a resource) adds that host to the
+session it was created under. Any other address Claude Code is sent to, by a template's `settings`
+or a proxy variable, is reached only where the session's network reaches it; elsewhere the turn
+ends with Claude Code's error.
 
 ### System prompt
 
