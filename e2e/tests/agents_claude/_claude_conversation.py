@@ -352,7 +352,7 @@ def ledger(home: Path) -> list[str]:
 def lines_below(home: Path, turn: int) -> list[str]:
     """The lines of the engine's ledger of turns on ``home`` of the turns below ``turn``: what a rewind to before
     ``turn`` leaves of it."""
-    return [line for line in ledger(home) if line.split(" ")[0].isdigit() and int(line.split(" ")[0]) < turn]
+    return [str(line) for line in turns_ledger.TurnsLedger(home).read().turns_before(turn)]
 
 
 def recorded_rewind(home: Path) -> rewind_record.RecordedRewind | None:

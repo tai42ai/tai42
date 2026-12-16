@@ -62,6 +62,10 @@ class RecordedTurns:
             (line.first_message for line in self.lines if isinstance(line, _Turn) and line.number == turn), None
         )
 
+    def turns_before(self, turn: int) -> tuple[_Line, ...]:
+        """The lines of the turns before ``turn``: what a cut before it keeps."""
+        return tuple(line for line in self.lines if isinstance(line, _Turn) and line.number < turn)
+
     @property
     def unopened(self) -> tuple[str, ...]:
         """The first message of each turn the session has not opened, the earliest first."""
@@ -148,7 +152,7 @@ class TurnsLedger:
         recorded = self.read()
         if recorded.first_message(turn) is None:
             raise ValueError(f"turn {turn} has no line in the turns ledger")
-        self._write(recorded, (line for line in recorded.lines if isinstance(line, _Turn) and line.number < turn))
+        self._write(recorded, recorded.turns_before(turn))
 
     def empty(self) -> None:
         """Drop every line: the conversation they name has ended."""
