@@ -40,8 +40,6 @@ def _members(stream: bytes) -> list[tuple[str, str, bytes | str | None]]:
                 members.append(("dir", member.name, None))
             elif member.issym():
                 members.append(("sym", member.name, member.linkname))
-            elif member.islnk():
-                members.append(("hard", member.name, member.linkname))
             elif member.isfifo():
                 members.append(("fifo", member.name, None))
             else:
@@ -91,7 +89,7 @@ async def test_a_directory_put_into_a_standing_directory_extracts_the_stream_the
         assert extracts == [("/workspace/dir", tar.getnames())]
     assert container.files["/workspace/dir/sub/b.txt"] == b"beta"
     assert container.links["/workspace/dir/sub/to-a"] == "../a.txt"
-    assert container.specials["/workspace/dir/pipe"] == ("fifo", None)
+    assert "/workspace/dir/pipe" in container.fifos
 
 
 async def test_a_directory_put_at_a_missing_path_makes_it_under_its_existing_directory_first() -> None:

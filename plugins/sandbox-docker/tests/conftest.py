@@ -368,9 +368,8 @@ class FakeContainer:
         # The content of the volume mounted at each target: what outlives the container where the volume does.
         self.mounts: dict[str, dict[str, str]] = {}
         self.files: dict[str, bytes | None] = {}
-        # The entries that are neither a regular file, a directory nor a symbolic link: a fifo, or a hard link with the
-        # path it links to.
-        self.specials: dict[str, tuple[str, str | None]] = {}
+        # The paths of the fifos: entries kept in ``files`` as an empty file, archived back as a fifo.
+        self.fifos: set[str] = set()
         # Symbolic links: a link's path to its own target text, relative to the link's directory or absolute.
         self.links: dict[str, str] = {}
         self.exec_frames: list[tuple[int, bytes]] = [(1, b"")]
@@ -645,18 +644,13 @@ class FakeContainer:
             for member in tar.getmembers():
                 at = self._kernel_path(posixpath.normpath(f"{base}/{member.name}"))
                 self.links.pop(at, None)
-                self.specials.pop(at, None)
+                self.fifos.discard(at)
                 if member.issym():
                     self.files.pop(at, None)
                     self.links[at] = member.linkname
                     continue
-                if member.islnk():
-                    target = self._kernel_path(posixpath.normpath(f"{base}/{member.linkname}"))
-                    self.files[at] = self.files[target]
-                    self.specials[at] = ("hard", target)
-                    continue
                 if member.isfifo():
-                    self.specials[at] = ("fifo", None)
+                    self.fifos.add(at)
                 extracted = tar.extractfile(member)
                 self.files[at] = None if member.isdir() else extracted.read() if extracted is not None else b""
 
@@ -697,12 +691,9 @@ class FakeContainer:
             if not at.startswith(f"{directory}/"):
                 continue
             name = f"./{posixpath.relpath(at, directory)}"
-            special = self.specials.get(at)
             if at in self.links:
                 entries.append(("sym", name, self.links[at]))
-            elif special is not None and special[0] == "hard":
-                entries.append(("hard", name, f"./{posixpath.relpath(cast('str', special[1]), directory)}"))
-            elif special is not None:
+            elif at in self.fifos:
                 entries.append(("fifo", name, None))
             elif self.files[at] is None:
                 entries.append(("dir", name, None))
