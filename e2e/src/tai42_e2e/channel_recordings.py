@@ -18,6 +18,19 @@ from tai42_e2e_fixtures.recording_channel_names import RECORDING_INBOUND_PATH, r
 CHANNEL_ACT_DEADLINE = 30.0
 
 
+def recording_route_body(
+    *, channel: str, our_identity: str, target_kind: str, target_name: str, runs_as: str
+) -> dict[str, Any]:
+    """A route on ``channel`` for ``our_identity`` to ``target_name``, its turn run as ``runs_as``."""
+    return {
+        "door": f"channel:{channel}",
+        "target_kind": target_kind,
+        "target_name": target_name,
+        "runs_as": runs_as,
+        "our_identity": our_identity,
+    }
+
+
 @asynccontextmanager
 async def recording_route(
     api: ApiClient,
@@ -29,16 +42,12 @@ async def recording_route(
     target_name: str,
     runs_as: str,
 ) -> AsyncIterator[str]:
-    """A route of the caller's on ``channel`` for ``our_identity``, its turn run as ``runs_as``, deleted on exit.
+    """A route of the caller's on ``channel`` for ``our_identity`` (:func:`recording_route_body`), deleted on exit.
 
     A route holds its channel's identity alone, so the route is gone before the next one takes the identity."""
-    body = {
-        "door": f"channel:{channel}",
-        "target_kind": target_kind,
-        "target_name": target_name,
-        "runs_as": runs_as,
-        "our_identity": our_identity,
-    }
+    body = recording_route_body(
+        channel=channel, our_identity=our_identity, target_kind=target_kind, target_name=target_name, runs_as=runs_as
+    )
     await api.post(f"/api/conversations/{name}", json=body)
     try:
         yield name
@@ -84,5 +93,6 @@ __all__ = [
     "channel_acts",
     "post_channel_message",
     "recording_route",
+    "recording_route_body",
     "wait_channel_acts",
 ]

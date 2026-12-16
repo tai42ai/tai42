@@ -13,13 +13,12 @@ ledger's origin names the door the write entered through — a name ``GET /api/d
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
 
 from ._doors_support import (
     SCHEDULE_INTERVAL_SECONDS,
@@ -27,48 +26,26 @@ from ._doors_support import (
     send_stub_inbound,
     served_doors,
     slug,
-    state_record_path,
 )
 
 pytestmark = pytest.mark.needs("kind:states", "setting:tool:state_merge")
 
 _MERGE = "state_merge"
+_LAST = {"last": {"type": "string"}}
 
 
 def _job_subject(key: str) -> dict[str, str]:
     return {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": key}
 
 
-async def _declare_state(api: ApiClient, name: str, kind: str) -> None:
-    await api.put(
-        f"/api/states/{name}",
-        json={
-            "description": "e2e door-named status",
-            "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
-            "subject_kinds": [kind],
-            "default_subject_kind": kind,
-        },
-    )
-
-
-async def _only_subject(api: ApiClient, state: str) -> dict[str, str]:
-    async def written() -> dict[str, str] | None:
-        subjects = (await api.get(f"/api/states/{state}/subjects"))["subjects"]
-        return subjects[0]["subject"] if subjects else None
-
-    return await wait_for_async(written, deadline=30.0, message=f"no record of {state!r} was written")
-
-
-async def _wait_record(api: ApiClient, state: str, subject: dict[str, str]) -> None:
-    async def written() -> dict[str, Any] | None:
-        return await api.get(state_record_path(state, subject))
-
-    await wait_for_async(written, deadline=30.0, message=f"the record of {state!r} for {subject!r} was never written")
+async def _written(api: ApiClient, state: str, subject: dict[str, str]) -> None:
+    message = f"the record of {state!r} for {subject!r} was never written"
+    await wait_record(api, record_path(state, subject), lambda record: record is not None, message)
 
 
 async def _assert_ledgered_door(api: ApiClient, state: str, subject: dict[str, str], door: str) -> None:
     """The subject's write ledger names ``door``, and ``door`` is a name the registry serves."""
-    writes = (await api.get(f"{state_record_path(state, subject)}/writes"))["items"]
+    writes = await record_writes(api, record_path(state, subject))
     assert writes, f"the write to {state!r} left no ledger row"
     assert {write["origin"]["door"] for write in writes} == {door}, writes
     assert door in await served_doors(api)
@@ -95,7 +72,7 @@ async def _register_merge_hook(api: ApiClient, *, topic: str, state: str, mark: 
 async def test_a_direct_tool_run_records_the_run_tool_door(doors_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = doors_stack.api()
     state = uniq("door_api_tools")
-    await _declare_state(api, state, "job")
+    await declare_state(api, state, "job", _LAST)
     subject = _job_subject(uniq("job"))
     answer = await api.post(
         "/api/run-tool",
@@ -109,7 +86,7 @@ async def test_a_direct_tool_run_records_the_run_tool_door(doors_stack: TaiStack
 async def test_a_schedule_fire_records_the_schedule_door(doors_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = doors_stack.api()
     state = uniq("door_schedule")
-    await _declare_state(api, state, "job")
+    await declare_state(api, state, "job", _LAST)
     subject = _job_subject(uniq("job"))
     schedule_name = uniq("door-schedule")
     await api.post(
@@ -123,7 +100,7 @@ async def test_a_schedule_fire_records_the_schedule_door(doors_stack: TaiStack, 
         },
     )
     try:
-        await _wait_record(api, state, subject)
+        await _written(api, state, subject)
     finally:
         await api.delete(f"/api/schedules/{schedule_name}")
     await _assert_ledgered_door(api, state, subject, "schedule")
@@ -133,14 +110,14 @@ async def test_a_schedule_fire_records_the_schedule_door(doors_stack: TaiStack, 
 async def test_a_hook_fire_records_the_hook_door(doors_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = doors_stack.api()
     state = uniq("door_hook")
-    await _declare_state(api, state, "job")
+    await declare_state(api, state, "job", _LAST)
     key = uniq("job")
     topic = slug(uniq, "door-rec-topic")
     await _register_merge_hook(api, topic=topic, state=state, mark="hook")
     fired = await api.request_raw("POST", f"/universal_webhook/{topic}", json={"key": key})
     assert fired.status_code == 200, fired.text
     subject = _job_subject(key)
-    await _wait_record(api, state, subject)
+    await _written(api, state, subject)
     await _assert_ledgered_door(api, state, subject, "hook")
 
 
@@ -150,7 +127,7 @@ async def test_a_trigger_link_fire_records_the_trigger_link_door(
 ) -> None:
     api = doors_stack.api()
     state = uniq("door_trigger_link")
-    await _declare_state(api, state, "job")
+    await declare_state(api, state, "job", _LAST)
     key = uniq("job")
     topic = slug(uniq, "door-rec-link-topic")
     await _register_merge_hook(api, topic=topic, state=state, mark="link")
@@ -158,7 +135,7 @@ async def test_a_trigger_link_fire_records_the_trigger_link_door(
     fired = await ApiClient(doors_stack.origin()).request_raw("POST", f"/trigger/{link['token']}", json={"key": key})
     assert fired.status_code == 200, fired.text
     subject = _job_subject(key)
-    await _wait_record(api, state, subject)
+    await _written(api, state, subject)
     await _assert_ledgered_door(api, state, subject, "trigger-link")
 
 
@@ -171,7 +148,7 @@ async def _assert_turn_records(api: ApiClient, route_name: str, message_id: str,
     """The route, the message and the state record the turn wrote all name ``door``."""
     assert (await api.get(f"/api/conversations/{route_name}"))["door"] == door
     assert (await api.get(f"/api/conversations/{route_name}/messages/{message_id}"))["door"] == door
-    subject = await _only_subject(api, state)
+    subject = (await wait_subjects(api, state, 1))[0]["subject"]
     assert subject["kind"] == "thread", subject
     await _assert_ledgered_door(api, state, subject, door)
 
@@ -180,7 +157,7 @@ async def _assert_turn_records(api: ApiClient, route_name: str, message_id: str,
 async def test_a_channel_turn_records_the_channel_door(doors_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = doors_stack.api()
     state = uniq("door_channel")
-    await _declare_state(api, state, "thread")
+    await declare_state(api, state, "thread", _LAST)
     route_name = slug(uniq, "door-rec-stub-route")
     our_identity = slug(uniq, "door-rec-stub-id")
     await create_tool_route(
@@ -202,7 +179,7 @@ async def test_an_api_conversation_turn_records_the_conversation_messages_door(
 ) -> None:
     api = doors_stack.api()
     state = uniq("door_api_conversation")
-    await _declare_state(api, state, "thread")
+    await declare_state(api, state, "thread", _LAST)
     route_name = slug(uniq, "door-rec-api-route")
     await create_tool_route(
         api,

@@ -21,13 +21,13 @@ reset, not a person's.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.state_records import declare_state, record_path, wait_subjects
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, thread_delete_path, transcript_path
@@ -59,19 +59,6 @@ _MERGE_TOOL = "state_merge"
 _PAYLOAD_EXPR = "{patch: {last: .message}}"
 
 
-async def _declare_thread_state(api: ApiClient, name: str) -> None:
-    """Declare a state that keys on the conversation THREAD (its default subject kind)."""
-    await api.put(
-        f"/api/states/{name}",
-        json={
-            "description": "e2e thread-keyed status",
-            "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
-        },
-    )
-
-
 async def _create_merge_preset(api: ApiClient, name: str, state: str) -> None:
     await api.post(
         "/api/presets",
@@ -82,18 +69,6 @@ async def _create_merge_preset(api: ApiClient, name: str, state: str) -> None:
             "fixed_kwargs": {"state": state},
         },
     )
-
-
-async def _wait_one_subject(api: ApiClient, state: str) -> dict[str, Any]:
-    """The lone subject the state carries, once the turn's write has landed."""
-
-    async def probe() -> list[dict[str, Any]] | None:
-        subjects = (await api.get(f"/api/states/{state}/subjects"))["subjects"]
-        return subjects if subjects else None
-
-    subjects = await wait_for_async(probe, deadline=30.0, message=f"state {state!r} never carried a subject")
-    assert len(subjects) == 1, f"expected exactly one subject under {state!r}, saw {subjects!r}"
-    return subjects[0]["subject"]
 
 
 async def _wait_thread_drained(api: ApiClient, route_name: str, thread_id: str) -> None:
@@ -114,13 +89,6 @@ async def _wait_thread_drained(api: ApiClient, route_name: str, thread_id: str) 
     )
 
 
-def _record_path(state: str, subject: dict[str, Any]) -> str:
-    return (
-        f"/api/states/{state}/records/"
-        f"{subject['target_kind']}/{subject['target_name']}/{subject['kind']}/{subject['key']}"
-    )
-
-
 async def test_resetting_a_thread_erases_its_thread_subject_state_record(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
@@ -128,7 +96,7 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
     port = bridge.stack.port_b
     state = uniq("thread_status")
     preset = uniq("merge-thread").replace("_", "-")
-    await _declare_thread_state(api, state)
+    await declare_state(api, state, "thread", {"last": {"type": "string"}})
     await _create_merge_preset(api, preset, state)
 
     # A single-channel tool target: no multichannel opt-in, so the turn carries no person
@@ -154,7 +122,9 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
 
     # The record landed under the THREAD subject, keyed on the turn's own thread id.
-    subject = await _wait_one_subject(api, state)
+    subjects = await wait_subjects(api, state, 1)
+    assert len(subjects) == 1, f"expected exactly one subject under {state!r}, saw {subjects!r}"
+    subject = subjects[0]["subject"]
     assert subject["kind"] == "thread"
     assert subject["target_kind"] == "tool"
     assert subject["target_name"] == preset
@@ -162,7 +132,7 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
 
     # (present) the record reads back the written value, and the conversation thread is listed
     # with its turn drained.
-    record = await api.get(_record_path(state, subject))
+    record = await api.get(record_path(state, subject))
     assert record is not None, "the thread-subject state record was never written"
     assert record["data"]["last"] == marker
     await _wait_thread_drained(api, route_name, thread_id)
@@ -175,7 +145,7 @@ async def test_resetting_a_thread_erases_its_thread_subject_state_record(
     assert reset["states_erased"] >= 1, reset
 
     # (gone) the record is forgotten — a read returns null and the state carries no subject.
-    assert (await api.get(_record_path(state, subject))) is None, "the thread-subject record survived the reset"
+    assert (await api.get(record_path(state, subject))) is None, "the thread-subject record survived the reset"
     assert (await api.get(f"/api/states/{state}/subjects"))["subjects"] == []
 
     # (gone) the thread is forgotten the ordinary way: the transcript is the uniform 404 and the

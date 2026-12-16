@@ -11,15 +11,14 @@ and its write ledger names the ``continuation`` door.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.state_records import record_path, record_writes, wait_record
 
-from ._doors_support import slug, state_record_path
+from ._doors_support import slug
 
 pytestmark = pytest.mark.needs(
     "kind:interactions",
@@ -73,7 +72,8 @@ async def test_a_receiverless_resume_lands_the_deferred_binding_updates(
     (park,) = await wait_decoded_records(doors_stack, f"door_context_park:{key}")
     assert (park["door"], park["thread"]) == ("hook", None), park
     # Parked: the binding's update waits for the run's terminal.
-    assert await api.get(state_record_path(state, subject)) is None
+    path = record_path(state, subject)
+    assert await api.get(path) is None
 
     answer = uniq("door-deferred-answer")
     answered = await api.post(f"/api/interactions/{park['interaction_id']}/answer", json={"answer": answer})
@@ -82,10 +82,9 @@ async def test_a_receiverless_resume_lands_the_deferred_binding_updates(
     (resumed,) = await wait_decoded_records(doors_stack, f"door_context_resume:{park['interaction_id']}")
     assert (resumed["door"], resumed["thread"]) == ("continuation", None), resumed
 
-    async def landed() -> dict[str, Any] | None:
-        return await api.get(state_record_path(state, subject))
-
-    record = await wait_for_async(landed, deadline=30.0, message=f"the deferred update never wrote {state!r}")
+    record = await wait_record(
+        api, path, lambda written: written is not None, f"the deferred update never wrote {state!r}"
+    )
     assert record["data"] == {"answer": answer}, record
-    writes = (await api.get(f"{state_record_path(state, subject)}/writes"))["items"]
+    writes = await record_writes(api, path)
     assert [write["origin"]["door"] for write in writes] == ["continuation"], writes

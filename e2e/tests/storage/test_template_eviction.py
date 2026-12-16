@@ -24,6 +24,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.state_records import declare_state, record_path
 
 pytestmark = pytest.mark.needs("kind:storage", "topology:replicas")
 
@@ -111,14 +112,7 @@ async def test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_ever
     api_b = replicas_stack.api(port=replicas_stack.port_b)
 
     _assert_fleet_fanout(await _upload(api_a, path, '"first program"'))
-    await api_a.put(
-        f"/api/states/{state}",
-        json={
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
-        },
-    )
+    await declare_state(api_a, state, "thread", {"note": {"type": "string"}})
     await api_a.put(
         f"/api/state-templates/{template}",
         json={
@@ -129,7 +123,8 @@ async def test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_ever
         },
     )
     await api_a.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})
-    record = f"/api/states/{state}/records/agent/a-42/thread/t1/template-jq/probe"
+    subject = {"target_kind": "agent", "target_name": "a-42", "kind": "thread", "key": "t1"}
+    record = f"{record_path(state, subject)}/template-jq/probe"
     for api in (api_a, api_b):
         assert (await api.get(record))["value"] == "first program"
 

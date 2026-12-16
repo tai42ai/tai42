@@ -5,9 +5,10 @@ binding left with the thread's unseen lines, has the route hand the turn those l
 runs, and closes the route's turn at the turn's end over its value where it ended clean. A step of the opening that
 fails writes the turn's ``error`` and ends it before the kind runs; a failed update ends the turn failed. An input
 from no route, and one dropped before its turn, open none; a turn a take-over ends ``worker lost``, a ``waiting``
-one and one lost before its kind ran among them, has what it held settled and its handing taken back. A turn that
-ends before its kind runs, whichever way, leaves no handing of its message standing, and the address's next message
-runs as its own turn, handed.
+one and one lost before its kind ran — before or after its handing — among them, has what it held settled and its
+handing taken back. A turn that ends before its kind runs, whichever way, leaves no handing of its message standing,
+and the address's next message runs as its own turn, handed; where the owner cannot be bound, the session fails and
+that next message runs in the address's next session, the owner bound there.
 
 OPT-IN (the harness in ``conftest.py``).
 """
@@ -619,11 +620,22 @@ async def test_a_turn_that_ends_before_its_kind_runs_leaves_no_handing_and_the_n
     assert [handed.text for handed in world.kind.inputs] == ["second"]
 
 
-async def test_a_turn_whose_owner_cannot_be_bound_opens_no_route_turn(
+async def test_a_turn_whose_owner_cannot_be_bound_opens_no_route_turn_and_the_address_s_next_session_runs_handed(
     world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     unbound = _preceded_once(turns.rebuild_door_identity, _raising(IdentityBindError(door="engine", cause="disabled")))
-    monkeypatch.setattr(turns, "rebuild_door_identity", unbound)
+    bindings: list[str] = []
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        try:
+            identity = await unbound(*args, **kwargs)
+        except IdentityBindError:
+            bindings.append("unbound")
+            raise
+        bindings.append("bound")
+        return identity
+
+    monkeypatch.setattr(turns, "rebuild_door_identity", recorded)
     session_id = await world.opened()
     replies.session_id = session_id
     await _delivered(session_id, "first")
@@ -632,6 +644,20 @@ async def test_a_turn_whose_owner_cannot_be_bound_opens_no_route_turn(
 
     assert world.kind.inputs == []
     assert (world.route_turns.opened, world.route_turns.taken_back) == ([], [])
+    (error,) = await world.events_named(session_id, "error")
+    assert error.data["code"] == "owner_unbound"
+    assert [reply.line for reply in replies.sent] == ["error"]
+
+    second_id = await world.opened()
+    replies.session_id = second_id
+    await _delivered(second_id, "second", "m-2")
+    await until_commands_done(world, second_id, "input")
+
+    (second,) = world.route_turns.opened
+    assert (second.opening.session_id, second.opening.message_id, second.handed) == (second_id, "m-2", True)
+    assert [handed.text for handed in world.kind.inputs] == ["second"]
+    assert world.route_turns.taken_back == []
+    assert bindings == ["unbound", "bound"]
 
 
 async def test_a_turn_whose_holder_is_lost_before_its_kind_runs_ends_worker_lost_with_its_handing_taken_back(
@@ -663,6 +689,44 @@ async def test_a_turn_whose_holder_is_lost_before_its_kind_runs_ends_worker_lost
     assert ended.data["cause"] == "worker lost"
     assert world.kind.inputs == []
     assert world.route_turns.ends == [("settle", _MESSAGE, []), ("take_back", _MESSAGE, [])]
+
+
+async def test_a_turn_whose_holder_is_lost_after_its_handing_and_before_its_kind_runs_ends_worker_lost_taken_back(
+    world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handed = asyncio.Event()
+    released = asyncio.Event()
+    hand = turns.hand_route_turn
+
+    async def handed_past_the_loss(*args: Any) -> ResolvedInput:
+        resolved = await hand(*args)
+        handed.set()
+        await park_until(released)
+        return resolved
+
+    monkeypatch.setattr(turns, "hand_route_turn", handed_past_the_loss)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "hi")
+    await wait_reached(handed, "the turn's handing")
+    _, task = _HOLDERS[session_id]
+    await holder_lost(session_id)
+    await hold_ended(task)
+
+    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    await taken_by_the_next_holder(session_id)
+    await until_commands_done(world, session_id, "input")
+    released.set()
+    monkeypatch.setattr(turns, "hand_route_turn", hand)
+    await _delivered(session_id, "again", "m-2")
+    await until_commands_done(world, session_id, "input", count=2)
+
+    first_end, second_end = await world.events_named(session_id, "turn.ended")
+    assert first_end.data["cause"] == "worker lost"
+    assert second_end.data.get("cause") is None
+    assert [turn.handed for turn in world.route_turns.opened if turn.opening.message_id == _MESSAGE] == [True]
+    assert world.route_turns.ends == [("settle", _MESSAGE, []), ("take_back", _MESSAGE, [])]
+    assert [handed_input.text for handed_input in world.kind.inputs] == ["again"]
 
 
 async def _record_waiting(session_id: str) -> None:

@@ -272,7 +272,7 @@ async def test_a_message_whose_input_waits_on_the_queue_is_never_listed_with_wha
     unseen = await _read(queued=("c1",))
 
     assert _ids(unseen) == ["o"]
-    assert unseen.waiting == ("c1",)
+    assert unseen.waiting == ("c1", "s1")
 
 
 async def test_an_operator_send_is_unseen(thread):
@@ -409,6 +409,28 @@ async def test_a_message_failed_after_the_stop_left_it_waiting_reaches_the_next_
 
     assert (_ids(waiting), waiting.waiting) == ([], ("c1",))
     assert (_ids(failed), failed.waiting) == (["c1"], ())
+
+
+@pytest.mark.parametrize("waits_on", ["intake", "the-queue"])
+async def test_what_rides_with_a_waiting_message_waits_with_it_and_reaches_the_turn_after_it_ends(thread, waits_on):
+    anchor = _intake("c2", T + 2) if waits_on == "intake" else _before_kind("c2", T + 2)
+    await _seed(
+        _started("c0", T),
+        _client("m1", T + 1, status="merged", target=None, target_action=None, successor_id="c2"),
+        anchor,
+        _send("s1", T + 2.5, turn="c2"),
+    )
+    waiting = await _read(queued=("c2",) if waits_on == "the-queue" else ())
+
+    if waits_on == "intake":
+        ended = _client("c2", T + 2, status="answered", target=("tool", "t"), target_action="started")
+        assert await _store().complete_record(ended) == 1
+    await _seed(_started("s", T + 3, unseen_pending=list(waiting.waiting)))
+    after = await _read()
+
+    assert (_ids(waiting), waiting.waiting, waiting.memory_lines()) == ([], ("m1", "c2", "s1"), [])
+    assert _ids(after) == ["m1", "c2", "s1"]
+    assert ("m1", "user") in [(line.record_id, line.role) for line in after.memory_lines()]
 
 
 @pytest.mark.parametrize(

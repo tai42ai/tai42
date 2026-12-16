@@ -6,12 +6,15 @@ at :data:`RECORDING_INBOUND_PATH` under the channel's door. A test posts a parti
 per recipient address, what the channel was handed (:func:`recording_key`): a ``notify`` (its message), a ``deliver``
 (the question's id, text, format, schema, callback and deadline), a ``settle`` (the question's id, recipient, deadline
 and end). A delivery to a recipient address holding :data:`REFUSES_FORMS_MARK` is refused with a ``ChannelInputError``
-where it carries a form, and every delivery to one holding :data:`REFUSES_DELIVERIES_MARK`; a refused delivery is
-recorded with ``refused`` set before it raises. Every send succeeds at once, each with one message id of its own.
+where it carries a form, and every delivery to one holding :data:`REFUSES_DELIVERIES_MARK`; a notice to one holding
+:data:`REFUSES_NOTICES_MARK` is refused with a ``ChannelDeliveryError``. A refused act is recorded with ``refused`` set
+before it raises. The first notice to one holding :data:`OUTWAITS_FIRST_NOTICE_MARK` is recorded and never answered,
+so the platform's send bound ends it. Every other send succeeds at once, each with one message id of its own.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from uuid import uuid4
 
@@ -21,6 +24,7 @@ from starlette.responses import Response
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import (
     ChannelDelivery,
+    ChannelDeliveryError,
     ChannelInputError,
     ChannelNotification,
     ChannelSettlement,
@@ -28,13 +32,15 @@ from tai42_contract.channels import (
 )
 from tai42_contract.conversations import channel_door
 
-from tai42_e2e_fixtures.probe_record import push_probe_record
+from tai42_e2e_fixtures.probe_record import push_probe_record, read_probe_records
 from tai42_e2e_fixtures.recording_channel_names import (
+    OUTWAITS_FIRST_NOTICE_MARK,
     RECORDING_CHANNEL,
     RECORDING_INBOUND_PATH,
     RECORDING_PLAIN_CHANNEL,
     REFUSES_DELIVERIES_MARK,
     REFUSES_FORMS_MARK,
+    REFUSES_NOTICES_MARK,
     recording_key,
 )
 from tai42_e2e_fixtures.stub_addressing import StubAddressing
@@ -61,7 +67,14 @@ class _RecordingChannel(StubAddressing):
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         outcome = self._outcome(notification, [uuid4().hex])
-        await push_probe_record(recording_key(outcome.address), {"act": "notify", "message": notification.message})
+        refused = REFUSES_NOTICES_MARK in outcome.address
+        record = {"act": "notify", "message": notification.message, "refused": refused}
+        key = recording_key(outcome.address)
+        await push_probe_record(key, record)
+        if refused:
+            raise ChannelDeliveryError(f"recipient {outcome.address} takes no notice")
+        if OUTWAITS_FIRST_NOTICE_MARK in outcome.address and await _notices(key) == 1:
+            await asyncio.get_running_loop().create_future()
         return outcome
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
@@ -94,6 +107,11 @@ class _RecordingChannel(StubAddressing):
             "end": settlement.end,
         }
         await push_probe_record(recording_key(address), record)
+
+
+async def _notices(key: str) -> int:
+    """How many notices are recorded under ``key``."""
+    return sum(1 for record in await read_probe_records(key) if record["act"] == "notify")
 
 
 def _register_inbound(channel: str) -> None:

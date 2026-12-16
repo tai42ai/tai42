@@ -5,7 +5,8 @@ team-thing kind at once: it mounts the ownership chokepoint's door and the limit
 plugin's two owned kinds and the probe tools' schedule branch, and holds a member of two principals in the neutral
 accounts provider. The ownership completer takes the acts owed a step or a tell every
 ``OWNERSHIP_COMPLETE_INTERVAL_SECONDS`` under its lock on the stack's Redis, and the existence view answers
-``OWNERSHIP_VIEW_PAGE_SIZE`` rows a page.
+``OWNERSHIP_VIEW_PAGE_SIZE`` rows a page. A channel send unanswered within ``OWNERSHIP_DELIVERY_SEND_TIMEOUT_SECONDS``
+leaves its reply for a re-drive once the ``OWNERSHIP_DELIVERY_CLAIM_LEASE_SECONDS`` claim lapses, within a case.
 """
 
 from __future__ import annotations
@@ -27,6 +28,12 @@ OWNERSHIP_COMPLETE_INTERVAL_SECONDS = 2
 
 #: The rows one page of the ownership stack's existence view answers.
 OWNERSHIP_VIEW_PAGE_SIZE = 2
+
+#: The bound of one channel send on the ownership stack, the claim on a reply's delivery, and the bound of one answer
+#: callback, which stays below that claim.
+OWNERSHIP_DELIVERY_SEND_TIMEOUT_SECONDS = 3
+OWNERSHIP_DELIVERY_CLAIM_LEASE_SECONDS = 8
+OWNERSHIP_DELIVERY_CALLBACK_TIMEOUT_SECONDS = 5
 
 #: The ownership stack's neutral members, by member id: a member of two principals.
 OWNERSHIP_MEMBERS = {"e2e-own-two": ["e2e-own-pa", "e2e-own-pb"]}
@@ -57,6 +64,9 @@ def build_ownership_stack(res: StackResources, variants: Variants) -> StackConfi
         **base.env,
         "TAI_OWNERSHIP_COMPLETE_INTERVAL_SECONDS": str(OWNERSHIP_COMPLETE_INTERVAL_SECONDS),
         "TAI_OWNERSHIP_VIEW_PAGE_SIZE": str(OWNERSHIP_VIEW_PAGE_SIZE),
+        "CONVERSATIONS_DELIVERY_SEND_TIMEOUT_SECONDS": str(OWNERSHIP_DELIVERY_SEND_TIMEOUT_SECONDS),
+        "CONVERSATIONS_DELIVERY_CLAIM_LEASE_SECONDS": str(OWNERSHIP_DELIVERY_CLAIM_LEASE_SECONDS),
+        "CONVERSATIONS_DELIVERY_CALLBACK_TIMEOUT_SECONDS": str(OWNERSHIP_DELIVERY_CALLBACK_TIMEOUT_SECONDS),
         "E2E_FIXTURE_OWNED_KINDS_PATH": str(Path(res.storage_root).parent / "owned-kinds"),
     }
     return with_neutral_accounts(replace(base, name="ownership", manifest=manifest, env=env), OWNERSHIP_MEMBERS)
@@ -72,6 +82,9 @@ def build_ownership_idle_stack(res: StackResources, variants: Variants) -> Stack
 
 __all__ = [
     "OWNERSHIP_COMPLETE_INTERVAL_SECONDS",
+    "OWNERSHIP_DELIVERY_CALLBACK_TIMEOUT_SECONDS",
+    "OWNERSHIP_DELIVERY_CLAIM_LEASE_SECONDS",
+    "OWNERSHIP_DELIVERY_SEND_TIMEOUT_SECONDS",
     "OWNERSHIP_MEMBERS",
     "OWNERSHIP_VIEW_PAGE_SIZE",
     "build_ownership_idle_stack",

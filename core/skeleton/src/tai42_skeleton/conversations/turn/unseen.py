@@ -128,8 +128,9 @@ class ThreadUnseen:
     ``truncated`` is set when the walk ended on its budget. ``memory_handed`` holds the
     ``(record_id, role)`` lines the records the walk read stamp as handed to ``target``; ``reread``
     the ids of the records the stop's own read left pending, read again, whose ``user`` line that
-    read handed. ``waiting`` holds the ids of the participant records older than the turn's own that
-    the read left waiting for their own turn and listed none of, oldest first.
+    read handed. ``waiting`` holds the ids of the records older than the turn's own that the read
+    left waiting and listed none of, oldest first: each participant message waiting for its own turn
+    and every record that rides with it.
     """
 
     records: list[ConversationRecord]
@@ -222,8 +223,8 @@ class _UnseenWalk:
     target is not owed and never a stop. A late completion of the target is its own output: not
     owed, and never the stop, so the walk goes past it to the turn that parked. A record that rides
     with another (a merged or superseded record with its successor, a send made inside a turn with
-    that turn) is unseen exactly when that record is: it is decided at once when that record was
-    already visited, otherwise held until it is. ``classify`` places a record that rides with none.
+    that turn) is unseen or queued exactly when that record is: it is decided at once when that record
+    was already visited, otherwise held until it is. ``classify`` places a record that rides with none.
     """
 
     def __init__(
@@ -247,6 +248,8 @@ class _UnseenWalk:
                 self._held.setdefault(anchor, []).append(record)
             elif self._classified[anchor] == "unseen":
                 self.unseen.append(record)
+            elif self._classified[anchor] == "queued":
+                self.queued.append(record)
             return True
         verdict = self._classify(record)
         self._classified[record.message_id] = verdict
@@ -254,7 +257,7 @@ class _UnseenWalk:
         if verdict == "unseen":
             self.unseen += [record, *riders]
         elif verdict == "queued":
-            self.queued.append(record)
+            self.queued += [record, *riders]
         return reread or verdict != "stop"
 
     def memory_handed(self) -> frozenset[tuple[str, str]]:
@@ -384,12 +387,15 @@ async def read_session_unseen(
     )
     end = await _walk_thread(route_name, thread_id, walk)
     queued = await read_queued()
-    listed = [record for record in end.unseen if record.message_id not in queued and _anchor(record) not in queued]
-    waits = [
-        record
-        for record in [*walk.queued, *end.unseen]
+    read = [*walk.queued, *end.unseen]
+    messages_waiting = {
+        record.message_id
+        for record in read
         if record.origin == "client" and (_status(record) is None or record.message_id in queued)
-    ]
+    }
+    waits = [record for record in read if record.message_id in messages_waiting or _anchor(record) in messages_waiting]
+    waiting_ids = {record.message_id for record in waits}
+    listed = [record for record in end.unseen if record.message_id not in waiting_ids]
     return ThreadUnseen(
         records=sorted(listed, key=_key),
         truncated=end.truncated,

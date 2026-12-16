@@ -1,8 +1,8 @@
 """The scripted engine every fake kind runs: no model, each act of the engine set by its template's ``kind_settings``.
 
 ``build`` writes the template's agent file at the workspace's root; a turn answers its input's text back as one
-message, or as the several numbered ones the script asks for — each streamed word by word as deltas before it where
-the script says —, then its usage; where the script says, an input naming a workspace file after
+message, or as the several numbered ones the script asks for, or as none — each streamed word by word as deltas before
+it where the script says —, then its usage; where the script says, an input naming a workspace file after
 :data:`READ_FILE_PREFIX` is answered with that file's text. The script (:class:`ScriptSettings`) makes a turn hold
 until it is stopped, call a tool through the bridge — its own session's id among the arguments where the script names
 the argument —, read the reach, report its credentials — each under its name, with a connection's way —, start a work
@@ -11,7 +11,7 @@ await a tool of its own to its end, record each start, placement, fork and shutd
 template version it runs, or emit an event the platform refuses; it makes a step raise or fail on the kind's own
 terms — at every call of that step, or at the calls it numbers, its ``rt.fail`` called from a task of the engine's
 own where the script says —, a shutdown report its failure or raise it, an interrupt take its time, and the first
-``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host directory
+``attach``, ``start``, ``fork`` or ``turn`` it names hold until the test releases it through a host directory
 (``host_signals``) — a ``start`` failed before its hold where the script says —, and a held turn ended with its hold
 call ``fail`` and ``open_turn``, writing what each raised to that directory; and it makes the engine open a turn of
 its own once it is up — at its start, once an input's turn ended and the session reads ``idle``, or while the holder
@@ -205,7 +205,7 @@ ENGINE_GONE_TEXT = "the engine's process exited"
 ENGINE_TASK_FAILED_CODE = "engine_task_failed"
 
 #: The kind calls the script can hold until the test releases them.
-HeldCall = Literal["attach", "start", "fork"]
+HeldCall = Literal["attach", "start", "fork", "turn"]
 
 #: The kind calls the engine's own event can be raised in, the call held while the event asks for its turn.
 EventCall = Literal["rewind", "shutdown", "fork"]
@@ -239,7 +239,7 @@ class ScriptSettings(BaseModel):
 
     reply_prefix: str = "echo: "
     show_unseen: bool = False
-    replies: int = Field(default=1, ge=1)
+    replies: int = Field(default=1, ge=0)
     answer_named_file: bool = False
     deltas: bool = False
     hold: bool = False
@@ -820,6 +820,7 @@ class ScriptedKind:
         if rt.session.id in self._acknowledged:
             frames = unacknowledged(state.frames, self._acknowledged.pop(rt.session.id))
         else:
+            await self._hold(rt, "turn")
             frames = await self._finishing_frames(rt)
             if script.worded_work == "before":
                 frames += self._worded_work_frames(rt, finished=False)
@@ -1090,7 +1091,8 @@ async def _first_opened(
 
 
 def _replies(text: str, count: int) -> list[str]:
-    """The turn's replies to ``text``: the text itself where it answers once, else each numbered of ``count``."""
+    """The turn's replies to ``text``: the text itself where it answers once, else each numbered of ``count``; none for
+    a turn that ends with no text."""
     if count == 1:
         return [text]
     return [f"{text} ({number}/{count})" for number in range(1, count + 1)]

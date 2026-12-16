@@ -1,4 +1,5 @@
-"""The harness probe store a fixture records to for a test to read back, and one JSON value pushed onto its lists.
+"""The harness probe store a fixture records to for a test to read back: one JSON value pushed onto its lists, and
+a list read back whole.
 
 Side-effect free on import: a stub channel records through it without importing the probe tools package, whose tool
 registrations a stack that loads the channel may not carry.
@@ -27,4 +28,11 @@ async def push_probe_record(key: str, record: dict[str, Any]) -> None:
         await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", json.dumps(record)))
 
 
-__all__ = ["ProbeRedisSettings", "push_probe_record"]
+async def read_probe_records(key: str) -> list[dict[str, Any]]:
+    """Every record pushed under ``key``, oldest first."""
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
+        raw = await cast(Awaitable[list[bytes | str]], client.lrange(f"e2e:rec:{key}", 0, -1))
+    return [json.loads(item) for item in raw]
+
+
+__all__ = ["ProbeRedisSettings", "push_probe_record", "read_probe_records"]

@@ -1,4 +1,4 @@
-"""Shared legs for a conversation spec that reads back what a turn wrote to the platform state store.
+"""Shared legs for a spec that reads back what a turn, a run or a fire wrote to the platform state store.
 
 The state is declared, and its subjects and records read, through the platform's own
 ``/api/states`` doors, so a spec asserts on what the store persisted, not on what the target returned.
@@ -17,7 +17,7 @@ async def declare_state(api: ApiClient, name: str, default_kind: str, properties
     await api.put(
         f"/api/states/{name}",
         json={
-            "description": "e2e conversation-keyed status",
+            "description": "e2e status",
             "schema": {"type": "object", "properties": properties},
             "subject_kinds": [default_kind],
             "default_subject_kind": default_kind,
