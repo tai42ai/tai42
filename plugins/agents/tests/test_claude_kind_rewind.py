@@ -63,7 +63,7 @@ async def asked(hold: Hold) -> tuple[asyncio.Task[RewindResult], FakeExecHandle,
 
 
 async def rewind(hold: Hold) -> RewindResult:
-    return await asyncio.wait_for(rewind_conversation(hold.runtime, hold.delivery, 3), DEADLINE_SECONDS)
+    return await asyncio.wait_for(rewind_conversation(hold.runtime, hold.delivery, hold.home, 3), DEADLINE_SECONDS)
 
 
 async def end_engine(hold: Hold, handle: FakeExecHandle, *frames: UpFrame) -> None:
@@ -144,6 +144,18 @@ def test_a_rewind_done_before_the_engines_end_gives_its_result(state: str, files
         ]
         assert hold.reports == [("engine_gone", ENGINE_ENDED)]
         assert hold.runtime.failures == []
+
+    run(scenario)
+
+
+def test_the_home_the_hold_read_is_the_one_the_engines_end_is_read_in() -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.sandbox.on_exec = printed("done true\n")
+        await hold.home.read(hold.sandbox, timeout_seconds=60)
+        rewinding, handle, _ = await asked(hold)
+        await end_engine(hold, handle)
+        assert await rewinding == RewindResult(files_restored=True)
+        assert hold.sandbox.home_reads == 1
 
     run(scenario)
 

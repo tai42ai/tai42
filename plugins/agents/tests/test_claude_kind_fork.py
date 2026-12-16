@@ -14,7 +14,7 @@ from tai42_contract.sandbox import ExecResult, SandboxExecTimeoutError
 from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.kind.conversation_commands import ConversationCommandError
 from tai42_agents.claude_code.kind.fork import ForkError, fork_conversation
-from tai42_agents.claude_code.kind.home import SessionCommandError
+from tai42_agents.claude_code.kind.home import SessionCommandError, SessionHome
 from tai42_agents.claude_code.settings import claude_code_settings
 
 from ._session_runtime_fake import HOME_READ, SESSION_HOME, ExecCall, FakeSessionRuntime, FakeSessionSandbox, exited
@@ -117,7 +117,7 @@ def forked(tmp_path: Path) -> Forked:
 
 
 def fork(source: Source, forked: Forked, turn: int | None = None) -> None:
-    asyncio.run(fork_conversation(forked.runtime, source.sandbox, turn))
+    asyncio.run(fork_conversation(forked.runtime, SessionHome(), source.sandbox, turn))
 
 
 def read_of(offset: int, length: int) -> list[str]:
@@ -155,6 +155,13 @@ def test_every_command_has_the_settings_deadline_and_the_engines_its_home_and_wo
             assert (call.cwd, call.env) == (f"{HOME}/.tai42", {WORKSPACE_VARIABLE: FakeSessionSandbox.root})
         else:
             assert (call.cwd, call.env) == (None, {})
+
+
+def test_the_new_sessions_home_is_the_one_its_hold_read(source: Source, forked: Forked) -> None:
+    home = SessionHome()
+    asyncio.run(home.read(forked.sandbox, timeout_seconds=7))
+    asyncio.run(fork_conversation(forked.runtime, home, source.sandbox, None))
+    assert (forked.sandbox.home_reads, forked.argvs[-1]) == (1, STORE_ID)
 
 
 def test_with_no_turn_the_conversation_is_copied_as_it_stands(source: Source, forked: Forked) -> None:

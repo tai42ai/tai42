@@ -15,7 +15,7 @@ from tai42_agents.claude_code.kind.conversation_commands import (
     unreadable_output,
 )
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
-from tai42_agents.claude_code.kind.home import SessionCommandError, read_session_home
+from tai42_agents.claude_code.kind.home import SessionCommandError, SessionHome
 from tai42_agents.claude_code.settings import deployment_settings
 
 
@@ -23,7 +23,9 @@ class RewindRefusedError(Exception):
     """The conversation is not known to be cut; the text is the one a person reads."""
 
 
-async def rewind_conversation(rt: SessionRuntime, delivery: Delivery, turn: int) -> RewindResult:
+async def rewind_conversation(
+    rt: SessionRuntime, delivery: Delivery, session_home: SessionHome, turn: int
+) -> RewindResult:
     """Take the conversation, and the files where they are checkpointed, back to before ``turn``.
 
     Asked again for the same turn, it finishes what an engine's end left, or gives the result of what was done.
@@ -37,7 +39,7 @@ async def rewind_conversation(rt: SessionRuntime, delivery: Delivery, turn: int)
     except DeliveryEndedError as ended:
         if not isinstance(ended.cause, EngineGoneError):
             raise
-        return await _read_what_was_left(rt.sandbox, turn, engine_end=ended)
+        return await _read_what_was_left(rt.sandbox, session_home, turn, engine_end=ended)
     if isinstance(reply.error, FrameError):
         raise RewindRefusedError(reply.error.message)
     return RewindResult(files_restored=reply.files_restored is True)
@@ -55,10 +57,12 @@ async def _request(delivery: Delivery, frame: RewindFrame) -> RewindResultFrame:
     return reply
 
 
-async def _read_what_was_left(sandbox: SessionSandbox, turn: int, *, engine_end: DeliveryEndedError) -> RewindResult:
+async def _read_what_was_left(
+    sandbox: SessionSandbox, session_home: SessionHome, turn: int, *, engine_end: DeliveryEndedError
+) -> RewindResult:
     seconds = deployment_settings().exec_timeout_seconds
     try:
-        home = await read_session_home(sandbox, timeout_seconds=seconds)
+        home = await session_home.read(sandbox, timeout_seconds=seconds)
         line = await run_conversation_command(sandbox, home, Command.REWIND_STATE, str(turn), timeout_seconds=seconds)
         state = _read_state(line)
     except (ConversationCommandError, SessionCommandError, SandboxError) as error:

@@ -32,6 +32,7 @@ from tai42_agents.claude_code.kind.conversation_commands import (
     unreadable_output,
 )
 from tai42_agents.claude_code.kind.home import (
+    SessionHome,
     read_session_home,
     run_session_command,
     write_engine_code,
@@ -55,7 +56,9 @@ class _Copy:
     directory: str
 
 
-async def fork_conversation(rt: SessionRuntime, source: SessionSandbox, turn: int | None) -> None:
+async def fork_conversation(
+    rt: SessionRuntime, session_home: SessionHome, source: SessionSandbox, turn: int | None
+) -> None:
     """Carry the conversation of ``source`` as it stood before ``turn``, or as it stands, into the session of ``rt``.
 
     Run again, it leaves the one conversation it carried last. Where there is nothing to carry, nothing is written
@@ -77,7 +80,7 @@ async def fork_conversation(rt: SessionRuntime, source: SessionSandbox, turn: in
     copy = await _copy_in_source(source, source_home, turn, timeout_seconds=seconds)
     if copy is None:
         return
-    target_home = await read_session_home(rt.sandbox, timeout_seconds=seconds)
+    target_home = await session_home.read(rt.sandbox, timeout_seconds=seconds)
     await _transfer(
         source, source_home, rt.sandbox, target_home, copy, piece_bytes=piece_bytes, timeout_seconds=seconds
     )
