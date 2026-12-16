@@ -245,6 +245,7 @@ async def test_a_stopped_engines_turn_ends_at_the_next_result(tmp_path: Path) ->
         assert engine.claude.requests == [STOP]
         assert engine.drive.runs_turn
         await engine.read(frames.interrupted_result())
+        assert engine.errors() == []
         assert engine.log()[-1] == "1 done None"
 
 
@@ -276,6 +277,8 @@ async def test_an_engines_turn_has_the_same_time(tmp_path: Path) -> None:
         assert engine.log()[-1] == (
             "1 error the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (60); it was stopped"
         )
+        await engine.read(frames.interrupted_result())
+        assert engine.errors() == [(1, ErrorCode.TURN_TIMEOUT.value)]
 
 
 @asynchronous
@@ -651,4 +654,5 @@ async def test_a_cancelled_message_ends_the_turn_with_the_engines_one_it_took(tm
         await engine.interrupt(6)
         assert engine.drive.runs_turn
         await engine.read(frames.interrupted_result())
+        assert engine.errors() == []
         assert engine.log()[-1] == "6 done"
