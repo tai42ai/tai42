@@ -56,7 +56,7 @@ from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 from ._claude_home import copied_entries, first_message, kept_entries, ledger
-from ._claude_support import claude_session, engine_home, session_home
+from ._claude_support import BASH_ALLOWED, claude_session, engine_home, session_home
 
 pytestmark = REAL_LEG
 
@@ -85,9 +85,6 @@ _ON_THE_DOCKER_PROVIDER = (
 
 #: The setting under which the binary writes its state on the stream.
 _EMIT_SESSION_STATE = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"
-
-#: A template's settings under which the engine runs its shell commands without a person's permission.
-_BASH_ALLOWED = {"settings": {"permissions": {"allow": ["Bash"]}}}
 
 #: The text of the binary's refusal of a file tool's write outside the working directories.
 _WRITE_REFUSAL = "Writes outside the working directories are blocked"
@@ -181,7 +178,7 @@ async def _two_turns_on_one_engine(api: ApiClient, uniq: Callable[[str], str]) -
 
 async def _background_task_finished(api: ApiClient, uniq: Callable[[str], str]) -> str:
     """A session kept running whose turn started a background shell command that has finished; its id."""
-    session_id = await anthropic_session(api, uniq, keep_running=True, kind_settings=_BASH_ALLOWED)
+    session_id = await anthropic_session(api, uniq, keep_running=True, kind_settings=BASH_ALLOWED)
     prompt = (
         "Start the shell command `sleep 1; echo done` with the Bash tool in the background (run_in_background set "
         "to true), do not wait for it, and end your turn at once replying with exactly: started"
