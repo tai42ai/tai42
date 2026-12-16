@@ -228,13 +228,15 @@ class DockerSandboxSession(ManagedSandboxSession):
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
-        A host-side timeout kills the exec and raises :class:`SandboxExecTimeoutError`; its counts
-        cover every byte the exec produced where its output ends within the grace after the kill,
-        else the bytes received, noted on the error as counts that may miss output; output past
-        ``max_output_bytes`` kills it the same way and returns its result kept to the bound, marked
-        truncated; any other failure (an engine error, a stdin it cannot close, a cancelled call)
-        kills it and propagates. A kill that fails, or finds a process still holding the exec's
-        output, then is logged and noted on the raised error.
+        A host-side timeout kills the exec and raises :class:`SandboxExecTimeoutError`. After a kill
+        that leaves nothing holding the exec's output, its counts cover every byte the exec produced
+        where its output ends within the grace; else they are the bytes received, and a grace that
+        passes first, or a read that fails, is noted on the error as counts that may miss output. A
+        kill that fails, or finds a process still holding the exec's output, cuts the read at once:
+        the counts are the bytes received, and the kill is logged and noted on the raised error.
+        Output past ``max_output_bytes`` kills it the same way and returns its result kept to the
+        bound, marked truncated; any other failure (an engine error, a stdin it cannot close, a
+        cancelled call) kills it and propagates.
         """
         exit_code, output = await self._run_to_completion(
             argv, cwd=cwd, stdin=stdin, timeout_seconds=timeout_seconds, max_output_bytes=max_output_bytes
