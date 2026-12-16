@@ -57,12 +57,14 @@ class JqParser:
 
     A call is resolved as jq resolves it, by name and arity in the scope it stands in: a ``local_call`` of a def or
     a def's parameter, a ``recursive_call`` of a def inside its own body, else a ``call`` of a builtin. A builtin jq
-    defines in jq by a body of the subset is parsed into that body (:data:`_DEFINED_BUILTINS`).
+    defines in jq by a body of the subset is parsed into that body (:data:`_DEFINED_BUILTINS`), unless
+    ``inline_builtins`` is false, which keeps it a ``call``.
     """
 
-    def __init__(self, tokens: Sequence[Token]) -> None:
+    def __init__(self, tokens: Sequence[Token], *, inline_builtins: bool = True) -> None:
         """Parse ``tokens`` (ending in ``eof``)."""
         self._toks = tokens
+        self._inline_builtins = inline_builtins
         self._i = 0
         # each bound ``name/arity`` and its call kind, at the point the parser stands
         self._functions: dict[str, str] = {}
@@ -490,7 +492,8 @@ class JqParser:
                 args.append(self.parse_pipe())
             self._expect_op(")")
         kind = self._functions.get(f"{tok.text}/{len(args)}", "call")
-        definition = _DEFINED_BUILTINS.get(f"{tok.text}/{len(args)}") if kind == "call" else None
+        inline = kind == "call" and self._inline_builtins
+        definition = _DEFINED_BUILTINS.get(f"{tok.text}/{len(args)}") if inline else None
         if definition is not None:
             return definition(args)
         return SyntaxNode(kind, tuple(args), name=tok.text)
@@ -530,7 +533,7 @@ class JqParser:
             if self._at_op(":"):
                 self._next()
                 return SyntaxNode("entry", (var, self._parse_object_value()))
-            return SyntaxNode("entry", (var,))
+            return SyntaxNode("entry", (var,), name=tok.text)
         if tok.kind == "str":
             return self._parse_string_entry(tok)
         if tok.kind == "op" and tok.text == "(":
@@ -543,19 +546,19 @@ class JqParser:
     def _parse_word_entry(self, tok: Token) -> SyntaxNode:
         if self._at_op(":"):
             self._next()
-            return SyntaxNode("entry", (self._parse_object_value(),))
+            return SyntaxNode("entry", (self._parse_object_value(),), name=tok.text)
         if tok.text == "__loc__":
             raise UnboundedProgramError("'__loc__' without '$'")
-        return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=tok.text),))
+        return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=tok.text),), name=tok.text)
 
     def _parse_string_entry(self, tok: Token) -> SyntaxNode:
         key = self._parse_string(tok)
+        literal = literal_string(tok)
         if self._at_op(":"):
             self._next()
-            return SyntaxNode("entry", (key, self._parse_object_value()))
-        literal = literal_string(tok)
+            return SyntaxNode("entry", (key, self._parse_object_value()), name=literal or "")
         if literal is not None:
-            return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=literal),))
+            return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=literal),), name=literal)
         return SyntaxNode("entry", (key, SyntaxNode("dynamic_index", (SyntaxNode("identity"), key))))
 
     def _parse_object_value(self) -> SyntaxNode:

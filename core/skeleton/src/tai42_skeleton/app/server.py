@@ -48,8 +48,10 @@ from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.media_facet import MediaFacet
 from tai42_skeleton.app.serving_core import ServingCore, record_sse_surface, record_streamable_http_surface
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
+from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware, bind_sse_session_ender
 from tai42_skeleton.config import ConfigManagerFactory
+from tai42_skeleton.jq_library import StoredJqLibrary
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
@@ -141,6 +143,10 @@ class TaiMCP(TaiMCPLifecycleMixin):
         self._tool_meta_facet = ToolMetaFacet(self)
         self._states_facet = StatesFacet(self)
         self._compute_facet = ComputeFacet(self)
+
+        # The stored jq library this app's jq programs compose once it starts, reloaded on its templates' eviction.
+        self._jq_library = StoredJqLibrary(lambda: self._resource_manager)
+        self._on_template_evicted(self._jq_library.evicted)
 
         # The eager boot-scaffold core, the un-booted app's read target: an un-booted app
         # (bare construction, an embedded read, the boot-time ``http_app`` build) needs a
@@ -493,7 +499,8 @@ class TaiMCP(TaiMCPLifecycleMixin):
             self._resource_manager_cache = ResourceManager(
                 self._storage_registry.provider,
                 on_evicted=self._fire_template_evicted,
-                held_by=lambda ids: self._template_delete_referee_registry.holders_of(ids),
+                held_templates=lambda: self._template_delete_referee_registry.held_templates(),
+                write_refused_by=stored_text_write_refusals,
             )
         return self._resource_manager_cache
 

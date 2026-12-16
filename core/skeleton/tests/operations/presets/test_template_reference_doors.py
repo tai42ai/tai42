@@ -425,15 +425,15 @@ def test_the_reader_chains_an_inline_presets_site_as_the_walk_does(pg, store, mo
         assert [(ref.name, ref.site) for ref in walked if ref.registry == "template"] == [
             (ref.id, ref.site) for ref in refs
         ]
-        holders = await _hook_holders(monkeypatch, "tools_agent", inline, frozenset({"jq/missing"}))
-        assert [holder.locator["site"] for holder in holders] == [ref.site for ref in refs]
+        held = await _hook_held(monkeypatch, "tools_agent", inline)
+        assert [holder.locator["site"] for holder in held["jq/missing"]] == [ref.site for ref in refs]
 
     _within_app(body)
 
 
-async def _hook_holders(
-    monkeypatch: pytest.MonkeyPatch, tool: str, tool_kwargs: dict[str, Any], ids: frozenset[str]
-) -> list[ReferenceHolder]:
+async def _hook_held(
+    monkeypatch: pytest.MonkeyPatch, tool: str, tool_kwargs: dict[str, Any]
+) -> dict[str, list[ReferenceHolder]]:
     """What the hook template-delete referee answers for one stored hook on ``tool``, seeded past the write door."""
     manager = InMemoryHooksManager(HooksSettings())
     params = HookParams(
@@ -446,14 +446,14 @@ async def _hook_holders(
     )
     await manager._store_hook(params)
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
-    return await template_delete_referees._hook_referee(ids)
+    return await template_delete_referees._hook_referee()
 
 
 def test_the_reader_answers_nothing_for_an_unserved_name(pg, store, monkeypatch) -> None:
     async def body() -> None:
         blob = {"system_prompt": {"id": "prompts/a"}}
         assert await instance.app.tools.kwargs_template_refs("ghost", blob) == []
-        assert await _hook_holders(monkeypatch, "ghost", blob, frozenset({"prompts/a"})) == []
+        assert await _hook_held(monkeypatch, "ghost", blob) == {}
 
     _within_app(body)
 

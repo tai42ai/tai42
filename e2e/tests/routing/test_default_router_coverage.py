@@ -55,6 +55,8 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # interaction is ever looked up, so this proves the route is mounted without a
     # seeded interaction.
     "tai42_skeleton.routers.interactions": ("POST", "/api/interactions/e2e-probe/answer", {}),
+    # A body with no ``files`` mapping is refused (400) before any storage is read or written.
+    "tai42_skeleton.routers.jq_library": ("PUT", "/api/jq-library/files", {}),
     "tai42_skeleton.routers.login": ("GET", "/api/login/methods", None),
     "tai42_skeleton.routers.manifest": ("GET", "/api/manifest", None),
     "tai42_skeleton.routers.marketplace": ("GET", "/api/marketplace/installed", None),

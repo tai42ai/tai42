@@ -72,13 +72,13 @@ jobs:
       # The services back the stack this job boots; with the e2e target set no stack
       # is built, so their images are empty and they do not start.
       redis:
-        image: ${{ vars.TAI_E2E_TARGET == '' && 'redis:7-alpine' || '' }}
+        image: ${{ vars.TAI_E2E_TARGET == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ vars.TAI_E2E_TARGET == '' && 'postgres:16-alpine' || '' }}
+        image: ${{ vars.TAI_E2E_TARGET == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

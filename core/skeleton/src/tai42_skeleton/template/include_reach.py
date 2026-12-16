@@ -1,0 +1,88 @@
+"""Which stored texts a text reaches through ``{% include %}``/``{% extends %}``/``{% import %}``, at any depth.
+
+A text reaches each template it names by a literal name, and every template those reach. Both
+walks go forward from the texts a caller holds, reading each text's references through
+``references_of``, which answers ``None`` for an id that holds no template: one not stored, not
+UTF-8 text, or not parsing. Such an id is reached but reaches nothing further, as a render that
+reaches it stops there. Each level's reads are in flight together; a read that fails propagates
+as :func:`~tai42_skeleton.template.concurrent_faults.faults_as_themselves` raises it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Coroutine, Iterable
+from typing import Any
+
+from tai42_skeleton.template.concurrent_faults import faults_as_themselves
+from tai42_skeleton.template.render_cache import TemplateReferences
+
+#: The references of the template stored at a store key, or ``None`` when the key holds no template.
+ReferencesOf = Callable[[str], Coroutine[Any, Any, TemplateReferences | None]]
+
+
+async def _references_of_each(ids: Iterable[str], references_of: ReferencesOf) -> dict[str, TemplateReferences | None]:
+    ordered = sorted(ids)
+    if len(ordered) == 1:
+        return {ordered[0]: await references_of(ordered[0])}
+    with faults_as_themselves():
+        async with asyncio.TaskGroup() as group:
+            tasks = {template_id: group.create_task(references_of(template_id)) for template_id in ordered}
+    return {template_id: task.result() for template_id, task in tasks.items()}
+
+
+async def reaches(roots: frozenset[str], target: str, references_of: ReferencesOf) -> bool | None:
+    """Whether ``roots`` reach ``target``, ``roots`` included; ``None`` when it turns on a name given by an expression.
+
+    A name given by an expression is known only at render, so whether a text naming one reaches
+    ``target`` is not known here. ``target`` is reached the moment a level holds it, before its
+    own references are read.
+    """
+    reached: set[str] = set()
+    level = set(roots)
+    while level:
+        if target in level:
+            return True
+        reached |= level
+        following: set[str] = set()
+        for references in (await _references_of_each(level, references_of)).values():
+            if references is None:
+                continue
+            if references.computed:
+                return None
+            following |= references.literal
+        level = following - reached
+    return False
+
+
+async def roots_reaching(roots: frozenset[str], targets: frozenset[str], references_of: ReferencesOf) -> frozenset[str]:
+    """Every id of ``roots`` that reaches one of ``targets`` by literal names at any depth.
+
+    Reads each text reachable from ``roots`` once, then follows the names read back from
+    ``targets``. No id of ``targets`` is read or answered: a root among them is the caller's
+    already. A template a text names by an expression is known only at render and links nothing
+    here, where :func:`reaches` answers ``None`` for it instead: a delete has no arguments to
+    render with.
+    """
+    included_by: dict[str, set[str]] = {}
+    read: set[str] = set()
+    level = set(roots - targets)
+    while level:
+        read |= level
+        following: set[str] = set()
+        for template_id, references in (await _references_of_each(level, references_of)).items():
+            if references is None:
+                continue
+            for name in references.literal:
+                included_by.setdefault(name, set()).add(template_id)
+            following |= references.literal
+        level = following - read - targets
+    reaching: set[str] = set()
+    level = set(targets)
+    while level:
+        level = {text for name in level for text in included_by.get(name, ())} - reaching
+        reaching |= level
+    return frozenset(reaching & roots)
+
+
+__all__ = ["ReferencesOf", "reaches", "roots_reaching"]

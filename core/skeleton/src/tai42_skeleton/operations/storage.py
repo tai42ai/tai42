@@ -9,7 +9,8 @@ fabricated default (except ``storage_info``, which answers ``present: false``).
 
 Every id or path input is a canonical store key, checked by the shared key guard
 (``checked_store_key``) INSIDE the operation, so the MCP tool edge and the CLI get the
-same ``400`` as the HTTP route. Every operation that passes a path to the provider also
+same ``400`` as the HTTP route; a write or delete key is also refused under the jq library's
+place (``writable_store_key``). Every operation that passes a path to the provider also
 maps the provider's boundary ``ValueError`` to a ``400``, never a ``500``.
 
 ``list_resources`` is the op behind ``GET /api/storage/resources``; it leaves out every
@@ -21,20 +22,21 @@ are ``destructive``.
 
 **Fleet eviction:** the store these ops write is the one the template manager renders
 from, and every worker holds per-id render state (compiled templates, ids storage
-answered "not found" for). Each write is applied on this worker followed by its
-template eviction, then broadcast as the ``evict_template`` fleet op (``prefix`` for a
-directory delete), so every worker's next render sees the write. An unconfirmed worker
-is logged loudly by the broadcast.
+answered "not found" for). Each write goes through the template manager, which applies it
+on this worker with its template eviction, then is broadcast as the ``evict_template``
+fleet op (``prefix`` for a directory delete), so every worker's next render sees the write.
+An unconfirmed worker is logged loudly by the broadcast.
 """
 
 from __future__ import annotations
 
 import base64
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from pydantic import BaseModel
-from tai42_contract.storage import Storage, StoragePathConflictError
+from tai42_contract.storage import StoragePathConflictError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus.ops import EvictTemplate
@@ -57,11 +59,14 @@ from tai42_skeleton.operations.response_models.storage import (
     StoredEntry,
 )
 from tai42_skeleton.operations.storage_provider import require_storage_provider, storage_provider
-from tai42_skeleton.operations.store_keys import checked_store_key
+from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.listing import listed_keys
 from tai42_skeleton.template.errors import PartialDirectoryDeleteError
+
+if TYPE_CHECKING:
+    from tai42_skeleton.template.resource_manager import ResourceManager
 
 _SURFACE_ROUTERS = (
     ("storage", "tai42_skeleton.routers.storage"),
@@ -97,14 +102,14 @@ async def _write_then_evict(resource_id: str, write: Callable[[], Awaitable[None
 
 
 def _upload_write(
-    provider: Storage, resource_id: str, content_text: str | None, content_base64: str | None
+    manager: ResourceManager, resource_id: str, content_text: str | None, content_base64: str | None
 ) -> Callable[[], Awaitable[None]]:
     """The store write for a validated upload: the text verbatim, else the decoded base64 bytes.
 
     Undecodable base64 is a ``400`` raised here, before anything is written.
     """
     if content_text is not None:
-        return lambda: provider.upload(resource_id, content_text)
+        return lambda: manager.upload_template(resource_id, content_text)
     if content_base64 is None:
         raise AssertionError
     try:
@@ -112,7 +117,7 @@ def _upload_write(
         data = base64.b64decode(content_base64, validate=True)
     except ValueError as exc:
         raise BadRequestError(f"'content_base64' is not valid base64: {exc}") from exc
-    return lambda: provider.upload_bytes(resource_id, data)
+    return lambda: manager.upload_bytes(resource_id, data)
 
 
 def _content_disposition(filename: str) -> str:
@@ -212,7 +217,7 @@ async def read_resource(resource_id: str) -> dict:
     summary="Upload a storage resource",
     tags=["storage"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotSupportedError],
+    errors=[BadRequestError, ConflictError, NotSupportedError, OperationFailedError],
     request_model=StorageUpload,
     response_model=ResourceStored,
 )
@@ -226,11 +231,15 @@ async def upload_resource(
     The type/shape validation the tool schema cannot express — a non-empty ``id``,
     exactly one content field, and each field's type — is enforced here so the MCP
     tool edge carries it too; the HTTP route's extractor passes the raw body through
-    to the same checks. The stored id's render state is evicted fleet-wide.
+    to the same checks. The stored id's render state is evicted fleet-wide. A stored
+    object that uses the text and refuses the new content (a state template whose program
+    body is the text or includes it at any depth, when the content does not compile there)
+    refuses the write with a ``409`` naming it and why, storing nothing; a holder that
+    cannot be read fails it with a ``500``.
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
-    checked_store_key(resource_id)
+    writable_store_key(resource_id)
 
     if (content_text is None) == (content_base64 is None):
         raise BadRequestError("exactly one of 'content_text' or 'content_base64' is required")
@@ -239,9 +248,12 @@ async def upload_resource(
     if content_base64 is not None and not isinstance(content_base64, str):
         raise BadRequestError("'content_base64' must be a base64 string")
 
-    write = _upload_write(require_storage_provider(), resource_id, content_text, content_base64)
+    require_storage_provider()
+    manager = instance.app.storage.resource_manager
+    write = _upload_write(manager, resource_id, content_text, content_base64)
     try:
-        await _write_then_evict(resource_id, write)
+        async with template_door():
+            await broadcast(EvictTemplate(op="evict_template", path=resource_id), None, write)
     except StoragePathConflictError as exc:
         # An id cannot be both a file and a directory that still holds objects; the
         # provider names the objects in the way. Surfaced as a 409, not a 500.
@@ -266,7 +278,7 @@ async def delete_resource(resource_id: str) -> dict:
 
     An object a stored object still names is refused with a ``409`` naming its holders.
     """
-    checked_store_key(resource_id)
+    writable_store_key(resource_id)
     require_storage_provider()
     manager = instance.app.storage.resource_manager
     try:
@@ -296,7 +308,7 @@ async def delete_dir(dir_path: str) -> dict:
     leaves the store partially changed, so the eviction still fans out before the error
     propagates (a ``FleetBroadcastError`` carrying the fleet report).
     """
-    checked_store_key(dir_path)
+    writable_store_key(dir_path)
     require_storage_provider()
     manager = instance.app.storage.resource_manager
 

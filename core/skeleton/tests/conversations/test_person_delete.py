@@ -18,7 +18,6 @@ from tai42_contract.conversations import Person, PersonAddress
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import ThreadBusyError
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import ConversationPersonStore, _address_key_of
@@ -26,6 +25,7 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import create_record
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -70,7 +70,7 @@ def fake(monkeypatch) -> FakeRecordRedis:
     ctx = make_record_client_ctx(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
-    monkeypatch.setattr(thread_lease_module, "client_ctx", ctx)
+    monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: _DictManager())
     return fake
 

@@ -139,7 +139,7 @@ services:
   # disjoint from the core services; Langfuse's internal redis/postgres are never
   # shared with the SUT's.
   langfuse-web:
-    image: docker.langfuse.com/langfuse/langfuse:4.67.0
+    image: langfuse/langfuse:4.67.0
     profiles: ["monitoring"]
     # No healthcheck upstream, so a crash-looping web (e.g. a bad ENCRYPTION_KEY)
     # passed `up --wait` silently. Gate readiness on the health route so a boot
@@ -255,7 +255,7 @@ services:
       start_interval: 1s
 
   langfuse-worker:
-    image: docker.langfuse.com/langfuse/langfuse-worker:4.67.0
+    image: langfuse/langfuse-worker:4.67.0
     profiles: ["monitoring"]
     # The worker binds $HOSTNAME (the container's address), not localhost.
     healthcheck:

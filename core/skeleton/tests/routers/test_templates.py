@@ -42,7 +42,8 @@ from .._fakes.template_holders import (
     HELD_DIRECTORY_REFUSAL,
     HELD_HOLDERS,
     HELD_TEMPLATE_REFUSAL,
-    app_held_by,
+    app_held_templates,
+    app_write_refused_by,
     fresh_referees,
     hold_jq_gate,
 )
@@ -171,7 +172,10 @@ async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, handler, pat
     fake_app = SimpleNamespace(
         storage=SimpleNamespace(
             resource_manager=ResourceManager(
-                provider, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by
+                provider,
+                on_evicted=instance.app._fire_template_evicted,
+                held_templates=app_held_templates,
+                write_refused_by=app_write_refused_by,
             )
         )
     )
@@ -197,7 +201,10 @@ def _identities_name_jq_gate(monkeypatch) -> RecordingStorage:
     fake_app = SimpleNamespace(
         storage=SimpleNamespace(
             resource_manager=ResourceManager(
-                provider, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by
+                provider,
+                on_evicted=instance.app._fire_template_evicted,
+                held_templates=app_held_templates,
+                write_refused_by=app_write_refused_by,
             )
         )
     )
@@ -487,7 +494,12 @@ def real_manager(monkeypatch) -> RecordingStorage:
     """
     provider = RecordingStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
-    tm = ResourceManager(provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    tm = ResourceManager(
+        provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
     return provider

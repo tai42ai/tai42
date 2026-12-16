@@ -92,7 +92,7 @@ class _Facet:
 @pytest.fixture
 def facet(monkeypatch: pytest.MonkeyPatch) -> _Facet:
     fake = _Facet()
-    monkeypatch.setattr(ops, "_states", lambda: fake)
+    monkeypatch.setattr(ops, "states_facet", lambda: fake)
     return fake
 
 
@@ -191,7 +191,7 @@ async def test_the_list_answers_501_when_the_store_is_unbound(monkeypatch: pytes
         async def list_pending_saves(self, *, status: str | None, limit: int, before: int | None) -> Any:
             raise StatesNotConfiguredError("the states component's database is unbound")
 
-    monkeypatch.setattr(ops, "_states", lambda: _Unbound())
+    monkeypatch.setattr(ops, "states_facet", lambda: _Unbound())
     with pytest.raises(NotSupportedError):
         await ops.list_state_pending_saves()
 

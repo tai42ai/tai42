@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.conversations import ConversationTargetKind
-from tai42_contract.states.errors import StateNotFoundError
+from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 from tai42_contract.states.models import CompletedOrigin, StateSubject
 
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
@@ -48,19 +48,94 @@ async def test_restore_records_validates_and_audits(
         {"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "t1", "data": {"n": 1}},
         {"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "t2", "data": {"n": 2}},
     ]
-    await store.restore_records("alerts", rows, origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons)
+    skipped = await store.restore_records(
+        "alerts", rows, origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=True
+    )
+    assert skipped == 0
     assert (await store.read_record("alerts", _subj(key="t1")))[0] == {"n": 1}
     assert len([w for w in pg.writes if w["paths"] == [[]]]) == 2
+
+
+async def test_restore_records_overwrite_replaces_a_stored_record(
+    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    pg.seed_declaration("alerts")
+    row = {"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "t1", "data": {"n": 1}}
+    await store.restore_records(
+        "alerts", [row], origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=True
+    )
+    skipped = await store.restore_records(
+        "alerts",
+        [{**row, "data": {"n": 9}}],
+        origin=_ORIGIN,
+        catalog=catalog,
+        admit_persons_in_txn=_admit_persons,
+        overwrite=True,
+    )
+    assert skipped == 0
+    assert (await store.read_record("alerts", _subj(key="t1")))[0] == {"n": 9}
+    assert len([w for w in pg.writes if w["paths"] == [[]]]) == 2
+
+
+async def test_restore_records_skip_leaves_a_stored_record_and_writes_no_ledger_row(
+    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    pg.seed_declaration("alerts")
+    row = {"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "t1", "data": {"n": 1}}
+    await store.restore_records(
+        "alerts", [row], origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=True
+    )
+    rows = [{**row, "data": {"n": 9}}, {**row, "subject_key": "t2", "data": {"n": 2}}]
+    skipped = await store.restore_records(
+        "alerts", rows, origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=False
+    )
+    assert skipped == 1
+    assert (await store.read_record("alerts", _subj(key="t1")))[0] == {"n": 1}
+    assert (await store.read_record("alerts", _subj(key="t2")))[0] == {"n": 2}
+    assert [w["subject_key"] for w in pg.writes if w["paths"] == [[]]] == ["t1", "t2"]
+
+
+async def test_restore_records_skip_neither_validates_nor_writes_a_stored_record(
+    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    pg.seed_declaration("alerts", schema={"type": "object", "required": ["b"]})
+    row = {"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "t1", "data": {"b": 0}}
+    await store.restore_records(
+        "alerts", [row], origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=True
+    )
+    rows = [{**row, "data": {"a": 1}}, {**row, "subject_key": "t2", "data": {"b": 2}}]
+    skipped = await store.restore_records(
+        "alerts", rows, origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=False
+    )
+    assert skipped == 1
+    assert (await store.read_record("alerts", _subj(key="t1")))[0] == {"b": 0}
+    assert (await store.read_record("alerts", _subj(key="t2")))[0] == {"b": 2}
+
+
+async def test_restore_records_refuses_an_invalid_new_row_and_writes_nothing(
+    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+) -> None:
+    pg.seed_declaration("alerts", schema={"type": "object", "required": ["b"]})
+    row = {"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "t1", "data": {"b": 1}}
+    rows = [row, {**row, "subject_key": "t2", "data": {"a": 2}}]
+    with pytest.raises(ValueValidationError):
+        await store.restore_records(
+            "alerts", rows, origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=False
+        )
+    assert (await store.read_record("alerts", _subj(key="t1")))[0] is None
+    assert [w for w in pg.writes if w["paths"] == [[]]] == []
 
 
 async def test_restore_records_undeclared_raises(
     pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
     with pytest.raises(StateNotFoundError):
-        await store.restore_records("nope", [], origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons)
+        await store.restore_records(
+            "nope", [], origin=_ORIGIN, catalog=catalog, admit_persons_in_txn=_admit_persons, overwrite=False
+        )
 
 
-async def test_restore_aliases_upserts(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+async def test_restore_aliases_overwrite_upserts(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     rows = [
         {
             "target_kind": "agent",
@@ -72,12 +147,29 @@ async def test_restore_aliases_upserts(pg: FakeStatesPg, store: PostgresStatesSt
             "mode": "switch",
         }
     ]
-    await store.restore_aliases("alerts", rows, admit_persons_in_txn=_admit_persons)
+    assert await store.restore_aliases("alerts", rows, admit_persons_in_txn=_admit_persons, overwrite=True) == 0
     assert pg.aliases[("alerts", "agent", "a", "thread", "old")]["canonical_key"] == "new"
-    # a second restore of the same alias key overwrites (ON CONFLICT DO UPDATE), never errors
+    # under overwrite a second restore of the same alias key replaces it, never errors
     rows[0]["canonical_key"] = "newer"
-    await store.restore_aliases("alerts", rows, admit_persons_in_txn=_admit_persons)
+    assert await store.restore_aliases("alerts", rows, admit_persons_in_txn=_admit_persons, overwrite=True) == 0
     assert pg.aliases[("alerts", "agent", "a", "thread", "old")]["canonical_key"] == "newer"
+
+
+async def test_restore_aliases_skip_leaves_a_stored_alias(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    row = {
+        "target_kind": "agent",
+        "target_name": "a",
+        "alias_kind": "thread",
+        "alias_key": "old",
+        "canonical_kind": "thread",
+        "canonical_key": "new",
+        "mode": "switch",
+    }
+    await store.restore_aliases("alerts", [row], admit_persons_in_txn=_admit_persons, overwrite=True)
+    rows = [{**row, "canonical_key": "newer"}, {**row, "alias_key": "older"}]
+    assert await store.restore_aliases("alerts", rows, admit_persons_in_txn=_admit_persons, overwrite=False) == 1
+    assert pg.aliases[("alerts", "agent", "a", "thread", "old")]["canonical_key"] == "new"
+    assert pg.aliases[("alerts", "agent", "a", "thread", "older")]["canonical_key"] == "new"
 
 
 async def test_prune_ops(pg: FakeStatesPg, store: PostgresStatesStore) -> None:

@@ -8451,6 +8451,64 @@
         "title": "ItemRef",
         "type": "object"
       },
+      "JqLibraryFilesPut": {
+        "description": "The whole set of uploaded jq library files, each text under its key.",
+        "properties": {
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "object"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "JqLibraryFilesPut",
+        "type": "object"
+      },
+      "JqLibraryFilesResult": {
+        "description": "What a replace of the uploaded jq library files changed, each file by its key.",
+        "properties": {
+          "deleted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Deleted",
+            "type": "array"
+          },
+          "fanout": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FanoutSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kept": {
+            "title": "Kept",
+            "type": "integer"
+          },
+          "written": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Written",
+            "type": "array"
+          }
+        },
+        "required": [
+          "written",
+          "deleted",
+          "kept",
+          "fanout"
+        ],
+        "title": "JqLibraryFilesResult",
+        "type": "object"
+      },
       "JsonValue": {},
       "KeyScopesModify": {
         "description": "Add and/or remove individual scopes on an api key — a granular edit of named scopes.\n\nChanges named scopes without replacing the whole set (the key ``edit`` door's ``scopes``\nfield does a full replace).",
@@ -18740,7 +18798,7 @@
       },
       "StateTemplateDocument": {
         "additionalProperties": false,
-        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, read regime\n(``reads``), attach-time ``declarations`` and ``trace`` switch the platform owns, plus\n``template_jq`` (named jq programs — ``input``-purpose reads and ``update``-purpose record\noperations) and ``reconcile`` (how a declarations edit settles open records) that give the\nrecord its meaning. A template is data end to end: the states API serves an input-purpose\nresult for a subject and applies an update-purpose program to a subject generically, so a\ntemplate is usable through the API with no other engine. ``extra=\"forbid\"`` refuses any key\noutside these.\n\n``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree\nunder each attachment of the template is read only by the template's own ``input`` programs\n(the platform evaluates them over the record) and changed only by its ``update`` programs\n(applied through the platform's apply chokepoint): a consumer's own jq never holds that\nsubtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads\nthe subtree. The model carries the value; the doors that admit consumer jq enforce it.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
+        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, read regime\n(``reads``), attach-time ``declarations`` and ``trace`` switch the platform owns, plus\n``template_jq`` (named jq programs — ``input``-purpose reads and ``update``-purpose record\noperations) and ``reconcile`` (how a declarations edit settles open records) that give the\nrecord its meaning. A template is data end to end: the states API serves an input-purpose\nresult for a subject and applies an update-purpose program to a subject generically, so a\ntemplate is usable through the API with no other engine. ``extra=\"forbid\"`` refuses any key\noutside these.\n\n``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree\nunder each attachment of the template is read only by the template's own ``input`` programs\n(the platform's door evaluates them, or a consumer's jq calls them) and changed only by its ``update`` programs\n(applied through the platform's apply chokepoint): a consumer's own jq never holds that\nsubtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads\nthe subtree. The model carries the value; the doors that admit consumer jq enforce it.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
         "properties": {
           "declarations": {
             "anyOf": [
@@ -18837,6 +18895,31 @@
           "name"
         ],
         "title": "StateTemplateDocument",
+        "type": "object"
+      },
+      "StateTemplateInstall": {
+        "description": "A state template with the jq file its programs call: the shape a template is uploaded in and read back as.\n\n``jq`` is the stored text of the template's jq file, ``None`` when it has none.",
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/StateTemplateDocument"
+          },
+          "jq": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jq"
+          }
+        },
+        "required": [
+          "document",
+          "jq"
+        ],
+        "title": "StateTemplateInstall",
         "type": "object"
       },
       "StateTemplateJq": {
@@ -32683,6 +32766,112 @@
         ]
       }
     },
+    "/api/jq-library/files": {
+      "put": {
+        "description": "Make the uploaded jq library files exactly ``files``, each text stored under its key.\n\nA key is a canonical store key ending ``.jq``, and no key is a directory of another. The library these files\nmake together with the state templates' files is verified, every stored jq program checked against it, and every\nstored file absent from ``files`` checked deletable, before anything is written; then those files are deleted\nand each new or changed text is written, under one fleet eviction of the library. A set that changes nothing\nwrites and evicts nothing.",
+        "operationId": "put_api_jq_library_files",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JqLibraryFilesPut"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/JqLibraryFilesResult"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Replace the jq library files",
+        "tags": [
+          "jq-library"
+        ],
+        "x-destructive": true
+      }
+    },
     "/api/login/claim": {
       "post": {
         "description": "Burn a one-time claim token and return the raw API key it carried — the public exchange leg.\n\nThe public exchange leg of QR onboarding: its route is public by declaration\n(``authed=False``) and a pre-authentication surface (``pre_auth=True``), so a presented\ncredential is never verified.\n\nThe claim record is single-use: a used / unknown / expired token all answer the SAME\n404 (no oracle distinguishing them). The handed-out key is guaranteed not-REVOKED\n(re-validated at exchange), NOT owner-alive — owner-death is enforced by the gate on\nevery request. Response mirrors the ``loginResult`` wire shape:\n``{\"data\": {\"token\": <raw key>, \"user_id\": ...}}``.\n\n``authority_changing=True`` keeps this OFF the default MCP tool surface: a\ncredential-exchange login door is not an agent tool (it sits outside the\n``/api/auth/*`` prefix, so the flag is what excludes it, not the prefix).",
@@ -39117,7 +39306,7 @@
     },
     "/api/state-templates/{name}": {
       "delete": {
-        "description": "Delete a state-template document; refused while it is still attached.",
+        "description": "Delete a state-template document and its jq file.\n\nRefused while the template is attached, while another jq library file or stored template calls a def its file\ndefines, and while a stored object names its file; nothing is deleted then.",
         "operationId": "delete_api_state_templates_name",
         "parameters": [
           {
@@ -39178,6 +39367,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -39194,14 +39393,14 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Delete a state template",
+        "summary": "Delete a state template and its jq file",
         "tags": [
           "states"
         ],
         "x-destructive": true
       },
       "get": {
-        "description": "One state-template document by name.",
+        "description": "One state template by name with its jq file, in the shape the upload takes.\n\n``document`` is the template document and ``jq`` the stored text of its jq file, ``None`` when it has none.",
         "operationId": "get_api_state_templates_name",
         "parameters": [
           {
@@ -39220,7 +39419,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/StateTemplateDocument"
+                      "$ref": "#/components/schemas/StateTemplateInstall"
                     }
                   },
                   "required": [
@@ -39274,7 +39473,7 @@
         ]
       },
       "put": {
-        "description": "Upload a state-template document; the ``name`` is taken from the path.\n\nAn existing name without ``replace`` is refused so an overwrite is deliberate.",
+        "description": "Upload a state-template document and the jq file its programs call; the ``name`` is taken from the path.\n\nAn existing name without ``replace`` is refused so an overwrite is deliberate. ``jq`` is stored as the\ntemplate's jq library file; without it the template has none, and a replace removes the one it had. The\nlibrary with this file is verified, the document's programs and every other stored template's compile against\nit, before anything is written.",
         "operationId": "put_api_state_templates_name",
         "parameters": [
           {
@@ -39351,7 +39550,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Create or replace a state template",
+        "summary": "Create or replace a state template and its jq file",
         "tags": [
           "states"
         ],
@@ -42294,7 +42493,7 @@
         ]
       },
       "post": {
-        "description": "Store text OR base64-decoded bytes under ``resource_id`` (overwrite on reuse).\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide.",
+        "description": "Store text OR base64-decoded bytes under ``resource_id`` (overwrite on reuse).\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide. A stored\nobject that uses the text and refuses the new content (a state template whose program\nbody is the text or includes it at any depth, when the content does not compile there)\nrefuses the write with a ``409`` naming it and why, storing nothing; a holder that\ncannot be read fails it with a ``500``.",
         "operationId": "post_api_storage_resources",
         "requestBody": {
           "content": {
@@ -42354,6 +42553,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
           },
           "501": {
             "content": {
@@ -44674,7 +44883,7 @@
     },
     "/api/upload-template": {
       "post": {
-        "description": "Write ``content`` to the template store under ``path`` (create or overwrite).\n\nThe write target is guarded against a root escape before it reaches the store.\n\nA template id cannot also name a directory that still holds templates: an\nupload whose ``path`` collides with such a directory is refused with a ``409``\nnaming the templates in the way, so the caller deletes them first.\n\nThe store write is a single durable act, but the compiled template is held in a\nper-worker cache, so the write is followed by a fleet ``evict_template`` broadcast:\nthis worker's local apply persists and evicts, and every sibling drops the stale\ncompilation on dispatch. The response embeds the per-worker fleet report so a\ncaller has deterministic proof the eviction propagated; an unconfirmed worker is\nlogged loudly, matching the reload broadcast.",
+        "description": "Write ``content`` to the template store under ``path`` (create or overwrite).\n\nThe write target is guarded against a root escape before it reaches the store.\n\nA template id cannot also name a directory that still holds templates: an\nupload whose ``path`` collides with such a directory is refused with a ``409``\nnaming the templates in the way, so the caller deletes them first. A stored object\nthat uses the text and refuses ``content`` (a state template whose program body is the\ntext or includes it at any depth, when the content does not compile there) refuses the\nwrite with a ``409`` naming it and why, storing nothing; a holder that cannot be read\nfails the write with a ``500``.\n\nThe store write is a single durable act, but the compiled template is held in a\nper-worker cache, so the write is followed by a fleet ``evict_template`` broadcast:\nthis worker's local apply persists and evicts, and every sibling drops the stale\ncompilation on dispatch. The response embeds the per-worker fleet report so a\ncaller has deterministic proof the eviction propagated; an unconfirmed worker is\nlogged loudly, matching the reload broadcast.",
         "operationId": "post_api_upload_template",
         "requestBody": {
           "content": {
@@ -44734,6 +44943,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
           },
           "501": {
             "content": {

@@ -3,7 +3,8 @@
 import pytest
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
-from tai42_kit.utils.data.jq_reads.prelude_defs import reached_prelude_defs
+from tai42_kit.utils.data.jq_reads.prelude_defs import prelude_definitions, reach, reached_prelude_defs
+from tai42_kit.utils.data.jq_reads.tokens import tokenize
 
 _PRELUDE = (
     "def pick($key; $at): $index[$key][$at] as $m | {data: ($table[$key])};\n"
@@ -86,3 +87,14 @@ def test_a_prelude_that_is_not_a_run_of_defs_is_refused(prelude: str, reason: st
     with pytest.raises(UnboundedProgramError) as exc:
         reached_prelude_defs("f({})", prelude)
     assert exc.value.reason == reason
+
+
+def test_each_def_carries_its_arity() -> None:
+    definitions = prelude_definitions(tokenize("def a: 1;\ndef b(f): f;\ndef c(f; $g; h): 1;"))
+    assert [(definition.name, definition.arity) for definition in definitions] == [("a", 0), ("b", 1), ("c", 3)]
+
+
+def test_reach_follows_onward_names_once_each() -> None:
+    edges = {"a": [("a", "b")], "b": [("b", "c"), ("b", "a")], "c": [("c", "")], "d": [("d", "")]}
+    reached = reach(["a", "unknown"], edges, lambda item: [item[1]] if item[1] else [])
+    assert reached == [("a", "b"), ("b", "c"), ("b", "a"), ("c", "")]

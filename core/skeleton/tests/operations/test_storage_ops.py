@@ -60,7 +60,8 @@ from .._fakes.template_holders import (
     HELD_TEMPLATE_REFUSAL,
     STORE_UNAVAILABLE_FAULT,
     STORED_PRESET_FAULT,
-    app_held_by,
+    app_held_templates,
+    app_write_refused_by,
     fresh_referees,
     hold_jq_gate,
     hook_referee,
@@ -118,7 +119,12 @@ def install(monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(
             instance.app,
             "_resource_manager_cache",
-            ResourceManager(provider, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by),
+            ResourceManager(
+                provider,
+                on_evicted=instance.app._fire_template_evicted,
+                held_templates=app_held_templates,
+                write_refused_by=app_write_refused_by,
+            ),
         )
         monkeypatch.setattr(instance.app, "_bus", FakeBus())
         return provider
@@ -295,7 +301,12 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(
         instance.app,
         "_resource_manager_cache",
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+        ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
     return SimpleNamespace(provider=provider, evicted=evicted, bus=bus)
@@ -391,7 +402,12 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
     monkeypatch.setattr(
         instance.app,
         "_resource_manager_cache",
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by),
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+        ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
 

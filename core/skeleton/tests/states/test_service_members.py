@@ -375,10 +375,10 @@ def test_states_door_propagates_structured_extra_to_the_operation_error() -> Non
     # The one seam every states op runs through carries a StatesError's structured ``extra``
     # onto the mapped operation error, so a 422 body exposes the orphan payload.
     from tai42_skeleton.operations.errors import ValidationRejectedError
-    from tai42_skeleton.operations.states import _states_door
+    from tai42_skeleton.operations.states_door import states_door
 
     payload = {"reconcile": True, "orphans": [{"subject": "s", "id": "c"}]}
-    with pytest.raises(ValidationRejectedError) as excinfo, _states_door():
+    with pytest.raises(ValidationRejectedError) as excinfo, states_door():
         raise TemplateValidationError("would orphan …", extra=payload)
     assert excinfo.value.extra == payload
 
@@ -609,7 +609,9 @@ async def test_input_program_naming_input_variable_is_refused(svc: StatesService
         }
     )
     await svc.put_declaration(_STATE)
-    with pytest.raises(TemplateValidationError, match=r"^template_jq 'peek' is not a valid jq expression: "):
+    with pytest.raises(
+        TemplateValidationError, match=r"^template 'byid' template_jq 'peek' is not a valid jq expression: "
+    ):
         await svc.put_template(template, replace=False)
 
 
@@ -659,8 +661,10 @@ async def test_an_inline_input_program_with_a_syntax_error_is_refused_at_upload_
     await svc.put_declaration(_STATE)
     with pytest.raises(TemplateValidationError) as excinfo:
         await svc.put_template(template, replace=False)
-    # The same refusal the save door gives a by-id program, without the template's name.
-    assert str(excinfo.value).startswith("template_jq 'b' is not a valid jq expression: jq: error: syntax error")
+    # The same refusal the save door gives a by-id program.
+    assert str(excinfo.value).startswith(
+        "template 'inline' template_jq 'b' is not a valid jq expression: jq: error: syntax error"
+    )
 
 
 async def test_a_sibling_input_program_rendering_empty_at_run_time_leaves_the_others_running(

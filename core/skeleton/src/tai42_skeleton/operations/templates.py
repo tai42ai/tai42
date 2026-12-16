@@ -18,7 +18,8 @@ fleet report and an unconfirmed worker is logged loudly.
 
 **Keys:** every template key is a canonical store key, checked by the shared key guard
 (``checked_store_key``) INSIDE the operation, so the MCP tool and CLI edges get the same
-``400`` as the HTTP route.
+``400`` as the HTTP route; a write or delete key is also refused under the jq library's place
+(``writable_store_key``).
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from tai42_skeleton.operations.response_models.templates import (
     TemplateEntry,
     TemplateUploadResult,
 )
-from tai42_skeleton.operations.store_keys import checked_store_key
+from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.listing import listed_keys
@@ -134,7 +135,7 @@ async def get_template(template_id: str) -> dict:
     summary="Upload a template",
     tags=["templates"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotSupportedError],
+    errors=[BadRequestError, ConflictError, NotSupportedError, OperationFailedError],
     request_model=TemplateUpload,
     response_model=TemplateUploadResult,
 )
@@ -145,7 +146,11 @@ async def upload_template(path: str, content: str) -> dict:
 
     A template id cannot also name a directory that still holds templates: an
     upload whose ``path`` collides with such a directory is refused with a ``409``
-    naming the templates in the way, so the caller deletes them first.
+    naming the templates in the way, so the caller deletes them first. A stored object
+    that uses the text and refuses ``content`` (a state template whose program body is the
+    text or includes it at any depth, when the content does not compile there) refuses the
+    write with a ``409`` naming it and why, storing nothing; a holder that cannot be read
+    fails the write with a ``500``.
 
     The store write is a single durable act, but the compiled template is held in a
     per-worker cache, so the write is followed by a fleet ``evict_template`` broadcast:
@@ -154,18 +159,19 @@ async def upload_template(path: str, content: str) -> dict:
     caller has deterministic proof the eviction propagated; an unconfirmed worker is
     logged loudly, matching the reload broadcast.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     if not isinstance(content, str):
         raise BadRequestError("content must be a string")
     manager = tai42_app.storage.resource_manager
     try:
-        fleet = FleetResult.model_validate(
-            await broadcast(
-                EvictTemplate(op="evict_template", path=key),
-                None,
-                lambda: manager.upload_template(path=key, content=content),
+        async with template_door():
+            fleet = FleetResult.model_validate(
+                await broadcast(
+                    EvictTemplate(op="evict_template", path=key),
+                    None,
+                    lambda: manager.upload_template(path=key, content=content),
+                )
             )
-        )
     except StoragePathConflictError as exc:
         raise ConflictError(
             f"cannot upload template {key!r}: templates exist under that path: "
@@ -194,7 +200,7 @@ async def delete_template(path: str) -> dict:
     worker drops the stale compilation, not only the one that served this call; the
     response embeds the per-worker fleet report.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     manager = tai42_app.storage.resource_manager
     async with template_door():
         fleet = FleetResult.model_validate(
@@ -224,7 +230,7 @@ async def delete_template_dir(path: str) -> dict:
     ``ValueError`` maps to ``400`` too. A directory holding a template a stored object
     names is refused with a ``409`` naming every holder, deleting nothing.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     manager = tai42_app.storage.resource_manager
     # The store delete is this worker's local apply; the fleet ``evict_template`` op
     # carries the directory key (``prefix`` marks the prefix semantics) so every sibling

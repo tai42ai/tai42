@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from tai42_contract.sandbox import Sandbox, SandboxPolicy
     from tai42_contract.storage import Storage
     from tai42_contract.template import ImageReference, TemplateEviction
-    from tai42_contract.tools import TemplateDeleteReferee
+    from tai42_contract.tools import JqLibraryReferee, TemplateDeleteReferee
     from tai42_contract.webhooks import WebhookVerifier
 
     from tai42_skeleton.template import ResourceManager
@@ -170,6 +170,10 @@ class StorageFacet(_Facet):
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:
         """Register a referee consulted before a stored object is deleted; a double registration raises."""
         self._app._template_delete_referee_registry.register(referee)
+
+    def register_jq_library_referee(self, referee: JqLibraryReferee) -> None:
+        """Register a referee consulted before every jq library write; a double registration raises."""
+        self._app._jq_library_referee_registry.register(referee)
 
 
 class MonitoringFacet(_Facet):

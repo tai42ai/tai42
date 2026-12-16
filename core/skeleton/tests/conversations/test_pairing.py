@@ -39,7 +39,6 @@ from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import redeem_throttle as throttle_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore, MintingConversation
@@ -54,6 +53,7 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import FakeManager, _connected, _settle, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -161,7 +161,7 @@ def env(monkeypatch):
         pair_codes_module,
         target_config_module,
         throttle_module,
-        thread_lease_module,
+        redis_lease_module,
         overlap_module,
     ):
         monkeypatch.setattr(module, "client_ctx", ctx)

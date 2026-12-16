@@ -6,6 +6,7 @@ for a program over one JSON document), and hand it each source :func:`narrowed` 
 """
 
 from tai42_kit.utils.data.jq_reads.facts import Analysis, ConstantComparison, IndexFailure, ReadSet, SourceReads
+from tai42_kit.utils.data.jq_reads.free_calls import free_calls
 from tai42_kit.utils.data.jq_reads.hand import handed_variables, narrowed
 from tai42_kit.utils.data.jq_reads.listener import ReadListener
 from tai42_kit.utils.data.jq_reads.program import Program, parse
@@ -23,6 +24,7 @@ __all__ = [
     "SourceReads",
     "SourceType",
     "Typing",
+    "free_calls",
     "handed_variables",
     "narrowed",
     "parse",

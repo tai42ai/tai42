@@ -539,7 +539,6 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "shipped_default",
         ),
     ),
-    ("GET", "/api/state-templates/{name}"): RouteShape(items_key="regimes", columns=("path", "regime")),
     ("GET", "/api/states"): RouteShape(
         items_key=None,
         columns=(

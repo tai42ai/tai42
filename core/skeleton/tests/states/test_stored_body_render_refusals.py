@@ -8,6 +8,7 @@ program and the id (or the inline body), never an unmapped error.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,14 +17,16 @@ from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import ValidationRejectedError
-from tai42_skeleton.operations import states as ops
+from tai42_skeleton.operations import state_templates as ops
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
-from .._fakes.template_holders import app_held_by
+from .._fakes.bus import FakeBus
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 from ..template.test_resource_manager import _InMemoryStorage
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
@@ -62,14 +65,20 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
     registry = StorageRegistry()
     registry.register_storage(_Store)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", registry.provider)
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    return ResourceManager(
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
 
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager):
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
-    monkeypatch.setattr(ops, "_states", lambda: service)
+    monkeypatch.setattr(ops, "states_facet", lambda: StatesFacet(SimpleNamespace(_states_service=service)))  # type: ignore[arg-type]
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         yield service
 
@@ -154,29 +163,19 @@ async def test_a_stored_program_body_broken_after_save_is_refused_at_run_time(
         await svc.eval_template_jq(_STATE.name, _subject(), "any_due", {})
 
 
-async def test_an_inline_program_body_with_broken_jinja_is_refused_at_run_time(svc: StatesService) -> None:
-    # A jq string literal holding ``{{`` compiles as jq at save, then fails its Jinja render when
-    # the program runs.
-    await svc.put_declaration(_STATE)
-    await _put("t", {"template_jq": {"any_due": {"purpose": "input", "jq": {"content": '"{{ oops"'}}}})
-    await svc.attach(_STATE.name, "t", AttachBody(path=[]))
-    await svc.replace(_STATE.name, _subject(), {"ledger": []}, origin=_ORIGIN)
-    with pytest.raises(
-        TemplateValidationError, match=r"template 't' template_jq 'any_due' is not a renderable template"
-    ):
-        await svc.eval_template_jq(_STATE.name, _subject(), "any_due", {})
-
-
-async def test_an_inline_program_body_that_fails_while_rendering_is_refused_at_run_time(svc: StatesService) -> None:
-    await svc.put_declaration(_STATE)
-    await _put("t", {"template_jq": {"any_due": {"purpose": "input", "jq": {"content": '"{{ 1 / 0 }}"'}}}})
-    await svc.attach(_STATE.name, "t", AttachBody(path=[]))
-    await svc.replace(_STATE.name, _subject(), {"ledger": []}, origin=_ORIGIN)
-    with pytest.raises(
-        TemplateValidationError,
-        match=r"template 't' template_jq 'any_due' is not a renderable template: division by zero",
-    ):
-        await svc.eval_template_jq(_STATE.name, _subject(), "any_due", {})
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [('"{{ oops"', "unexpected char '\"' at 8"), ('"{{ 1 / 0 }}"', "division by zero")],
+)
+async def test_an_inline_program_body_that_cannot_be_rendered_is_refused_at_save(
+    svc: StatesService, content: str, reason: str
+) -> None:
+    # The body compiles as jq as written (a jq string literal); its Jinja render fails.
+    with pytest.raises(ValidationRejectedError) as excinfo:
+        await _put("t", {"template_jq": {"any_due": {"purpose": "input", "jq": {"content": content}}}})
+    assert excinfo.value.status == 422
+    assert f"template 't' template_jq 'any_due' is not a renderable template: {reason}" in str(excinfo.value)
+    assert await svc.get_template("t") is None
 
 
 async def test_a_stored_reconcile_program_broken_after_save_is_refused_at_run_time(

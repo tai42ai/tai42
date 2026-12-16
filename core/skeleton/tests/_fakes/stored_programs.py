@@ -1,0 +1,108 @@
+"""Stored program texts under a REAL :class:`ResourceManager` and a :class:`StatesService`, installed on the app.
+
+:func:`install_stored_programs` puts an in-memory provider holding the given texts behind a real
+manager whose delete and write checks are the app's own, with the platform's delete referees, and a
+states service over the fake states store, where the template, storage, states and backup doors read
+them. :func:`restore_backup` drives
+the backup restore of a document's sections through the real core sections.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any, Literal
+
+import pytest
+from tai42_contract.app import tai42_app
+
+from tai42_skeleton.app import instance
+from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
+from tai42_skeleton.backup.registry import BackupRegistry
+from tai42_skeleton.backup.sections import register_core_sections
+from tai42_skeleton.operations.backup import import_backup
+from tai42_skeleton.states import backup as states_backup
+from tai42_skeleton.states import db as states_db
+from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.template import ResourceManager
+
+from ..states.fake_service_store import FakeStatesStore
+from ..template.test_template_write_doors import _Store
+from .bus import FakeBus
+from .template_holders import app_held_templates, app_write_refused_by, fresh_referees
+
+
+class InstalledPrograms(SimpleNamespace):
+    """What :func:`install_stored_programs` installed."""
+
+    store: _Store
+    bus: FakeBus
+    service: StatesService
+    states_store: FakeStatesStore
+
+
+def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, str]) -> InstalledPrograms:
+    """Install ``texts`` in a provider behind a real manager, and a states service over the fake store, on the app."""
+    store = _Store(texts)
+    bus = FakeBus()
+    manager = ResourceManager(
+        store,
+        on_evicted=instance.app._fire_template_evicted,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
+    monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)
+    monkeypatch.setattr(instance.app, "_bus", bus)
+    monkeypatch.setattr(tai42_app, "_impl", instance.app)
+    for module in (states_db, service_mod, states_backup):
+        monkeypatch.setattr(module, "states_store_configured", lambda: True)
+    states_store = FakeStatesStore()
+    service = StatesService(store=states_store)  # type: ignore[arg-type]
+    monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
+    referees = fresh_referees(monkeypatch)
+    for referee in PLATFORM_TEMPLATE_DELETE_REFEREES:
+        referees.register(referee)
+    return InstalledPrograms(store=store, bus=bus, service=service, states_store=states_store)
+
+
+class _RestoringApp:
+    """The app with ``registry`` as its backup facet; every other facet is the app's own."""
+
+    def __init__(self, registry: BackupRegistry) -> None:
+        self.backup = registry
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(instance.app, name)
+
+
+async def restore_backup(
+    monkeypatch: pytest.MonkeyPatch,
+    sections: dict[str, Any],
+    mode: Literal["skip", "overwrite"] = "overwrite",
+) -> dict[str, list[str]]:
+    """Restore ``sections`` through the real core sections in ``mode``: each section's errors, by name."""
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    monkeypatch.setattr(tai42_app, "_impl", _RestoringApp(registry))
+    try:
+        result = await import_backup({"version": 1, "sections": sections}, list(sections), mode=mode)
+    finally:
+        monkeypatch.setattr(tai42_app, "_impl", instance.app)
+    return {name: report.errors for name, report in result.sections.items()}
+
+
+def storage_rows(texts: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """The storage section's payload holding ``texts`` by path."""
+    return {path: {"content_text": text, "content_type": None} for path, text in texts.items()}
+
+
+def jq_library_payload(
+    *templates: tuple[dict[str, Any], str | None], files: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """The jq_library section's payload holding the uploaded ``files`` and each ``(document, jq)`` of ``templates``."""
+    return {
+        "version": 2,
+        "files": files or {},
+        "templates": [{"document": {"kind": "state-template", **document}, "jq": jq} for document, jq in templates],
+    }

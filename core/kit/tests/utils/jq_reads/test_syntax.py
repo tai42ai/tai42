@@ -5,7 +5,7 @@ import pytest
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.syntax import JqLiteral, JqParser, literal_value
-from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode
+from tai42_kit.utils.data.jq_reads.syntax_node import SyntaxNode, walk
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 
 type _Stream = list[tuple[object, ...]]
@@ -242,6 +242,25 @@ def _parse(text: str) -> SyntaxNode:
 def test_a_comparison_carries_its_operator(op: str) -> None:
     node = _parse(f".a {op} 1")
     assert (node.kind, node.name) == ("compare", op)
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        pytest.param("{ask: $row}", "ask", id="word-key"),
+        pytest.param("{ask}", "ask", id="word-shorthand"),
+        pytest.param("{if: 1}", "if", id="keyword-key"),
+        pytest.param('{"ask": $row}', "ask", id="string-key"),
+        pytest.param('{"ask"}', "ask", id="string-shorthand"),
+        pytest.param('{"\\(.k)": 1}', "", id="interpolated-key"),
+        pytest.param("{(.k): 1}", "", id="computed-key"),
+        pytest.param("{$row}", "row", id="variable-shorthand"),
+        pytest.param("{$row: 1}", "", id="variable-key"),
+    ],
+)
+def test_an_object_entry_carries_its_constant_key(text: str, key: str) -> None:
+    (entry,) = next(node for node in walk(_parse(f". as $row | {text}")) if node.kind == "object").children
+    assert (entry.kind, entry.name) == ("entry", key)
 
 
 @pytest.mark.parametrize(

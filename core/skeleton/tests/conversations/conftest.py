@@ -44,7 +44,6 @@ from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
     DoorFlipRefusedError,
@@ -62,6 +61,7 @@ from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.recording_storage import MappedStorage
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -408,7 +408,7 @@ def record_redis(monkeypatch) -> FakeRecordRedis:
     fake = FakeRecordRedis()
     ctx = make_record_client_ctx(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
-    monkeypatch.setattr(thread_lease_module, "client_ctx", ctx)
+    monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     return fake
 
@@ -1068,7 +1068,7 @@ async def lua_env(monkeypatch) -> AsyncIterator[LuaEnv]:
         pair_codes_module,
         target_config_module,
         throttle_module,
-        thread_lease_module,
+        redis_lease_module,
         overlap_module,
         manager_module,
         send_receipts_module,
@@ -1095,7 +1095,7 @@ def env(monkeypatch):
     monkeypatch.setattr(ledger_module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(target_config_module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(thread_lease_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(persons_module, "client_ctx", make_record_client_ctx(fake))
     # The overlap-cancel marker read/write shares the record redis (its own client_ctx seam).
     monkeypatch.setattr(overlap_module, "client_ctx", make_record_client_ctx(fake))

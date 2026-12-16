@@ -22,7 +22,6 @@ from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import ThreadBusyError
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -31,6 +30,7 @@ from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import FakeManager, _settle, rendered_user_message
 from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
@@ -107,7 +107,7 @@ def env(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "1")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    for module in (records_module, ledger_module, mode_module, thread_lease_module):
+    for module in (records_module, ledger_module, mode_module, redis_lease_module):
         monkeypatch.setattr(module, "client_ctx", make_record_client_ctx(fake))
     monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _fake_bind)

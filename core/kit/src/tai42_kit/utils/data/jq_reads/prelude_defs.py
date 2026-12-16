@@ -8,7 +8,7 @@ over every arity, and a name a body binds locally (a filter parameter, an inner 
 that name, so the reached set is never smaller than the one jq resolves.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Final
@@ -16,7 +16,7 @@ from typing import Final
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize, walk_tokens
 
-__all__ = ["PreludeDef", "reached_prelude_defs"]
+__all__ = ["PreludeDef", "prelude_definitions", "reach", "reached_prelude_defs"]
 
 _OPENERS: Final = frozenset({"(", "[", "{"})
 _CLOSERS: Final = frozenset({")", "]", "}"})
@@ -38,6 +38,15 @@ class PreludeDef:
     names: frozenset[str]
     """Every identifier the body names (its string interpolations included): the defs it can call."""
 
+    @property
+    def arity(self) -> int:
+        """How many parameters the def takes: its head's ``;``-separated names, ``0`` without a head."""
+        head = self.definition[2]
+        if head.kind != "op" or head.text != "(":
+            return 0
+        params = self.definition[3 : self.definition.index(Token("op", ")"))]
+        return 1 + params.count(Token("op", ";"))
+
 
 @dataclass(frozen=True)
 class _PreludeDefs:
@@ -58,24 +67,34 @@ def reached_prelude_defs(text: str, prelude: str) -> tuple[PreludeDef, ...]:
     defs = _split_prelude(prelude)
     if defs.unreadable is not None:
         raise UnboundedProgramError(f"{defs.unreadable} in the prelude")
-    reached: dict[str, None] = {}
-    pending = list(_names(tokenize(text)))
-    out: list[PreludeDef] = []
+    out = reach(_names(tokenize(text)), defs.by_name, lambda definition: definition.names)
+    return tuple(sorted(out, key=lambda definition: definition.position))
+
+
+def reach[D](names: Iterable[str], by_name: Mapping[str, Sequence[D]], onward: Callable[[D], Iterable[str]]) -> list[D]:
+    """Every def of ``by_name`` the ``names`` reach, in the order reached.
+
+    A name reaches every def ``by_name`` holds under it, and each reached def reaches on through the names ``onward``
+    gives for it, transitively.
+    """
+    reached: set[str] = set()
+    pending = list(names)
+    out: list[D] = []
     while pending:
         name = pending.pop()
         if name in reached:
             continue
-        reached[name] = None
-        for definition in defs.by_name.get(name, ()):
+        reached.add(name)
+        for definition in by_name.get(name, ()):
             out.append(definition)
-            pending.extend(definition.names)
-    return tuple(sorted(out, key=lambda definition: definition.position))
+            pending.extend(onward(definition))
+    return out
 
 
 @lru_cache(maxsize=64)
 def _split_prelude(prelude: str) -> _PreludeDefs:
     try:
-        definitions = _definitions(tokenize(prelude))
+        definitions = prelude_definitions(tokenize(prelude))
     except UnboundedProgramError as exc:
         return _PreludeDefs(by_name={}, unreadable=exc.reason)
     by_name: dict[str, list[PreludeDef]] = {}
@@ -84,8 +103,11 @@ def _split_prelude(prelude: str) -> _PreludeDefs:
     return _PreludeDefs(by_name={name: tuple(rows) for name, rows in by_name.items()}, unreadable=None)
 
 
-def _definitions(tokens: Sequence[Token]) -> list[PreludeDef]:
-    """The top-level defs of a tokenized prelude."""
+def prelude_definitions(tokens: Sequence[Token]) -> list[PreludeDef]:
+    """The top-level defs of a tokenized prelude, in order.
+
+    Raises :class:`UnboundedProgramError` when the tokens are not a run of top-level defs.
+    """
     out: list[PreludeDef] = []
     i = 0
     while tokens[i].kind != "eof":

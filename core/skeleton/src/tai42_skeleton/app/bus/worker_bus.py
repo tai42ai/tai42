@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Callable
 
 from tai42_skeleton.app.bus.env_readers import WorkerBusEnvReadersMixin
+from tai42_skeleton.app.bus.exclusive import WorkerBusExclusiveMixin
 from tai42_skeleton.app.bus.exit_latch import ExitHold, ExitLatch, ExitRefusal
 from tai42_skeleton.app.bus.life import _Heartbeat
 from tai42_skeleton.app.bus.models import (
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 _HANDED_TO_THE_MEMBER = "a change it runs hands its roll, the writer's restart included, to that member"
 
 
-class WorkerBus(WorkerBusPublishMixin, WorkerBusSubscribeMixin, WorkerBusEnvReadersMixin):
+class WorkerBus(WorkerBusPublishMixin, WorkerBusSubscribeMixin, WorkerBusEnvReadersMixin, WorkerBusExclusiveMixin):
     """The one app-owned internal fan-out primitive over Redis pub/sub.
 
     Bound to this process's kind + pid at construction; its slot ``name`` and

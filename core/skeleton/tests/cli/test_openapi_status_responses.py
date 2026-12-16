@@ -404,6 +404,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("PUT", "/api/hooks/topics/{topic}/verifier"),
     ("POST", "/api/interactions/{interaction_id}/answer"),
     ("POST", "/api/interactions/{interaction_id}/react"),
+    ("PUT", "/api/jq-library/files"),
     ("POST", "/api/setup"),
     ("POST", "/api/auth/principals"),
     ("PUT", "/api/auth/principals/{user_id}"),

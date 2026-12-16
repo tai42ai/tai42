@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.backup import BackupRegistry
     from tai42_skeleton.channels.registry import ChannelRegistry
     from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
+    from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
@@ -323,6 +324,14 @@ class ServingCoreAccessMixin(LifecycleState):
     @property
     def _template_delete_referee_registry(self) -> "TemplateDeleteRefereeRegistry":
         return self._serving_core._template_delete_referee_registry
+
+    @property
+    def _jq_library_referee_registry(self) -> "JqLibraryRefereeRegistry":
+        return self._serving_core._jq_library_referee_registry
+
+    async def jq_library_referee_reports(self, changes: Mapping[str, str | None]) -> list[str]:
+        """Every registered jq library referee's report on the library write naming the files ``changes`` holds."""
+        return await self._serving_core._jq_library_referee_registry.reports(changes)
 
     @property
     def _seed_registry(self) -> "PresetSeedRegistry":

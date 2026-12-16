@@ -346,18 +346,24 @@ def _register_generation_checks(app: TaiMCP) -> None:
 def _register_storage_lifecycles(app: TaiMCP) -> None:
     """Register the storage declarations every epoch's fresh registries need.
 
-    The platform's template-delete referees re-arm at boot and on every reload, into the
-    epoch's fresh referee registry; consulted only by the delete gates, after boot, so their
-    order among the handlers is free. The inbound-media storage marks (not backed up,
-    unlisted) are declared into each epoch's fresh mark registry: every startup handler also
-    runs at each reload build.
+    The platform's template-delete referees and its jq library referee re-arm at boot and on
+    every reload, into the epoch's fresh referee registries; consulted only by the delete gates
+    and the library writes, after boot, so their order among the handlers is free. The
+    inbound-media storage marks (not backed up, unlisted) and the jq library's not-backed-up
+    mark are declared into each epoch's fresh mark registry: every startup handler also runs at
+    each reload build.
     """
     from tai42_skeleton.app.template_delete_referees import register_platform_template_delete_referees
     from tai42_skeleton.conversations.media_meta import declare_media_prefix_marks
+    from tai42_skeleton.jq_library.backup import declare_library_prefix_marks
+    from tai42_skeleton.states.template_install import register_states_jq_library_referee
 
     app.lifecycle.on_startup(register_platform_template_delete_referees)
     app.lifecycle.on_reload(register_platform_template_delete_referees)
+    app.lifecycle.on_startup(register_states_jq_library_referee)
+    app.lifecycle.on_reload(register_states_jq_library_referee)
     app.lifecycle.on_startup(declare_media_prefix_marks)
+    app.lifecycle.on_startup(declare_library_prefix_marks)
 
 
 def _register_platform_state_seams(app: TaiMCP) -> None:

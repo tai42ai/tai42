@@ -28,7 +28,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.tools.binding_save import saved_binding, validate_binding
 
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 from ..template.test_resource_manager import _InMemoryStorage
 from ._fake_states_facet import WINDOW_PARAMS, FakeStates, fake_app, fake_storage, rows_binding, rows_states
 
@@ -423,7 +423,12 @@ def _real_resource_manager(resources: dict[str, str]) -> ResourceManager:
 
     registry = StorageRegistry()
     registry.register_storage(_Store)
-    return ResourceManager(registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by)
+    return ResourceManager(
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
 
 
 async def test_by_id_slot_whose_stored_body_cannot_be_rendered_fails_the_save_loudly() -> None:

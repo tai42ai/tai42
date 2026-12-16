@@ -15,7 +15,7 @@ from tai42_contract.template import ImageReference
 from tai42_contract.template.eviction import TemplateEviction
 
 if TYPE_CHECKING:
-    from tai42_contract.tools import TemplateDeleteReferee
+    from tai42_contract.tools import JqLibraryReferee, TemplateDeleteReferee
 
 _AgentT = TypeVar("_AgentT", bound=Agent)
 _StorageT = TypeVar("_StorageT", bound=Storage)
@@ -191,11 +191,23 @@ class AppStorage(Protocol):
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:
         """Register a :data:`~tai42_contract.tools.TemplateDeleteReferee` consulted before a stored-template delete.
 
-        Called with the set of ids a delete would remove, a referee answers one
-        :class:`~tai42_contract.tools.ReferenceHolder` per place a stored object it owns
-        names one of them, ``[]`` for none, and changes nothing. Any non-empty answer
-        blocks the delete and the holders are named. A referee that cannot answer raises,
-        and the delete fails. Registering the same referee object twice raises loudly.
+        A referee is asked nothing: it answers every stored template id its owner's rows
+        name, each with one :class:`~tai42_contract.tools.ReferenceHolder` per place that
+        names it, ``{}`` for none, and changes nothing. A delete is refused, naming the
+        holders, when it removes a held id or an id a held text includes, extends or
+        imports at any depth. A referee that cannot answer raises, and the delete fails.
+        Registering the same referee object twice raises loudly.
+        """
+        ...
+
+    def register_jq_library_referee(self, referee: JqLibraryReferee) -> None:
+        """Register a :data:`~tai42_contract.tools.JqLibraryReferee` consulted before every jq library write.
+
+        Called with the library the write would produce pinned as the current library and every
+        file the write names (a file named with its stored text included), a referee answers one
+        line per stored jq program it owns that does not compile against that library, ``[]`` for
+        none, and changes nothing. Any line refuses the write and every line is named. A referee
+        that cannot answer raises, and the write fails. Registering the same referee object twice raises loudly.
         """
         ...
 

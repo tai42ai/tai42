@@ -12,6 +12,7 @@ from tai42_skeleton.template.errors import (
     HolderUnreadableError,
     PartialDirectoryDeleteError,
     StoredObjectHeldError,
+    StoredTextRefusedError,
 )
 from tai42_skeleton.template.media import MediaBlock
 from tai42_skeleton.template.resource_manager import ResourceManager
@@ -25,6 +26,7 @@ __all__ = [
     "PartialDirectoryDeleteError",
     "ResourceManager",
     "StoredObjectHeldError",
+    "StoredTextRefusedError",
     "TemplateCacheSettings",
     "template_cache_settings",
 ]

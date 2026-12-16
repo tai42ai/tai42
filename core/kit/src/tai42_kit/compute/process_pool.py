@@ -15,9 +15,9 @@ A process's own pool is started (sized by ``COMPUTE_WORKERS``, each worker repla
 or on the first job of a child it shares the pool with; a pool host, which runs a pool of its own,
 on its first compute job. A child that reaches another process's pool or host starts no workers, so
 it may be short-lived or daemonic. In any forked child the pool state it inherited is reset, and the
-list above picks again. A broken pool (an idle worker died) is stopped, its pending jobs raising
-:class:`~tai42_kit.compute.errors.ComputePoolUnavailableError`, and replaced by the next such call
-or job, with a warning; a pool host whose closed end refused one of its owner's jobs is stopped
+list above picks again. A broken pool (an idle worker died) fails every job it holds at once with
+:class:`~tai42_kit.compute.errors.ComputePoolUnavailableError`, and is stopped and replaced by the
+next such call or job, with a warning; a pool host whose closed end refused one of its owner's jobs is stopped
 and replaced, with a warning, and that job is sent to the fresh one. A host a process reaches and
 did not start is never replaced: once it ended, that process's jobs raise
 :class:`~tai42_kit.compute.errors.ComputePoolUnavailableError`. The lifespan that owns the process
