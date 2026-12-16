@@ -11,18 +11,18 @@ the input's address. An engine-originated turn of a route-opened session answers
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT, UNSUPPORTED_TEXT
 from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
     api_route,
     close,
+    engine_turn_final,
     event,
     events_named,
+    input_ids,
     opened,
     person_key,
     route_message,
@@ -32,7 +32,6 @@ from tai42_e2e.session_driving import (
     template,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:redis", "setting:conversations:redis"
@@ -44,35 +43,6 @@ async def _route(api: ApiClient, uniq: Callable[[str], str], runs_as: str, targe
     name = uniq("route-answers").replace("_", "-")
     await api_route(api, name, target_kind, target, runs_as)
     return name
-
-
-async def _input_ids(api: ApiClient, session_id: str, count: int) -> dict[str, str]:
-    """Each logged input's id by its text, once ``count`` are logged."""
-
-    async def logged() -> dict[str, str] | None:
-        frames = await events_named(api, session_id, "input.received")
-        return {frame["data"]["text"]: frame["data"]["input_id"] for frame in frames} if len(frames) >= count else None
-
-    return await wait_for_async(logged, deadline=SESSION_DEADLINE, message=f"{count} inputs never reached {session_id}")
-
-
-async def _engine_turn_final(api: ApiClient, session_id: str) -> dict[str, Any]:
-    """The ``message.final`` of the session's engine-originated turn, once it is logged."""
-
-    async def logged() -> dict[str, Any] | None:
-        engine_turns = {
-            frame["turn"]
-            for frame in await events_named(api, session_id, "turn.started")
-            if frame["data"].get("origin", {}).get("source") == "engine"
-        }
-        finals = [
-            frame for frame in await events_named(api, session_id, "message.final") if frame["turn"] in engine_turns
-        ]
-        return finals[0] if finals else None
-
-    return await wait_for_async(
-        logged, deadline=SESSION_DEADLINE, message=f"{session_id} logged no engine turn's final"
-    )
 
 
 async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_unavailable(
@@ -87,7 +57,7 @@ async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_
     session_id = await route_opened_session(api, route)
     await event(api, session_id, "turn.started")
     await route_message(api, route, user, "queued", wait_seconds=20)
-    inputs = await _input_ids(api, session_id, 2)
+    inputs = await input_ids(api, session_id, 2)
 
     await close(api, session_id)
 
@@ -107,7 +77,7 @@ async def test_a_turn_that_fails_answers_error(ownership_stack: TaiStack, uniq: 
     await route_message(api, route, uniq("end-user"), "fails", wait_seconds=20)
 
     session_id = await route_opened_session(api, route)
-    inputs = await _input_ids(api, session_id, 1)
+    inputs = await input_ids(api, session_id, 1)
     failed = await route_reply(api, route, f"session-{session_id}-input-{inputs['fails']}")
     assert failed["answer"] == ERROR_ANSWER_TEXT
     (refused,) = await events_named(api, session_id, "error")
@@ -155,7 +125,7 @@ async def test_an_engine_turn_of_a_route_opened_session_answers_to_its_origin(
     await route_message(api, route, user, "wake", wait_seconds=20)
 
     session_id = await route_opened_session(api, route)
-    final = await _engine_turn_final(api, session_id)
+    final = await engine_turn_final(api, session_id)
     reply = await route_reply(api, route, f"session-{session_id}-{final['seq']}")
     origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
     assert (reply["answer"], reply["client_address"]) == ("engine: scheduled-wakeup", origin["address"])

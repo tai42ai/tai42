@@ -5,8 +5,8 @@ a neutral states facet, on an agent- and on a session-targeted route alike. The 
 target's turn is dispatched from, its ``params`` read from the route's record of the message, and builds the whole
 input ``{text, attachments, unseen}``: the lines it leaves out are handed neither then nor later, the media it adds are
 admitted to the input, and the binding then reads and writes what it built. Its null builds no input; its failure, and
-every input of another shape, is the program's failure. The reply window and the parked questions are read only where a
-program is set.
+every input of another shape, is the program's failure. A program is one jq evaluation, and the reply window and the
+parked questions are read only where one is set.
 """
 
 from __future__ import annotations
@@ -167,13 +167,19 @@ async def test_the_binding_reads_and_writes_the_input_the_start_program_built(
 
 
 class _Reads:
-    """The reply window and parked questions reads a turn's opening makes."""
+    """The reply window and parked questions reads a turn's opening makes, and its programs' jq evaluations."""
 
     def __init__(self, monkeypatch) -> None:
         self.windows = 0
         self.parked = 0
+        self.evaluations = 0
         window = route_turn_module.read_turn_reply_window
         parked = route_turn_module.list_parked_for
+        evaluate = route_turn_module.evaluate_door_contract
+
+        async def counted_evaluate(*args: Any) -> Any:
+            self.evaluations += 1
+            return await evaluate(*args)
 
         async def counted_window(*args: Any) -> Any:
             self.windows += 1
@@ -185,10 +191,11 @@ class _Reads:
 
         monkeypatch.setattr(route_turn_module, "read_turn_reply_window", counted_window)
         monkeypatch.setattr(route_turn_module, "list_parked_for", counted_parked)
+        monkeypatch.setattr(route_turn_module, "evaluate_door_contract", counted_evaluate)
 
 
 @pytest.mark.parametrize(("start", "reads"), [(None, 0), ('{text: "\\($parked | length)"}', 1)])
-async def test_the_reply_window_and_the_parked_questions_are_read_only_where_a_program_is_set(
+async def test_a_program_is_one_jq_evaluation_and_the_reply_window_and_parked_questions_read_only_where_one_is_set(
     conversations_env, monkeypatch, target_kind, start, reads
 ):
     conversations_env.seed_route("line")
@@ -199,7 +206,7 @@ async def test_the_reply_window_and_the_parked_questions_are_read_only_where_a_p
 
     opened = await opened_route_turn(_opening("m1", "hi"))
 
-    assert (counted.windows, counted.parked) == (reads, reads)
+    assert (counted.windows, counted.parked, counted.evaluations) == (reads, reads, reads)
     assert opened.input.text == ("hi" if start is None else "0")
     assert opened.shaped == (None if start is None else opened.input)
 

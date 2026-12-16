@@ -29,12 +29,14 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
+from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools import door_run as door_run_module
 
 from .conftest import (
     DeclaresNoRunKind,
+    EchoTool,
     FakeChannel,
     FakeManager,
     _settle,
@@ -126,7 +128,9 @@ def _route(*, start_expr: str | None = None, overlap: OverlapPolicy | None = Non
     )
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, tools: _ModelCall, route: ChannelConversationRoute | None = None) -> None:
+def _serve(
+    monkeypatch: pytest.MonkeyPatch, tools: DeclaresNoRunKind, route: ChannelConversationRoute | None = None
+) -> None:
     _wire(monkeypatch, FakeManager(route or _route()), FakeChannel())
     serve_tool(monkeypatch, tools)
 
@@ -337,3 +341,45 @@ async def test_a_gathered_turn_hands_the_model_call_every_message_s_text_and_fil
     await _settle()
 
     assert tools.calls == [{"input": {"text": "one\n\n[photo]", "attachments": [_PHOTO_ID], "unseen": []}}]
+
+
+# -- the cost: the stamp a model call's turn writes ------------------------------------------------
+
+
+class _StampWrites:
+    """The route-record store's stamp writes and take-backs a turn makes, counted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.stamps = self.take_backs = 0
+        mark, take_back = ConversationRecordStore.mark_turn_handed, ConversationRecordStore.take_back_turn_handed
+
+        async def counted_mark(this: ConversationRecordStore, *args: Any, **kwargs: Any) -> None:
+            self.stamps += 1
+            await mark(this, *args, **kwargs)
+
+        async def counted_take_back(this: ConversationRecordStore, *args: Any, **kwargs: Any) -> bool:
+            self.take_backs += 1
+            return await take_back(this, *args, **kwargs)
+
+        monkeypatch.setattr(ConversationRecordStore, "mark_turn_handed", counted_mark)
+        monkeypatch.setattr(ConversationRecordStore, "take_back_turn_handed", counted_take_back)
+
+
+@pytest.mark.parametrize(
+    ("tools", "writes"),
+    [
+        pytest.param(EchoTool, (0, 0), id="a tool"),
+        pytest.param(lambda: _ModelCall(_answers), (1, 0), id="a model call"),
+        pytest.param(lambda: _ModelCall(_fails_before_its_write), (1, 1), id="a model call failing before its write"),
+    ],
+)
+async def test_a_model_call_s_turn_writes_its_lines_stamp_once_more_than_a_tool_s(
+    conversations_env, monkeypatch, tools, writes
+):
+    conversations_env.seed_route("model-line")
+    _serve(monkeypatch, tools())
+    counted = _StampWrites(monkeypatch)
+
+    await _turn("hi", "P1")
+
+    assert (counted.stamps, counted.take_backs) == writes

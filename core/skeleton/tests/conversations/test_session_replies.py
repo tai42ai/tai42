@@ -4,12 +4,15 @@ it answers and driven through the route's answer delivery before the send return
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import pytest
 from tai42_contract.conversations import ReplyTexts, channel_door
 from tai42_contract.template import TemplatedText
 
+from tai42_skeleton.conversations import session_replies as session_replies_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, send_session_reply
 from tai42_skeleton.sessions.address_reply import SessionReply
 
@@ -239,6 +242,40 @@ async def test_a_reply_program_s_failure_is_that_reply_s_failed_record_its_sende
     assert [sent.message for sent in channel.sends] == [
         "Sorry, something went wrong handling your message. Please try again."
     ]
+
+
+class _ReplyCosts:
+    """A reply's reads of the route's record of the message ``answered`` and its reply program's jq evaluations."""
+
+    def __init__(self, monkeypatch, answered: str) -> None:
+        self.message_reads = self.evaluations = 0
+        read, evaluate = ConversationRecordStore.get_record, session_replies_module.mapped_reply
+
+        async def counted_read(this: ConversationRecordStore, message_id: str) -> ConversationRecord | None:
+            if message_id == answered:
+                self.message_reads += 1
+            return await read(this, message_id)
+
+        async def counted_evaluate(*args: Any, **kwargs: Any) -> Any:
+            self.evaluations += 1
+            return await evaluate(*args, **kwargs)
+
+        monkeypatch.setattr(ConversationRecordStore, "get_record", counted_read)
+        monkeypatch.setattr(session_replies_module, "mapped_reply", counted_evaluate)
+
+
+@pytest.mark.parametrize(("reply_expr", "costs"), [(None, (0, 0)), ('"\\(.text)"', (1, 1))], ids=["none", "a program"])
+async def test_a_reply_program_is_one_jq_evaluation_and_one_read_of_the_message_s_record(
+    monkeypatch, reply_expr, costs
+):
+    manager = FakeManager(_channel_route(target_kind="session")) if reply_expr is None else _programmed(reply_expr)
+    _wire(monkeypatch, manager, FakeChannel())
+    await create_record(_store(), _message("m-1"))
+    counted = _ReplyCosts(monkeypatch, "m-1")
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+
+    assert (counted.message_reads, counted.evaluations) == costs
 
 
 def test_a_line_carries_no_structured_output() -> None:

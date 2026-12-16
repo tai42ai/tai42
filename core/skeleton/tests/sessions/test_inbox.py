@@ -78,7 +78,7 @@ async def test_a_line_s_file_is_placed_in_the_turn_s_inbox_with_its_path_type_an
         text="look",
         attachments=["m1"],
         unseen=[
-            ShapedLine(role="user", content="the invoice", attachments=["m3"]),
+            ShapedLine(role="user", content="the report", attachments=["m3"]),
             ShapedLine(role="assistant", content="ok"),
         ],
     )
@@ -88,7 +88,7 @@ async def test_a_line_s_file_is_placed_in_the_turn_s_inbox_with_its_path_type_an
     assert resolved.unseen == [
         UnseenLine(
             role="user",
-            content="the invoice",
+            content="the report",
             attachments=[ResolvedAttachment(path=".inbox/4/m3", media_type="application/pdf", kind=MediaKind.DOCUMENT)],
         ),
         UnseenLine(role="assistant", content="ok"),
@@ -103,6 +103,29 @@ async def test_a_line_s_file_shares_the_turn_s_names_with_the_input_s() -> None:
 
     assert [attachment.path for attachment in resolved.attachments] == [".inbox/4/image.jpg"]
     assert [attachment.path for attachment in resolved.unseen[0].attachments] == [".inbox/4/image-2.jpg"]
+
+
+async def test_each_file_of_the_input_and_its_lines_is_one_read_by_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[str] = []
+    load = inbox.load_served_media
+
+    async def counted(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord:
+        reads.append(media_id)
+        return await load(media_id, max_bytes=max_bytes)
+
+    monkeypatch.setattr(inbox, "load_served_media", counted)
+    shaped = ShapedInput(
+        attachments=["m1"],
+        unseen=[
+            ShapedLine(role="user", content="two files", attachments=["m2", "m3"]),
+            ShapedLine(role="user", content="a file gone", attachments=["gone"]),
+            ShapedLine(role="assistant", content="no file"),
+        ],
+    )
+
+    await inbox.resolve_attachments(_held(_Sandbox()), 4, shaped)
+
+    assert reads == ["m1", "m2", "m3", "gone"]
 
 
 async def test_a_line_s_file_no_longer_held_is_left_out_logged_its_text_standing(

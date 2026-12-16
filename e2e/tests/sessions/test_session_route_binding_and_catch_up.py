@@ -8,14 +8,14 @@ the reply first landed on, as the record's mark, which the injection prefixes th
 fake kind's template answers each input's text and, with ``show_unseen``, the thread lines it was handed, so what
 reached the kind is read off its answer.
 
-Cases: the injection handed to the kind's turn and the update applied once over the last own final; no update at a
-turn that fails or is stopped; an update held for the reply's outcome applied once — with the reply's own status and
-never the message's ``silent``, with the first reply's status where the turn sent several, with ``failed`` where the
-reply failed, at its landing where the reply lands after the turn's end, and by the next holder where the one that
-held it is lost —, dropped where the turn ends clean with no text or its route is deleted before its reply, and read
-by the address's next turn; the thread's lines — a refused
-message's line, a manual period's message and the operator's send — handed to the address's next turn oldest first and
-once, and none to an input from the sessions door.
+Cases: the injection handed to the kind's turn and the update applied once over the last own final, by the holder that
+ends the turn where the one that started it is lost; no update at a turn that fails or is stopped; an update held for
+the reply's outcome applied once — with the reply's own status and never the message's ``silent``, with the first
+reply's status where the turn sent several, with ``failed`` where the reply failed, at its landing where the reply lands
+after the turn's end, and by the next holder where the one that held it is lost —, dropped where the turn ends clean
+with no text or its route is deleted before its reply, and read by the address's next turn; the thread's lines — a
+refused message's line, a manual period's message and the operator's send — handed to the address's next turn oldest
+first and once, and none to an input from the sessions door.
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import pytest
 
@@ -44,15 +43,12 @@ from tai42_e2e.session_driving import (
     event,
     events_named,
     input_reply,
-    opened,
-    person_key,
     respawn_after_the_engine_ended_it,
     route_message,
-    route_opened_session,
-    template,
     turn_reply,
 )
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
+from tai42_e2e.session_route_targets import api_thread_id, route_owner, route_session, session_target
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
 from tai42_e2e.waiting import wait_for_async
@@ -78,39 +74,6 @@ _UPDATE_JQ = '[{op: "set", path: ["last"], value: .}]'
 _MARK_JQ = '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)}]'
 
 
-@pytest.fixture(params=["agent", "session"])
-def target_kind(request: pytest.FixtureRequest) -> str:
-    """The route's target kind: every case holds on an agent- and on a session-targeted route."""
-    return str(request.param)
-
-
-def _owner(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[str, ApiClient]:
-    """An editor's key and its client: the route, its target config and its state are the key's, its turns run as it."""
-    key = person_key(stack, uniq)
-    return key.key_id, key.api(stack.base_url())
-
-
-async def _target(
-    api: ApiClient,
-    uniq: Callable[[str], str],
-    target_kind: str,
-    *,
-    kind_settings: dict[str, Any],
-    binding: dict[str, Any] | None,
-) -> str:
-    """A ``target_kind`` target of a fake-kind template scripted by ``kind_settings``, its target config carrying
-    ``binding``; its name. A session target is opened first, an agent target opens a session per address at its first
-    message."""
-    agent = await template(api, uniq, kind_settings=kind_settings)
-    target = agent if target_kind == "agent" else await opened(api, agent)
-    if binding is not None:
-        await api.put(
-            f"/api/conversation-configs/{target_kind}/{target}",
-            json={"multichannel": False, "greeting_template": None, "state_binding": binding},
-        )
-    return target
-
-
 async def _routed(
     api: ApiClient,
     uniq: Callable[[str], str],
@@ -120,8 +83,8 @@ async def _routed(
     kind_settings: dict[str, Any],
     binding: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    """A poll-only api route to a :func:`_target`; ``(route, target name)``."""
-    target = await _target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
+    """A poll-only api route to a :func:`session_target`; ``(route, target name)``."""
+    target = await session_target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
     route = uniq("binding-route").replace("_", "-")
     await api_route(api, route, target_kind, target, runs_as)
     return route, target
@@ -137,8 +100,9 @@ async def _channel_routed(
     kind_settings: dict[str, Any],
     binding: dict[str, Any],
 ) -> AsyncIterator[tuple[str, str, str]]:
-    """A route on the recording channel to a :func:`_target`, deleted on exit; ``(route, target name, identity)``."""
-    target = await _target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
+    """A route on the recording channel to a :func:`session_target`, deleted on exit; ``(route, target name,
+    identity)``."""
+    target = await session_target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
     identity = uniq("binding-line")
     name = uniq("binding-channel-route").replace("_", "-")
     async with recording_route(
@@ -151,16 +115,6 @@ async def _channel_routed(
         runs_as=runs_as,
     ) as route:
         yield route, target, identity
-
-
-async def _session_of(api: ApiClient, route: str, target_kind: str, target: str) -> str:
-    """The session the route's turns run in: the target itself, or the one the agent target's route opened."""
-    return target if target_kind == "session" else await route_opened_session(api, route)
-
-
-def _thread_id(route: str, runs_as: str, user: str) -> str:
-    """The api door's thread of ``user`` on ``route`` run as ``runs_as``."""
-    return f"bridge:{route}:{quote(runs_as, safe='')}/{user}"
 
 
 async def _last_binding(api: ApiClient, uniq: Callable[[str], str]) -> tuple[str, dict[str, Any]]:
@@ -201,13 +155,13 @@ async def _finals(api: ApiClient, session_id: str, count: int) -> list[dict[str,
 async def test_the_injection_reaches_the_kind_and_the_update_applies_once_over_the_last_own_final(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _last_binding(api, uniq)
     route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings={"replies": 2}, binding=binding)
 
     await route_message(api, route, uniq("bc-user"), "a", wait_seconds=0)
 
-    session_id = await _session_of(api, route, target_kind, target)
+    session_id = await route_session(api, route, target_kind, target)
     assert [final["data"]["text"] for final in await _finals(api, session_id, 2)] == [
         "echo: none|a (1/2)",
         "echo: none|a (2/2)",
@@ -221,13 +175,13 @@ async def test_the_injection_reaches_the_kind_and_the_update_applies_once_over_t
 async def test_a_turn_that_fails_or_is_stopped_applies_no_update(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str, ending: str
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _last_binding(api, uniq)
     kind_settings = {"malformed": "frameless"} if ending == "fails" else {"hold": True}
     route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings=kind_settings, binding=binding)
 
     await route_message(api, route, uniq("bc-user"), "a", wait_seconds=0)
-    session_id = await _session_of(api, route, target_kind, target)
+    session_id = await route_session(api, route, target_kind, target)
     if ending == "stopped":
         await event(api, session_id, "turn.started")
         await api.post(f"/api/sessions/{session_id}/stop", json={})
@@ -291,13 +245,13 @@ async def _held_saves(stack: TaiStack, state_name: str) -> list[str]:
 async def test_an_update_held_for_the_reply_s_outcome_applies_once_with_its_status_and_the_next_turn_reads_it(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _mark_binding(api, uniq)
     route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings={}, binding=binding)
     user = uniq("bc-user")
 
     await route_message(api, route, user, "a", wait_seconds=0)
-    session_id = await _session_of(api, route, target_kind, target)
+    session_id = await route_session(api, route, target_kind, target)
     # A poll-only route's reply lands ``delivered`` at once; the message's own record lands ``silent``, never applied.
     await _marked(api, state_name, "answered:delivered")
     await route_message(api, route, user, "b", wait_seconds=0)
@@ -319,13 +273,13 @@ async def _writes_reaching(api: ApiClient, path: str, count: int) -> list[dict[s
 async def test_the_thread_s_lines_reach_the_address_s_next_turn_oldest_first_and_once_and_none_another_door_s(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings=_SHOW_UNSEEN)
     user = uniq("bc-user")
-    thread_id = _thread_id(route, runs_as, user)
+    thread_id = api_thread_id(route, runs_as, user)
 
     await route_message(api, route, user, "a", wait_seconds=0)
-    session_id = await _session_of(api, route, target_kind, target)
+    session_id = await route_session(api, route, target_kind, target)
     assert await turn_reply(api, session_id, count=1) == "echo: a"
     # A message refused for its content is the route's failed turn of the address: its text and its line are owed.
     refused = await route_message(
@@ -376,7 +330,7 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_with_the_first_rep
     sender_mark: str,
     status: str,
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _mark_binding(api, uniq)
     sender = f"{uniq('bc-sender')}-{sender_mark}"
     async with _channel_routed(
@@ -385,7 +339,7 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_with_the_first_rep
         await post_channel_message(
             ownership_stack, RECORDING_CHANNEL, our_identity=identity, client_address=sender, text="a"
         )
-        session_id = await _session_of(api, route, target_kind, target)
+        session_id = await route_session(api, route, target_kind, target)
         sent = await wait_channel_acts(ownership_stack, sender, "notify", count=replies)
         await _marked(api, state_name, f"answered:{status}")
         await post_channel_message(
@@ -419,7 +373,7 @@ async def _swept_until_noticed(stack: TaiStack, recipient: str, count: int) -> l
 async def test_an_update_held_for_the_reply_s_outcome_applies_at_its_landing_where_the_reply_lands_after_the_turn_s_end(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _mark_binding(api, uniq)
     sender = f"{uniq('bc-sender')}-{OUTWAITS_FIRST_NOTICE_MARK}"
     async with _channel_routed(api, uniq, runs_as, target_kind, kind_settings={}, binding=binding) as (
@@ -430,16 +384,17 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_at_its_landing_whe
         await post_channel_message(
             ownership_stack, RECORDING_CHANNEL, our_identity=identity, client_address=sender, text="a"
         )
-        session_id = await _session_of(api, route, target_kind, target)
+        session_id = await route_session(api, route, target_kind, target)
         ended = await event(api, session_id, "turn.ended")
         (final,) = await events_named(api, session_id, "message.final")
         reply_path = f"/api/conversations/{route}/messages/session-{session_id}-{final['seq']}"
-        at_the_end = (
-            (await api.get(reply_path))["delivery_status"],
-            len(channel_acts(ownership_stack, sender, "notify")),
-            await _held_saves(ownership_stack, state_name),
-            await _writes_of(api, state_name),
-        )
+        # The writes are read first and the reply's status last: a status still pending at the last read was pending
+        # at every read before it. The worker's own sweep may re-drive the reply once its claim lapses, so a status
+        # that landed meanwhile proves nothing of the moment before the landing.
+        writes = await _writes_of(api, state_name)
+        held = await _held_saves(ownership_stack, state_name)
+        noticed = len(channel_acts(ownership_stack, sender, "notify"))
+        status = (await api.get(reply_path))["delivery_status"]
         notices = await _swept_until_noticed(ownership_stack, sender, 2)
         await _marked(api, state_name, "answered:provisional")
         landed = (await api.get(reply_path))["delivery_status"]
@@ -448,9 +403,13 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_at_its_landing_whe
         )
 
         assert ended["data"]["stopped"] is False
-        status, noticed, held, writes = at_the_end
-        assert (status, noticed, len(held), writes) == ("pending_delivery", 1, 1, 0)
-        assert set(held) <= {"awaiting_outcome", "parked"}
+        if status == "pending_delivery":
+            # A re-drive's notice is recorded before its status lands: the first notice went out by then at least.
+            assert noticed >= 1
+            assert (len(held), writes) == (1, 0)
+            assert set(held) <= {"awaiting_outcome", "parked"}
+        else:
+            assert status == "provisional"
         assert [notice["message"] for notice in notices] == ["echo: none|a", "echo: none|a"]
         assert landed == "provisional"
         assert await _texts(api, session_id, 2) == ["echo: answered:provisional|b"]
@@ -459,7 +418,7 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_at_its_landing_whe
 async def test_an_update_held_for_the_reply_s_outcome_applies_once_under_the_next_holder_where_its_holder_is_lost(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _mark_binding(api, uniq)
     sender = uniq("bc-sender")
     script = {"lose_worker_at": "message.final"}
@@ -472,7 +431,7 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_once_under_the_nex
             ownership_stack, RECORDING_CHANNEL, our_identity=identity, client_address=sender, text="a"
         )
         respawn_after_the_engine_ended_it(ownership_stack)
-        session_id = await _session_of(api, route, target_kind, target)
+        session_id = await route_session(api, route, target_kind, target)
         assert await _texts(api, session_id, 1) == ["echo: none|a"]
         await _marked(api, state_name, "answered:provisional")
         await post_channel_message(
@@ -482,13 +441,35 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_once_under_the_nex
         assert await _texts(api, session_id, 2) == ["echo: answered:provisional|b"]
 
 
+async def test_an_update_with_no_op_id_applies_once_where_the_holder_is_lost_before_the_turn_s_end(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
+) -> None:
+    runs_as, api = route_owner(ownership_stack, uniq)
+    state_name, binding = await _last_binding(api, uniq)
+    script = {"lose_worker_at": "message.final"}
+    route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings=script, binding=binding)
+    user = uniq("bc-user")
+
+    await route_message(api, route, user, "a", wait_seconds=0)
+    respawn_after_the_engine_ended_it(ownership_stack)
+    session_id = await route_session(api, route, target_kind, target)
+    assert await _texts(api, session_id, 1) == ["echo: none|a"]
+    path = await _record_of(api, state_name)
+    await wait_record(api, path, lambda record: record["data"].get("last") == "echo: none|a", "no update")
+    await route_message(api, route, user, "b", wait_seconds=0)
+
+    assert await _texts(api, session_id, 2) == ["echo: echo: none|a|b"]
+    assert len(await record_writes(api, path)) == 2, "the lost holder's update applied once, by the holder that ended"
+
+
 async def test_an_update_held_for_the_reply_s_outcome_is_dropped_where_the_turn_ends_clean_with_no_text(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _mark_binding(api, uniq)
     sender = uniq("bc-sender")
-    async with _channel_routed(api, uniq, runs_as, target_kind, kind_settings={"replies": 0}, binding=binding) as (
+    no_text_first = {"replies_by_turn": [0]}
+    async with _channel_routed(api, uniq, runs_as, target_kind, kind_settings=no_text_first, binding=binding) as (
         route,
         target,
         identity,
@@ -496,23 +477,24 @@ async def test_an_update_held_for_the_reply_s_outcome_is_dropped_where_the_turn_
         await post_channel_message(
             ownership_stack, RECORDING_CHANNEL, our_identity=identity, client_address=sender, text="a"
         )
-        session_id = await _session_of(api, route, target_kind, target)
+        session_id = await route_session(api, route, target_kind, target)
         ended = await event(api, session_id, "turn.ended")
         await wait_channel_acts(ownership_stack, sender, "notify")
+        dropped = (await _writes_of(api, state_name), await _held_saves(ownership_stack, state_name))
         await post_channel_message(
             ownership_stack, RECORDING_CHANNEL, our_identity=identity, client_address=sender, text="b"
         )
         second = await turn_reply(api, session_id, count=2)
 
         assert ended["data"]["stopped"] is False
+        assert dropped == (0, [])
         assert second == "echo: none|b"
-        assert (await _writes_of(api, state_name), await _held_saves(ownership_stack, state_name)) == (0, [])
 
 
 async def test_an_update_held_for_the_reply_s_outcome_is_dropped_where_the_route_is_deleted_before_its_reply(
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str, tmp_path: Path
 ) -> None:
-    runs_as, api = _owner(ownership_stack, uniq)
+    runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _mark_binding(api, uniq)
     sender = uniq("bc-sender")
     script = held_call_script(tmp_path, "turn")
@@ -524,7 +506,7 @@ async def test_an_update_held_for_the_reply_s_outcome_is_dropped_where_the_route
         await post_channel_message(
             ownership_stack, RECORDING_CHANNEL, our_identity=identity, client_address=sender, text="a"
         )
-        session_id = await _session_of(api, route, target_kind, target)
+        session_id = await route_session(api, route, target_kind, target)
         wait_for_held_call(tmp_path, "turn")
         await api.delete(f"/api/conversations/{route}")
         release_held_call(tmp_path)
