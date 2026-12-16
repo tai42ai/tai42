@@ -222,7 +222,7 @@ async def _answered_park_with_expired_state(
         InteractionResponse(interaction_id=iid, answer="y", answered_by="op", answered_at=now),
         "kg",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
     # The state hash TTL-expires; the continuation-due record (and the subject index) still stand.
@@ -347,7 +347,7 @@ async def test_kill_clears_a_buffered_siblings_due_record_even_when_answered(wir
         InteractionResponse(interaction_id="sib", answer="y", answered_by="op", answered_at=now),
         "kg",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
     assert bool(await wired.fake.hgetall(wired.store.continuation_due_key("sib")))
@@ -634,7 +634,7 @@ async def test_expiry_kill_skips_a_park_answered_in_the_claim_window(wired, monk
         InteractionResponse(interaction_id="race", answer="y", answered_by="op", answered_at=now),
         "kg",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
 
@@ -988,7 +988,7 @@ async def test_a_thread_forget_withdraws_a_park_answered_by_a_quoting_reply_befo
         response,
         "kg",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
     due = await wired.fake.hgetall(wired.store.continuation_due_key("quoted"))
@@ -1299,7 +1299,7 @@ async def test_withdrawn_receiver_less_kill_writes_no_waiting_outcome_but_leaves
         InteractionResponse(interaction_id="rw", answer="y", answered_by="op", answered_at=now),
         "kg",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
     parks_key = wired.store.subject_parks_key("agent", "a", "person", "pW")
@@ -1963,7 +1963,7 @@ async def test_a_running_entry_whose_state_aged_out_finishes_its_turn_off_the_du
         InteractionResponse(interaction_id="ah", answer="y", answered_by="op", answered_at=now),
         "kg",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
     await wired.fake.delete(wired.store.state_key("ah"))

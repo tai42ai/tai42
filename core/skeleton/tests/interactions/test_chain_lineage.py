@@ -206,7 +206,7 @@ async def _park(
 
 
 async def _claim(wired: SimpleNamespace, state: InteractionState, answer: Any = "yes") -> InteractionResponse:
-    due_ttl, first_attempt_ms = continuation_dispatch_module.continuation_due_timing(wired.settings)
+    due_horizon, first_attempt_ms = continuation_dispatch_module.continuation_due_timing(wired.settings)
     response = InteractionResponse(
         interaction_id=state.request.interaction_id,
         answer=answer,
@@ -218,7 +218,7 @@ async def _claim(wired: SimpleNamespace, state: InteractionState, answer: Any = 
         response,
         state.group_id,
         3600,
-        continuation_due_ttl=due_ttl,
+        continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=first_attempt_ms,
     )
     assert claimed

@@ -72,6 +72,9 @@ class ContinuationDue:
     answer: Any
     answered_by: str
     attempts: int
+    # The moment (ms) the record's resume is owed by: one horizon after the claim, moved only by an
+    # attempt that met a live drive.
+    deadline_ms: int
     state_context: StateContext | None = None
     # The parking run's call chain (``InteractionRequest.asked_by``), so a reaper
     # redelivery restores the same chain the immediate fire did — passed as
@@ -107,6 +110,8 @@ class ContinuationDue:
     deferred_output_stages: PresetParkStages | None = None
     # The session a session's ask belongs to: its park names no run to deliver to. ``None`` for any other park.
     session: str | None = None
+    # The moment (ms) the record's give-up stage opened, past ``deadline_ms``; ``None`` while its resume is owed.
+    giveup_since: int | None = None
 
 
 class ContinuationRetryDrop(enum.Enum):
@@ -122,6 +127,11 @@ class ContinuationRetryDrop(enum.Enum):
 
 # The reaper surfaces a loud terminal give-up when the claim returns this.
 CONTINUATION_DROPPED: Final = ContinuationRetryDrop.DROPPED
+
+# The Redis TTL of each record the machinery owes a park, in horizons (the interactions idle TTL):
+# a backstop past the record's ``deadline_ms`` and its bound, never its schedule.
+KILL_DUE_TTL_HORIZONS: Final = 2
+CONTINUATION_DUE_TTL_HORIZONS: Final = 3
 
 
 class KillRetryDrop(enum.Enum):
@@ -171,13 +181,15 @@ def _continuation_due_mapping(
     deferred_output_stages: str | None = None,
     *,
     answered_by: str,
+    deadline_ms: int,
     session: str | None = None,
 ) -> dict[str, str]:
     """The consumer-agnostic continuation-due record fields.
 
     Carries a registered tool NAME, the stored execution identity + key fingerprint, the generic
     answer (JSON-encoded so any answer shape — a scalar, the expiry sentinel, a form object —
-    round-trips), who resolved the park (``answered_by``), a zeroed attempt count, and the
+    round-trips), who resolved the park (``answered_by``), a zeroed attempt count, the
+    ``deadline_ms`` its resume is owed by, and the
     original door's state context (JSON) when the park carried one, so a redelivery keeps the same
     door/actor as the immediate fire. It also copies the parking run's call chain (``asked_by``,
     JSON) so a redelivery restores the same chain the immediate fire did, the chained calls it is
@@ -198,6 +210,7 @@ def _continuation_due_mapping(
         "answer": json.dumps(answer),
         "answered_by": answered_by,
         "attempts": "0",
+        "deadline_ms": str(deadline_ms),
     }
     if asked_by:
         mapping["asked_by"] = json.dumps(asked_by)
@@ -268,8 +281,8 @@ class KillDue:
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
     park's continuation ``identity``, ``fingerprint`` and ``state_context`` (so a redelivery
     delivers the terminal in the same continuation frame and finishes the same turn's held
-    writes unmade), and the hard ``deadline_ms`` past which
-    the reaper gives the kill up. It carries no consumer-specific data.
+    writes unmade), and the ``deadline_ms`` the kill is owed by (moved only by an attempt that met a
+    live drive), past which the reaper closes it. It carries no consumer-specific data.
     """
 
     interaction_id: str
@@ -304,8 +317,8 @@ def _kill_due_mapping(
     """The kill-due record fields.
 
     The removal ``reason``, the ``terminal`` the door named (always written), a zeroed attempt
-    count, the hard ``deadline_ms`` (created + retention horizon) past which the reaper gives the
-    kill up, and — when the killed run carried them — the run's ``delivery`` address (JSON), its
+    count, the ``deadline_ms`` (the revoke plus one horizon) past which the reaper closes the kill,
+    and — when the killed run carried them — the run's ``delivery`` address (JSON), its
     ``run_delivery_id``, its subject descriptor (JSON), the ``chain_keys`` the interaction is
     nested under (JSON), its ``continuation_tool`` and the park's continuation ``identity``,
     ``fingerprint`` and ``state_context`` (JSON), so a detached redelivery fires the same keys and

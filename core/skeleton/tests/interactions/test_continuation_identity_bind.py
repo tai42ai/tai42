@@ -206,7 +206,7 @@ async def _answered_addressed_park(wired, iid: str, run_delivery_id: str) -> Non
         InteractionResponse(interaction_id=iid, answer="y", answered_by="op", answered_at=now),
         "kg",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
 

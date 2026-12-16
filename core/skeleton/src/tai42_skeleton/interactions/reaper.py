@@ -205,13 +205,13 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
     # floors to 1s. The claim also drops the expiry-index member and, ATOMICALLY,
     # enqueues the durable continuation-due record.
     reply_ttl = max(1, int((state.request.timeout_at - now).total_seconds()))
-    due_ttl, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
+    due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
     claimed = await store.record_answer(
         r,
         response,
         state.group_id,
         reply_ttl,
-        continuation_due_ttl=due_ttl,
+        continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
     if claimed:

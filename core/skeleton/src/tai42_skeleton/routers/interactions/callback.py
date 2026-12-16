@@ -185,7 +185,7 @@ async def _record_callback_answer(
         await _record_newest_inbound(interaction_id, medium_message_id)
     # An async park enqueues its durable continuation-due record atomically with the
     # claim; a sync question passes no timing and enqueues nothing.
-    due_ttl, due_first_attempt_at_ms = (
+    due_horizon, due_first_attempt_at_ms = (
         continuation_due_timing(settings) if state.request.mode == "async" else (None, None)
     )
     try:
@@ -197,7 +197,7 @@ async def _record_callback_answer(
             _reply_ttl(state.request),
             ticket=ticket,
             ticket_ttl=settings.idle_ttl_seconds,
-            continuation_due_ttl=due_ttl,
+            continuation_horizon=due_horizon,
             continuation_first_attempt_at_ms=due_first_attempt_at_ms,
         )
     except BadRequestError as exc:

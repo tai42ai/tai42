@@ -263,7 +263,7 @@ async def test_cancel_async_park_fires_no_continuation(wired):
         InteractionResponse(interaction_id="ap", answer="late", answered_by="op", answered_at=datetime.now(UTC)),
         group_id="apg",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     assert claimed is False

@@ -85,7 +85,8 @@ class _StoreReaperDues(_StoreKeys):
         """Atomically claim a due continuation-due record for redelivery.
 
         Advance its next-attempt score by an exponential backoff (base doubled
-        per prior attempt, capped) and return the record to re-fire. Returns
+        per prior attempt, capped) and return the record whole — its ``deadline_ms`` and
+        ``giveup_since`` with it — to re-fire. Returns
         ``None`` when the member is not (or no longer) due — already cleared or
         already re-claimed this window by a racing reaper. Returns
         ``CONTINUATION_DROPPED`` when the member is an orphan whose record hash
@@ -120,6 +121,7 @@ class _StoreReaperDues(_StoreKeys):
         raw_run_input = fields.get("run_input")
         raw_params = fields.get("params")
         raw_stages = fields.get("deferred_output_stages")
+        raw_giveup_since = fields.get("giveup_since")
         return ContinuationDue(
             interaction_id=interaction_id,
             tool=fields["tool"],
@@ -128,6 +130,8 @@ class _StoreReaperDues(_StoreKeys):
             answer=json.loads(fields["answer"]),
             answered_by=fields["answered_by"],
             attempts=int(fields["attempts"]),
+            deadline_ms=int(fields["deadline_ms"]),
+            giveup_since=int(raw_giveup_since) if raw_giveup_since is not None else None,
             state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
             asked_by=json.loads(raw_asked_by) if raw_asked_by is not None else [],
             delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,

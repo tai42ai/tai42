@@ -115,7 +115,7 @@ async def _end(wired, how: str, interaction_id: str) -> None:
             _response(interaction_id),
             "ag",
             reply_ttl=60,
-            continuation_due_ttl=60,
+            continuation_horizon=60,
             continuation_first_attempt_at_ms=_ms(datetime.now(UTC) + timedelta(hours=1)),
         )
     elif how == "withdrawal":

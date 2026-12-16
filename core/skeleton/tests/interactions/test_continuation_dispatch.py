@@ -577,7 +577,7 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
 
     # While the fire is in flight the record stands and is consumer-agnostic.
     raw = await wired.fake.hgetall(wired.store.continuation_due_key("fb1"))
-    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "answered_by", "attempts"}
+    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "answered_by", "attempts", "deadline_ms"}
     assert raw["tool"] == "resume_tool"
     assert raw["identity"] == "svc-key"
     assert raw["fingerprint"] == "fp-1"

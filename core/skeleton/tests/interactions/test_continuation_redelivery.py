@@ -160,7 +160,7 @@ async def test_the_due_record_carries_the_session_of_a_session_s_ask(wired, sess
         response,
         "ag",
         reply_ttl=5,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=first_attempt_ms,
     )
 

@@ -188,7 +188,7 @@ async def test_kill_target_off_the_continuation_due_record_carries_the_parks_con
         _response("i1"),
         "g",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=now_ms + 10_000,
     )
     # The state hash aged out; only the continuation-due record stands.

@@ -131,7 +131,7 @@ async def test_answered_and_pruned_asks_do_not_appear(fake_redis):
         ),
         "ga",
         reply_ttl=60,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=int(datetime.now(UTC).timestamp() * 1000),
     )
     await store.prune_pending(fake_redis, "pruned", "gp")

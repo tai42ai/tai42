@@ -902,13 +902,13 @@ async def test_persist_denormalizes_delivery_and_the_redelivery_fastpath_reads_i
 
     # Resolve the ask, then the reaper's retry-claim reconstructs a due record carrying both.
     now = datetime.now(UTC)
-    due_ttl, first_attempt = continuation_dispatch_module.continuation_due_timing(wired.settings)
+    due_horizon, first_attempt = continuation_dispatch_module.continuation_due_timing(wired.settings)
     claimed = await wired.store.record_answer(
         wired.fake,
         InteractionResponse(interaction_id="iid-p", answer="go", answered_by="u1", answered_at=now),
         "gp",
         60,
-        continuation_due_ttl=due_ttl,
+        continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=first_attempt,
     )
     assert claimed is True

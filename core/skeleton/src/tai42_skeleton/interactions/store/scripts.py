@@ -106,13 +106,13 @@ return #members
 
 # Atomic retry-claim for a durable continuation-due record. The reaper's
 # redelivery pass runs this per due member: it advances the record's next-attempt
-# score by an exponential backoff BEFORE returning the record to fire, so a
+# score by an exponential backoff BEFORE returning the record whole to fire, so a
 # concurrent reaper pass reading the SAME member finds the score already pushed
 # past ``now`` and declines (returns nil) — one pass re-fires per backoff window.
 # At-least-once, not exactly-once: the fired continuation's consumer must be
 # idempotent (an at-least-once redelivery may fire the same continuation more than
 # once), so even a rare double-fire across passes is harmless. A member whose record
-# hash has vanished (TTL-expired past the retention horizon) is an orphan index
+# hash has vanished (its TTL, a backstop past the record's bound, lapsed) is an orphan index
 # entry — reconciled off the index (ZREM) rather than re-firing a record that no
 # longer exists, and returns the ``'dropped'`` marker so the caller can surface a
 # LOUD terminal give-up (no further redelivery will ever fire that resume).

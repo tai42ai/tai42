@@ -373,7 +373,7 @@ async def test_a_resume_resolved_elsewhere_while_unconfirmed_cannot_be_told(
                 _answer(response.interaction_id),
                 "g1",
                 60,
-                continuation_due_ttl=3600,
+                continuation_horizon=3600,
                 continuation_first_attempt_at_ms=0,
             )
         else:
@@ -430,7 +430,7 @@ async def test_a_claim_fault_whose_settle_also_fails_keeps_both_errors(
             _answer(response.interaction_id),
             "g1",
             60,
-            continuation_due_ttl=3600,
+            continuation_horizon=3600,
             continuation_first_attempt_at_ms=0,
         )
         raise ConnectionError("claim reply lost")
@@ -486,7 +486,7 @@ async def _untold_run(manager, real_world, hook_runs, monkeypatch) -> str:
             _answer(response.interaction_id),
             "g1",
             60,
-            continuation_due_ttl=3600,
+            continuation_horizon=3600,
             continuation_first_attempt_at_ms=0,
         )
         raise ConnectionError("interactions store down")

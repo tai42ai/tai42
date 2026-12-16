@@ -113,7 +113,7 @@ async def test_an_answer_at_the_ttl_edge_finds_the_park_gone(fake_redis):
         response,
         _GROUP,
         reply_ttl=5,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=now_ms,
     )
 
@@ -131,7 +131,7 @@ async def test_an_answer_whose_park_lapses_mid_read_finds_the_park_gone(fake_red
         response,
         _GROUP,
         reply_ttl=5,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=now_ms,
     )
 
@@ -188,7 +188,7 @@ async def test_an_answer_to_a_live_park_with_no_pending_count_raises(fake_redis)
             response,
             _GROUP,
             reply_ttl=5,
-            continuation_due_ttl=60,
+            continuation_horizon=60,
             continuation_first_attempt_at_ms=now_ms,
         )
 

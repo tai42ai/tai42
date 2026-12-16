@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from . import scripts, ttl
 from .events import ADD_EVENT, ANSWERED_EVENT, REMOVED_EVENT
+from .park_dues import _StoreParkDues
 from .reads import _StoreReads
 from .reaper_dues import _StoreReaperDues
 from .records import (
@@ -54,11 +55,12 @@ class InteractionStore(
     _StoreKillWrites,
     _StoreOutcomeWrites,
     _StoreRekeyWrites,
+    _StoreParkDues,
     _StoreReads,
     _StoreReaperDues,
     _StoreSettleDues,
 ):
-    """The interactions store: the question lifecycle (writes), read/query/audit (reads), owed settles, reaper claims.
+    """The interactions store: the question lifecycle, read/query/audit, owed parks and settles, reaper claims.
 
     Reassembled over the shared Redis key contract into the one class every ``store.<method>`` call
     site uses. The lifecycle mutations are split across cohesive write mixins (add/slot/prune,

@@ -253,7 +253,7 @@ async def test_a_preset_over_an_asking_tool_maps_the_same_value_live_and_resumed
             response,
             state.group_id,
             reply_ttl=60,
-            continuation_due_ttl=86400,
+            continuation_horizon=86400,
             continuation_first_attempt_at_ms=0,
         )
         await continuation_dispatch_module.fire_continuation_after_claim(

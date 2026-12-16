@@ -200,10 +200,14 @@ async def await_continuation_tasks() -> None:
                 raise outcome
 
 
-async def seed_due(store, fake, iid, *, answer=None, first_attempt_at_ms=0, answered_by="alice") -> None:
+async def seed_due(
+    store, fake, iid, *, answer=None, first_attempt_at_ms=0, answered_by="alice", deadline_ms=None
+) -> None:
     # Seed a durable continuation-due record + its index member directly (the shape the
     # atomic claim writes), for redelivery tests that drive the reaper machinery without
-    # a full answer round trip.
+    # a full answer round trip. Its resume is owed by ``deadline_ms``, a day out when not given.
+    if deadline_ms is None:
+        deadline_ms = int(datetime.now(UTC).timestamp() * 1000) + 86_400_000
     await fake.hset(
         store.continuation_due_key(iid),
         mapping={
@@ -213,6 +217,7 @@ async def seed_due(store, fake, iid, *, answer=None, first_attempt_at_ms=0, answ
             "answer": json.dumps(answer),
             "answered_by": answered_by,
             "attempts": "0",
+            "deadline_ms": str(deadline_ms),
         },
     )
     await fake.zadd(store.continuation_due_index_key, {iid: first_attempt_at_ms})

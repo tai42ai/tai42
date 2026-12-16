@@ -480,13 +480,13 @@ async def _park_under(wired: SimpleNamespace, stage: PresetOutputStage) -> Suspe
 
 
 async def _answer(wired: SimpleNamespace, interaction_id: str, group_id: str) -> None:
-    due_ttl, first_attempt_ms = continuation_dispatch_module.continuation_due_timing(wired.settings)
+    due_horizon, first_attempt_ms = continuation_dispatch_module.continuation_due_timing(wired.settings)
     claimed = await wired.store.record_answer(
         wired.fake,
         InteractionResponse(interaction_id=interaction_id, answer=1, answered_by="u-1", answered_at=datetime.now(UTC)),
         group_id,
         3600,
-        continuation_due_ttl=due_ttl,
+        continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=first_attempt_ms,
     )
     assert claimed

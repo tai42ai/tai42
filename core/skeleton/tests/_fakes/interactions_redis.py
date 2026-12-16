@@ -81,6 +81,9 @@ class _FakePipeline:
     def hget(self, *a, **k):
         return self._dispatch("hget", a, k)
 
+    def hdel(self, *a, **k):
+        return self._dispatch("hdel", a, k)
+
     def hgetall(self, *a, **k):
         return self._dispatch("hgetall", a, k)
 

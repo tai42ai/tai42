@@ -103,13 +103,13 @@ async def cancel_session_ask(r: Any, store: InteractionStore, state: Interaction
     """
     interaction_id = state.request.interaction_id
     response = _withdrawal(interaction_id, CANCEL_ANSWERED_BY)
-    due_ttl, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
+    due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
     withdrawn = await store.record_withdrawal(
         r,
         response,
         state.group_id,
         cause=CANCELLED_CAUSE,
-        continuation_due_ttl=due_ttl,
+        continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
     if withdrawn:

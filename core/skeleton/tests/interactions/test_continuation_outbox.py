@@ -37,7 +37,7 @@ async def test_record_answer_enqueues_due_record_atomically_with_claim(wired):
     now_ms = int(datetime.now(UTC).timestamp() * 1000)
     response = InteractionResponse(interaction_id="atom1", answer="go", answered_by="u", answered_at=datetime.now(UTC))
     claimed = await wired.store.record_answer(
-        wired.fake, response, "ag", 60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=now_ms + 30_000
+        wired.fake, response, "ag", 60, continuation_horizon=86400, continuation_first_attempt_at_ms=now_ms + 30_000
     )
     assert claimed is True
     # NO fire ran (record_answer only claims + enqueues); the outbox record already exists.
@@ -72,7 +72,7 @@ async def test_record_answer_sync_writes_no_due_record(wired):
         response,
         "sg",
         60,
-        continuation_due_ttl=86400,
+        continuation_horizon=86400,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 30_000,
     )
     assert claimed is True

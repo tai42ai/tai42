@@ -142,7 +142,7 @@ async def test_the_due_record_carries_the_quote_id_and_params_and_reads_them_bac
         _response("a1", reply_to="M-1", params=_PARAMS),
         "ag",
         reply_ttl=60,
-        continuation_due_ttl=86400,
+        continuation_horizon=86400,
         continuation_first_attempt_at_ms=0,
     )
     raw = await wired.fake.hgetall(wired.store.continuation_due_key("a1"))
@@ -159,7 +159,7 @@ async def test_the_due_record_carries_the_quote_id_and_params_and_reads_them_bac
 async def test_a_due_record_of_an_answer_with_no_quote_and_no_params_carries_neither(wired):
     await wired.store.add(wired.fake, async_req(wired.store, iid="a2"), idle_ttl=86400, continuation_fingerprint="fp")
     assert await wired.store.record_answer(
-        wired.fake, _response("a2"), "ag", reply_ttl=60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=0
+        wired.fake, _response("a2"), "ag", reply_ttl=60, continuation_horizon=86400, continuation_first_attempt_at_ms=0
     )
     raw = await wired.fake.hgetall(wired.store.continuation_due_key("a2"))
     assert "reply_to_medium_message_id" not in raw
@@ -179,7 +179,7 @@ async def test_a_claimed_channel_answer_fires_the_continuation_with_its_quote_id
     await wired.store.add(wired.fake, request, idle_ttl=86400, continuation_fingerprint="fp")
     response = _response("d1", reply_to="M-1", params=_PARAMS)
     assert await wired.store.record_answer(
-        wired.fake, response, "ag", reply_ttl=60, continuation_due_ttl=86400, continuation_first_attempt_at_ms=0
+        wired.fake, response, "ag", reply_ttl=60, continuation_horizon=86400, continuation_first_attempt_at_ms=0
     )
     await fire_continuation_after_claim(wired.fake, wired.store, request, response)
     await await_continuation_tasks()
@@ -216,7 +216,7 @@ async def test_a_redelivery_fires_the_continuation_with_the_due_records_quote_id
         _response("d4", reply_to="M-1", params=_PARAMS),
         "ag",
         reply_ttl=60,
-        continuation_due_ttl=86400,
+        continuation_horizon=86400,
         continuation_first_attempt_at_ms=0,
     )
     assert await reaper_module.redeliver_due_continuations_once() == 1
