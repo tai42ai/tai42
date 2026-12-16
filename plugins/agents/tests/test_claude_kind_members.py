@@ -81,7 +81,7 @@ async def shut_down(kind: ClaudeCodeKind, rt: FakeSessionRuntime, relay: FakeExe
 def test_a_build_writes_the_templates_files() -> None:
     async def scenario(kind: ClaudeCodeKind) -> None:
         rt = session()
-        await kind.build(rt, agent_template(instructions="Review."), None)
+        await kind.build(rt, agent_template(instructions="Review."), [])
         assert rt.sandbox.files == {"CLAUDE.md": b"Review."}
 
     run(scenario)

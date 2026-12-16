@@ -97,13 +97,13 @@ def _directories_of(folder: _WrittenFolder, removed: set[str]) -> set[str]:
 
 
 async def _remove_dropped_files(
-    sandbox: SessionSandbox, template: AgentTemplate, previous: AgentTemplate, *, timeout_seconds: float
+    sandbox: SessionSandbox, template: AgentTemplate, previous: list[AgentTemplate], *, timeout_seconds: float
 ) -> None:
-    """Remove each file ``previous`` names and ``template`` does not, and each folder's directory this leaves empty."""
-    dropped = _written_paths(previous) - _written_paths(template)
+    """Remove each file only the documents of ``previous`` name, and each folder's directory this leaves empty."""
+    dropped = set[str]().union(*(_written_paths(document) for document in previous)) - _written_paths(template)
     if not dropped:
         return
-    folders = [*_skills(previous), *_plugins(previous)]
+    folders = [folder for document in previous for folder in [*_skills(document), *_plugins(document)]]
     directories = set[str]().union(*(_directories_of(folder, dropped) for folder in folders))
     # A directory sorts before what is under it, so the reverse order empties the inner ones first.
     paths = [sorted(dropped), sorted(directories, reverse=True)]
@@ -117,15 +117,15 @@ async def _stored_bytes(file_id: str) -> bytes:
     return data
 
 
-async def build_session(rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
-    """Write ``template``'s files, after removing those only ``previous``, the version last built here, names.
+async def build_session(rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
+    """Write ``template``'s files, after removing those only the documents of ``previous`` name.
 
+    ``previous`` holds each version whose files may stand in the workspace: the last built, then each started since.
     A build stopped part-way leaves, run again with the same ``previous``, what one run leaves.
     """
     sandbox = rt.sandbox
     timeout_seconds = deployment_settings().exec_timeout_seconds
-    if previous is not None:
-        await _remove_dropped_files(sandbox, template, previous, timeout_seconds=timeout_seconds)
+    await _remove_dropped_files(sandbox, template, previous, timeout_seconds=timeout_seconds)
     await sandbox.put_file(_AGENT_FILE, template.instructions.encode())
     for skill in _skills(template):
         for path, file_id in skill.files.items():

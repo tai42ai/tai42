@@ -58,8 +58,8 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS", "7")
 
 
-def _build(sandbox: FakeSessionSandbox, template: AgentTemplate, previous: AgentTemplate | None = None) -> None:
-    asyncio.run(build_session(FakeSessionRuntime(sandbox, template=template), template, previous))
+def _build(sandbox: FakeSessionSandbox, template: AgentTemplate, *previous: AgentTemplate) -> None:
+    asyncio.run(build_session(FakeSessionRuntime(sandbox, template=template), template, list(previous)))
 
 
 def _commands(**commands: str) -> dict[str, Any]:
@@ -163,6 +163,32 @@ def test_the_removal_runs_before_any_write() -> None:
     sandbox.on_exec = _look
     _build(sandbox, agent_template(version=2), agent_template(kind_settings=_commands(review="Review it.")))
     assert files_at_removal == [{}]
+
+
+def test_a_build_removes_in_one_command_what_any_previous_document_names_and_the_template_does_not(
+    stored: StoredFiles,
+) -> None:
+    sandbox = FakeSessionSandbox()
+    built = agent_template(
+        skills=[stored.folder("charts", "s/charts", {"SKILL.md": b""})],
+        kind_settings=_commands(review="Review it.", plan="Plan it."),
+    )
+    started = agent_template(
+        version=2,
+        skills=[stored.folder("drafts", "s/drafts", {"SKILL.md": b""})],
+        kind_settings=_commands(draft="Draft it.", plan="Plan it."),
+    )
+    _build(sandbox, agent_template(version=3, kind_settings=_commands(plan="Plan again.")), built, started)
+    [removal] = sandbox.execs
+    assert _removal(removal) == [
+        [
+            ".claude/commands/draft.md",
+            ".claude/commands/review.md",
+            ".claude/skills/charts/SKILL.md",
+            ".claude/skills/drafts/SKILL.md",
+        ],
+        [".claude/skills/drafts", ".claude/skills/charts"],
+    ]
 
 
 def test_a_previous_version_past_a_bound_lowered_since_is_still_removed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -309,6 +335,33 @@ def test_a_build_stopped_part_way_and_run_again_leaves_what_one_run_leaves(
     assert run_again["home/plugins/notes/README.md"] == b"read 2"
     assert "workspace/.claude/skills/gone" not in run_again
     assert "home/plugins/old" not in run_again
+
+
+def test_a_build_after_one_stopped_part_way_removes_what_the_stopped_version_wrote(
+    stored: StoredFiles, disk: DiskSandbox, tmp_path: Path
+) -> None:
+    built, _ = _two_versions(stored)
+    _build(disk, built)
+    stopped = agent_template(
+        version=2,
+        skills=[stored.folder("drafts", "s/drafts", {"SKILL.md": b"drafts"})],
+        kind_folders=[stored.folder("later", "p/later", {"plugin.json": b"{}"})],
+        kind_settings=_commands(draft="Draft it."),
+    )
+    stored.files.pop("p/later/plugin.json")
+    with pytest.raises(FileNotFoundError, match=r"^p/later/plugin\.json$"):
+        _build(disk, stopped, built)
+    assert (tmp_path / "workspace/.claude/skills/drafts/SKILL.md").exists()
+    _build(disk, agent_template(version=3), built, stopped)
+    assert _tree(tmp_path) == {
+        "home": None,
+        "home/plugins": None,
+        "workspace": None,
+        "workspace/.claude": None,
+        "workspace/.claude/commands": None,
+        "workspace/.claude/skills": None,
+        "workspace/CLAUDE.md": b"Answer briefly.",
+    }
 
 
 def test_a_removal_that_fails_fails_the_build_before_any_write(disk: DiskSandbox, tmp_path: Path) -> None:

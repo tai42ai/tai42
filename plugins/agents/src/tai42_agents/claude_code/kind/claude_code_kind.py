@@ -54,8 +54,8 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
             )
         )
 
-    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
-        """Write ``template``'s files into the session, and remove those only ``previous`` names."""
+    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
+        """Write ``template``'s files into the session, and remove those only the documents of ``previous`` name."""
         await build_session(rt, template, previous)
 
     async def start(self, rt: SessionRuntime) -> None:
