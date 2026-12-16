@@ -660,12 +660,12 @@ The rewind is refused with `rewind_refused`, nothing moved, where:
   transcript holds no message of turn N";
 - Claude Code refuses to resume the conversation, or to restore the files: its own text.
 
-Where the engine ends during a rewind, the kind reads on the home how far it got. One that had moved
-nothing is refused with the engine's end's text. One left between is refused with "the engine ended
-during the rewind to turn N; the files may be restored to its point already and the conversation may
-be cut already: rewind again to finish it", and a home that cannot be read with "the engine ended
-during the rewind to turn N and its home could not be read: …; rewind again". A rewind asked again
-for the same turn finishes what was left.
+Where the engine ends during a rewind, the kind reads on the home how far it got. A rewind that was
+done is reported as done. One that had moved nothing is refused with the engine's end's text. One
+left between is refused with "the engine ended during the rewind to turn N; the files may be
+restored to its point already and the conversation may be cut already: rewind again to finish it",
+and a home that cannot be read with "the engine ended during the rewind to turn N and its home could
+not be read: …; rewind again". A rewind asked again for the same turn finishes what was left.
 
 ### The image and the pin
 
