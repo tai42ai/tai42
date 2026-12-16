@@ -1088,10 +1088,12 @@ def claude_agent_stack(
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """Step aside every case on ``claude_agent_stack`` but a real leg (``claude_code_real``) where
-    ``TAI_E2E_REAL`` names ``claude_agent``: the stack's model calls then reach Anthropic, which plays no script."""
+    ``TAI_E2E_REAL`` names ``claude_agent``: the stack's model calls then reach Anthropic, which follows no script."""
     if not HarnessSettings().is_real("claude_agent"):
         return
-    skip = pytest.mark.skip(reason="TAI_E2E_REAL=claude_agent sends the model calls to Anthropic, which plays no script")
+    skip = pytest.mark.skip(
+        reason="TAI_E2E_REAL=claude_agent sends the model calls to Anthropic, which follows no script"
+    )
     for item in items:
         on_the_stack = "claude_agent_stack" in getattr(item, "fixturenames", ())
         if on_the_stack and item.get_closest_marker("claude_code_real") is None:

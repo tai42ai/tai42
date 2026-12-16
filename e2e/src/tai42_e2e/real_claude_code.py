@@ -12,11 +12,11 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.engine_code import protocol
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CLAUDE_CODE
 from tai42_e2e.session_driving import opened, template
 from tai42_e2e.settings import LLM_PROVIDERS, HarnessSettings, real_llm_model
-from tai42_e2e_fixtures.scripted_engine.wire import protocol
 
 #: How long a real turn is waited for, its engine's start included.
 REAL_TURN_DEADLINE = 180.0

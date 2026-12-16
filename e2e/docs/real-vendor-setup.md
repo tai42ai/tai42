@@ -34,7 +34,7 @@ default CI run. The seams that step aside:
   unit test; it is not a stub-delivery leg.
 - `connector-google`, `connector-atlassian`, `connector-slack`, `connector-github`
   — the launch-URL-shape legs that pin the fixture `client_id`.
-- `claude_agent` — the Claude Code legs that script the engine.
+- `claude_agent` — the Claude Code cases that script the model server.
 - `marketplace-pypi` — steps the **entire** marketplace suite aside (opt-in behind
   `TAI_E2E_MARKETPLACE=1`): the shared `marketplace_service` fixture seeds a forged
   fixture catalog through the real seed+ingest pipeline, which can't resolve those

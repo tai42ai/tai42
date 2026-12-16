@@ -82,6 +82,7 @@ def _placed(config: StackConfig, prefix: str, monkeypatch: pytest.MonkeyPatch) -
         if key.startswith(prefix):
             monkeypatch.setenv(key, value)
 
+
 #: The scripted model server's root a stack is allocated with.
 _MODEL_SERVER = "http://127.0.0.1:8123"
 
@@ -188,11 +189,12 @@ def test_the_local_provider_s_stack_runs_the_engine_itself_under_the_policy_the_
 
 @pytest.mark.usefixtures("anthropic")
 @pytest.mark.parametrize("builder", _BUILDERS)
-def test_a_real_leg_s_stack_runs_the_engine_itself_on_the_anthropic_key(
+def test_a_real_leg_s_stack_sends_the_model_calls_to_anthropic_on_the_anthropic_key(
     builder: Callable[[StackResources, Variants], StackConfig], tmp_path: Path
 ) -> None:
     config = builder(_res(tmp_path), _VARIANTS)
-    assert EXEC_ROUTES_SETTING not in config.env
+    assert f"{_PREFIX}SETTINGS" not in config.env
+    assert PROXY_SETTING not in config.env
     assert _credential(config) == ("api_key", {"anthropic_api_key": "made-up-anthropic"})
 
 
@@ -204,7 +206,6 @@ def test_the_gateway_s_stack_sends_the_model_calls_to_the_gateway_on_its_bearer_
     res = _res(tmp_path)
     config = build_claude_gateway_stack(res, _VARIANTS)
     assert config.manifest["sandbox_module"] == build_sessions_stack(res, _VARIANTS).manifest["sandbox_module"]
-    assert EXEC_ROUTES_SETTING not in config.env
     assert _credential(config) == ("auth_token", {"anthropic_auth_token": "made-up-gateway"})
     _placed(config, _PREFIX, monkeypatch)
     settings = importlib.import_module("tai42_agents.claude_code.settings").ClaudeCodeSettings()
@@ -225,7 +226,6 @@ def test_the_docker_provider_s_stack_runs_the_published_image_on_the_engine(
     manifest = Manifest.model_validate(config.manifest)
     assert manifest.sandbox_module == "tai42_sandbox_docker.provider"
     assert "tai42_skeleton.routers.limits" in config.manifest["routers_modules"]
-    assert EXEC_ROUTES_SETTING not in config.env
     assert _credential(config) == ("api_key", {"anthropic_api_key": "made-up-anthropic"})
     assert config.env[f"{_PREFIX}BASE_IMAGE"] == _IMAGE
     _placed(config, "SANDBOX_DOCKER_", monkeypatch)
