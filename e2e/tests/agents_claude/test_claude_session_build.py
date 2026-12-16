@@ -172,12 +172,12 @@ async def test_a_move_to_a_third_version_after_a_build_stopped_part_way_removes_
     assert failed["data"]["code"] == "wake_failed"
     detail = await state(api, session_id, "failed", compute="none")
     assert (detail["agent_version"], detail["built_version"], detail["started_builds"]) == (2, 1, [2])
-    assert _tree(claude) == {
+    assert files_under(claude) == {
         "skills/kept/SKILL.md": "Write notes.",
         "skills/stopped/SKILL.md": "Stop.",
         "commands/tidy.md": "Tidy up.",
     }
-    assert _tree(plugins) == {"stopped/plugin.json": "{}", "blocked": "in the way"}
+    assert files_under(plugins) == {"stopped/plugin.json": "{}", "blocked": "in the way"}
 
     (plugins / "blocked").unlink()
     third = {
@@ -193,7 +193,7 @@ async def test_a_move_to_a_third_version_after_a_build_stopped_part_way_removes_
     detail = await api.get(f"/api/sessions/{session_id}")
     assert (detail["agent_version"], detail["built_version"], detail["started_builds"]) == (3, 3, [])
     assert await session_file(api, session_id, "CLAUDE.md") == b"v3"
-    assert _tree(claude) == {"skills/kept/SKILL.md": "Write notes.", "commands/polish.md": "Polish."}
-    assert _tree(plugins) == {"third/plugin.json": "{}"}
+    assert files_under(claude) == {"skills/kept/SKILL.md": "Write notes.", "commands/polish.md": "Polish."}
+    assert files_under(plugins) == {"third/plugin.json": "{}"}
     assert [path for path in (claude / "skills" / "stopped", plugins / "stopped") if path.exists()] == []
     await close(api, session_id)
