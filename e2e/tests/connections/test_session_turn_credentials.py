@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.connections import connect_oauth, fallback_credential, set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import (
@@ -36,6 +36,7 @@ from tai42_e2e.session_driving import (
     template,
     turn_row_connections,
 )
+from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import (
     FAKE_KIND_CONNECTIONS_SETTING,

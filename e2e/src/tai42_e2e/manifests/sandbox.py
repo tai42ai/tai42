@@ -7,7 +7,6 @@ import os
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from tai42_e2e.connections import fallback_credential
 from tai42_e2e.manifests.agent_templates import agent_kind_row
 from tai42_e2e.manifests.connectors import plugin_installed_connector
 from tai42_e2e.manifests.feature_env import (
@@ -21,6 +20,7 @@ from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
 from tai42_e2e.sandbox_engine import engine_provider_env
 from tai42_e2e.settings import LLM_PROVIDERS, real_llm_model
+from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.topology import StackConfig, StackResources, Topology
 from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
 

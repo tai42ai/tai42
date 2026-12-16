@@ -17,11 +17,12 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.connections import connect_oauth, fallback_credential, set_vendor_app, start_connect, vendor_app_path
+from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.principals import disable_principal, enable_principal
 from tai42_e2e.session_driving import close, event, event_names, opened, person_key, state, template
+from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_FALLBACK_SETTING, SIGNIN_KIND
 
