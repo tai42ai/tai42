@@ -297,7 +297,7 @@ async def test_an_input_turn_whose_error_write_fails_ends_the_hold_with_its_task
     caplog.set_level(logging.ERROR)
     session_id = await world.opened()
     await world.send(session_id, "hello")
-    await world.until_event(session_id, "turn.started")
+    await world.until_turn_running(session_id, 1)
     holder, task = _HOLDERS[session_id]
     turn = holder.held.turn
     assert turn is not None
