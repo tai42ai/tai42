@@ -150,8 +150,8 @@ class LocalSandboxSession(ManagedSandboxSession):
         """Read the regular file at ``path``."""
         return await read_host_file(self._host_path(path))
 
-    async def _put_directory(self, path: str, tar_stream: bytes) -> None:
-        """Land every member of ``tar_stream`` under the directory ``path`` as it is."""
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+        """Land every member of ``tar_stream`` under the directory ``path`` as it is, ``path`` made where missing."""
         await unpack_into_host_directory(path, tar_stream, root=WORKSPACE_MOUNT, host_path=self._host_path)
 
     async def _get_directory(self, path: str) -> bytes:

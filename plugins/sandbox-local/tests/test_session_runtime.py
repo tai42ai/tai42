@@ -209,7 +209,7 @@ async def test_a_directory_is_got_as_dot_and_its_entries_and_put_back_as_it_was(
     stream = await runtime._get_directory("/workspace/source")
     with tarfile.open(fileobj=io.BytesIO(stream)) as archive:
         assert sorted(archive.getnames()) == [".", "./out", "./pipe", "./sub", "./sub/file"]
-    await runtime._put_directory("/workspace/copy", stream)
+    await runtime._put_directory("/workspace/copy", stream, existing_directory="/workspace")
     copy = disk / "copy"
     assert (copy / "sub" / "file").read_bytes() == b"bytes"
     assert stat.S_IMODE((copy / "sub" / "file").stat().st_mode) == 0o640
@@ -239,6 +239,6 @@ async def test_a_directory_put_lays_a_member_through_a_link_where_the_session_se
         member = tarfile.TarInfo("./sub/file")
         member.size = len(b"bytes")
         archive.addfile(member, io.BytesIO(b"bytes"))
-    await runtime._put_directory("/workspace", buffer.getvalue())
+    await runtime._put_directory("/workspace", buffer.getvalue(), existing_directory="/workspace")
     assert (disk / "inner" / "file").read_bytes() == b"bytes"
     assert os.readlink(disk / "sub") == "/workspace/inner"
