@@ -19,7 +19,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, Progre
 
 from tai42_kit.backend import DRAIN_MARGIN_SECONDS, ManagedBackend
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from .fakes import (
     FakeApp,
@@ -292,7 +292,9 @@ async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_si
             try:
                 self._enter_body()
                 body_started.set()
-                park_until_blocking(threading.Event())
+                # Only the interrupt ends this wait. A blocked lock wait misses a signal that lands
+                # just before it blocks; a poll runs the handler of one at its next slice.
+                poll_until_blocking(lambda: False)
             except KeyboardInterrupt:
                 cls.interrupted = True
             self._leave_body()

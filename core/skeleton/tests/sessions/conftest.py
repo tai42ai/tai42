@@ -1,8 +1,8 @@
 """The sessions' real-store harness: a live Postgres and Redis, an in-memory sandbox provider and a scripted kind.
 
 OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and ``TAI42_SKELETON_REAL_REDIS_URL``, and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Access control is off, so every act is the
-deployment principal's.
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres whose user may create a database. Access control is off, so every
+act is the deployment principal's.
 """
 
 from __future__ import annotations
@@ -15,13 +15,15 @@ import os
 import posixpath
 import tarfile
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, ClassVar, LiteralString, cast
 
+import psycopg
 import pytest
+from psycopg import sql
 from pydantic import JsonValue
 from tai42_contract.agent_kinds import EngineOrigin, MemoryLine, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
@@ -38,6 +40,7 @@ from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership, S
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.db import database_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.settings import reset_all_settings
@@ -389,7 +392,32 @@ class SessionWorld:
         ``kind.hold_turn`` is set."""
         self.kind.hold_turn.clear()
         await self.send(session_id, text)
-        await self.until_event(session_id, "turn.started", count=turn)
+        await self.until_turn_running(session_id, turn)
+
+    async def until_turn_running(self, session_id: str, turn: int) -> None:
+        """Wait for this worker's holder of ``session_id`` to run its ``turn``-th turn.
+
+        The holder takes the turn up after its ``turn.started`` commits, so the logged event alone does not show it.
+        """
+
+        def running() -> bool:
+            holder = held_here(session_id)
+            return holder is not None and holder.held.turn is not None and holder.held.turn.number == turn
+
+        await poll_until(running)
+
+    async def until_work_open(self, session_id: str, work_id: str) -> None:
+        """Wait for this worker's holder of ``session_id`` to read ``work_id`` open, as the work's acts read it.
+
+        The holder reads the work open after its ``background.started`` commits, so the logged event alone does not
+        show it.
+        """
+
+        def open_here() -> bool:
+            holder = held_here(session_id)
+            return holder is not None and holder.work_is_open(work_id)
+
+        await poll_until(open_here)
 
     async def input_held_in_its_start(self, text: str) -> tuple[str, asyncio.Task[dict[str, Any]]]:
         """A released session whose input ``text`` waits in ``kind.start`` until ``kind.hold_start`` is set: its id and
@@ -1056,9 +1084,31 @@ def replies(monkeypatch: pytest.MonkeyPatch) -> SentReplies:
     return recorded
 
 
-@pytest.fixture
-async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None) -> AsyncIterator[SessionWorld]:
+@pytest.fixture(scope="session")
+def worlds_database() -> Iterator[str]:
+    """The name of a Postgres database this test process's worlds alone use, dropped at the process's end.
+
+    Every world acts as the deployment principal, whose open sessions count against one limit across the database.
+    """
     require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
+    reset_all_settings()
+    server_dsn = database_settings("default").pg_dsn
+    name = f"tai42_sessions_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(server_dsn, autocommit=True) as server:
+        server.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        yield name
+    finally:
+        with psycopg.connect(server_dsn, autocommit=True) as server:
+            server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+async def world(
+    monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None, worlds_database: str
+) -> AsyncIterator[SessionWorld]:
+    require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_DB", worlds_database)
     monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
     monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "0.2")
@@ -1086,8 +1136,10 @@ async def world(monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reac
         yield world
     await stop_holders()
     async with skeleton_transaction() as conn:
+        await conn.execute(
+            "DELETE FROM run_index WHERE session_id IN (SELECT id FROM sessions WHERE agent = %s)", (agent,)
+        )
         await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
-        await conn.execute("DELETE FROM run_index WHERE session_id IS NOT NULL")
     reset_kind_registry()
     await release_loop_bound_resources()
 
