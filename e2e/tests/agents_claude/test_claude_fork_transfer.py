@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from tai42_contract.sandbox import SESSION_MARKER_NAME
 from tai42_kit.sandbox.settings import SandboxSettings
 
 from tai42_e2e.connections import start_connect
@@ -103,6 +104,13 @@ async def test_a_copy_taken_while_the_engine_is_up_holds_no_placed_value(
         await close(api, source)
 
 
+def _workspace_files(stack: TaiStack, session_id: str) -> dict[str, str]:
+    """The text of each file of the session's workspace, by its path there, but the platform's marker at its root,
+    which names the session."""
+    files = files_under(session_workspace(stack, session_id))
+    return {path: text for path, text in files.items() if path != SESSION_MARKER_NAME}
+
+
 async def test_a_copy_is_made_on_the_source_s_home_alone_and_leaves_nothing_there(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -121,7 +129,7 @@ async def test_a_copy_is_made_on_the_source_s_home_alone_and_leaves_nothing_ther
     assert not copy_store.store_path(home).exists()
     assert {path: path.read_bytes() for path in transcripts(home)} == store
     assert files_under(session_workspace(stack, source)) == workspace
-    assert files_under(session_workspace(stack, fork)) == workspace
+    assert _workspace_files(stack, fork) == _workspace_files(stack, source)
     await close(api, fork)
     await close(api, source)
 
@@ -183,7 +191,7 @@ async def test_a_fork_s_first_build_writes_the_template_s_files_over_the_copied_
     await file_put(api, source, ".claude/commands/mine.md", b"My own command.")
     fork = await forked(api, source)
 
-    assert files_under(session_workspace(stack, fork)) == files_under(session_workspace(stack, source))
+    assert _workspace_files(stack, fork) == _workspace_files(stack, source)
     assert files_under(session_workspace(stack, fork) / ".claude") == {
         "skills/notes/SKILL.md": "Write notes.",
         "commands/tidy.md": "Tidy up.",

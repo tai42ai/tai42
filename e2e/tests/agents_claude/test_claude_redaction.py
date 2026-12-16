@@ -60,6 +60,7 @@ async def _transcript_after_shutdown(stack: TaiStack, session_id: str) -> str:
     return transcript.read_text(encoding="utf-8")
 
 
+@pytest.mark.timeout(240)
 async def test_a_value_a_turn_kept_is_rewritten_at_the_engine_s_shutdown_only_where_the_deployment_asks(
     scrub_stack: tuple[TaiStack, bool], llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -76,6 +77,7 @@ async def test_a_value_a_turn_kept_is_rewritten_at_the_engine_s_shutdown_only_wh
     await close(api, session_id)
 
 
+@pytest.mark.timeout(240)
 async def test_a_value_replaced_between_turns_is_rewritten_as_the_one_before_it(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:

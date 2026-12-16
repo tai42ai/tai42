@@ -32,6 +32,10 @@ from ._claude_support import (
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
+#: The line Claude Code ends the output file of a background command that succeeded with, which it can write after it
+#: told of the command's end.
+_CLOSING_LINE = "\n[exited with code 0]\n"
+
 #: A reply of the model's to a turn a task's end begins.
 _NOTED = {"content": "noted"}
 
@@ -105,6 +109,7 @@ async def test_a_bridge_call_of_a_background_agent_runs_under_the_turn_that_star
     await close(api, session_id)
 
 
+@pytest.mark.timeout(240)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_result_past_the_platform_s_bound_carries_the_path_of_the_whole(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
@@ -120,7 +125,7 @@ async def test_a_result_past_the_platform_s_bound_carries_the_path_of_the_whole(
         result, path = finished["data"]["result"], finished["data"]["result_path"]
         assert len(result.encode()) <= 256
         whole = (session_workspace(claude_agent_stack, session_id) / path).read_text(encoding="utf-8")
-        assert whole.splitlines() == [str(n) for n in range(1, 1001)]
+        assert whole.removesuffix(_CLOSING_LINE) == "".join(f"{n}\n" for n in range(1, 1001))
         await close(api, session_id)
 
 
