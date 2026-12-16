@@ -152,8 +152,8 @@ UNLISTED_EVENT = "engine.thought"
 WORK_WORDS = "the work's own words"
 WORK_TOKENS = 7
 
-#: Where a turn's worded work speaks: before anything else of the turn — under ``hold``, before the hold, the work left
-#: open —, or after the turn's own ``usage``, the work finished there.
+#: Where a turn's worded work speaks: before anything else of the turn — under ``hold`` before the hold, with an ``ask``
+#: before the ask, the work left open —, or after the turn's own ``usage``, the work finished there.
 WordedWork = Literal["before", "after"]
 
 #: What a malformed turn emits in place of its message: an event outside the vocabulary, a message carrying no
@@ -445,9 +445,11 @@ class ScriptedKind:
         await hold_call(script.signal_dir, call)
 
     async def start(self, rt: SessionRuntime) -> None:
+        """Start a new engine: none of the works an engine before it held is open on it."""
         script = self._script(rt)
         self._runtimes[rt.session.id] = rt
         self._engine_ended.discard(rt.session.id)
+        self._open_work.pop(rt.session.id, None)
         started = await self._step(rt, "start") if script.fail_before_hold else None
         await self._hold(rt, "start")
         await self._record(rt, "start")
@@ -811,6 +813,10 @@ class ScriptedKind:
                 if script.unanswered_after_hold:
                     yield _kind_event(self._usage_frame(rt))
                     return
+            if script.ask is not None:
+                async for event in self._present(rt, state, frames):
+                    yield event
+                frames = []
             if script.ask is not None and script.ask_beside is not None:
                 beside = await self._asked_beside_call(rt, script.ask, script.ask_beside, state, interrupted)
                 if beside is None:

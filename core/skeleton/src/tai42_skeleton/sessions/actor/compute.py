@@ -123,11 +123,14 @@ async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
 
 
 async def wake_compute(held: HeldSession, *, failure_code: str) -> bool:
-    """Bring the compute up where it is not, its id and ``session.woke`` written; ``False`` where it was up."""
+    """Bring the compute up where it is not, its id and ``session.woke`` written; ``False`` where it was up.
+
+    A compute brought up runs no engine: the engine is down from here, whatever it was on the compute before.
+    """
     if await running_handle(held):
         return False
     sandbox_session_id = await bring_compute_up(held, failure_code=failure_code)
-    held.compute_woken()
+    held.engine_up = False
     async with held.fenced() as write:
         await write.set(held.session_id, sandbox_session_id=sandbox_session_id)
         await write.append(held.session_id, 0, "session.woke", {})

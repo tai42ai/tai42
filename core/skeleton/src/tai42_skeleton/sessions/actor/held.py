@@ -1,8 +1,9 @@
 """What a holder keeps of the session it holds: its token, the kind, the pinned template, the engine's state.
 
 Nothing here is the only copy of a fact: the record, the log and the commands are Postgres, the
-compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kind.attach`` at a take and made false
-by the kind's report of its engine's end.
+compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kind.attach`` at a take, made true by
+the kind's ``start`` and false by its ``shutdown``, by the compute's sleep, end or bringing up, and by the kind's report
+of its engine's end.
 """
 
 from __future__ import annotations
@@ -265,10 +266,6 @@ class HeldSession:
             yield
         finally:
             self.engine_call = None
-
-    def compute_woken(self) -> None:
-        """Mark that this holder brought the compute up: an engine event written before belongs to no engine now."""
-        self.engine_epoch += 1
 
     @property
     def fence_ids(self) -> tuple[str, ...]:
