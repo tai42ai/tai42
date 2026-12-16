@@ -18,6 +18,16 @@ from __future__ import annotations
 import pytest
 from tai42_contract.sandbox import ProviderCapabilities, SandboxEnvironmentCapability, SandboxSessionSpec
 from tai42_kit.sandbox import SANDBOX_CONFORMANCE_ITEMS, SandboxConformanceConfig, SandboxConformanceItem
+from tai42_kit.sandbox.conformance_disks import check_a_wake_applies_each_facet_of_the_new_spec
+from tai42_kit.sandbox.conformance_env import (
+    check_a_package_on_path,
+    check_prepared_environment,
+    check_the_environment_is_rebuilt_on_a_wake,
+)
+from tai42_kit.sandbox.conformance_ledger import (
+    check_recovery_leaves_an_environment_prepared_since_it_read_the_rows,
+    check_recovery_removes_an_environment_no_prepare_holds,
+)
 
 from ._support import (
     CONFORMANCE_ENVIRONMENT_TEMPLATE,
@@ -40,9 +50,32 @@ _SUPPORTS = ProviderCapabilities(
     environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
 )
 
+# The bound of one build of the conformance environment template's image on the engine.
+_ONE_BUILD_SECONDS = 600
+
+# How many builds of the template's image each item that prepares it may make; every other item
+# keeps the suite's own bound.
+_BUILDS: dict[str, int] = {
+    check_a_wake_applies_each_facet_of_the_new_spec.__name__: 1,
+    check_prepared_environment.__name__: 4,
+    check_a_package_on_path.__name__: 1,
+    check_the_environment_is_rebuilt_on_a_wake.__name__: 1,
+    check_recovery_leaves_an_environment_prepared_since_it_read_the_rows.__name__: 1,
+    check_recovery_removes_an_environment_no_prepare_holds.__name__: 1,
+}
+
+_ITEMS = [
+    pytest.param(
+        item,
+        id=item.name,
+        marks=[pytest.mark.timeout(_BUILDS[item.name] * _ONE_BUILD_SECONDS)] if item.name in _BUILDS else [],
+    )
+    for item in SANDBOX_CONFORMANCE_ITEMS
+]
+
 
 @pytest.mark.needs("no-stack", "helper:docker-engine")
-@pytest.mark.parametrize("item", SANDBOX_CONFORMANCE_ITEMS, ids=lambda item: item.name)
+@pytest.mark.parametrize("item", _ITEMS)
 async def test_docker_sandbox_conformance_item(item: SandboxConformanceItem) -> None:
     # The provider-appropriate reject spec: a `vm` isolation floor is above the container
     # boundary this provider can give, so it must be refused loudly at create — the
