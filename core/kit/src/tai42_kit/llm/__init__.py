@@ -4,8 +4,8 @@ The chat-model, embedding, and classifier factories cache per ``(provider,
 kwargs)`` and import their langchain provider package lazily inside the build;
 the registry accessors return the running event loop's singletons that pool
 checkpoint/store connection resources. Importing this package pulls
-``langchain_core`` / ``langgraph`` — that is the opt-in boundary (the
-``tai42_kit`` top level stays vendor-free).
+``langchain_core`` / ``langgraph`` — that is the opt-in boundary (``import
+tai42_kit`` pulls no LangChain).
 """
 
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry

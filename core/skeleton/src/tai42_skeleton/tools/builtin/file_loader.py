@@ -11,9 +11,9 @@ raises the ``501`` ``NotSupportedError`` naming that install line.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_kit.media import MediaBlock
 
 from tai42_skeleton.operations.template_door import template_door
-from tai42_skeleton.template.media import MediaBlock
 
 
 @tai42_app.tools.tool(tags={"files"})

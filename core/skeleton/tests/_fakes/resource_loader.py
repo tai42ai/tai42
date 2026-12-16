@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from tai42_contract.template import TemplatedText
-
-from tai42_skeleton.template.media import MediaBlock
+from tai42_kit.media import MediaBlock
 
 
 class ScriptedResourceLoader:

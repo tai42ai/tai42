@@ -3,7 +3,7 @@
 :class:`ResourceManager` loads content by storage ``id``, ``url``, or a raw file —
 as text OR media — and renders Jinja templates fetched through the active
 ``Storage`` provider; ``TemplateCacheSettings`` configures the compiled-template
-cache. ``MediaBlock`` is the media type it produces.
+cache.
 """
 
 from tai42_skeleton.template.errors import (
@@ -13,7 +13,6 @@ from tai42_skeleton.template.errors import (
     PartialDirectoryDeleteError,
     StoredObjectHeldError,
 )
-from tai42_skeleton.template.media import MediaBlock
 from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings, template_cache_settings
 
@@ -21,7 +20,6 @@ __all__ = [
     "ContentNotLoadableError",
     "FilesNotConfiguredError",
     "HolderUnreadableError",
-    "MediaBlock",
     "PartialDirectoryDeleteError",
     "ResourceManager",
     "StoredObjectHeldError",
