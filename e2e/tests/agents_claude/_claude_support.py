@@ -237,6 +237,11 @@ async def kind_events(api: ApiClient, session_id: str, turn: int) -> list[tuple[
     ]
 
 
+async def error_codes(api: ApiClient, session_id: str, turn: int) -> list[str]:
+    """The code of each ``error`` the log holds under ``turn``, in order."""
+    return [data["code"] for name, data in await kind_events(api, session_id, turn) if name == "error"]
+
+
 def session_home(stack: TaiStack, session_id: str) -> Path:
     """The home of ``session_id``, the ``HOME`` each of its commands runs with: the fake provider's home disk of the
     session, on the host."""

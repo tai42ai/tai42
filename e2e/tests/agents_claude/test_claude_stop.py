@@ -1,7 +1,7 @@
 """A stop of a ``claude_code`` turn on the holder's side, its engine and Claude Code real and its model scripted: the
-stop's ``interrupt`` reaching Claude Code while its model answers and the turn ended stopped, a prompt queued behind
-it running as the next turn, a question the turn asked withdrawn, and a turn of the engine's own stopped as a platform
-turn is."""
+stop's ``interrupt`` reaching Claude Code while its model answers and the turn ended stopped with no ``error`` for its
+aborted result, a prompt queued behind it running as the next turn, a question the turn asked withdrawn, and a turn of
+the engine's own stopped as a platform turn is."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from ._claude_support import (
     DONE,
     asked_texts,
     claude_session,
+    error_codes,
     kind_events,
     model_held,
     sent_turn,
@@ -50,6 +51,7 @@ async def test_a_turn_stopped_while_its_model_answers_ends_stopped_with_no_final
     assert "cause" not in ended["data"]
     logged = await kind_events(api, session_id, number)
     assert "message.final" not in [name for name, _ in logged]
+    assert await error_codes(api, session_id, number) == []
     assert logged[-1] == ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
     await state(api, session_id, "idle")
     await close(api, session_id)
@@ -69,6 +71,7 @@ async def test_a_prompt_queued_behind_a_stopped_turn_runs_as_the_next_turn(
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": first}
 
     assert (await turn_ended(api, session_id, first))["data"]["stopped"] is True
+    assert await error_codes(api, session_id, first) == []
     llm_stub.release()
     assert (await turn_ended(api, session_id, first + 1))["data"]["stopped"] is False
     stopped, ran = llm_stub.message_turns
@@ -97,6 +100,7 @@ async def test_a_stop_while_the_turn_asks_withdraws_the_question(
     assert (await turn_ended(api, session_id, number))["data"]["stopped"] is True
     withdrawn = await event(api, session_id, "ask.withdrawn")
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "stopped"}
+    assert await error_codes(api, session_id, number) == []
     await state(api, session_id, "idle")
     await close(api, session_id)
 
@@ -125,6 +129,7 @@ async def test_a_turn_of_the_engine_s_own_is_stopped_as_a_platform_turn_is(
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": own}
 
     assert (await turn_ended(api, session_id, own))["data"]["stopped"] is True
+    assert await error_codes(api, session_id, own) == []
     await state(api, session_id, "idle")
     await close(api, session_id)
 
@@ -144,6 +149,7 @@ async def test_a_turn_stopped_at_once_after_its_input_ends_stopped_with_no_final
     llm_stub.release()
     assert ended["data"]["stopped"] is True
     assert "message.final" not in [name for name, _ in await kind_events(api, session_id, number)]
+    assert await error_codes(api, session_id, number) == []
     await state(api, session_id, "idle")
     assert (await turn_ended(api, session_id, await sent_turn(api, session_id, "again")))["data"]["stopped"] is False
     await close(api, session_id)
