@@ -1,6 +1,7 @@
 """A rewind of a ``claude_code`` session to its point before a turn: the files restored with the conversation where
 they are checkpointed, the conversation cut and gone on from at the point; the point before the first turn, after a
-clear, after a session start hook and before the ``/compact`` turn; a second rewind to an earlier turn; a turn
+clear, after a session start hook, before the ``/compact`` turn and before the turn an automatic compaction ran in; a
+second rewind to an earlier turn; a turn
 under the cut whose Claude Code was killed; a prompt folded into a turn of Claude Code's own; and the rewinds
 refused, each with its text and nothing moved."""
 
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import signal
 from collections.abc import Callable
+from typing import Final
 
 import pytest
 
@@ -25,6 +27,7 @@ from ._claude_conversation import (
     SAID,
     SESSION_START_HOOK,
     SESSION_START_SAID,
+    SUMMARY,
     SUMMARY_TEXT,
     WRITES,
     asked,
@@ -35,10 +38,13 @@ from ._claude_conversation import (
     conversing,
     folded,
     kept_conversation,
+    kept_entries,
     ledger,
     lines_below,
     notified,
+    ran_to_end,
     recorded_rewind,
+    reply,
     rewind_refused,
     rewound,
     said,
@@ -48,6 +54,17 @@ from ._claude_conversation import (
 from ._claude_support import BASH_ALLOWED, claude_code_pids, engine_home, session_workspace, signal_claude_code
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+
+#: A template's settings under which Claude Code compacts by itself once a reply reports a context near its window.
+_AUTO_COMPACTING: Final = {"settings": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}
+
+#: The context the reply to the second turn reports: past the window's threshold.
+_REPORTED_CONTEXT: Final = {"input_tokens": 170000, "output_tokens": 10}
+
+# Long enough that the conversation holds about the context reported; a shorter one has Claude Code compact to the
+# turn's prompt alone, which keeps no point before the turn.
+_LONG_ONE: Final = "one " + "lorem ipsum " * 25000
+_LONG_TWO: Final = "two " + "dolor sit " * 25000
 
 
 @pytest.mark.timeout(240)
@@ -192,6 +209,26 @@ async def test_a_rewind_to_before_the_compact_turn_goes_on_from_the_summary_and_
     texts = call_texts(llm_stub, "four")
     assert any(SUMMARY_TEXT in text for text in texts)
     assert [text for text in texts if text in (*SAID, "zero", "reply to zero")] == ["reply to one", "four"]
+    await close(api, session_id)
+
+
+async def test_a_rewind_to_before_the_turn_an_automatic_compaction_ran_in_goes_on_from_the_summary_and_the_kept_rows(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, session_id = await conversing(stack, uniq, kind_settings=_AUTO_COMPACTING)
+    llm_stub.script([reply("one"), {**reply("two"), "usage": _REPORTED_CONTEXT}, {"content": SUMMARY}, reply("three")])
+    for text in (_LONG_ONE, _LONG_TWO, "three"):
+        await ran_to_end(api, session_id, text)
+    compactions = [
+        entry["compactMetadata"] for entry in kept_entries(engine_home(stack, session_id)) if "compactMetadata" in entry
+    ]
+    assert [compaction["trigger"] for compaction in compactions] == ["auto"]
+    assert await rewound(api, session_id, 3) is False
+    await said(api, llm_stub, session_id, "four")
+    texts = call_texts(llm_stub, "four")
+    assert any(SUMMARY_TEXT in text for text in texts)
+    assert [text for text in texts if text in (*SAID, _LONG_ONE, _LONG_TWO)] == ["reply to two", "four"]
     await close(api, session_id)
 
 
