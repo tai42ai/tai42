@@ -1,15 +1,17 @@
-"""Shared helpers of the ``claude_code`` sets: a person signed in, a session of the kind, the script its engine plays,
-and what the engine left on the session's home.
+"""Shared helpers of the ``claude_code`` sets: a person signed in, a session of the kind, what its model was asked,
+its processes, and what the engine left on the session's home.
 
-A set drives the ``claude_agent_stack`` fixture through the sessions' doors (``tai42_e2e.session_driving``). The
-fake sandbox runs the scripted engine in the place of the engine's daemon, so what the engine does in a case is the
-script the case puts with :func:`play`. The kind's settings are the deployment's: a case changes one with
+A set drives the ``claude_agent_stack`` fixture through the sessions' doors (``tai42_e2e.session_driving``). A
+session runs the engine and Claude Code as they ship, their model calls answered by the stack's ``llm_stub``, which
+a case scripts with the model's replies. The kind's settings are the deployment's: a case changes one with
 ``tai42_e2e.restarts.deployment_settings``.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -20,8 +22,8 @@ from tai42_e2e.connections import start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import SESSION_DEADLINE, events, events_named, opened, person, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
-from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk
+from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
 from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot, put_case
 from tai42_e2e_fixtures.scripted_engine.wire import protocol
 from tai42_e2e_fixtures.scripted_engine.written_down import written_down as scripted_written_down
@@ -34,9 +36,6 @@ ENGINE_SCRIPTS = Path(__file__).with_name("engine_scripts")
 
 #: The script that plays in each turn the steps its input names; its docstring says which.
 PLAYS_EACH_INPUT = ENGINE_SCRIPTS / "plays_each_input.py"
-
-#: The home of a session as its engine sees it.
-SANDBOX_HOME = "/home/sandbox"
 
 #: The deadline of every command the kind runs in a session, where a case waits it out.
 EXEC_DEADLINE_SECONDS = 5
@@ -94,11 +93,15 @@ WAY_FIELDS = {
 }
 
 
-async def signed_in(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
-    """A person holding their own connection of the kind's connector, by its ``api_key`` way."""
-    api = person(stack, uniq)
+async def connected(api: ApiClient, uniq: Callable[[str], str]) -> ApiClient:
+    """``api``'s person holding their own connection of the kind's connector, by its ``api_key`` way."""
     await start_connect(api, CLAUDE_CODE, way="api_key", fields={"anthropic_api_key": uniq("key")})
     return api
+
+
+async def signed_in(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
+    """A person acting through a key of their own, holding their own connection of the kind's connector."""
+    return await connected(person(stack, uniq), uniq)
 
 
 async def stored_folder(api: ApiClient, uniq: Callable[[str], str], files: dict[str, str]) -> str:
@@ -182,9 +185,93 @@ async def kind_events(api: ApiClient, session_id: str, turn: int) -> list[tuple[
     ]
 
 
+def session_home(stack: TaiStack, session_id: str) -> Path:
+    """The home of ``session_id``, the ``HOME`` each of its commands runs with: the fake provider's home disk of the
+    session, on the host."""
+    return Path(home_disk(stack.config.env[ROOT_SETTING], session_id))
+
+
+def session_workspace(stack: TaiStack, session_id: str) -> Path:
+    """The workspace of ``session_id``, its commands' working directory: the fake provider's workspace disk of the
+    session, on the host."""
+    return Path(workspace_disk(stack.config.env[ROOT_SETTING], session_id))
+
+
 def engine_home(stack: TaiStack, session_id: str) -> Path:
-    """Where the engine of ``session_id`` keeps its state, on the host: the fake provider's home disk of the session."""
-    return Path(home_disk(stack.config.env[ROOT_SETTING], session_id), ".tai42")
+    """Where the engine of ``session_id`` keeps its state, on the host: its folder of the session's home."""
+    return session_home(stack, session_id) / ".tai42"
+
+
+def asked_texts(request: dict[str, Any], role: str = "user") -> list[str]:
+    """The text blocks of the ``role`` messages of a model ``request``, in their order: the user's, or those Claude
+    Code writes as ``system``."""
+    return [block["text"] for block in asked_blocks(request, role) if block["type"] == "text"]
+
+
+def asked_blocks(request: dict[str, Any], role: str = "user") -> list[dict[str, Any]]:
+    """The content blocks of the ``role`` messages of a model ``request``, in their order."""
+    blocks: list[dict[str, Any]] = []
+    for message in request["messages"]:
+        if message["role"] == role:
+            content = message["content"]
+            blocks += [{"type": "text", "text": content}] if isinstance(content, str) else content
+    return blocks
+
+
+def session_processes(stack: TaiStack, session_id: str) -> list[tuple[int, list[str]]]:
+    """The pid and the arguments of each process that runs with the session's home as its ``HOME``."""
+    home = f"HOME={session_home(stack, session_id)}".encode()
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        # A process that ended since the listing, or another user's, is none of the session's.
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+            if home in Path(f"/proc/{entry}/environ").read_bytes().split(b"\0"):
+                arguments = Path(f"/proc/{entry}/cmdline").read_bytes().split(b"\0")[:-1]
+                found.append((int(entry), [argument.decode() for argument in arguments]))
+    return found
+
+
+def claude_code_arguments(stack: TaiStack, session_id: str) -> list[str]:
+    """The arguments the one Claude Code process the session's engine runs now was started with."""
+    (arguments,) = [arguments for _, arguments in session_processes(stack, session_id) if _is_claude_code(arguments)]
+    return arguments[1:]
+
+
+def _is_claude_code(arguments: list[str]) -> bool:
+    return bool(arguments) and Path(arguments[0]).parts[-2:] == ("_bundled", "claude")
+
+
+#: How often a case looks for an engine's daemon, which listens within a second of its fork.
+_DAEMON_POLL_SECONDS = 0.005
+
+
+def signal_engine_daemon(stack: TaiStack, session_id: str, signal_number: int) -> None:
+    """Send ``signal_number`` to the session's engine daemon as soon as it runs: before it listens, where its start
+    is under way."""
+    daemon = wait_for(
+        lambda: _engine_daemon(stack, session_id),
+        deadline=SESSION_DEADLINE,
+        interval=_DAEMON_POLL_SECONDS,
+        message=f"session {session_id} never ran its engine's daemon",
+    )
+    os.kill(daemon, signal_number)
+
+
+def _engine_daemon(stack: TaiStack, session_id: str) -> int | None:
+    """The pid of the session's engine daemon, the one engine process that leads its own group inside a session it
+    does not lead; ``None`` while none runs."""
+    for pid, arguments in session_processes(stack, session_id):
+        if arguments[1:3] != ["-m", "engine.tai_engine"]:
+            continue
+        # A process that ended since the listing leads nothing.
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            # The fields after the command's closing parenthesis: state, parent, group, session.
+            _, _, group, session = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[:4]
+            if int(group) == pid != int(session):
+                return pid
+    return None
 
 
 async def written_down(home: Path, record: str, count: int) -> list[dict[str, Any]]:

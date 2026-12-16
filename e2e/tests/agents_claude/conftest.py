@@ -6,12 +6,19 @@ from collections.abc import Iterator
 
 import pytest
 
+from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.stack import TaiStack
 
 #: How long an ask whose raiser names no expiry waits on ``short_ask_stack``.
 ASK_EXPIRY_SECONDS = 2
+
+
+@pytest.fixture(autouse=True)
+def _model_script_cleared(llm_stub: LlmStub) -> None:
+    """Each case scripts its own model replies: the stub's script, its record and its hold are cleared before it."""
+    llm_stub.reset()
 
 
 @pytest.fixture
