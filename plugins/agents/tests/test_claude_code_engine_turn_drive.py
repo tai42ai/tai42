@@ -13,7 +13,7 @@ from tai42_agents.claude_code.engine.protocol import ABSENT, Attachment
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
-from ._claude_sdk_fake import Queried
+from ._claude_sdk_fake import PATIENCE_SECONDS, Queried
 from ._claude_turn_engine import TurnEngine, cost_states, turn_frame
 from ._waits import let_run
 
@@ -251,6 +251,32 @@ async def test_the_streams_end_is_raised_once_everything_before_it_was_read(tmp_
         await run()
     assert engine.is_done(1)
     assert engine.log().count("1 message.delta a") == 150
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+@asynchronous
+async def test_a_servers_question_a_lost_process_leaves_unanswered_ends_with_it(tmp_path: Path, exit_code: int) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.hold("mcp_status")
+        uuid = await engine.sent_turn(1)
+        engine.claude.play(frames.init({"name": "a", "status": "pending"}), frames.result(uuid))
+        await engine.until(lambda: engine.claude.requests != [])
+        engine.claude.die(exit_code)
+        reading = engine.tasks.pop(0)
+        await asyncio.wait({reading}, timeout=PATIENCE_SECONDS)
+        assert isinstance(reading.exception(), ProcessError if exit_code else type(None))
+        assert engine.is_done(1)
+
+
+@asynchronous
+async def test_a_servers_question_claude_code_never_answers_is_raised_behind_the_turns_end(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.never_answer("mcp_status")
+        uuid = await engine.sent_turn(1)
+        engine.claude.play(frames.init({"name": "a", "status": "pending"}), frames.result(uuid))
+        with pytest.raises(Exception, match=r"^Control request timeout: mcp_status$"):
+            await engine.tasks.pop(0)
+        assert engine.is_done(1)
 
 
 @asynchronous
@@ -612,7 +638,7 @@ async def test_a_stop_whose_subprocess_is_released_first_is_over(tmp_path: Path)
         await engine.sent_turn(1)
         stop = engine.interrupt(1)
         await engine.until(lambda: engine.claude.requests == [STOP])
-        engine.drive.release_subprocess()
+        await engine.release_subprocess()
         await engine.until(stop.done)
         assert engine.interrupts_answered == 0
         assert engine.log() == []

@@ -197,8 +197,8 @@ class TurnDrive:
         # What was received of the client and is not read yet, from its first reading to its release; an event
         # among the messages is set once every one before it is read.
         self._unread: asyncio.Queue[Message | asyncio.Event | None] | None = None
-        # Each request the client has not answered, which its release ends.
-        self._requests: set[asyncio.Task[dict[str, Any]]] = set()
+        # Receives the client's messages: once it is done, the client answers nothing more.
+        self._receiving: asyncio.Task[None] | None = None
         self._is_idle = True
 
         self._turn: _Turn | None = None
@@ -247,9 +247,8 @@ class TurnDrive:
     async def read_received(self) -> None:
         """Wait until every message received so far is read.
 
-        The SDK hands on a request of Claude Code's at once, past the messages written before it. Where the
-        reading ends first, this waits until it is cancelled: a request of Claude Code's is, with its subprocess,
-        and any other caller keeps the subprocess from being disconnected meanwhile.
+        The SDK hands on a request of Claude Code's at once, past the messages written before it. Where a
+        disconnect or the engine's end leaves some unread, this waits until it is cancelled.
         """
         if self._unread is None:
             return
@@ -289,7 +288,7 @@ class TurnDrive:
         Cancelled before the disconnect, it reads none of those that are left.
         """
         unread = self._unread = asyncio.Queue[Message | asyncio.Event | None]()
-        receiving = asyncio.create_task(_receive(self._connected(), unread))
+        receiving = self._receiving = asyncio.create_task(_receive(self._connected(), unread))
         try:
             while (received := await unread.get()) is not None:
                 if isinstance(received, asyncio.Event):
@@ -305,14 +304,11 @@ class TurnDrive:
         """Let the client go, to be disconnected.
 
         Its word of its state ends with it, so the engine reads as idle, and so does a refused turn it still runs.
-        What it was asked and has not answered is asked no more.
         """
         self._client = None
         self._unread = None
         self._is_idle = True
         self._engine_turns.release_subprocess()
-        for request in self._requests:
-            request.cancel()
 
     async def end_cut_turn(self) -> None:
         """End the open turn, where there is one, with what was read of it: its subprocess was disconnected.
@@ -333,8 +329,15 @@ class TurnDrive:
         error = error_event(ErrorCode.ENGINE_RESULT_ERROR, self._with_log_tail(message))
         # An act that waits for the lock already may ask the client, so it is let go behind that act.
         async with self._one_at_a_time:
+            unread = self._unread
             self.release_subprocess()
-            return await self._end_open_turn(error) or self._engine_turns.fail(error)
+            if not (await self._end_open_turn(error) or self._engine_turns.fail(error)):
+                return False
+            # Every message was read: what is left are the waits for that, and the engine lives on.
+            while unread is not None and not unread.empty():
+                if isinstance(left := unread.get_nowait(), asyncio.Event):
+                    left.set()
+            return True
 
     async def _end_open_turn(self, because: EngineEvent | None) -> bool:
         if self._unbegun is not None:
@@ -533,23 +536,31 @@ class TurnDrive:
 
     async def _interrupt(self, members: Mapping[str, Any]) -> dict[str, Any] | None:
         """Claude Code's answer to an interrupt, ``None`` where its messages were over before it gave one."""
-        # The SDK's own ``interrupt`` does not return the answer, which names the messages this cancelled, and a
-        # disconnect leaves the request waiting.
+        # The SDK's own ``interrupt`` does not return the answer, which names the messages this cancelled.
         query: Any = self._connected()._query
-        request = asyncio.create_task(query._send_control_request({"subtype": "interrupt", **members}))
-        self._requests.add(request)
-        try:
-            await asyncio.wait({request})
-        finally:
-            self._requests.discard(request)
-            request.cancel()
-        if request.cancelled():
+        return await self._ask(query._send_control_request({"subtype": "interrupt", **members}))
+
+    async def _ask[Answer](self, request: Coroutine[Any, Any, Answer]) -> Answer | None:
+        """Claude Code's answer to a request, ``None`` where its messages were over before it gave one.
+
+        Of itself the SDK ends such a request only where it waits as the messages end by an error; one that meets
+        their plain end, or is sent after either, it leaves to its timeout.
+        """
+        receiving = self._receiving
+        if receiving is None or receiving.done():
+            request.close()
             return None
+        asking = asyncio.create_task(request)
         try:
-            return request.result()
+            await asyncio.wait({asking, receiving}, return_when=asyncio.FIRST_COMPLETED)
+            if not asking.done():
+                return None
+            return asking.result()
         except CLIJSONDecodeError:
             # What ended the messages is raised by their reading too, which ends the turn or the engine by it.
             return None
+        finally:
+            asking.cancel()
 
     def _end_unread(self, turn: _Turn) -> None:
         """End a turn whose message Claude Code will never read: at once, or with the turn that runs in its window."""
@@ -656,8 +667,8 @@ class TurnDrive:
             self._send_event(event, turn.number)
         is_end = self._ends_turn(read)
         try:
-            if is_end and self._client is not None:
-                await self._connect_report.ask_again(self._client)
+            if is_end and (client := self._client) is not None:
+                await self._connect_report.ask_again(lambda: self._ask(client.get_mcp_status()))
         finally:
             # A disconnect cuts the question, never what the result gave.
             self._count_result(turn, read)

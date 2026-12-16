@@ -429,7 +429,7 @@ async def test_a_restart_ends_the_interrupt_of_a_refused_turn(tmp_path: Path) ->
         await engine.read(frames.text_delta("a"))
         refusing = engine.refuse_engine_turn()
         await engine.until(lambda: engine.claude.requests == [{"subtype": "interrupt"}])
-        engine.drive.release_subprocess()
+        await engine.release_subprocess()
         await engine.until(refusing.done)
         assert engine.interrupts_answered == 0
 
@@ -442,9 +442,10 @@ async def test_a_refused_turn_a_restart_ended_takes_nothing_of_the_next_turns(tm
         refusing = engine.refuse_engine_turn()
         await engine.until(lambda: engine.claude.requests == [{"subtype": "interrupt"}])
         client = engine.drive._connected()
-        engine.drive.release_subprocess()
+        await engine.release_subprocess()
         await engine.until(refusing.done)
         engine.drive.use_subprocess(client, ())
+        engine.start(engine.drive.read_messages())
         uuid = await engine.sent_turn(1)
         await engine.read(frames.text_delta("a word"), frames.result(uuid))
         assert engine.log()[1:] == ["1 message.delta a word", "1 message.final done", "1 figures 5 2 0.00012", "1 done"]

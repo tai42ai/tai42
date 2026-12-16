@@ -194,7 +194,7 @@ class TurnEngine:
         client = self.claude.client(ClaudeAgentOptions())
         await client.connect()
         self.drive.use_subprocess(client, self.transcript)
-        self.start(self.drive.read_messages())
+        self.reading = self.start(self.drive.read_messages())
         try:
             yield self
             self._raise_failures()
@@ -202,6 +202,12 @@ class TurnEngine:
             for task in self.tasks:
                 task.cancel()
             await client.disconnect()
+
+    async def release_subprocess(self) -> None:
+        """Let the client go as a disconnect does: its messages are read no more first."""
+        self.reading.cancel()
+        await asyncio.wait({self.reading})
+        self.drive.release_subprocess()
 
     # --- What the holder sends --------------------------------------------------------------
 
