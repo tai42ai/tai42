@@ -12,7 +12,7 @@ import pytest
 from tai42_kit.sandbox.settings import SandboxSettings
 
 from tai42_e2e.connections import start_connect
-from tai42_e2e.engine_code import conversation_files
+from tai42_e2e.engine_code import conversation_files, copy_store
 from tai42_e2e.engine_home_files import conversation_transcript, kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
@@ -87,17 +87,13 @@ async def test_a_copy_is_made_on_the_source_s_home_alone_and_leaves_nothing_ther
     home = engine_home(stack, source)
     workspace = files_under(session_workspace(stack, source))
     store = {path: path.read_bytes() for path in transcripts(home)}
-    leftover = (
-        conversation_files.projects_directory(home / conversation_files.COPY_STORE)
-        / "-left"
-        / conversation_files.transcript_name("left")
-    )
+    leftover = copy_store.projects_path(home) / "-left" / conversation_files.transcript_name("left")
     leftover.parent.mkdir(parents=True)
     leftover.write_text("left by a copy that never ended\n", encoding="utf-8")
 
     fork = await forked(api, source)
     assert copied(stack, fork) == ["one", "reply to one", "two", "reply to two"]
-    assert not (home / conversation_files.COPY_STORE).exists()
+    assert not copy_store.store_path(home).exists()
     assert {path: path.read_bytes() for path in transcripts(home)} == store
     assert files_under(session_workspace(stack, source)) == workspace
     assert files_under(session_workspace(stack, fork)) == workspace
