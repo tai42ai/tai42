@@ -39,7 +39,9 @@ class LlmStub:
     stream is refused with a 400. Claude Code's call that names a new session, which
     runs beside the session's first turn, is answered with a fixed title and takes no
     turn of the queue. There a turn may add ``"usage": {"input_tokens",
-    "output_tokens"}``, the figures its reply reports, each ``0`` where unset.
+    "output_tokens"}``, the figures its reply reports, each ``0`` where unset, and a
+    turn ``{"refusal": {"status", "type", "message"}}`` is the service's error answer:
+    that HTTP status, with an error body of that type and message.
     :meth:`hold` keeps each Messages reply unsent until :meth:`release`.
 
     It also serves ``/v1/embeddings`` with DETERMINISTIC vectors (a fixed-length
@@ -68,6 +70,8 @@ class LlmStub:
         self.port = port if port is not None else allocate_port()
         self._queue: deque[dict[str, Any]] = deque()
         self._requests: list[dict[str, Any]] = []
+        # The Messages calls that took a turn of the queue, in their order.
+        self._message_turns: list[dict[str, Any]] = []
         # When set, a completion carrying a FORCED ``tool_choice`` is answered with the
         # vendor's 400 instead of a scripted turn — the refusing-model leg that proves the
         # native structured-output plan sends no forced choice.
@@ -112,6 +116,7 @@ class LlmStub:
         self.release()
         self._queue.clear()
         self._requests.clear()
+        self._message_turns.clear()
         self._response_delay_seconds = 0.0
         self._in_flight_completions = 0
         self._max_in_flight_completions = 0
@@ -149,6 +154,11 @@ class LlmStub:
     def requests(self) -> list[dict[str, Any]]:
         """The recorded request bodies, for asserting what the agent sent."""
         return list(self._requests)
+
+    @property
+    def message_turns(self) -> list[dict[str, Any]]:
+        """The bodies of the Messages calls that took a turn of the queue, in their order."""
+        return list(self._message_turns)
 
     def set_response_delay(self, seconds: float) -> None:
         """Hold every chat completion open for ``seconds`` before answering, so concurrent
@@ -213,6 +223,12 @@ class LlmStub:
             turn = self._next_turn()
         except _UnscriptedError:
             return JSONResponse(status_code=500, content=_messages_error("llmstub: no scripted turn for this call"))
+        self._message_turns.append(body)
+        if "refusal" in turn:
+            refusal = turn["refusal"]
+            return JSONResponse(
+                status_code=refusal["status"], content=_messages_error(refusal["message"], kind=refusal["type"])
+            )
         if not self._released.is_set():
             with self._held_lock:
                 self._held_replies += 1
@@ -536,9 +552,9 @@ def _names_the_session(body: dict[str, Any]) -> bool:
     )
 
 
-def _messages_error(message: str) -> dict[str, Any]:
-    """An error body as the Messages API writes one."""
-    return {"type": "error", "error": {"type": "api_error", "message": message}}
+def _messages_error(message: str, *, kind: str = "api_error") -> dict[str, Any]:
+    """An error body as the Messages API writes one, its error of type ``kind``."""
+    return {"type": "error", "error": {"type": kind, "message": message}}
 
 
 def _content_blocks(turn: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:

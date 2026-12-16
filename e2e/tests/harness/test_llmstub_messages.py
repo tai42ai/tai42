@@ -130,6 +130,25 @@ def test_an_unscripted_call_is_a_loud_500_and_a_call_that_asks_for_no_stream_a_4
     assert _events(_call(stub, stream=True))[2][1]["delta"]["text"] == "kept"
 
 
+def test_a_scripted_refusal_is_the_service_s_error_answer_and_takes_its_turn(stub: LlmStub) -> None:
+    refusal = {"status": 403, "type": "permission_error", "message": "not this key"}
+    stub.script([{"refusal": refusal}, {"content": "next"}])
+    refused = _call(stub, stream=True)
+    assert refused.status_code == 403
+    assert refused.json() == {"type": "error", "error": {"type": "permission_error", "message": "not this key"}}
+    assert _events(_call(stub, stream=True))[2][1]["delta"]["text"] == "next"
+
+
+def test_the_calls_that_took_a_turn_are_kept_apart_from_the_session_s_naming(stub: LlmStub) -> None:
+    stub.script([{"content": "the turn's"}])
+    schema = {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]}
+    _call(stub, stream=True, tools=[], output_config={"format": {"type": "json_schema", "schema": schema}})
+    _call(stub, stream=True, tools=[{"name": "Bash"}])
+    assert [call["tools"] for call in stub.message_turns] == [[{"name": "Bash"}]]
+    stub.reset()
+    assert stub.message_turns == []
+
+
 def test_a_held_reply_is_sent_once_released_its_request_recorded_meanwhile(stub: LlmStub) -> None:
     stub.script([{"content": "after the hold"}])
     stub.hold()
