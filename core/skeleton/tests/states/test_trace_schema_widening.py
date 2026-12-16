@@ -30,7 +30,7 @@ async def _seed_traced(pg: FakeStatesPg, fragment: dict[str, Any]) -> None:
     """
     body = {"kind": "state-template", "name": "m", "schema": fragment, "trace": {"enabled": True}}
     base = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    effective = compose_effective_schema(base, [(await validate_template(body), ["a"], {})])
+    effective = compose_effective_schema(base, [(validate_template(body), ["a"], {})])
     pg.seed_declaration("alerts", schema=base, effective_schema=effective)
     pg.templates["m"] = {"name": "m", "body": body, "shipped_hash": None, "updated_at": pg.tick(), "version": 1}
     pg.attachments[("alerts", "m")] = {

@@ -125,8 +125,9 @@ class AsyncLocalDriver:
                 break
 
     async def read_file(self, path: str) -> str:
-        """Read the UTF-8 text file at ``path``."""
+        """Read the UTF-8 text file at ``path``; an id that is not a regular file is not found."""
         _, target = await self._resolve_under_root(path)
+        await asyncio.to_thread(self._regular_file_size, target, path)
         async with aiofiles.open(target, encoding="utf-8") as f:
             return await f.read()
 
@@ -137,14 +138,21 @@ class AsyncLocalDriver:
             await f.write(content)
 
     async def read_bytes(self, path: str) -> bytes:
-        """Read the raw bytes of the file at ``path``."""
+        """Read the raw bytes of the file at ``path``; an id that is not a regular file is not found."""
         _, target = await self._resolve_under_root(path)
+        await asyncio.to_thread(self._regular_file_size, target, path)
         async with aiofiles.open(target, mode="rb") as f:
             return await f.read()
 
     def _regular_file_size(self, target: Path, path: str) -> int:
-        """The byte size of ``target``, raising ``FileNotFoundError`` unless it is a regular file."""
-        info = os.stat(target)
+        """The byte size of ``target``, raising ``FileNotFoundError`` unless it is a regular file.
+
+        A directory, an id under a file and a missing id are each not an object.
+        """
+        try:
+            info = os.stat(target)
+        except NotADirectoryError as exc:
+            raise FileNotFoundError(f"Object not found: {path}") from exc
         if not stat.S_ISREG(info.st_mode):
             raise FileNotFoundError(f"Object not found: {path}")
         return info.st_size

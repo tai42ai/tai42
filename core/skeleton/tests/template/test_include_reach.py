@@ -1,0 +1,109 @@
+"""``roots_reaching``: which held texts reach a set of targets, walking forward from the held texts only."""
+
+from __future__ import annotations
+
+import pytest
+from tai42_kit.settings import NotConfiguredError, require
+
+from tai42_skeleton.template.include_reach import ReferencesOf, reaches, roots_reaching
+from tai42_skeleton.template.render_cache import TemplateReferences
+
+
+class _Texts:
+    """References by id, recording each id read; an id it does not hold holds no template."""
+
+    def __init__(self, references: dict[str, TemplateReferences]) -> None:
+        self._references = references
+        self.read: list[str] = []
+
+    async def __call__(self, template_id: str) -> TemplateReferences | None:
+        self.read.append(template_id)
+        return self._references.get(template_id)
+
+
+def _names(*literal: str, computed: bool = False) -> TemplateReferences:
+    return TemplateReferences(frozenset(literal), computed)
+
+
+async def test_a_root_in_the_targets_is_neither_read_nor_answered() -> None:
+    texts = _Texts({"a": _names("b")})
+
+    assert await roots_reaching(frozenset({"a"}), frozenset({"a"}), texts) == frozenset()
+    assert texts.read == []
+
+
+async def test_a_root_reaches_a_target_at_depth_two() -> None:
+    texts = _Texts({"top": _names("a"), "a": _names("b"), "b": _names(), "other": _names("x")})
+
+    assert await roots_reaching(frozenset({"top", "other"}), frozenset({"b"}), texts) == frozenset({"top"})
+    assert sorted(texts.read) == ["a", "other", "top", "x"]
+
+
+async def test_a_cycle_ends_and_each_text_is_read_once() -> None:
+    texts = _Texts({"a": _names("b"), "b": _names("a", "c"), "c": _names("a")})
+
+    assert await roots_reaching(frozenset({"a", "c"}), frozenset({"t"}), texts) == frozenset()
+    assert sorted(texts.read) == ["a", "b", "c"]
+
+
+async def test_an_id_that_holds_no_template_reaches_nothing() -> None:
+    texts = _Texts({"top": _names("gone")})
+
+    assert await roots_reaching(frozenset({"top"}), frozenset({"t"}), texts) == frozenset()
+    assert sorted(texts.read) == ["gone", "top"]
+
+
+async def test_a_name_given_by_an_expression_links_nothing_and_literal_siblings_are_followed() -> None:
+    texts = _Texts({"top": _names("a", computed=True), "a": _names("t")})
+
+    assert await roots_reaching(frozenset({"top"}), frozenset({"t"}), texts) == frozenset({"top"})
+    assert await roots_reaching(frozenset({"top"}), frozenset({"x"}), texts) == frozenset()
+
+
+async def test_the_targets_are_never_read() -> None:
+    texts = _Texts({"top": _names("t"), "t": _names("u")})
+
+    assert await roots_reaching(frozenset({"top"}), frozenset({"t", "u"}), texts) == frozenset({"top"})
+    assert texts.read == ["top"]
+
+
+async def _unset(template_id: str) -> TemplateReferences | None:
+    require(None, "sample storage", "SAMPLE_STORAGE_ROOT")
+    raise AssertionError
+
+
+async def _one_unreachable(template_id: str) -> TemplateReferences | None:
+    if template_id == "b":
+        raise OSError("b unreachable")
+    return _names()
+
+
+async def _each_unreachable(template_id: str) -> TemplateReferences | None:
+    raise OSError(f"{template_id} unreachable")
+
+
+async def _roots_reaching(references_of: ReferencesOf) -> object:
+    return await roots_reaching(frozenset({"a", "b"}), frozenset({"t"}), references_of)
+
+
+async def _reaches(references_of: ReferencesOf) -> object:
+    return await reaches(frozenset({"a", "b"}), "t", references_of)
+
+
+@pytest.mark.parametrize("walk", [_roots_reaching, _reaches], ids=["roots_reaching", "reaches"])
+async def test_an_unset_provider_setting_propagates_as_itself_for_several_reads(walk) -> None:
+    with pytest.raises(NotConfiguredError, match=r"^sample storage is not configured: set SAMPLE_STORAGE_ROOT\.$"):
+        await walk(_unset)
+
+
+@pytest.mark.parametrize("walk", [_roots_reaching, _reaches], ids=["roots_reaching", "reaches"])
+async def test_a_lone_read_failure_among_several_propagates_as_itself(walk) -> None:
+    with pytest.raises(OSError, match=r"^b unreachable$"):
+        await walk(_one_unreachable)
+
+
+@pytest.mark.parametrize("walk", [_roots_reaching, _reaches], ids=["roots_reaching", "reaches"])
+async def test_read_failures_that_land_together_propagate_as_their_group(walk) -> None:
+    with pytest.raises(ExceptionGroup) as caught:
+        await walk(_each_unreachable)
+    assert sorted(str(error) for error in caught.value.exceptions) == ["a unreachable", "b unreachable"]

@@ -18798,7 +18798,7 @@
       },
       "StateTemplateDocument": {
         "additionalProperties": false,
-        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, read regime\n(``reads``), attach-time ``declarations`` and ``trace`` switch the platform owns, plus\n``template_jq`` (named jq programs — ``input``-purpose reads and ``update``-purpose record\noperations) and ``reconcile`` (how a declarations edit settles open records) that give the\nrecord its meaning. A template is data end to end: the states API serves an input-purpose\nresult for a subject and applies an update-purpose program to a subject generically, so a\ntemplate is usable through the API with no other engine. ``extra=\"forbid\"`` refuses any key\noutside these.\n\n``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree\nunder each attachment of the template is read only by the template's own ``input`` programs\n(the platform evaluates them over the record) and changed only by its ``update`` programs\n(applied through the platform's apply chokepoint): a consumer's own jq never holds that\nsubtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads\nthe subtree. The model carries the value; the doors that admit consumer jq enforce it.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
+        "description": "A state-template document: a reusable schema fragment and the programs that give records meaning.\n\nIt carries the reusable schema fragment plus the parameters, write regimes, read regime\n(``reads``), attach-time ``declarations`` and ``trace`` switch the platform owns, plus\n``template_jq`` (named jq programs — ``input``-purpose reads and ``update``-purpose record\noperations) and ``reconcile`` (how a declarations edit settles open records) that give the\nrecord its meaning. A template is data end to end: the states API serves an input-purpose\nresult for a subject and applies an update-purpose program to a subject generically, so a\ntemplate is usable through the API with no other engine. ``extra=\"forbid\"`` refuses any key\noutside these.\n\n``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree\nunder each attachment of the template is read only by the template's own ``input`` programs\n(the platform's door evaluates them, or a consumer's jq calls them) and changed only by its ``update`` programs\n(applied through the platform's apply chokepoint): a consumer's own jq never holds that\nsubtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads\nthe subtree. The model carries the value; the doors that admit consumer jq enforce it.\n\nThe wire key ``schema`` is the attribute ``schema_`` (alias). The ``declarations``,\n``template_jq`` and ``reconcile`` sections carry their served sub-shapes\n(:class:`StateTemplateDeclarations`, :class:`StateTemplateJq`,\n:class:`StateTemplateReconcile`); the skeleton store does the semantic validation (jq\ncompilation, regime/record path resolution against the fragment) these models do not.",
         "properties": {
           "declarations": {
             "anyOf": [
@@ -42493,7 +42493,7 @@
         ]
       },
       "post": {
-        "description": "Store text OR base64-decoded bytes under ``resource_id`` (overwrite on reuse).\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide.",
+        "description": "Store text OR base64-decoded bytes under ``resource_id`` (overwrite on reuse).\n\nThe type/shape validation the tool schema cannot express — a non-empty ``id``,\nexactly one content field, and each field's type — is enforced here so the MCP\ntool edge carries it too; the HTTP route's extractor passes the raw body through\nto the same checks. The stored id's render state is evicted fleet-wide. A stored\nobject that uses the text and refuses the new content (a state template whose program\nbody is the text or includes it at any depth, when the content does not compile there)\nrefuses the write with a ``409`` naming it and why, storing nothing; a holder that\ncannot be read fails it with a ``500``.",
         "operationId": "post_api_storage_resources",
         "requestBody": {
           "content": {
@@ -42553,6 +42553,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
           },
           "501": {
             "content": {
@@ -44873,7 +44883,7 @@
     },
     "/api/upload-template": {
       "post": {
-        "description": "Write ``content`` to the template store under ``path`` (create or overwrite).\n\nThe write target is guarded against a root escape before it reaches the store.\n\nA template id cannot also name a directory that still holds templates: an\nupload whose ``path`` collides with such a directory is refused with a ``409``\nnaming the templates in the way, so the caller deletes them first.\n\nThe store write is a single durable act, but the compiled template is held in a\nper-worker cache, so the write is followed by a fleet ``evict_template`` broadcast:\nthis worker's local apply persists and evicts, and every sibling drops the stale\ncompilation on dispatch. The response embeds the per-worker fleet report so a\ncaller has deterministic proof the eviction propagated; an unconfirmed worker is\nlogged loudly, matching the reload broadcast.",
+        "description": "Write ``content`` to the template store under ``path`` (create or overwrite).\n\nThe write target is guarded against a root escape before it reaches the store.\n\nA template id cannot also name a directory that still holds templates: an\nupload whose ``path`` collides with such a directory is refused with a ``409``\nnaming the templates in the way, so the caller deletes them first. A stored object\nthat uses the text and refuses ``content`` (a state template whose program body is the\ntext or includes it at any depth, when the content does not compile there) refuses the\nwrite with a ``409`` naming it and why, storing nothing; a holder that cannot be read\nfails the write with a ``500``.\n\nThe store write is a single durable act, but the compiled template is held in a\nper-worker cache, so the write is followed by a fleet ``evict_template`` broadcast:\nthis worker's local apply persists and evicts, and every sibling drops the stale\ncompilation on dispatch. The response embeds the per-worker fleet report so a\ncaller has deterministic proof the eviction propagated; an unconfirmed worker is\nlogged loudly, matching the reload broadcast.",
         "operationId": "post_api_upload_template",
         "requestBody": {
           "content": {
@@ -44933,6 +44943,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
           },
           "501": {
             "content": {

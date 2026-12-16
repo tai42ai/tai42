@@ -33,6 +33,7 @@ from tai42_skeleton.app import error_envelope
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.server import TaiMCP
+from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
@@ -756,17 +757,17 @@ def test_resource_manager_caches_instance():
     rm.assert_called_once()
     args, kwargs = rm.call_args
     assert args == (b._storage_registry.provider,)
-    assert kwargs.keys() == {"on_evicted", "held_by"}
+    assert kwargs.keys() == {"on_evicted", "held_templates", "write_refused_by"}
     assert kwargs["on_evicted"] == b._fire_template_evicted
+    assert kwargs["write_refused_by"] is stored_text_write_refusals
 
-    # The held-by gather reads the registry of the serving epoch current at delete time,
+    # The held gather reads the registry of the serving epoch current at delete time,
     # not the one present when the manager was built.
     epoch_registry = MagicMock()
-    epoch_registry.holders_of = AsyncMock(return_value=["holder"])
+    epoch_registry.held_templates = AsyncMock(return_value={"t-1": ["holder"]})
     b._serving_core._template_delete_referee_registry = epoch_registry
-    ids = frozenset({"t-1"})
-    assert asyncio.run(kwargs["held_by"](ids)) == ["holder"]
-    epoch_registry.holders_of.assert_awaited_once_with(ids)
+    assert asyncio.run(kwargs["held_templates"]()) == {"t-1": ["holder"]}
+    epoch_registry.held_templates.assert_awaited_once_with()
 
 
 def test_extension_decorator_noops_registration_into_registry():

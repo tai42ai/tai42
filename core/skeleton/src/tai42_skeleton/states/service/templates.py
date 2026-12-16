@@ -3,8 +3,8 @@
 Stores and serves template documents. A template is validated once per stored ``version`` (an
 inline fragment's validated template is held in the catalog snapshot; a by-id fragment is
 resolved through the resource manager on use, so it follows the stored resource). A save renders
-and compiles every by-id ``check`` / ``template_jq`` / ``reconcile`` body — the point a stored
-resource can be fetched — re-validates every live attach, and writes the template with every
+and compiles every ``check`` / ``template_jq`` / ``reconcile`` body as the runtime renders it — the
+point a stored resource can be fetched — re-validates every live attach, and writes the template with every
 attached declaration's version bump in one transaction. The rendered template (every body as jq
 text, the input programs ordered) is served from the rendered-template cache.
 """
@@ -15,6 +15,7 @@ import copy
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
@@ -34,24 +35,16 @@ from tai42_contract.states.rendered import (
     RenderedTemplateJq,
 )
 from tai42_contract.template import TemplatedText, TemplateRenderError
-from tai42_kit.states.template_jq import TemplateJqCompileError, compile_template_jq, input_order, template_jq_prelude
-from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_util import compile_check
+from tai42_kit.states.template_jq import input_order, template_jq_prelude
 from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import TemplateEntry
+from tai42_skeleton.states.service.program_compile import compile_programs
 from tai42_skeleton.states.service.rendered import RenderedEntry, rendered_digest
 from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, _resolve_state_schema
-from tai42_skeleton.states.template_refs import state_template_template_refs
-from tai42_skeleton.states.templates import (
-    DECLARATIONS_CHECK_VARIABLES,
-    RECONCILE_JQ_VARIABLES,
-    StateTemplate,
-    compose_effective_schema,
-    validate_template,
-)
-from tai42_skeleton.states.templates.jq import template_jq_refusal
+from tai42_skeleton.states.template_refs import state_template_program_bodies, state_template_template_refs
+from tai42_skeleton.states.templates import StateTemplate, compose_effective_schema, validate_template
 from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.settings import template_cache_settings
 
@@ -65,6 +58,18 @@ def _document(body: dict[str, Any]) -> StateTemplateDocument:
         return StateTemplateDocument.model_validate(body)
     except ValidationError as exc:
         raise TemplateValidationError(str(exc)) from exc
+
+
+@dataclass(frozen=True)
+class ProgramBodyRefusal:
+    """A stored template that refuses a new content for a stored text its program bodies read.
+
+    ``sites`` are the program bodies of ``template`` that read the text; ``reason`` is the compile's refusal.
+    """
+
+    template: str
+    sites: tuple[str, ...]
+    reason: str
 
 
 class _TemplateMixin(_StatesServiceBase):
@@ -109,7 +114,7 @@ class _TemplateMixin(_StatesServiceBase):
         if cached is not None and cached.template is not None:
             return cached.template, cached
         resolved_body, by_id = await self._resolve_template_body(name, body)
-        template = await validate_template(resolved_body)
+        template = validate_template(resolved_body)
         entry = self._catalog.insert_template(
             name, TemplateEntry(version=version, body=body, template=None if by_id else template)
         )
@@ -171,99 +176,69 @@ class _TemplateMixin(_StatesServiceBase):
         await self._template_at(name, entry.version, entry.body)  # loud on a corrupt stored body
         return _document(entry.body)
 
-    @staticmethod
-    async def _compile_by_id_declarations_check(template: StateTemplate) -> None:
-        """Render and compile a by-id declarations ``check`` at the save door.
+    async def program_body_refusals(
+        self,
+        template_id: str,
+        content: str | bytes,
+        *,
+        templates: Mapping[str, StateTemplateDocument],
+        texts: Mapping[str, str],
+    ) -> list[ProgramBodyRefusal]:
+        """Every state template that refuses ``content`` stored at ``template_id``, by name.
 
-        The save door is the point that can fetch the stored resource an inline compile in
-        :func:`validate_template` cannot. An id that cannot be fetched or rendered fails the
-        save loudly, naming the field and the id; a rendered jq that does not compile is the same loud template
-        error validate raises for inline jq.
+        Judged on the store as the write leaves it: ``templates`` take the place of the stored
+        templates of their names, and ``texts`` the place of the stored texts at their ids, with
+        ``content`` at ``template_id``. A template is judged when one of its program bodies reads
+        ``template_id``: as the body itself, or as an ``{% include %}``/``{% extends %}``/
+        ``{% import %}`` target at any depth. It is compiled as its save compiles it
+        (:func:`compile_programs`), every body rendered with those texts in place; a compile
+        refusal is that template's refusal. Content that is not UTF-8 text is refused by every such
+        template. A stored template, or a text a body reads, that cannot be read raises.
         """
-        if template.declarations is None:
-            return
-        check = template.declarations.check
-        if check is None or check.id is None:
-            return
+        self._ensure_available()
+        manager = tai42_app.storage.resource_manager
+        candidates = {row["name"]: _document(row["body"]) for row in await self._store.list_templates()}
+        candidates.update(templates)
         try:
-            rendered = await tai42_app.storage.resource_manager.render_templated_text(check)
-        except TemplateRenderError as exc:
-            raise TemplateValidationError(f"template {template.name!r} declarations check {exc}") from exc
-        try:
-            await compile_check(rendered, variables=DECLARATIONS_CHECK_VARIABLES)
-        except JqProgramError as exc:
-            raise TemplateValidationError(
-                f"template {template.name!r} declarations check is not a valid jq expression: {exc}"
-            ) from exc
+            text = content if isinstance(content, str) else content.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        standing_in = {**texts, template_id: text} if text is not None else dict(texts)
+        holders: list[tuple[StateTemplateDocument, tuple[str, ...]]] = []
+        for name in sorted(candidates):
+            document = candidates[name]
+            sites = tuple(
+                [
+                    site
+                    for site, body in state_template_program_bodies(document)
+                    if await manager.reads_text(body, template_id, standing_in)
+                ]
+            )
+            if sites:
+                holders.append((document, sites))
+        if text is None:
+            return [
+                ProgramBodyRefusal(document.name, sites, "the new content is not UTF-8 text")
+                for document, sites in holders
+            ]
 
-    async def _render_program_body_at_save(
-        self, template: StateTemplate, program_name: str, text: TemplatedText
-    ) -> str:
-        """Render one ``template_jq`` program body at the save door.
+        async def render(body: TemplatedText) -> str:
+            return await manager.render_standing_in(body, standing_in)
 
-        The save door is the point that can fetch a stored resource an inline compile in
-        :func:`validate_template` cannot. An id that cannot be fetched or rendered fails the
-        save loudly naming the program and the id.
-        """
-        try:
-            return await tai42_app.storage.resource_manager.render_templated_text(text)
-        except TemplateRenderError as exc:
-            raise TemplateValidationError(f"template {template.name!r} template_jq {program_name!r} {exc}") from exc
-
-    async def _compile_by_id_template_jq(self, template: StateTemplate) -> None:
-        """Render and compile a by-id ``template_jq`` program at the save door.
-
-        When a program body is by-id, every program is rendered (the sibling prelude needs
-        each input body) and compiled by the kit's rule
-        (:func:`~tai42_kit.states.template_jq.compile_template_jq`); an id that cannot be fetched or
-        rendered fails the save loudly naming the program and the id, and a rendered jq that does not compile
-        is the same loud template error validate raises for inline jq. An all-inline
-        section is already compiled by :func:`validate_template`, so this is a no-op for it.
-        """
-        programs = template.template_jq
-        if not programs or all(p.jq.content is not None for p in programs.values()):
-            return
-        rendered = {name: await self._render_program_body_at_save(template, name, p.jq) for name, p in programs.items()}
-        try:
-            await compile_template_jq(programs, rendered)
-        except TemplateJqCompileError as exc:
-            raise TemplateValidationError(f"template {template.name!r} {template_jq_refusal(exc)}") from exc
-
-    async def _compile_by_id_reconcile(self, template: StateTemplate) -> None:
-        """Render and compile a by-id ``reconcile`` program at the save door.
-
-        The save door is the point that can fetch a stored resource an inline compile in
-        :func:`validate_template` cannot. An id that cannot be fetched or rendered fails the
-        save loudly naming the program and the id; a rendered jq that does not compile is the
-        same loud template error validate raises for inline jq. An inline program is already compiled
-        by :func:`validate_template`.
-        """
-        if template.reconcile is None:
-            return
-        for label, text in (
-            ("orphans", template.reconcile.orphans),
-            ("close", template.reconcile.close),
-            ("resolutions", template.reconcile.resolutions),
-        ):
-            if text.id is None:
-                continue
+        refusals: list[ProgramBodyRefusal] = []
+        for document, sites in holders:
             try:
-                rendered = await tai42_app.storage.resource_manager.render_templated_text(text)
-            except TemplateRenderError as exc:
-                raise TemplateValidationError(f"template {template.name!r} reconcile {label} {exc}") from exc
-            try:
-                await compile_check(rendered, variables=RECONCILE_JQ_VARIABLES[label])
-            except JqProgramError as exc:
-                raise TemplateValidationError(
-                    f"template {template.name!r} reconcile {label} is not a valid jq expression: {exc}"
-                ) from exc
+                await compile_programs(document, render)
+            except TemplateValidationError as exc:
+                refusals.append(ProgramBodyRefusal(document.name, sites, str(exc)))
+        return refusals
 
     async def _validated_template_write(self, doc: StateTemplateDocument) -> tuple[StateTemplate, dict[str, Any]]:
         """Validate a template document for storing: ``(template, stored_body)``.
 
         The fragment ``schema`` is the ``TemplatedText | dict`` union: a by-id fragment is resolved
-        for structural validation and every by-id ``check`` / ``template_jq`` / ``reconcile`` body is
-        rendered and compiled here, the point a stored resource can be fetched (an id that cannot
+        for structural validation and every ``check`` / ``template_jq`` / ``reconcile`` body, by id
+        or inline, is rendered and compiled here, the point a stored resource can be fetched (an id that cannot
         be fetched or rendered fails loudly, naming the template). The stored body is the canonical
         document carrying the ORIGINAL union fragment, so a read serves a by-id reference back unchanged.
         Every id the document names that the store lacks raises :class:`TemplateValidationError` first.
@@ -275,10 +250,8 @@ class _TemplateMixin(_StatesServiceBase):
         )
         body = doc.model_dump(by_alias=True)
         resolved_body, _by_id = await self._resolve_template_body(doc.name, body)
-        template = await validate_template(resolved_body)
-        await self._compile_by_id_declarations_check(template)
-        await self._compile_by_id_template_jq(template)
-        await self._compile_by_id_reconcile(template)
+        template = validate_template(resolved_body)
+        await compile_programs(template, tai42_app.storage.resource_manager.render_templated_text)
         return template, {**template.to_document(), "schema": body["schema"]}
 
     async def jq_library_referee(self, changes: Mapping[str, str | None]) -> list[str]:

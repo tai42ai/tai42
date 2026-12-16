@@ -314,11 +314,11 @@ async def test_a_blob_a_stored_object_names_is_kept_until_the_holder_is_removed(
     await _put(store, "held", pending=False, message_id="msg-1", expiry_at=1000.0)
     held = {_blob("held")}
 
-    async def _referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-        return [
-            ReferenceHolder(kind="hook", tag="hooks", name="h", summary=f"hook 'h' names {blob!r} at condition")
-            for blob in sorted(ids & held)
-        ]
+    async def _referee() -> dict[str, list[ReferenceHolder]]:
+        return {
+            blob: [ReferenceHolder(kind="hook", tag="hooks", name="h", summary=f"hook 'h' names {blob!r} at condition")]
+            for blob in held
+        }
 
     referees.register(_referee)
 

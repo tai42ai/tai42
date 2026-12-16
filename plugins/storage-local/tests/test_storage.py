@@ -168,6 +168,15 @@ async def test_a_directory_is_not_an_object(storage, storage_root):
     assert await storage.stat("jq/fetch.jq") == ObjectStat(content_type=None, size=6)
 
 
+@pytest.mark.parametrize("load", ["load", "load_bytes", "load_object", "stat"])
+@pytest.mark.parametrize("path", ["jq", "jq/fetch.jq/inner"], ids=["a-directory", "under-a-file"])
+async def test_an_id_that_is_not_a_regular_file_is_not_found(storage, storage_root, load, path):
+    (storage_root / "jq").mkdir()
+    (storage_root / "jq" / "fetch.jq").write_text(".items")
+    with pytest.raises(FileNotFoundError, match=f"^Object not found: {path}$"):
+        await getattr(storage, load)(path)
+
+
 # --- load_range ---------------------------------------------------------------
 
 

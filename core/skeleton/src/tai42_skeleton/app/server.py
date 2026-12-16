@@ -48,6 +48,7 @@ from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.media_facet import MediaFacet
 from tai42_skeleton.app.serving_core import ServingCore, record_sse_surface, record_streamable_http_surface
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
+from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware, bind_sse_session_ender
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.jq_library import StoredJqLibrary
@@ -498,7 +499,8 @@ class TaiMCP(TaiMCPLifecycleMixin):
             self._resource_manager_cache = ResourceManager(
                 self._storage_registry.provider,
                 on_evicted=self._fire_template_evicted,
-                held_by=lambda ids: self._template_delete_referee_registry.holders_of(ids),
+                held_templates=lambda: self._template_delete_referee_registry.held_templates(),
+                write_refused_by=stored_text_write_refusals,
             )
         return self._resource_manager_cache
 

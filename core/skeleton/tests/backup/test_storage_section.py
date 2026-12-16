@@ -20,13 +20,13 @@ from tai42_contract.app import tai42_app
 from tai42_contract.storage import ObjectStat, Storage, StoragePathConflictError
 from tai42_contract.template import TemplateEviction
 
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.listing import keys_under
 from .._fakes.recording_storage import RecordingStorage
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 
@@ -125,14 +125,16 @@ def _bound(manager: object, *, not_backed_up: frozenset[str] = frozenset(), unli
 
 def _manager(store: Storage, evictions: list[TemplateEviction] | None = None) -> ResourceManager:
     sink = evictions if evictions is not None else []
-    return ResourceManager(store, on_evicted=sink.append, held_by=app_held_by)
+    return ResourceManager(
+        store, on_evicted=sink.append, held_templates=app_held_templates, write_refused_by=app_write_refused_by
+    )
 
 
 async def test_export_reads_each_object_with_its_type_in_one_provider_read() -> None:
     store = RecordingStorage({"greeting.j2": (b"hello", "text/plain"), "assets/logo": (_PNG, "image/png")})
 
     with _bound(_manager(store)):
-        await sections._export_storage()
+        await storage_section.export_storage()
 
     reads = [call for call in store.calls if call[0] != "list"]
     assert sorted(reads) == [("load_object", "assets/logo"), ("load_object", "greeting.j2")]
@@ -145,7 +147,7 @@ async def test_export_carries_text_as_text_and_other_bytes_as_base64_with_the_st
     await store.upload_bytes("assets/logo", _PNG, "image/png")
 
     with _bound(_manager(store)):
-        payload = await sections._export_storage()
+        payload = await storage_section.export_storage()
 
     assert payload == {
         "greeting.j2": {"content_text": "hello {{ name }}", "content_type": "text/plain; charset=utf-8"},
@@ -158,7 +160,7 @@ async def test_export_reads_a_stored_id_that_looks_like_a_url_scheme_as_a_stored
     await store.upload_bytes("notes:2026.txt", b"plain", "text/plain")
 
     with _bound(_manager(store)):
-        payload = await sections._export_storage()
+        payload = await storage_section.export_storage()
 
     assert payload == {"notes:2026.txt": {"content_text": "plain", "content_type": "text/plain"}}
 
@@ -168,7 +170,7 @@ async def test_export_storage_failure_propagates() -> None:
     await store.upload_bytes("greeting.j2", b"hello", "text/plain")
 
     with _bound(_manager(store)), pytest.raises(ConnectionError, match="store unreachable"):
-        await sections._export_storage()
+        await storage_section.export_storage()
 
 
 async def test_export_then_restore_reproduces_every_object_byte_equal_with_its_type() -> None:
@@ -176,12 +178,12 @@ async def test_export_then_restore_reproduces_every_object_byte_equal_with_its_t
     await source.upload_bytes("greeting.j2", "hëllo {{ name }}".encode(), "text/x-jinja")
     await source.upload_bytes("assets/logo", _PNG, "image/png")
     with _bound(_manager(source)):
-        payload = await sections._export_storage()
+        payload = await storage_section.export_storage()
 
     target = _MemoryStorage()
     evictions: list[TemplateEviction] = []
     with _bound(_manager(target, evictions)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section.import_storage(payload)
 
     assert (report.created, report.updated, report.skipped, report.errors) == (2, 0, 0, [])
     assert target.objects == source.objects
@@ -209,7 +211,7 @@ async def test_malformed_entry_is_a_per_path_rejection_and_the_rest_restores(ent
     payload = {"broken.bin": entry, "clean.j2": {"content_text": "fine", "content_type": "text/plain"}}
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section.import_storage(payload)
 
     assert (report.created, report.skipped) == (1, 1)
     assert len(report.errors) == 1
@@ -226,7 +228,7 @@ async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection() -> 
     }
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section.import_storage(payload)
 
     assert (report.created, report.skipped) == (1, 1)
     assert report.errors == [
@@ -260,7 +262,7 @@ async def test_restore_conflict_is_recorded_and_restore_continues() -> None:
     }
 
     with _bound(renderer), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section.import_storage(payload)
 
     # The colliding id is a per-path skip with a loud error; the clean id still restores.
     assert report.skipped == 1
@@ -295,7 +297,7 @@ async def test_export_skips_a_not_backed_up_prefix_without_reading_it() -> None:
     store.reads.clear()
 
     with _bound(_manager(store), not_backed_up=_MEDIA):
-        payload = await sections._export_storage()
+        payload = await storage_section.export_storage()
 
     assert payload == {"notes/b.txt": {"content_text": "kept", "content_type": "text/plain"}}
     assert "inbound-media/a" not in store.reads
@@ -310,7 +312,7 @@ async def test_restore_refuses_a_row_under_a_not_backed_up_prefix_and_restores_t
     }
 
     with _bound(_manager(target), not_backed_up=_MEDIA), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section.import_storage(payload)
 
     assert report.skipped == 1
     assert report.created == 1
@@ -321,7 +323,7 @@ async def test_restore_refuses_a_row_under_a_not_backed_up_prefix_and_restores_t
 async def test_restore_refuses_a_marked_row_before_reading_its_value() -> None:
     target = _MemoryStorage()
     with _bound(_manager(target), not_backed_up=_MEDIA), import_mode("overwrite"):
-        report = await sections._import_storage({"inbound-media/x": "not an entry"})
+        report = await storage_section.import_storage({"inbound-media/x": "not an entry"})
 
     assert report.errors == [_marked_refusal("inbound-media/x", "inbound-media/")]
     assert target.objects == {}
@@ -333,7 +335,7 @@ async def test_a_non_canonical_row_naming_a_marked_prefix_is_refused_by_the_key_
     payload = {path: {"content_text": "sneaky", "content_type": None}}
 
     with _bound(_manager(target), not_backed_up=_MEDIA), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section.import_storage(payload)
 
     message = f"non-canonical store key {path!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
     assert report.errors == [f"template {path!r}: {message}"]
@@ -348,13 +350,13 @@ async def test_a_plugin_declared_prefix_is_left_out_of_export_and_restore() -> N
     marks = frozenset({"plugin-cache/"})
 
     with _bound(_manager(source), not_backed_up=marks):
-        payload = await sections._export_storage()
+        payload = await storage_section.export_storage()
     assert list(payload) == ["notes/b.txt"]
 
     target = _MemoryStorage()
     rows = {**payload, "plugin-cache/blob": {"content_text": "volatile", "content_type": None}}
     with _bound(_manager(target), not_backed_up=marks), import_mode("overwrite"):
-        report = await sections._import_storage(rows)
+        report = await storage_section.import_storage(rows)
     assert report.errors == [_marked_refusal("plugin-cache/blob", "plugin-cache/")]
     assert target.objects == {"notes/b.txt": b"kept"}
 
@@ -364,11 +366,11 @@ async def test_a_prefix_marked_only_unlisted_is_exported_and_restored() -> None:
     await source.upload_bytes("hidden/a.txt", b"hidden", "text/plain")
 
     with _bound(_manager(source), unlisted=frozenset({"hidden/"})):
-        payload = await sections._export_storage()
+        payload = await storage_section.export_storage()
     assert payload == {"hidden/a.txt": {"content_text": "hidden", "content_type": "text/plain"}}
 
     target = _MemoryStorage()
     with _bound(_manager(target), unlisted=frozenset({"hidden/"})), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section.import_storage(payload)
     assert (report.created, report.errors) == (1, [])
     assert target.objects == {"hidden/a.txt": b"hidden"}

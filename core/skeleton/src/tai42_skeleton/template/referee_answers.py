@@ -32,4 +32,20 @@ def checked_holders(referee: object, answer: object) -> list[ReferenceHolder]:
     return answer
 
 
-__all__ = ["checked_holders", "is_holder_list", "referee_name"]
+def checked_held(referee: object, answer: object) -> dict[str, list[ReferenceHolder]]:
+    """``answer`` when it maps non-empty ids to lists of ``ReferenceHolder``.
+
+    Any other answer raises ``TypeError`` naming ``referee``.
+    """
+    if not (
+        isinstance(answer, dict)
+        and all(isinstance(key, str) and key and is_holder_list(holders) for key, holders in answer.items())
+    ):
+        raise TypeError(
+            f"referee {referee_name(referee)} answered {answer!r}; "
+            "a referee answers a dict of held ids to lists of ReferenceHolder"
+        )
+    return answer
+
+
+__all__ = ["checked_held", "checked_holders", "is_holder_list", "referee_name"]

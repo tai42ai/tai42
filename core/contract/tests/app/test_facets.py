@@ -939,6 +939,15 @@ def test_storage_prefix_marks_and_referee_signatures():
     assert "``ValueError``" in (inspect.getdoc(AppStorage.mark_not_backed_up) or "")
 
 
+def test_a_template_delete_referee_is_asked_nothing_and_answers_holders_by_held_id():
+    from collections.abc import Awaitable
+    from typing import get_args
+
+    from tai42_contract.tools import ReferenceHolder, TemplateDeleteReferee
+
+    assert get_args(TemplateDeleteReferee) == ([], Awaitable[dict[str, list[ReferenceHolder]]])
+
+
 def test_template_ref_is_frozen_and_refuses_an_empty_id_or_site_and_extra_fields():
     from pydantic import ValidationError
 
