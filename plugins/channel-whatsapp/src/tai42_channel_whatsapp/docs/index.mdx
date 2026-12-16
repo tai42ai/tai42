@@ -338,8 +338,9 @@ the turn (not a param).
 A message sent as a reply to an earlier one carries Meta's `context.id`, the `wamid` of
 the message it quotes. The channel hands that id to the platform beside the message (never
 as an entry parameter), and the platform resolves it against the conversation's own records
-into a typed `reply_to` (`{message_id, status, text}`): a `tool` target reads it in its
-payload; an `agent` or `session` target's session reads the message alone. An interactive tap (a reply button or a
+into a typed `reply_to` (`{message_id, status, text}`) on the turn's payload, which a route's
+`start_expr` reads on every target kind; with no `start_expr`, an `agent` or `session`
+target's session reads the message alone. An interactive tap (a reply button or a
 list row), a template quick-reply and a completed Flow carry the `context.id` of the message
 that held the buttons or the Flow, so each is a reply to that message.
 

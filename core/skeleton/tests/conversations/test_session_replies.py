@@ -17,10 +17,9 @@ from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.sessions.address_reply import SessionReply
 
 from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire, create_record
+from .thread_records import ADDRESS, IDENTITY, THREAD
 
 pytestmark = pytest.mark.usefixtures("conversations_env")
-
-_ADDRESS = "+15550002222"
 
 
 def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
@@ -29,7 +28,7 @@ def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
     return SessionReply(
         reply_id=reply_id,
         route_name="line",
-        address=_ADDRESS,
+        address=ADDRESS,
         text=text,  # type: ignore[arg-type]
         session_id=fields.pop("session_id", None if text is None else "s1"),  # type: ignore[arg-type]
         **fields,  # type: ignore[arg-type]
@@ -51,11 +50,11 @@ async def test_a_text_is_minted_as_an_operator_record_and_delivered_from_the_rou
         False,
     )
     assert (record.answer_status, record.answer, record.inbound_text) == ("answered", "the answer", "")
-    assert (record.route_name, record.client_address, record.thread_id) == ("line", _ADDRESS, f"bridge:line:{_ADDRESS}")
+    assert (record.route_name, record.client_address, record.thread_id) == ("line", ADDRESS, THREAD)
     assert record.engine_originated is False
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert [(sent.message, sent.recipient, sent.sender_identity) for sent in channel.sends] == [
-        ("the answer", _ADDRESS, "+15550001111")
+        ("the answer", ADDRESS, IDENTITY)
     ]
 
 
@@ -163,9 +162,9 @@ def _message(message_id: str) -> ConversationRecord:
         message_id=message_id,
         route_name="line",
         door=channel_door("twilio"),
-        thread_id=f"bridge:line:{_ADDRESS}",
-        client_address=_ADDRESS,
-        our_identity="+15550001111",
+        thread_id=THREAD,
+        client_address=ADDRESS,
+        our_identity=IDENTITY,
         provider_message_id=f"P-{message_id}",
         origin="client",
         inbound_text="hi",

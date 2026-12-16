@@ -14,9 +14,8 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.operations.sessions import media_binding
-from tai42_skeleton.sessions import route_turn
+from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.sessions import media_binding, route_turn
 from tai42_skeleton.sessions.actor.route_turns import shape_turn_input
 from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
@@ -49,13 +48,16 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         calls.append((media_id, input_id))
         return metas[media_id]
 
-    monkeypatch.setattr(media_binding, "caller", lambda: "alice")
     monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
         media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )
     monkeypatch.setattr(media_binding, "bind_media_to_input", bind)
     return calls
+
+
+# The identity the turn acts as: alice's.
+_ALICE = CallerIdentity(user_id="alice", principal="alice")
 
 
 def _held() -> Any:
@@ -81,7 +83,7 @@ async def test_the_owner_s_own_file_the_start_program_adds_is_bound_to_the_input
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["own-1"]))
 
-    shaping = await shape_turn_input(_held(), _row(), DEPLOYMENT_IDENTITY)
+    shaping = await shape_turn_input(_held(), _row(), _ALICE)
 
     assert (shaping.failure, shaping.no_input) == (None, False)
     assert bound == [("own-1", "i-1")]
@@ -92,7 +94,7 @@ async def test_a_media_the_platform_does_not_hold_fails_the_start_program(
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["gone-1"]))
 
-    shaping = await shape_turn_input(_held(), _row(), DEPLOYMENT_IDENTITY)
+    shaping = await shape_turn_input(_held(), _row(), _ALICE)
 
     assert isinstance(shaping.failure, StartProgramError)
     assert str(shaping.failure) == (
@@ -101,11 +103,23 @@ async def test_a_media_the_platform_does_not_hold_fails_the_start_program(
     assert bound == []
 
 
+async def test_a_media_added_on_a_turn_that_acts_as_no_principal_fails_the_start_program(
+    monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
+) -> None:
+    monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["own-1"]))
+
+    shaping = await shape_turn_input(_held(), _row(), CallerIdentity(user_id="alice"))
+
+    assert isinstance(shaping.failure, StartProgramError)
+    assert str(shaping.failure) == "start_expr built media for a turn that acts as no principal"
+    assert bound == []
+
+
 async def test_a_start_program_that_builds_no_input_marks_the_shaping(
     monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute([], builds_none=True))
 
-    shaping = await shape_turn_input(_held(), _row(), DEPLOYMENT_IDENTITY)
+    shaping = await shape_turn_input(_held(), _row(), _ALICE)
 
     assert (shaping.no_input, shaping.opened, shaping.failure) == (True, None, None)

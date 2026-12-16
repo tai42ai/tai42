@@ -17,7 +17,6 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions.media_ingest import bind_media_to_input
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.sessions.session_views import caller
 from tai42_skeleton.sessions.kind_registry import kind_reads_images
 
 
@@ -37,12 +36,11 @@ async def _usable(media_id: str, principal: str, *, route_delivered: bool) -> In
 
 
 async def bind_input_media(
-    record: SessionRecord, input_id: str, media_ids: Sequence[str], *, route_delivered: bool
+    record: SessionRecord, input_id: str, media_ids: Sequence[str], *, principal: str, route_delivered: bool
 ) -> None:
-    """Bind each attachment to the input ``input_id``; refuse one not the caller's and an image the kind reads not."""
+    """Bind each attachment to ``input_id``; refuse one not ``principal``'s and an image the kind reads not."""
     if not media_ids:
         return
-    principal = caller()
     metas = [await _usable(media_id, principal, route_delivered=route_delivered) for media_id in media_ids]
     if not kind_reads_images(record.kind) and any(meta.kind is MediaKind.IMAGE for meta in metas):
         raise BadRequestError(f"kind {record.kind} accepts no images")

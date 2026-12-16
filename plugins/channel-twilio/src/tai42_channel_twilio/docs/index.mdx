@@ -149,8 +149,9 @@ On WhatsApp, a message sent as a reply to a message from the last 7 days carries
 `OriginalRepliedMessageSid`, the `MessageSid` of the message it quotes. The channel hands that
 sid to the platform beside the message, on every media item of the message too, and the
 platform resolves it against the conversation's own records into a typed `reply_to`
-(`{message_id, status, text}`): a `tool` target reads it in its payload; an `agent` or
-`session` target's session reads the message alone. When the reply answers a pending question,
+(`{message_id, status, text}`) on the turn's payload, which a route's `start_expr` reads on
+every target kind; with no `start_expr`, an `agent` or `session` target's session reads the
+message alone. When the reply answers a pending question,
 the asker receives the same `reply_to` beside the unchanged answer. An SMS has no reply field, so it quotes nothing, and
 the channel sends no tappable buttons, so no tap arrives.
 

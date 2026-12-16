@@ -1,4 +1,7 @@
-"""A thread's records as a read of its unseen meets them: a participant's message, an operator's line and a send."""
+"""A thread's records as a read of its unseen meets them: a participant's message, an operator's line and a send.
+
+:func:`seed` creates them in the real record store.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +12,9 @@ from tai42_contract.conversations import channel_door
 from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 
+from .conftest import _store, create_record
+
+T = 1_700_000_000.0
 THREAD = "bridge:line:+15550002222"
 ADDRESS = "+15550002222"
 IDENTITY = "+15550001111"
@@ -139,3 +145,10 @@ def send_record(
         target_kind=None if session is None else "session",
         target_name=session,
     )
+
+
+async def seed(*records: ConversationRecord) -> None:
+    """Create ``records``, one at intake holding its intake lease as the door creates it."""
+    for record in records:
+        lease = "intake-1" if record.delivery_status is DeliveryStatus.ACCEPTED else None
+        await create_record(_store(), record, intake_token=lease)

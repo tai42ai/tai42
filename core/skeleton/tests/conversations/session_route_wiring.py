@@ -18,8 +18,9 @@ from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.turn import accessors
+from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedLine
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening
+from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 
 from ..tools._fake_states_facet import FakeStates, fake_app
@@ -30,12 +31,10 @@ from .conftest import (
     _store,
     _wire,
     admits_no_media,
-    create_record,
     serve_stores,
 )
 from .thread_records import THREAD, client_record, operator_record, session_reply_record, started_record
 
-T = 1_700_000_000.0
 SESSION = "s-1"
 
 
@@ -172,13 +171,6 @@ def operator_send(message_id: str, at: float, *, thread: str = THREAD) -> Conver
     )
 
 
-async def seed(*records: ConversationRecord) -> None:
-    """Create ``records``, one at intake holding its intake lease as the door creates it."""
-    for record in records:
-        lease = "intake-1" if record.delivery_status is DeliveryStatus.ACCEPTED else None
-        await create_record(_store(), record, intake_token=lease)
-
-
 def turn_opening(
     message_id: str, text: str = "now", *, session: str = SESSION, queued: Iterable[str] = ()
 ) -> RouteTurnOpening:
@@ -196,6 +188,12 @@ def turn_opening(
         read_queued=read_queued,
         admit_media=admits_no_media,
     )
+
+
+def bound_input(opened: OpenedRouteTurn) -> BoundInput:
+    """The bound input ``opened``'s turn holds, as its holder applies the binding's updates at the turn's end."""
+    assert opened.binding is not None
+    return BoundInput(opened.binding, opened.input)
 
 
 def said(lines: list[ShapedLine]) -> list[tuple[str, str]]:

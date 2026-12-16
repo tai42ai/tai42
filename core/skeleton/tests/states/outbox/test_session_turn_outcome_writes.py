@@ -19,51 +19,34 @@ from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_contract.conversations import TargetConversationConfig, channel_door
-from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
+from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.session_replies import send_session_reply
-from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
-from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
+from tai42_skeleton.sessions.route_turn import OpenedRouteTurn
 
-from ...conversations.conftest import (
-    FakeChannel,
-    FakeManager,
-    _channel_route,
-    _store,
-    _wire,
-    admits_no_media,
-    create_record,
-    opened_route_turn,
-    serve_stores,
+from ...conversations.conftest import FakeChannel, _store, opened_route_turn
+from ...conversations.session_route_wiring import (
+    SESSION,
+    bound_input,
+    client_message,
+    delivered_message,
+    session_route,
+    state_binding,
+    turn_opening,
+    wire_session_route,
 )
+from ...conversations.thread_records import ADDRESS, seed
 from ...tools._fake_states_facet import fake_app
 from .conftest import OutboxBed, execute
 
 pytestmark = pytest.mark.integration
-
-THREAD = "bridge:line:+15550002222"
-SESSION = "s-1"
-_ADDRESS = "+15550002222"
-
-
-class _Configs:
-    def __init__(self, binding: StateBinding) -> None:
-        self._binding = binding
-
-    async def get(self, target_kind: str, target_name: str) -> TargetConversationConfig:
-        return TargetConversationConfig(
-            target_kind=target_kind,  # type: ignore[arg-type]
-            target_name=target_name,
-            state_binding=self._binding,
-        )
 
 
 class _Channel(FakeChannel):
@@ -86,12 +69,11 @@ class _Channel(FakeChannel):
 
 @dataclass
 class _Line:
-    """The route's world: the bed's state its binding marks, the channel its replies go out on, its routes, and the
-    id of the session's input the turn on ``m1``'s message runs."""
+    """The route's world: the bed's state its binding marks, the channel its replies go out on, and the id of the
+    session's input the turn on ``m1``'s message runs."""
 
     bed: OutboxBed
     channel: _Channel
-    manager: FakeManager
     redis: Any
     input_id: str
 
@@ -115,98 +97,36 @@ async def line(
     The binding injects the mark the record holds into the input's text and holds one update ``on: outcome``.
     """
     conversations_env.seed_route("line")
-    binding = StateBinding(
-        states=[
-            StateAttach(
-                state=marks.state,
-                input_injections=[
-                    StateInjection(jq=TemplatedText(content='"\\(.m.note // "none")|\\($input.text)"'), into="text")
-                ],
-                updates=[
-                    StateUpdate(template_jq="mark", adapter=TemplatedText(content='{label: "answered"}'), on="outcome")
-                ],
-            )
-        ]
+    binding = state_binding(
+        state=marks.state,
+        input_injections=[
+            StateInjection(jq=TemplatedText(content='"\\(.m.note // "none")|\\($input.text)"'), into="text")
+        ],
+        updates=[StateUpdate(template_jq="mark", adapter=TemplatedText(content='{label: "answered"}'), on="outcome")],
     )
-    target_name = SESSION if target_kind == "session" else "helper"
-    route = _channel_route(target_kind=target_kind).model_copy(update={"target_name": target_name})  # type: ignore[arg-type]
-    manager = serve_stores(FakeManager(route), target_configs=_Configs(binding))
     channel = _Channel()
-    _wire(monkeypatch, manager, channel)
-    monkeypatch.setattr(accessors, "_app", lambda: fake_app(marks.svc))  # type: ignore[arg-type]
-    return _Line(
-        bed=marks, channel=channel, manager=manager, redis=conversations_env, input_id=f"in-{uuid.uuid4().hex}"
-    )
-
-
-def _delivered(message_id: str, at: float, *, at_intake: bool = False) -> ConversationRecord:
-    """A message delivered as the session's input: ``silent``, its reply the session's, ``target_action`` ``none``.
-
-    ``at_intake`` seeds it before its delivery's write landed: no outcome yet.
-    """
-    landing: dict[str, Any] = (
-        {"delivery_status": DeliveryStatus.ACCEPTED}
-        if at_intake
-        else {
-            "delivery_status": DeliveryStatus.SILENT,
-            "reply_pending": True,
-            "target_action": "none",
-            "target_kind": "session",
-            "target_name": SESSION,
-        }
-    )
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=THREAD,
-        client_address=_ADDRESS,
-        our_identity="+15550001111",
-        provider_message_id=f"P-{message_id}",
-        origin="client",
-        inbound_text=f"text {message_id}",
-        created_at=at,
-        updated_at=at,
-        **landing,
-    )
-
-
-async def _seeded(record: ConversationRecord) -> None:
-    lease = "intake-1" if record.delivery_status is DeliveryStatus.ACCEPTED else None
-    await create_record(_store(), record, intake_token=lease)
-
-
-def _opening(message_id: str, text: str) -> RouteTurnOpening:
-    async def read_queued() -> frozenset[str]:
-        return frozenset()
-
-    return RouteTurnOpening(
-        session_id=SESSION,
-        route_name="line",
-        message_id=message_id,
-        body=SessionInput(text=text),
-        read_queued=read_queued,
-        admit_media=admits_no_media,
-    )
+    wire_session_route(monkeypatch, session_route(target_kind), binding=binding, states=marks.svc, channel=channel)  # type: ignore[arg-type]
+    return _Line(bed=marks, channel=channel, redis=conversations_env, input_id=f"in-{uuid.uuid4().hex}")
 
 
 async def _handed_turn(message_id: str = "m1", *, at_intake: bool = False) -> OpenedRouteTurn:
-    """The session's turn on ``message_id``'s message, opened and handed to its kind."""
-    await _seeded(_delivered(message_id, time.time(), at_intake=at_intake))
-    opened = await opened_route_turn(_opening(message_id, "hi"))
+    """The session's turn on ``message_id``'s message, opened and handed to its kind; ``at_intake`` seeds the message
+    before its delivery's write landed."""
+    at = time.time()
+    await seed(
+        client_message(message_id, at, status="pending", target=None)
+        if at_intake
+        else delivered_message(message_id, at)
+    )
+    opened = await opened_route_turn(turn_opening(message_id, "hi"))
     await opened.hand()
     return opened
-
-
-def _bound(opened: OpenedRouteTurn) -> BoundInput:
-    assert opened.binding is not None
-    return BoundInput(opened.binding, opened.input)
 
 
 async def _ended(line: _Line, opened: OpenedRouteTurn, value: str, reply_ids: list[str]) -> None:
     """The clean end of the turn on ``m1``'s message, as its holder ends it: its updates applied, what they held
     settled."""
-    bound = _bound(opened)
+    bound = bound_input(opened)
     try:
         await bound.apply_updates(fake_app(line.bed.svc), value, input_id=line.input_id)  # type: ignore[arg-type]
     finally:
@@ -220,7 +140,7 @@ async def _reply(reply_id: str, message_id: str = "m1") -> str:
         SessionReply(
             reply_id=reply_id,
             route_name="line",
-            address=_ADDRESS,
+            address=ADDRESS,
             text=f"text {reply_id}",
             session_id=SESSION,
             turn_message_id=message_id,
@@ -260,8 +180,8 @@ async def _held(bed: OutboxBed) -> list[str]:
 
 async def _next_turn_reads() -> str:
     """The text the address's next turn is handed: its own behind the mark the state holds."""
-    await _seeded(_delivered("m-next", time.time() + 1))
-    opened = await opened_route_turn(_opening("m-next", "next"))
+    await seed(delivered_message("m-next", time.time() + 1))
+    opened = await opened_route_turn(turn_opening("m-next", "next"))
     return str(opened.input.text)
 
 
@@ -314,7 +234,7 @@ async def test_the_message_s_own_record_landing_silent_between_the_hold_and_the_
     reply = await _raised_reply(line, "r1")
     await _ended(line, opened, "text r1", [reply])
 
-    assert await _store().complete_record(_delivered("m1", time.time())) == 1
+    assert await _store().complete_record(delivered_message("m1", time.time())) == 1
     held = (await _held(line.bed), await _marked(line.bed))
     await _reply(reply)
 
@@ -358,16 +278,17 @@ async def test_an_update_held_on_outcome_is_dropped_where_the_clean_turn_has_no_
 
 async def test_an_update_held_on_outcome_is_dropped_where_the_route_is_deleted_before_its_reply(line: _Line) -> None:
     opened = await _handed_turn()
-    route = await line.manager.get_route("line")
+    manager = cache.get_conversations_manager()
+    route = await manager.get_route("line")
     assert route is not None
-    await line.manager.delete_route("line")
+    await manager.delete_route("line")
     reply = await _reply("r1")
 
     await _ended(line, opened, "text r1", [reply])
 
     assert await _store().get_record(reply) is None
     assert (await _held(line.bed), await _marked(line.bed)) == ([], [])
-    await line.manager.put_route(route)
+    await manager.put_route(route)
     assert await _next_turn_reads() == "none|next"
 
 

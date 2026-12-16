@@ -11534,7 +11534,7 @@
         "type": "object"
       },
       "MemoryAppended": {
-        "description": "The thread lines one turn handed to a session, and that session.\n\n``target_kind``/``target_name`` name the session that took them; ``lines`` maps each record's ``message_id`` to\nthe roles handed for it.",
+        "description": "The thread lines one turn handed to its target, and that target: a session, or a model-call tool.\n\n``target_kind``/``target_name`` name the target that took them; ``lines`` maps each record's ``message_id`` to\nthe roles handed for it.",
         "properties": {
           "lines": {
             "additionalProperties": {

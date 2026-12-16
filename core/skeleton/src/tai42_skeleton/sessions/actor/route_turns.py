@@ -24,12 +24,12 @@ from tai42_contract.sessions import SessionInput
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.sessions.media_binding import bind_input_media
 from tai42_skeleton.sessions.actor.address_replies import input_address, reply_ids_of
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
 from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.log import LoggedEvent, turn_finals
+from tai42_skeleton.sessions.media_binding import bind_input_media
 from tai42_skeleton.sessions.queue import queued_input_messages
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError, route_turn_hooks
 
@@ -75,8 +75,12 @@ async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -
     session_id = held.session_id
 
     async def admit_media(media_ids: Sequence[str]) -> None:
+        if identity.principal is None:
+            raise StartProgramError("start_expr built media for a turn that acts as no principal")
         try:
-            await bind_input_media(held.record, row.input_id, media_ids, route_delivered=True)
+            await bind_input_media(
+                held.record, row.input_id, media_ids, principal=identity.principal, route_delivered=True
+            )
         except BadRequestError as exc:
             raise StartProgramError(f"start_expr built an input the session does not take: {exc}") from exc
 

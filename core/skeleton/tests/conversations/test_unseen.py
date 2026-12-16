@@ -50,13 +50,11 @@ from .conftest import (
     _tool_channel_route,
     _wire,
     _wire_tool,
-    create_record,
     serve_tool,
     standing_person,
 )
-from .thread_records import THREAD, client_record, operator_record, send_record
+from .thread_records import THREAD, T, client_record, operator_record, seed, send_record
 
-T = 1_700_000_000.0
 # The target the ``line`` route binds, and another target a route may move to.
 ECHO: TurnTarget = ("tool", "echo")
 PRIOR: TurnTarget = ("tool", "prior")
@@ -99,14 +97,6 @@ def thread(conversations_env, monkeypatch):
     return manager
 
 
-async def _seed(*records: ConversationRecord) -> None:
-    store = _store()
-    for record in records:
-        # An intake record is created holding its intake lease, as the door creates it.
-        lease = "intake-1" if record.delivery_status is DeliveryStatus.ACCEPTED else None
-        await create_record(store, record, intake_token=lease)
-
-
 async def _read(
     *,
     skip: tuple[str, ...] = (),
@@ -137,7 +127,7 @@ def _entries(unseen: unseen_module.ThreadUnseen) -> list[dict[str, Any]]:
 
 @pytest.mark.parametrize("stop_status", ["answered", "silent"])
 async def test_the_target_completed_turn_is_the_stop(thread, stop_status):
-    await _seed(
+    await seed(
         _client("c0", T, status="error"),
         _client("c1", T + 1, status=stop_status),
         _client("c2", T + 2, status="error"),
@@ -148,7 +138,7 @@ async def test_the_target_completed_turn_is_the_stop(thread, stop_status):
 
 
 async def test_the_turn_own_batch_is_skipped(thread):
-    await _seed(
+    await seed(
         _client("c1", T + 1),
         _client("c2", T + 2, status="error"),
         _client("s1", T + 3, status="superseded", target_action=None, successor_id="c4"),
@@ -161,7 +151,7 @@ async def test_the_turn_own_batch_is_skipped(thread):
 async def test_a_late_completion_is_its_target_own_output_and_the_parked_turn_is_the_stop(thread):
     # ``p`` parked; while its run was parked an operator sent ``o`` and a turn ``e`` failed; the run
     # then resumed and its late reply ``late`` was delivered.
-    await _seed(
+    await seed(
         _client("c0", T, status="error"),
         _client("p", T + 1, status="silent", unseen_pending=[]),
         _operator("o", T + 2),
@@ -174,7 +164,7 @@ async def test_a_late_completion_is_its_target_own_output_and_the_parked_turn_is
 
 
 async def test_a_failed_late_completion_is_unseen(thread):
-    await _seed(
+    await seed(
         _client("c1", T + 1, status="silent"),
         _operator("late", T + 2, send=False, status="error"),
     )
@@ -190,12 +180,12 @@ async def test_a_failed_late_completion_is_unseen(thread):
     ids=["manual-turn", "turn-without-target", "stranded-redrive", "failed-turn", "taken-outcome"],
 )
 async def test_a_turn_the_target_did_not_complete_is_unseen(thread, status, target_action):
-    await _seed(_client("c0", T), _client("c1", T + 1, status=status, target_action=target_action))
+    await seed(_client("c0", T), _client("c1", T + 1, status=status, target_action=target_action))
     assert _ids(await _read()) == ["c1"]
 
 
 async def test_two_consecutive_failed_turns_are_both_unseen_oldest_first(thread):
-    await _seed(
+    await seed(
         _client("c0", T),
         _client("c1", T + 1, status="error"),
         _client("c2", T + 2, status="error"),
@@ -206,7 +196,7 @@ async def test_two_consecutive_failed_turns_are_both_unseen_oldest_first(thread)
 
 
 async def test_a_stranded_intake_older_than_the_lead_is_reported_pending(thread):
-    await _seed(
+    await seed(
         _client("c0", T),
         _client("c1", T + 1, status="pending", target_action=None),
         _client("c2", T + 2, status="pending", target_action=None),
@@ -219,7 +209,7 @@ async def test_a_stranded_intake_older_than_the_lead_is_reported_pending(thread)
 
 
 async def test_a_queued_follower_is_never_unseen(thread):
-    await _seed(
+    await seed(
         _client("c0", T),
         _client("c1", T + 1, status="error"),
         _client("lead", T + 2, status="pending", target_action=None),
@@ -230,17 +220,17 @@ async def test_a_queued_follower_is_never_unseen(thread):
 
 
 async def test_an_operator_send_is_unseen(thread):
-    await _seed(_client("c0", T), _operator("op1", T + 1))
+    await seed(_client("c0", T), _operator("op1", T + 1))
     assert _ids(await _read()) == ["op1"]
 
 
 async def test_a_send_outside_any_turn_is_unseen(thread):
-    await _seed(_client("c0", T), send_record("s1", T + 1))
+    await seed(_client("c0", T), send_record("s1", T + 1))
     assert _ids(await _read()) == ["s1"]
 
 
 async def test_a_send_inside_a_failed_turn_is_surfaced_with_it(thread):
-    await _seed(
+    await seed(
         _client("c0", T),
         _client("c1", T + 1, status="error"),
         send_record("s1", T + 1.5, turn="c1"),
@@ -249,7 +239,7 @@ async def test_a_send_inside_a_failed_turn_is_surfaced_with_it(thread):
 
 
 async def test_a_send_inside_a_completed_turn_is_not_surfaced(thread):
-    await _seed(
+    await seed(
         _client("c0", T, status="error"),
         _client("c1", T + 1),
         send_record("s1", T + 1.5, turn="c1"),
@@ -264,7 +254,7 @@ async def test_a_send_inside_a_completed_turn_is_not_surfaced(thread):
     ids=["successor-unseen", "successor-completed"],
 )
 async def test_a_merged_record_rides_with_its_successor(thread, successor_status, expected):
-    await _seed(
+    await seed(
         _client("c0", T),
         _client("m1", T + 1, status="merged", target_action=None, successor_id="c2"),
         _client("c2", T + 2, status=successor_status),
@@ -274,7 +264,7 @@ async def test_a_merged_record_rides_with_its_successor(thread, successor_status
 
 async def test_the_first_turn_after_a_greeting_only_turn_reads_it(thread):
     # The thread's only record is a turn answered by a platform line with no target run.
-    await _seed(_client("c1", T + 1, target_action="none"))
+    await seed(_client("c1", T + 1, target_action="none"))
     unseen = await _read()
     assert _ids(unseen) == ["c1"]
 
@@ -283,7 +273,7 @@ async def test_a_person_thread_reads_every_route_the_person_spans(thread, conver
     person = standing_person("15550002222", "line", "other")
     conversations_env.seed_person(person)
     person_thread = person_thread_id(person.person_id)
-    await _seed(
+    await seed(
         _client("r1", T + 1, thread_id=person_thread),
         _client("r2", T + 2, route_name="other", thread_id=person_thread, status="error"),
         _client("r3", T + 3, thread_id=person_thread, status="silent", target_action="none"),
@@ -293,7 +283,7 @@ async def test_a_person_thread_reads_every_route_the_person_spans(thread, conver
 
 async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatch, caplog):
     monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
-    await _seed(*(_client(f"c{n}", T + n, status="error") for n in range(5)))
+    await seed(*(_client(f"c{n}", T + n, status="error") for n in range(5)))
     with caplog.at_level(logging.WARNING):
         unseen = await _read()
     assert unseen.truncated is True
@@ -305,7 +295,7 @@ async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatc
 
 async def test_a_reread_past_the_budget_warns_with_the_unseen_records_handed(thread, monkeypatch, caplog):
     monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
-    await _seed(
+    await seed(
         *(_client(f"a{n}", T + n, status="pending", target_action=None) for n in range(1, 4)),
         _client("s", T + 4, unseen_pending=["a1", "a2", "a3"]),
         _client("x", T + 5, status="error"),
@@ -323,7 +313,7 @@ async def test_a_reread_past_the_budget_warns_with_the_unseen_records_handed(thr
 
 
 async def test_an_entry_is_what_the_participant_saw_and_never_the_error_detail(thread):
-    await _seed(
+    await seed(
         _client("c0", T),
         _client("c1", T + 1, status="error"),
         _operator("op2", T + 2),
@@ -593,7 +583,7 @@ async def test_a_started_tool_turn_records_started(conversations_env, monkeypatc
 
 async def test_a_message_failed_in_place_after_the_stop_reaches_the_next_turn(conversations_env, monkeypatch):
     conversations_env.seed_route("line")
-    await _seed(_client("c0", T), _client("c1", T + 1, status="pending", target_action=None))
+    await seed(_client("c0", T), _client("c1", T + 1, status="pending", target_action=None))
     tools = _ScriptedTools()
     _wire_scripted(monkeypatch, tools)
 
@@ -618,7 +608,7 @@ async def test_a_message_failed_in_place_after_the_stop_reaches_the_next_turn(co
 
 async def test_a_message_still_pending_is_listed_at_every_turn_until_it_settles(conversations_env, monkeypatch):
     conversations_env.seed_route("line")
-    await _seed(_client("c0", T), _client("c1", T + 1, status="pending", target_action=None))
+    await seed(_client("c0", T), _client("c1", T + 1, status="pending", target_action=None))
     tools = _ScriptedTools()
     _wire_scripted(monkeypatch, tools)
 
@@ -648,7 +638,7 @@ async def test_a_message_still_pending_is_listed_at_every_turn_until_it_settles(
 )
 async def test_an_older_turn_that_completes_after_a_newer_one(thread, older_status, expected_ids):
     # ``b`` won the thread before the older ``a`` and listed it pending; ``a`` then ran and completed.
-    await _seed(
+    await seed(
         _client("c0", T),
         _client("a", T + 1, status=older_status),
         _client("b", T + 2, unseen_pending=["a"]),
@@ -661,7 +651,7 @@ async def test_an_older_turn_that_completes_after_a_newer_one(thread, older_stat
 
 
 async def test_a_route_moved_to_another_target_hands_it_the_whole_thread(thread):
-    await _seed(
+    await seed(
         _client("a0", T, target_kind="tool", target_name="prior"),
         _client("a1", T + 1, target_kind="tool", target_name="prior"),
     )
@@ -673,7 +663,7 @@ async def test_a_route_moved_to_another_target_hands_it_the_whole_thread(thread)
 
 
 async def test_a_route_moved_back_stops_at_its_target_own_last_turn(thread):
-    await _seed(
+    await seed(
         _client("a0", T, target_kind="tool", target_name="prior"),
         _client("b1", T + 1),
         _client("b2", T + 2, status="error"),
@@ -696,7 +686,7 @@ async def test_a_retargeted_route_hands_the_new_target_the_old_target_turns(conv
 
 
 async def test_a_late_completion_is_its_own_target_line_and_another_target_unseen(thread):
-    await _seed(
+    await seed(
         _client("c0", T, status="error"),
         _operator("done", T + 1, send=False),
         _client("c2", T + 2, status="error"),
@@ -713,7 +703,7 @@ async def test_a_late_completion_is_its_own_target_line_and_another_target_unsee
 async def test_what_the_parked_turn_left_pending_is_reread_past_its_late_completion(
     thread, m2_status, expected_pending
 ):
-    await _seed(
+    await seed(
         _client("m2", T + 1, status=m2_status, target_action=None),
         _client("p", T + 2, status="silent", unseen_pending=["m2"]),
         _operator("late", T + 3, send=False),
@@ -737,7 +727,7 @@ async def test_the_turn_facts_are_on_the_admin_view_only(thread):
 
 
 async def test_the_turn_facts_round_trip_through_the_store(thread):
-    await _seed(
+    await seed(
         _client(
             "c1",
             T + 1,

@@ -30,14 +30,12 @@ from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramErr
 from .conftest import opened_route_turn
 from .session_route_wiring import (
     SESSION,
-    T,
     client_message,
     delivered_message,
     operator_line,
     operator_send,
     recorded_settles,
     said,
-    seed,
     session_reply,
     session_route,
     started_message,
@@ -46,7 +44,7 @@ from .session_route_wiring import (
     turn_opening,
     wire_session_route,
 )
-from .thread_records import THREAD
+from .thread_records import THREAD, T, seed
 
 
 @pytest.fixture(params=["agent", "session"])

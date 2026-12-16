@@ -18,7 +18,6 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
@@ -43,22 +42,20 @@ from .conftest import (
     FakeManager,
     _store,
     _wire,
-    admits_no_media,
     opened_route_turn,
     serve_stores,
 )
 from .session_route_wiring import (
     SESSION,
-    T,
     TargetConfigs,
     TurnStates,
+    bound_input,
     client_message,
     delivered_message,
     operator_line,
     operator_send,
     recorded_settles,
     said,
-    seed,
     session_reply,
     session_route,
     started_message,
@@ -67,7 +64,7 @@ from .session_route_wiring import (
     turn_opening,
     wire_session_route,
 )
-from .thread_records import THREAD, send_record
+from .thread_records import THREAD, T, seed, send_record
 
 OTHER_THREAD = "bridge:line:+15550003333"
 
@@ -437,14 +434,7 @@ async def test_an_unseen_read_that_fails_fails_the_opening_and_leaves_no_scope(r
 
     opening = turn_opening("m1")
     if failing == "read_queued":
-        opening = RouteTurnOpening(
-            session_id=SESSION,
-            route_name="line",
-            message_id="m1",
-            body=opening.body,
-            read_queued=fails,
-            admit_media=admits_no_media,
-        )
+        opening = replace(opening, read_queued=fails)
     else:
         monkeypatch.setattr(route_turn_module, failing, fails)
 
@@ -609,18 +599,13 @@ class _ContextStates(TurnStates):
         return await super().apply(state, subject, ops, op_id=op_id, origin=origin)
 
 
-async def _bound(opened: Any) -> BoundInput:
-    assert opened.binding is not None
-    return BoundInput(opened.binding, opened.input)
-
-
 async def test_updates_apply_over_the_turn_s_value_on_the_address_s_thread(conversations_env, monkeypatch, target_kind):
     conversations_env.seed_route("line")
     states = wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=[_LAST]))
     await seed(client_message("m1", T, status="pending", target=None))
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
-    await (await _bound(opened)).apply_updates(fake_app(states), {"status": "open"}, input_id="in-1")
+    await bound_input(opened).apply_updates(fake_app(states), {"status": "open"}, input_id="in-1")
 
     ((state, subject, ops, _op_id, _origin),) = states.apply_calls
     assert state == "status"
@@ -634,7 +619,7 @@ async def test_an_update_with_no_op_id_is_keyed_by_the_input_and_its_place_in_th
     conversations_env.seed_route("line")
     states = wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=[_LAST, _LAST]))
     await seed(client_message("m1", T, status="pending", target=None))
-    bound = await _bound(await opened_route_turn(turn_opening("m1", "hi")))
+    bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
@@ -651,7 +636,7 @@ async def test_a_failed_update_is_the_binding_s_failure(conversations_env, monke
         binding=state_binding(updates=[StateUpdate(jq=TemplatedText(content="error"))]),
     )
     await seed(client_message("m1", T, status="pending", target=None))
-    bound = await _bound(await opened_route_turn(turn_opening("m1", "hi")))
+    bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
     with pytest.raises(InputBindingError, match="update failed"):
         await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
@@ -701,7 +686,7 @@ async def test_an_input_bound_holds_an_update_for_its_reply_only_where_one_is_on
     wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=updates))
     await seed(delivered_message("m1", T))
 
-    bound = await _bound(await opened_route_turn(turn_opening("m1", "hi")))
+    bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
     assert bound.holds_outcome_updates is holds
 
@@ -783,14 +768,7 @@ class _Costs:
             self.queue_queries += 1
             return frozenset()
 
-        return RouteTurnOpening(
-            session_id=SESSION,
-            route_name="line",
-            message_id=message_id,
-            body=SessionInput(text="hi"),
-            read_queued=read_queued,
-            admit_media=admits_no_media,
-        )
+        return replace(turn_opening(message_id, "hi"), read_queued=read_queued)
 
     def counts(self) -> tuple[int, int, int, int, int]:
         return self.handed, self.taken_back, self.walked, self.reply_reads, self.queue_queries
@@ -867,7 +845,7 @@ async def test_a_binding_costs_a_turn_a_state_read_per_injection_and_update_one_
     opened = await opened_route_turn(costs.opening("m1"))
     await opened.hand()
     if bound:
-        await (await _bound(opened)).apply_updates(fake_app(states), "the answer", input_id="in-1")
+        await bound_input(opened).apply_updates(fake_app(states), "the answer", input_id="in-1")
 
     assert costs.counts() == (1, 0, 3, 0, 1)
     assert (len(states.read_calls), len(states.enqueue_batch_calls)) == ((2, 1) if bound else (0, 0))

@@ -129,9 +129,11 @@ https://<your deployment>/api/channels/web/chat/<identity>?topic=onboarding&ref=
 - The `params` key is present on the payload **only** when the entry carried
   parameters, and is never merged into the payload root.
 
-An **agent** target receives no params: the platform threads them onto a **tool**
-target's payload only. There is no splicing of params into prompt text — that would
-be an injection channel — so an agent turn never sees them.
+The platform never splices params into prompt text — that would be an injection
+channel. They reach a turn only on the payload a route's `start_expr` reads, as
+`.params.<name>`, on every target kind: a **tool** target's arguments, or an **agent**
+or **session** target's input, are what that program builds from them. With no
+`start_expr`, an agent or session turn reads the message alone and never sees them.
 
 When the visitor answers a pending question, the asker receives the session's params beside
 the answer. The widget has no reply action, so a visitor message never quotes an earlier one
