@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import NoReturn
+
 import pytest
 
 from tai42_skeleton.app import instance
@@ -21,7 +23,8 @@ async def boot_stopped_at(monkeypatch: pytest.MonkeyPatch, step: str, manifest: 
     """
     monkeypatch.setattr(lifespan, "_require_deployment_invariants", lambda _manifest: None)
 
-    async def _stopped(*_args: object) -> None:
+    # Raises at the call, so it stands in for a synchronous step and an awaited one alike.
+    def _stopped(*_args: object) -> NoReturn:
         raise BootStoppedError
 
     # Patched on the class: an instance patch's undo leaves the bound method on the instance,

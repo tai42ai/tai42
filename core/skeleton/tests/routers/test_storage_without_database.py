@@ -260,7 +260,7 @@ async def test_a_boot_whose_provider_refuses_a_record_under_the_reserved_prefix_
     reset_all_settings()
 
     with pytest.raises(StoredFileRecordHomeRefusalError) as refused:
-        await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+        await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
     assert str(refused.value) == (
         f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
@@ -273,7 +273,7 @@ async def test_a_boot_whose_provider_refuses_a_record_under_the_reserved_prefix_
 async def test_a_boot_whose_provider_holds_a_record_under_the_reserved_prefix_leaves_nothing_there_and_serves(
     provider: Storage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+    await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
     assert await provider.list(STORED_FILE_RECORDS_PREFIX.rstrip("/")) == []
     assert (await _upload("a.txt", "hello")).status_code == 200
@@ -286,7 +286,7 @@ async def test_a_boot_removes_the_proof_an_interrupted_start_left_under_the_rese
 ) -> None:
     await provider.upload_bytes(_HOME_PROOF_KEY, b"left by an interrupted start", "application/json")
 
-    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+    await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
     assert await provider.list() == []
 
@@ -298,7 +298,7 @@ async def test_a_store_making_no_directories_whose_operator_made_the_records_dir
     reset_all_settings()
     (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/")).mkdir()
 
-    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+    await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
     assert (await _upload("a.txt", "hello")).status_code == 200
     assert await _listed() == ["a.txt"]
@@ -326,7 +326,7 @@ async def test_an_upload_whose_record_s_directory_a_store_making_no_directories_
     reset_all_settings()
     (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/")).mkdir()
     (tmp_path / "notes").mkdir()
-    await boot_stopped_at(monkeypatch, "_recover_sandbox_orphans", Manifest())
+    await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
 
     with caplog.at_level(logging.ERROR):
         refused = await _served_upload("notes/a.txt", "hello")
