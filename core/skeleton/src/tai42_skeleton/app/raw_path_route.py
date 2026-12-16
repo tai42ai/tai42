@@ -12,10 +12,10 @@ single-record doors 404, and a ``key`` whose tail equals a sub-action name
 ``%2F`` is still encoded and so keeps the parameter to ONE segment; every matched
 parameter is then percent-decoded (``unquote``) exactly once, so the handler receives the
 same decoded value it would for an ordinary segment — the ``key`` with its ``/`` intact.
-The access-control layer reasons on the SAME raw target through
-``access_control.path_canon.request_canonical_path`` (each segment decoded once, ``/``
-re-encoded to ``%2F``), so authz keeps the record ``{key}`` to one segment exactly as this
-route does — never a form the router did not match.
+The route reads that target through ``access_control.path_canon.sent_request_path``, the
+one reader access control canonicalizes too (each segment decoded once, ``/`` re-encoded to
+``%2F``), so authz keeps the record ``{key}`` to one segment exactly as this route does —
+never a form the router did not match.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from urllib.parse import unquote
 from starlette.routing import Match, Route
 from starlette.types import Scope
 
-from tai42_skeleton.app.route_path import route_match_path
+from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_request_path
 from tai42_skeleton.app.route_registry import route_registry
 
 
@@ -44,7 +44,7 @@ class RawPathRoute(Route):
             # every parameter that carries no encoded slash.
             return super().matches(scope)
 
-        route_path = route_match_path(scope, raw_path_matched=True)
+        route_path = sent_request_path(scope)
         if route_path is None:
             # A raw target outside ASCII is not a well-formed request path; it matches no
             # raw-path door (access control refuses it as malformed on the same ground).
@@ -81,7 +81,7 @@ class SpaFallbackRoute(Route):
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         """Never match a control-plane path; delegate to the ordinary match otherwise."""
         if scope["type"] == "http":
-            route_path = route_match_path(scope, raw_path_matched=False)
-            if route_path is not None and route_registry.under_control_plane(route_path):
+            route_path = decoded_request_path(scope)
+            if route_registry.under_control_plane(route_path):
                 return Match.NONE, {}
         return super().matches(scope)

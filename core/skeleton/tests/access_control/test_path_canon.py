@@ -14,8 +14,10 @@ import pytest
 from tai42_skeleton.access_control.path_canon import (
     MalformedPathError,
     canonicalize_path,
+    decoded_request_path,
     request_canonical_path,
     sent_path_is_canonical,
+    sent_request_path,
     under_prefix,
 )
 
@@ -94,6 +96,37 @@ def test_control_and_backslash_rejected(path):
 )
 def test_slash_and_dot_normalization(raw, expected):
     assert canonicalize_path(raw) == expected
+
+
+# -- the request path less the mounted root path, decoded and as sent --------
+
+
+def test_decoded_request_path_reads_the_decoded_path_less_the_mounted_root_path():
+    scope = {"raw_path": b"/mount/api/x%2Fy", "path": "/mount/api/x/y", "root_path": "/mount"}
+    assert decoded_request_path(scope) == "/api/x/y"
+    # A root_path that is not a whole-segment prefix is not stripped.
+    assert decoded_request_path({"path": "/mountain/api", "root_path": "/mount"}) == "/mountain/api"
+
+
+def test_sent_request_path_keeps_the_raw_target_as_sent():
+    # Nothing is decoded or collapsed: an encoded slash, a dot segment and a double slash stay.
+    scope = {"raw_path": b"/api/records/a%2Fb/./x//y", "path": "/api/records/a/b/x//y"}
+    assert sent_request_path(scope) == "/api/records/a%2Fb/./x//y"
+
+
+def test_sent_request_path_strips_the_mounted_root_path():
+    assert sent_request_path({"raw_path": b"/mount/api/x%2Fy", "path": "/mount/api/x/y", "root_path": "/mount"}) == (
+        "/api/x%2Fy"
+    )
+    assert sent_request_path({"raw_path": b"/mount", "path": "/mount", "root_path": "/mount"}) == ""
+
+
+def test_sent_request_path_falls_back_to_the_decoded_path_when_no_raw():
+    assert sent_request_path({"path": "/mount/api/s", "root_path": "/mount"}) == "/api/s"
+
+
+def test_sent_request_path_is_none_for_a_non_ascii_raw_target():
+    assert sent_request_path({"raw_path": "/x/café".encode(), "path": "/x/café"}) is None
 
 
 # -- request_canonical_path from the raw scope target ------------------------

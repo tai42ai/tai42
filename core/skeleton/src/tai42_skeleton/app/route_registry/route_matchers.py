@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 from starlette.routing import compile_path
 from starlette.types import Scope
 
-from tai42_skeleton.app.route_path import route_match_path
+from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_request_path
 from tai42_skeleton.app.route_registry.generation_view import GenerationView
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 
@@ -117,9 +117,10 @@ class RouteMatcherTable[T]:
         if method is None:
             return None
         method = method.upper()
-        paths = {raw: route_match_path(scope, raw_path_matched=raw) for raw in (False, True)}
+        decoded_path = decoded_request_path(scope)
+        sent_path = sent_request_path(scope)
         for matcher in self._view.current():
-            path = paths[matcher.raw_path_matched]
+            path = sent_path if matcher.raw_path_matched else decoded_path
             if path is None or method not in matcher.methods or not matcher.pattern.fullmatch(path):
                 continue
             if self._registry.holds_out(path, control_plane_excluded=matcher.control_plane_excluded):
