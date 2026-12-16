@@ -10,6 +10,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, SandboxStreamExit
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, write_up_frame
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import EngineEvent, EventFrame, RelayEndFrame, TakenFrame, UpFrame
 from tai42_agents.claude_code.kind.relay import Relay, RelayEnd, RelaySettings
 
@@ -28,12 +29,15 @@ async def _started(sandbox: FakeSessionSandbox, expires_at: datetime = PAST) -> 
     return relay, sandbox.started.get_nowait()
 
 
-def test_the_exec_joins_the_engine_with_the_output_bound_and_the_sessions_deadline() -> None:
+def test_the_exec_joins_the_engine_with_the_workspace_the_output_bound_and_the_sessions_deadline() -> None:
     async def scenario() -> None:
         relay, handle = await _started(FakeSessionSandbox(), datetime.now(UTC) + timedelta(hours=1))
         assert handle.call.argv == ["python3", "-m", "engine.tai_engine", "attach"]
         assert handle.call.cwd == ENGINE_HOME
-        assert handle.call.env == {"TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": "5000"}
+        assert handle.call.env == {
+            WORKSPACE_VARIABLE: FakeSessionSandbox.root,
+            "TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES": "5000",
+        }
         assert 3590 < handle.call.timeout_seconds <= 3600
         await relay.close()
         assert handle.killed

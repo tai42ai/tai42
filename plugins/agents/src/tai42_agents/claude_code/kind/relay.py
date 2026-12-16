@@ -19,11 +19,11 @@ from tai42_contract.sandbox import (
     SessionSandbox,
 )
 
-from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.codec import read_up_frame
-from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, Command
+from tai42_agents.claude_code.engine.commands import Command
 from tai42_agents.claude_code.engine.protocol import RelayEndFrame, UpFrame
 from tai42_agents.claude_code.engine.relay import EXIT_NO_DAEMON, OUTPUT_BOUND_VARIABLE
+from tai42_agents.claude_code.kind.home import start_engine_command
 
 logger = logging.getLogger(__name__)
 
@@ -79,9 +79,10 @@ class Relay:
     async def start(cls, sandbox: SessionSandbox, home: str, settings: RelaySettings, *, expires_at: datetime) -> Relay:
         """Start a relay to the engine under the session's ``home``, alive to the session's deadline ``expires_at``."""
         remaining = (expires_at - datetime.now(UTC)).total_seconds()
-        handle = await sandbox.exec_start(
-            [*ENGINE_COMMAND, Command.ATTACH],
-            cwd=engine_home(home),
+        handle = await start_engine_command(
+            sandbox,
+            home,
+            Command.ATTACH,
             env={OUTPUT_BOUND_VARIABLE: SecretStr(str(settings.exec_output_bytes))},
             timeout_seconds=max(remaining, settings.exec_timeout_seconds),
         )
