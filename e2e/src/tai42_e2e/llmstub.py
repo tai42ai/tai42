@@ -18,6 +18,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -505,26 +506,42 @@ def _deterministic_vector(item: Any) -> list[float]:
     return [component / norm for component in vector]
 
 
-def _message(turn: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """Build the assistant message + finish_reason for a scripted turn."""
+@dataclass(frozen=True)
+class _ScriptedCall:
+    """One tool call a scripted turn makes."""
+
+    name: str
+    arguments: dict[str, Any]
+
+
+def _scripted_calls(turn: dict[str, Any]) -> list[_ScriptedCall] | None:
+    """The tool calls a scripted turn makes, on every wire; ``None`` where it answers its ``content`` instead."""
     if "tool_call" in turn or "tool_calls" in turn:
         calls = [turn["tool_call"]] if "tool_call" in turn else list(turn["tool_calls"])
-        message = {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {
-                    "id": f"call_{uuid.uuid4().hex[:8]}",
-                    "type": "function",
-                    "function": {"name": call["name"], "arguments": json.dumps(call.get("arguments", {}))},
-                }
-                for call in calls
-            ],
-        }
-        return message, "tool_calls"
+        return [_ScriptedCall(call["name"], call.get("arguments", {})) for call in calls]
     if "content" not in turn:
         raise ValueError(f"llmstub turn has neither 'content' nor 'tool_call' nor 'tool_calls': {turn!r}")
-    return {"role": "assistant", "content": turn["content"]}, "stop"
+    return None
+
+
+def _message(turn: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Build the assistant message + finish_reason for a scripted turn."""
+    calls = _scripted_calls(turn)
+    if calls is None:
+        return {"role": "assistant", "content": turn["content"]}, "stop"
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": f"call_{uuid.uuid4().hex[:8]}",
+                "type": "function",
+                "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
+            }
+            for call in calls
+        ],
+    }
+    return message, "tool_calls"
 
 
 def _completion(turn: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
@@ -598,21 +615,14 @@ def _messages_error(message: str, *, kind: str = "api_error") -> dict[str, Any]:
 
 def _content_blocks(turn: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     """The content blocks of a scripted turn on the Messages wire, and its ``stop_reason``."""
-    if "tool_call" in turn or "tool_calls" in turn:
-        calls = [turn["tool_call"]] if "tool_call" in turn else list(turn["tool_calls"])
-        blocks = [
-            {
-                "type": "tool_use",
-                "id": f"toolu_{uuid.uuid4().hex[:24]}",
-                "name": call["name"],
-                "input": call.get("arguments", {}),
-            }
-            for call in calls
-        ]
-        return blocks, "tool_use"
-    if "content" not in turn:
-        raise ValueError(f"llmstub turn has neither 'content' nor 'tool_call' nor 'tool_calls': {turn!r}")
-    return [{"type": "text", "text": turn["content"]}], "end_turn"
+    calls = _scripted_calls(turn)
+    if calls is None:
+        return [{"type": "text", "text": turn["content"]}], "end_turn"
+    blocks = [
+        {"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex[:24]}", "name": call.name, "input": call.arguments}
+        for call in calls
+    ]
+    return blocks, "tool_use"
 
 
 def _message_events(turn: dict[str, Any], body: dict[str, Any]):
