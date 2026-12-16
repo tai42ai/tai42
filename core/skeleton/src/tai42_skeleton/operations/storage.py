@@ -9,8 +9,10 @@ fabricated default (except ``storage_info``, which answers ``present: false``).
 
 Every id or path input is a canonical store key, checked by the shared key guard
 (``checked_store_key``) INSIDE the operation, so the MCP tool edge and the CLI get the
-same ``400`` as the HTTP route. Every operation that passes a path to the provider also
-maps the provider's boundary ``ValueError`` to a ``400``, never a ``500``.
+same ``400`` as the HTTP route; a mutating operation's key (``writable_store_key``) is also refused
+on or under a place of the store its own doors alone write, the installed skills' ``.tai42-skills``.
+Every operation that passes a path to the provider also maps the provider's boundary
+``ValueError`` to a ``400``, never a ``500``.
 
 Every object these ops reach is a stored file, an owned kind named by its ``resource_id``
 (:mod:`tai42_skeleton.storage.ownership`), the template door's uploads among them: an upload of a
@@ -74,7 +76,7 @@ from tai42_skeleton.operations.response_models.storage import (
     StoredEntry,
 )
 from tai42_skeleton.operations.storage_provider import require_storage_provider, storage_provider
-from tai42_skeleton.operations.store_keys import checked_store_key
+from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.ownership import (
@@ -280,7 +282,7 @@ async def upload_resource(
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
-    checked_store_key(resource_id)
+    writable_store_key(resource_id)
 
     if (content_text is None) == (content_base64 is None):
         raise BadRequestError("exactly one of 'content_text' or 'content_base64' is required")
@@ -322,7 +324,7 @@ async def delete_resource(resource_id: str) -> dict:
     record's removal failed still fans the eviction out, then answers a ``500`` whose body is the
     masked error envelope; the record stays and a retry deletes it.
     """
-    checked_store_key(resource_id)
+    writable_store_key(resource_id)
     require_storage_provider()
     manager = instance.app.storage.resource_manager
     try:
@@ -364,7 +366,7 @@ async def delete_dir(dir_path: str) -> dict:
     this delete read it when it acts — gone, or changed since — refuses the delete with a ``409``
     naming it, nothing deleted.
     """
-    checked_store_key(dir_path)
+    writable_store_key(dir_path)
     require_storage_provider()
     await delete_stored_dir(dir_path, instance.app.storage.resource_manager)
     return {"dir": dir_path, "deleted": True}
@@ -394,7 +396,7 @@ async def delete_stored_dir(dir_path: str, manager: ResourceManager) -> dict[str
 
 
 async def _share_file(resource_id: str, share_with: ShareWith | None) -> SharedRecordView:
-    checked_store_key(resource_id)
+    writable_store_key(resource_id)
     as_read: list[StoredFileOwnership] = []
 
     async def read() -> StoredFileOwnership:

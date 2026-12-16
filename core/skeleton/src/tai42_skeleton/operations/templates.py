@@ -25,7 +25,8 @@ fleet report and an unconfirmed worker is logged loudly.
 
 **Keys:** every template key is a canonical store key, checked by the shared key guard
 (``checked_store_key``) INSIDE the operation, so the MCP tool and CLI edges get the same
-``400`` as the HTTP route.
+``400`` as the HTTP route; a write or delete's key (``writable_store_key``) is also refused on or
+under a place of the store its own doors alone write, the installed skills' ``.tai42-skills``.
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ from tai42_skeleton.operations.response_models.templates import (
 )
 from tai42_skeleton.operations.storage import delete_stored_dir
 from tai42_skeleton.operations.storage_provider import require_storage_provider
-from tai42_skeleton.operations.store_keys import checked_store_key
+from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.stored_files import (
@@ -180,7 +181,7 @@ async def upload_template(path: str, content: str) -> dict:
     embeds the per-worker fleet report so a caller has deterministic proof the eviction
     propagated; an unconfirmed worker is logged loudly, matching the reload broadcast.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     if not isinstance(content, str):
         raise BadRequestError("content must be a string")
     manager = tai42_app.storage.resource_manager
@@ -222,7 +223,7 @@ async def delete_template(path: str) -> dict:
     the eviction out, then answers a ``500`` whose body is the masked error envelope; the record
     stays and a retry deletes it.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     manager = tai42_app.storage.resource_manager
     async with template_door():
         _, report = await broadcast_after_change(
@@ -256,7 +257,7 @@ async def delete_template_dir(path: str) -> dict:
     ``500`` whose body is the masked error envelope; each record the failure left stays and a
     retry deletes what is left.
     """
-    key = checked_store_key(path)
+    key = writable_store_key(path)
     fleet = FleetResult.model_validate(await delete_stored_dir(key, tai42_app.storage.resource_manager))
     return {"path": key, "deleted": True, "fanout": fleet_fanout(fleet)}
 
