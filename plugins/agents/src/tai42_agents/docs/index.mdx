@@ -653,7 +653,8 @@ The rewind is refused with `rewind_refused`, nothing moved, where:
 - the turn has no point in the conversation: "turn N has no point in the engine's conversation: the
   conversation was cleared since, or Claude Code showed the kind no message of it; name another
   turn", or "turn N has no point in the conversation Claude Code resumes: it is before a compaction,
-  which keeps only its summary, or its message was never answered; name another turn", or "the
+  which keeps only its summary and the last messages before it; name another turn", or "turn N has
+  no point in the conversation Claude Code resumes: a rewind dropped it; name another turn", or "the
   transcript holds no message of turn N";
 - Claude Code refuses to resume the conversation, or to restore the files: its own text.
 
