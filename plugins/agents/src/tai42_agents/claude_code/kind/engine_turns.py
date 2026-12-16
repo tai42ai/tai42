@@ -1,7 +1,8 @@
 """The turns the engine originates in one hold: each opened through the platform, its runtime kept while it runs.
 
-An ``engine_turn`` is opened beside the reading and answered with the turn's number or the refusal's text: every
-refusal the platform raises is answered so, and nothing else is done of it.
+An ``engine_turn`` is opened beside the reading and answered with the turn's number or, where the runtime refuses it
+(``RuntimeRefused``), the refusal's text, and nothing else is done of it. An open the hold's end cuts (``HoldEnded``)
+is answered nothing.
 """
 
 from __future__ import annotations

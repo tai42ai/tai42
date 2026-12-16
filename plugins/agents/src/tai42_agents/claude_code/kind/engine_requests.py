@@ -1,7 +1,8 @@
 """The engine's requests to the platform: a call of a tool, a tool's definition, a question to the session's person.
 
 Each is acted on as whoever made it, beside the reading of the next frames, and ends in one answer to its frame: what
-the platform gave, or the text of what it refused.
+the platform gave, or the text of what the runtime refused (``RuntimeRefused``). A request the hold's end cuts
+(``HoldEnded``) is answered nothing.
 """
 
 from __future__ import annotations

@@ -97,7 +97,7 @@ def test_an_engine_turn_is_opened_with_its_origin_and_its_frames_go_through_its_
         "the engine door's identity cannot be bound: alice carries no live grants",
     ],
 )
-def test_every_refused_open_is_answered_with_its_text_and_nothing_else(refusal: str) -> None:
+def test_an_open_the_runtime_refuses_is_answered_with_its_text_and_nothing_else(refusal: str) -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(holder, rt)
         rt.open_turn_refusal = RuntimeRefused(refusal)
