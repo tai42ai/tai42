@@ -1,16 +1,19 @@
 """What a session's turn on a route's message holds for its reply's outcome, on a real database.
 
-Driven through :class:`RouteTurns` as the session's holder drives it, over the real record store on the faked Redis,
-the session's replies sent through the route's delivery to a fake channel, and the real states store: an update held
-``on: outcome`` applies once with the first announced status of the turn's replies, at the reply's landing where it
-lands after the turn's end, under the next holder where the one that held it was lost, and never with the message's own
-record's landing; it is dropped where the clean turn has no text or its route is gone before its reply. The address's
-next turn reads the state each case leaves. Each case holds on an agent- and on a session-targeted route.
+Driven through :class:`RouteTurns` as the session's holder drives it — the route's turn opened, the binding's updates
+applied under the stored context at the turn's end, then what they held settled on its replies — over the real record
+store on the faked Redis, the session's replies sent through the route's delivery to a fake channel, and the real
+states store: an update held ``on: outcome`` applies once with the first announced status of the turn's replies, at the
+reply's landing where it lands after the turn's end, under the next holder where the one that held it was lost or where
+it is held again after its release, and never with the message's own record's landing; it is dropped where the clean
+turn has no text or its route is gone before its reply. An update applied again changes nothing. The address's next
+turn reads the state each case leaves. Each case holds on an agent- and on a session-targeted route.
 """
 
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +30,7 @@ from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.session_replies import send_session_reply
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.sessions.address_reply import SessionReply
+from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 
 from ...conversations.conftest import (
@@ -80,12 +84,14 @@ class _Channel(FakeChannel):
 
 @dataclass
 class _Line:
-    """The route's world: the bed's state its binding marks, the channel its replies go out on, its routes."""
+    """The route's world: the bed's state its binding marks, the channel its replies go out on, its routes, and the
+    id of the session's input the turn on ``m1``'s message runs."""
 
     bed: OutboxBed
     channel: _Channel
     manager: FakeManager
     redis: Any
+    input_id: str
 
 
 @pytest.fixture(params=["agent", "session"])
@@ -126,7 +132,9 @@ async def line(
     channel = _Channel()
     _wire(monkeypatch, manager, channel)
     monkeypatch.setattr(accessors, "_app", lambda: fake_app(marks.svc))  # type: ignore[arg-type]
-    return _Line(bed=marks, channel=channel, manager=manager, redis=conversations_env)
+    return _Line(
+        bed=marks, channel=channel, manager=manager, redis=conversations_env, input_id=f"in-{uuid.uuid4().hex}"
+    )
 
 
 def _delivered(message_id: str, at: float, *, at_intake: bool = False) -> ConversationRecord:
@@ -187,6 +195,22 @@ async def _handed_turn(message_id: str = "m1", *, at_intake: bool = False) -> Op
     return opened
 
 
+def _bound(opened: OpenedRouteTurn) -> BoundInput:
+    assert opened.binding is not None
+    return BoundInput(opened.binding, opened.input)
+
+
+async def _ended(line: _Line, opened: OpenedRouteTurn, value: str, reply_ids: list[str]) -> None:
+    """The clean end of the turn on ``m1``'s message, as its holder ends it: its updates applied, what they held
+    settled."""
+    bound = _bound(opened)
+    try:
+        await bound.apply_updates(fake_app(line.bed.svc), value, input_id=line.input_id)  # type: ignore[arg-type]
+    finally:
+        if bound.holds_outcome_updates:
+            await RouteTurns().settle("m1", reply_ids)
+
+
 async def _reply(reply_id: str, message_id: str = "m1") -> str:
     """The session's reply ``reply_id`` in its turn on ``message_id``'s message, sent through the route's delivery."""
     await send_session_reply(
@@ -235,7 +259,6 @@ async def _next_turn_reads() -> str:
     """The text the address's next turn is handed: its own behind the mark the state holds."""
     await _seeded(_delivered("m-next", time.time() + 1))
     opened = await RouteTurns().open(_opening("m-next", "next"))
-    await opened.close(None, [])
     return str(opened.input.text)
 
 
@@ -246,7 +269,7 @@ async def test_an_update_held_on_outcome_applies_once_with_the_first_status_wher
     opened = await _handed_turn()
     replies = [await _reply("r1"), await _reply("r2")]
 
-    await opened.close("text r2", replies)
+    await _ended(line, opened, "text r2", replies)
 
     assert [(await _store().get_record(reply_id)).delivery_status for reply_id in replies] == [  # type: ignore[union-attr]
         DeliveryStatus.PROVISIONAL,
@@ -260,7 +283,7 @@ async def test_an_update_held_on_outcome_applies_with_failed_where_the_reply_fai
     line.channel.refuse = {0}
     opened = await _handed_turn()
 
-    await opened.close("text r1", [await _reply("r1")])
+    await _ended(line, opened, "text r1", [await _reply("r1")])
 
     assert await _next_turn_reads() == "answered:failed|next"
     assert await _marked(line.bed) == [("answered:failed", 1)]
@@ -271,7 +294,7 @@ async def test_an_update_held_on_outcome_applies_at_the_landing_of_a_reply_sent_
 ) -> None:
     opened = await _handed_turn()
     reply = await _raised_reply(line, "r1")
-    await opened.close("text r1", [reply])
+    await _ended(line, opened, "text r1", [reply])
     held = (await _held(line.bed), await _marked(line.bed))
 
     await _reply(reply)
@@ -286,7 +309,7 @@ async def test_the_message_s_own_record_landing_silent_between_the_hold_and_the_
 ) -> None:
     opened = await _handed_turn(at_intake=True)
     reply = await _raised_reply(line, "r1")
-    await opened.close("text r1", [reply])
+    await _ended(line, opened, "text r1", [reply])
 
     assert await _store().complete_record(_delivered("m1", time.time())) == 1
     held = (await _held(line.bed), await _marked(line.bed))
@@ -308,7 +331,7 @@ async def test_an_update_held_on_outcome_applies_once_under_the_next_holder_wher
         raise ConnectionError("the holder lost its store")
 
     monkeypatch.setattr(ConversationRecordStore, "load_records", lost)
-    await opened.close("text r1", [reply])
+    await _ended(line, opened, "text r1", [reply])
     monkeypatch.setattr(ConversationRecordStore, "load_records", load_records)
     held = await _held(line.bed)
 
@@ -323,7 +346,7 @@ async def test_an_update_held_on_outcome_applies_once_under_the_next_holder_wher
 async def test_an_update_held_on_outcome_is_dropped_where_the_clean_turn_has_no_text(line: _Line) -> None:
     opened = await _handed_turn()
 
-    await opened.close("", [])
+    await _ended(line, opened, "", [])
 
     assert await _held(line.bed) == []
     assert await _next_turn_reads() == "none|next"
@@ -337,9 +360,40 @@ async def test_an_update_held_on_outcome_is_dropped_where_the_route_is_deleted_b
     await line.manager.delete_route("line")
     reply = await _reply("r1")
 
-    await opened.close("text r1", [reply])
+    await _ended(line, opened, "text r1", [reply])
 
     assert await _store().get_record(reply) is None
     assert (await _held(line.bed), await _marked(line.bed)) == ([], [])
     await line.manager.put_route(route)
     assert await _next_turn_reads() == "none|next"
+
+
+async def test_an_update_held_on_outcome_applies_once_with_the_first_status_where_it_is_held_again_after_its_release(
+    line: _Line,
+) -> None:
+    opened = await _handed_turn()
+    reply = await _reply("r1")
+    await _ended(line, opened, "text r1", [reply])
+
+    await _ended(line, opened, "text r1", [reply])
+
+    assert await _held(line.bed) == []
+    assert await _next_turn_reads() == "answered:provisional|next"
+    assert await _marked(line.bed) == [("answered:provisional", 1)]
+
+
+async def test_an_update_with_no_op_id_applied_again_changes_nothing(line: _Line) -> None:
+    opened = await _handed_turn()
+    assert opened.binding is not None
+    update = StateUpdate(template_jq="mark", adapter=TemplatedText(content='{label: "answered", status: "now"}'))
+    binding = InputBinding(
+        state_binding=StateBinding(states=[StateAttach(state=line.bed.state, updates=[update])]),
+        state_context=opened.binding.state_context,
+    )
+    bound = BoundInput(binding, opened.input)
+
+    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id)  # type: ignore[arg-type]
+    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id)  # type: ignore[arg-type]
+
+    assert await _next_turn_reads() == "answered:now|next"
+    assert await _marked(line.bed) == [("answered:now", 1)]

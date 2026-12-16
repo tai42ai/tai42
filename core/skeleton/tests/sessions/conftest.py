@@ -25,7 +25,7 @@ import psycopg
 import pytest
 from psycopg import sql
 from pydantic import JsonValue
-from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime, UnseenLine
+from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.sandbox import (
@@ -36,7 +36,7 @@ from tai42_contract.sandbox import (
     SandboxError,
 )
 from tai42_contract.sandbox.models import SandboxDirEntry
-from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership, SessionInput
+from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -72,11 +72,13 @@ from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, s
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.attach import attach_frames
+from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
+from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kind_registry
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.reaper import walk_session
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening, RouteTurnResuming
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -183,70 +185,62 @@ def _set_event() -> asyncio.Event:
 
 @dataclass
 class RecordedRouteTurn:
-    """One route's turn the holder opened or resumed: what on, the input and lines it gave, how the holder used it."""
+    """One route's turn the holder opened: what on, the input and binding it gave, whether the holder had it hand."""
 
-    opening: RouteTurnOpening | RouteTurnResuming
+    opening: RouteTurnOpening
     turns: RecordedRouteTurns
-    input: SessionInput
-    unseen: list[UnseenLine]
+    input: ShapedInput
+    binding: InputBinding | None
     handed: bool = False
-    closed: list[tuple[JsonValue | None, list[str]]] = field(default_factory=list[tuple[JsonValue | None, list[str]]])
+
+    @property
+    def shaped(self) -> ShapedInput | None:
+        return self.input if self.binding is not None else None
 
     async def hand(self) -> None:
         if self.turns.hand_raises is not None:
             raise self.turns.hand_raises
         self.handed = True
 
-    async def close(self, value: JsonValue | None, reply_ids: Sequence[str]) -> None:
-        self.closed.append((value, list(reply_ids)))
-        if self.turns.close_raises is not None:
-            raise self.turns.close_raises
-
 
 @dataclass
 class RecordedRouteTurns:
     """The route's side of each route-delivered turn, recorded in place of the conversations bridge.
 
-    Each opened turn gives ``injected`` (else the input as written) and ``lines``; ``open_raises``, ``hand_raises``,
-    ``resume_raises`` and ``close_raises`` have the step raise. An opening sets ``opening_reached``, then waits for
-    ``hold_open``; a resume sets ``resuming_reached``, then waits for ``hold_resume``. A resumed turn gives the input
-    as written and no line. ``ends`` holds each settle and take-back of a turn no route's turn is open on, in order.
+    Each opened turn gives ``injected`` (else the input as written, with ``lines``) and runs under ``binding``;
+    ``open_raises`` and ``hand_raises`` have the step raise. An opening sets ``opening_reached``, then waits for
+    ``hold_open``. ``ends`` holds each settle and take-back, in order. ``applied`` holds each apply of a turn's
+    binding's updates, ``(bound, value, input_id)``, recorded in place of the states side; ``apply_raises`` has it
+    raise.
     """
 
     opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
-    resumed: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
     taken_back: list[str] = field(default_factory=list[str])
     ends: list[tuple[str, str, list[str]]] = field(default_factory=list[tuple[str, str, list[str]]])
-    injected: SessionInput | None = None
-    lines: list[UnseenLine] = field(default_factory=list[UnseenLine])
+    applied: list[tuple[BoundInput, JsonValue, str]] = field(default_factory=list[tuple[BoundInput, JsonValue, str]])
+    injected: ShapedInput | None = None
+    lines: list[ShapedLine] = field(default_factory=list[ShapedLine])
+    binding: InputBinding | None = None
     open_raises: BaseException | None = None
     hand_raises: BaseException | None = None
-    resume_raises: BaseException | None = None
-    close_raises: BaseException | None = None
+    apply_raises: BaseException | None = None
     opening_reached: asyncio.Event = field(default_factory=asyncio.Event)
     hold_open: asyncio.Event = field(default_factory=_set_event)
-    resuming_reached: asyncio.Event = field(default_factory=asyncio.Event)
-    hold_resume: asyncio.Event = field(default_factory=_set_event)
 
     async def open(self, opening: RouteTurnOpening) -> RecordedRouteTurn:
         self.opening_reached.set()
         await park_until(self.hold_open)
         if self.open_raises is not None:
             raise self.open_raises
-        opened = RecordedRouteTurn(
-            opening=opening, turns=self, input=self.injected or opening.body, unseen=list(self.lines)
-        )
+        written = ShapedInput(text=opening.body.text, attachments=opening.body.attachments, unseen=list(self.lines))
+        opened = RecordedRouteTurn(opening=opening, turns=self, input=self.injected or written, binding=self.binding)
         self.opened.append(opened)
         return opened
 
-    async def resume(self, resuming: RouteTurnResuming) -> RecordedRouteTurn:
-        self.resuming_reached.set()
-        await park_until(self.hold_resume)
-        if self.resume_raises is not None:
-            raise self.resume_raises
-        resumed = RecordedRouteTurn(opening=resuming, turns=self, input=SessionInput(text=None), unseen=[])
-        self.resumed.append(resumed)
-        return resumed
+    async def apply(self, bound: BoundInput, value: JsonValue, input_id: str) -> None:
+        self.applied.append((bound, value, input_id))
+        if self.apply_raises is not None:
+            raise self.apply_raises
 
     async def settle(self, message_id: str, reply_ids: Sequence[str]) -> None:
         self.ends.append(("settle", message_id, list(reply_ids)))
@@ -1137,6 +1131,11 @@ async def world(
     )
     world = SessionWorld(kind=kind, sandbox=sandbox, agent=agent)
     monkeypatch.setattr(route_turn, "_hooks", world.route_turns)
+
+    async def applied(bound: BoundInput, app: object, value: JsonValue, *, input_id: str) -> None:
+        await world.route_turns.apply(bound, value, input_id)
+
+    monkeypatch.setattr(BoundInput, "apply_updates", applied)
     with execution_identity_scope(DEPLOYMENT_IDENTITY):
         yield world
     await stop_holders()

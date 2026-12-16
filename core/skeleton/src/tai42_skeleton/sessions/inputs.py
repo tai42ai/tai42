@@ -1,6 +1,7 @@
 """The input record: where an input came from, who delivered it and where its answer goes, written once at enqueue.
 
-The media an input's attachments name are the input's, released with it; an input never written returns them to pending.
+``shaped`` and ``binding`` are written where its turn starts, for an input its door shaped there. The media an input's
+attachments name are the input's, released with it; an input never written returns them to pending.
 """
 
 from __future__ import annotations
@@ -13,10 +14,12 @@ from typing import Any, Final
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.interactions.media_ingest import release_media_of_input, unbind_media_from_input
+from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
+from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.store import sessions_read
 from tai42_skeleton.sessions.writes import SessionWrite
 
-_COLUMNS: Final = "input_id, session_id, received_at, text, attachments, door, key, reply_to, turn"
+_COLUMNS: Final = "input_id, session_id, received_at, text, attachments, door, key, reply_to, turn, shaped, binding"
 
 _INSERT_SQL: Final = (
     "INSERT INTO session_inputs (input_id, session_id, text, attachments, door, key, reply_to) "
@@ -34,7 +37,11 @@ _ATTACHED_SQL: Final = (
 
 @dataclass(frozen=True, slots=True)
 class InputRecord:
-    """One input of a session."""
+    """One input of a session.
+
+    ``shaped`` is the input its turn was handed where its door shaped it, ``binding`` the state binding that turn runs
+    under; ``text`` and ``attachments`` stay what the sender sent.
+    """
 
     input_id: str
     session_id: str
@@ -45,6 +52,17 @@ class InputRecord:
     key: str | None
     reply_to: dict[str, Any] | None
     turn: int | None
+    shaped: ShapedInput | None = None
+    binding: InputBinding | None = None
+
+    @property
+    def bound(self) -> BoundInput | None:
+        """The input bound to its state binding, ``None`` where its turn runs under none."""
+        if self.binding is None:
+            return None
+        if self.shaped is None:
+            raise LookupError(f"input {self.input_id} holds a state binding and no shaped input")
+        return BoundInput(self.binding, self.shaped)
 
     def echo(self) -> dict[str, Any]:
         """The input as its log events carry it: ``{input_id, text, attachments, door, reply_to?}``."""
@@ -80,8 +98,20 @@ async def insert_input(
 
 
 def _record_of(row: Any) -> InputRecord:
-    input_id, session_id, received_at, text, attachments, door, key, reply_to, turn = row
-    return InputRecord(input_id, session_id, received_at, text, list(attachments), door, key, reply_to, turn)
+    input_id, session_id, received_at, text, attachments, door, key, reply_to, turn, shaped, binding = row
+    return InputRecord(
+        input_id,
+        session_id,
+        received_at,
+        text,
+        list(attachments),
+        door,
+        key,
+        reply_to,
+        turn,
+        None if shaped is None else ShapedInput.model_validate(shaped),
+        None if binding is None else InputBinding.model_validate(binding),
+    )
 
 
 async def find_input(input_id: str) -> InputRecord | None:

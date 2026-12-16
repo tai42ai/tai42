@@ -406,12 +406,6 @@ class RecordWriteMixin(RecordStoreBase):
         if written != 1:
             raise RuntimeError(f"conversations: record {message_id!r} is gone; its turn's handing cannot be recorded")
 
-    async def turn_handing(self, message_id: str) -> TurnHanding | None:
-        """The handing of ``message_id``'s message, ``None`` where none is recorded or the record is gone."""
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            handed = await awaited(r.hget(self.settings.keyspace.record_key(message_id), _F_TURN_HANDED))
-        return TurnHanding.model_validate_json(handed) if handed else None
-
     async def take_back_turn_handed(self, message_id: str) -> bool:
         """Take back the handing of ``message_id``'s message; ``False`` where the record is gone.
 
