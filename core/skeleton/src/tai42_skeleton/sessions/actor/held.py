@@ -266,6 +266,22 @@ class HeldSession:
         finally:
             self.engine_call = None
 
+    def held_turn(self) -> RunningTurn | None:
+        """The turn the holder holds: the one it runs, else the one its engine step's ``turn.started`` opened."""
+        if self.turn is not None:
+            return self.turn
+        return None if self.engine_step is None else self.engine_step.turn
+
+    def turn_with_events_running(self) -> RunningTurn | None:
+        """The turn the holder holds whose events have not ended: for the kind it runs or waits until then."""
+        turn = self.held_turn()
+        return None if turn is None or turn.events_ended else turn
+
+    def running_engine_turn(self, number: int) -> RunningTurn | None:
+        """The engine turn ``number`` the holder holds whose events have not ended, ``None`` where there is none."""
+        turn = self.turn_with_events_running()
+        return turn if turn is not None and turn.number == number and turn.input_id is None else None
+
     @property
     def fence_ids(self) -> tuple[str, ...]:
         """The sessions whose leases fence this holder's writes, a fork's source always first."""

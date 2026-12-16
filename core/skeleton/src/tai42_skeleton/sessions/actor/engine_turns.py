@@ -1,18 +1,19 @@
 """The engine-originated turn: the kind's ``open_turn``, its ``engine_turn`` command, the turn its runtime runs.
 
 A call through a hold that has ended is refused first, as the fence refuses every act through it. A call whose
-``frame_id`` the log holds on a ``turn.started`` is answered from the log — the turn's runtime while it runs,
-``turn <n> ended`` once it ended — and writes nothing. Any other call is refused while a turn runs or where the
-session's identity cannot be bound; else the holder writes the frame's one command and the call returns when it is
-executed, or raises where the holder's task ends first: the command lost with its worker. The command runs only under
-the engine the event came from: none brought up or down, no compute woken since its write, the session neither ended
-nor failed, its compute still ``running`` at the ledger; the turn's credentials are resolved and placed as before every
-turn, and the turn is bound as the session's own identity under the ``engine`` door; a kind's ``fail`` pending in the
-write that would start the turn is executed there instead, the command left unapplied, and the kind's report of its
-engine's end during the step leaves it unapplied in the report's write. A command whose frame the log holds on a
-``turn.started`` at its execution — the event presented again while its first call waited — is done with nothing
-written, its call raising ``turn <n> ended``; every other refusal leaves the command unapplied with its ``error`` at
-turn ``0``.
+``frame_id`` the log holds on a ``turn.started`` is answered — the turn's runtime while its events run, ``turn <n>
+ended`` once they ended, its ``turn.ended`` written or not yet — and writes nothing. Any other call is refused while a
+turn the holder holds runs or waits, from its ``turn.started`` to the end of its events, or where the session's identity
+cannot be bound; else the holder writes the frame's one command, one after a turn's events ended run behind that turn's
+end, and the call returns when it is executed, or raises where the holder's task ends first: the command lost with its
+worker. The command runs only under the engine the event came from: none brought up or down, no compute woken since its
+write, the session neither ended nor failed, its compute still ``running`` at the ledger; the turn's credentials are
+resolved and placed as before every turn, and the turn is bound as the session's own identity under the ``engine`` door;
+a kind's ``fail`` pending in the write that would start the turn is executed there instead, the command left unapplied,
+and the kind's report of its engine's end during the step leaves it unapplied in the report's write. A command whose
+frame the log holds on a ``turn.started`` at its execution — the event presented again while its first call waited — is
+done with nothing written, its call raising ``turn <n> ended``; every other refusal leaves the command unapplied with
+its ``error`` at turn ``0``.
 """
 
 from __future__ import annotations
@@ -54,7 +55,6 @@ from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.log import newest_event
 from tai42_skeleton.sessions.queue import Command, pending_commands
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
-from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -98,11 +98,10 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
     logged = await _logged_turn(holder, frame_id)
     if logged is not None:
         number, ended = logged
-        running = held.turn
-        if ended or running is None or running.number != number:
+        if ended or held.running_engine_turn(number) is None:
             raise ActRefusedError(f"turn {number} ended")
         return number
-    if turn_runs_or_waits(await held.reread()):
+    if held.turn_with_events_running() is not None:
         raise ActRefusedError("a turn is running")
     with refused_where_unbound():
         await bound_session_identity(held.record)
@@ -305,8 +304,8 @@ async def _engine_commands(holder: Holder) -> list[Command]:
 async def emit_for_engine_turn(holder: Holder, turn: int, event: KindEvent) -> None:
     """Write one checked event of the engine turn ``turn``, its ``usage`` the turn's; after its end, ``turn_ended``."""
     held = holder.held
-    running = held.turn
-    if running is None or running.number != turn or running.input_id is not None:
+    running = held.running_engine_turn(turn)
+    if running is None:
         await write_error(holder.held, 0, "turn_ended", f"turn {turn} ended")
         return
     refusal = kind_event_refusal(held.kind.name, event)
@@ -324,8 +323,8 @@ async def end_engine_turn(holder: Holder, turn: int, origin_kind: str | None) ->
     ``origin_kind`` is written on the ``turn.ended`` of a turn whose ``turn.started`` named no kind, and read into
     nothing for one whose open named it.
     """
-    running = holder.held.turn
-    if running is None or running.number != turn or running.input_id is not None:
+    running = holder.held.running_engine_turn(turn)
+    if running is None:
         return
     if running.origin_kind_unnamed:
         running.ended_origin_kind = origin_kind
