@@ -76,6 +76,17 @@ class StoreWrites:
         await self._storage().upload_bytes(path, data, content_type)
         self._evict_id(path)
 
+    @staticmethod
+    async def _delete_set(storage: Storage, ids: list[str], *, evict: Callable[[], None]) -> None:
+        """Delete ``ids`` in one ``storage`` call, an object already absent being deleted already.
+
+        ``evict`` runs on every exit of that call, its failure included.
+        """
+        try:
+            await storage.delete_objects(ids)
+        finally:
+            evict()
+
     async def _refuse_held_template(self, path: str) -> None:
         await self._refuse_held(frozenset({path}), head=f"file {path} cannot be deleted")
 
@@ -99,17 +110,18 @@ class StoreWrites:
         :meth:`delete_object` runs it, before anything is deleted: the first held path raises
         :class:`StoredObjectHeldError` naming its holders, deleting and evicting nothing. The set
         is deleted in one provider call (``Storage.delete_objects``), an object already absent
-        being deleted already; each path's compiled entry is evicted on every exit past the held
-        checks, before ``standing`` exits.
+        being deleted already; each path's compiled entry is evicted on every exit of that call,
+        before ``standing`` exits.
         """
         async with standing:
             for path in paths:
                 await self._refuse_held_template(path)
-            try:
-                await self._storage().delete_objects(paths)
-            finally:
+
+            def evict_each() -> None:
                 for path in paths:
                     self._evict_id(path)
+
+            await self._delete_set(self._storage(), paths, evict=evict_each)
 
     async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.
@@ -152,10 +164,8 @@ class StoreWrites:
             await self._refuse_held(frozenset(ids), head=f"directory '{path}' cannot be deleted")
             storage = self._storage()
             try:
-                await storage.delete_objects(ids)
-            except Exception as exc:
-                raise PartialDirectoryDeleteError(path, exc) from exc
-            finally:
                 # A failed set delete may have deleted some of ``ids``: the whole prefix is
                 # evicted whatever the outcome, and only keys under it.
-                self._evict_dir(path)
+                await self._delete_set(storage, ids, evict=lambda: self._evict_dir(path))
+            except Exception as exc:
+                raise PartialDirectoryDeleteError(path, exc) from exc
