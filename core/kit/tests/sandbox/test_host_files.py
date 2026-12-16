@@ -409,6 +409,45 @@ async def test_a_member_through_a_link_lands_where_the_session_reads_the_link(tm
     assert sorted(os.listdir(session_root / "inner")) == ["file"]
 
 
+def _a_directory_through_a_link_then_the_link_moved(workspace: Path, new_target: str) -> bytes:
+    """``workspace`` holding ``d1/``, ``d2/d`` of mode 0755 and ``l -> d1``; a tar laying ``./l/d``, then ``./l``."""
+    (workspace / "d1").mkdir(parents=True)
+    (workspace / "d2" / "d").mkdir(parents=True)
+    (workspace / "d2" / "d").chmod(0o755)
+    (workspace / "l").symlink_to("d1")
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        directory = tarfile.TarInfo("./l/d")
+        directory.type, directory.mode, directory.mtime = tarfile.DIRTYPE, 0o700, 0
+        archive.addfile(directory)
+        link = tarfile.TarInfo("./l")
+        link.type, link.linkname = tarfile.SYMTYPE, new_target
+        archive.addfile(link)
+    return buffer.getvalue()
+
+
+async def test_a_directory_keeps_its_mode_and_time_where_it_was_laid_when_a_later_member_moves_the_link_it_went_through(
+    tmp_path: Path,
+) -> None:
+    stream = _a_directory_through_a_link_then_the_link_moved(tmp_path, "d2")
+    standing = (tmp_path / "d2" / "d").stat()
+    await _unpack_where_the_host_is_the_session(tmp_path, str(tmp_path), stream)
+    laid = (tmp_path / "d1" / "d").stat()
+    assert (stat.S_IMODE(laid.st_mode), laid.st_mtime) == (0o700, 0)
+    after = (tmp_path / "d2" / "d").stat()
+    assert (stat.S_IMODE(after.st_mode), after.st_mtime_ns) == (0o755, standing.st_mtime_ns)
+    assert os.readlink(tmp_path / "l") == "d2"
+
+
+async def test_a_directory_laid_through_a_link_a_later_member_points_out_of_the_workspace_lands_and_the_put_holds(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    stream = _a_directory_through_a_link_then_the_link_moved(workspace, str(tmp_path / "outside"))
+    await _unpack_where_the_host_is_the_session(workspace, str(workspace), stream)
+    assert (workspace / "d1" / "d").stat().st_mtime == 0
+
+
 async def test_a_directory_standing_at_a_file_member_s_name_stays_and_the_put_fails(tmp_path: Path) -> None:
     source, landing = tmp_path / "source", tmp_path / "landing"
     source.mkdir()

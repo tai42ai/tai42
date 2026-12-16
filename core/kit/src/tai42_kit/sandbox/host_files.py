@@ -21,7 +21,7 @@ import stat
 import tarfile
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -238,19 +238,26 @@ class _SessionLandings:
     path: str
     root: str
     host_path: Callable[[str], str]
+    _host_landings: dict[tarfile.TarInfo, str] = field(default_factory=dict, init=False)
 
     def laid(self, walks: asyncio.Runner, member: tarfile.TarInfo, _directory: str) -> tarfile.TarInfo:
         """``member`` named by the host path of its landing, the entry there removed first where both are no directory.
 
         Its landing is where the kit's landing rule puts it, the one the kit judged. Extraction itself would open a
         standing fifo or write through a standing link for a file, and refuse a fifo over anything that stands.
+        tarfile hands each directory back once every member is laid, and it lands where it was laid.
         """
-        landing, _ = walks.run(
-            walk_member_landing(member.name, directory=member.isdir(), path=self.path, root=self.root, stat=self._stat)
-        )
-        host_landing = self.host_path(landing)
-        if not member.isdir():
-            _remove_what_stands(host_landing)
+        host_landing = self._host_landings.get(member)
+        if host_landing is None:
+            landing, _ = walks.run(
+                walk_member_landing(
+                    member.name, directory=member.isdir(), path=self.path, root=self.root, stat=self._stat
+                )
+            )
+            host_landing = self.host_path(landing)
+            if not member.isdir():
+                _remove_what_stands(host_landing)
+            self._host_landings[member] = host_landing
         return member.replace(name=host_landing, deep=False)
 
     async def _stat(self, path: str) -> PathEntry | None:
