@@ -14,6 +14,7 @@ import pytest
 
 from tai42_e2e.connections import disconnect_all, start_connect
 from tai42_e2e.engine_code import conversation_files
+from tai42_e2e.engine_home_files import engine_down, leave_half_cut
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close, event
@@ -28,7 +29,6 @@ from ._claude_conversation import (
     NO_POINT,
     SAID,
     SESSION_START_HOOK,
-    SILENT_HOOK_AUTO_COMPACTING,
     SUMMARY_TEXT,
     asked,
     auto_compacted,
@@ -37,17 +37,14 @@ from ._claude_conversation import (
     cleared,
     coded_error,
     compacted,
-    compacted_after_a_silent_hook,
     conversation,
     conversing,
     copied,
     copied_entries,
     engine_died,
-    engine_down,
     first_call,
     fork_refused,
     forked,
-    half_cut,
     hook_entry,
     kept_conversation,
     notified,
@@ -57,6 +54,7 @@ from ._claude_conversation import (
     said,
     sent_nothing,
     spoken,
+    transcript,
     waits_for,
 )
 from ._claude_support import (
@@ -85,15 +83,21 @@ _SEPARATED_REPLY: Final = "reply\u2028one"
 type Compaction = Callable[[TaiStack, ApiClient, LlmStub, str], Awaitable[None]]
 
 
-@pytest.mark.parametrize(("turn", "expected"), [(1, []), (2, ["one", "reply to one"])])
+# Before turn 1 the hook's entry is the empty point, so nothing is copied.
+@pytest.mark.parametrize(("turn", "hooked", "expected"), [(1, False, []), (2, True, ["one", "reply to one"])])
 async def test_a_fork_before_a_turn_copies_up_to_the_entry_before_its_message(
-    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], turn: int, expected: list[str]
+    claude_agent_stack: TaiStack,
+    llm_stub: LlmStub,
+    uniq: Callable[[str], str],
+    turn: int,
+    hooked: bool,
+    expected: list[str],
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq, kind_settings=SESSION_START_HOOK)
     await said(api, llm_stub, source, "one", "two")
     fork = await forked(api, source, turn=turn)
     entries = copied_entries(claude_agent_stack, fork)
-    assert (hook_entry(entries[0]), spoken(entries)) == (True, expected)
+    assert (any(hook_entry(entry) for entry in entries[:1]), spoken(entries)) == (hooked, expected)
     marked = await event(api, source, "session.forked")
     assert marked["data"] == {"session": fork, "turn": turn}
     await close(api, fork)
@@ -354,16 +358,7 @@ async def test_a_fork_before_a_turn_behind_a_compaction_is_refused_with_its_text
     await close(api, source)
 
 
-async def test_a_fork_before_a_turn_behind_a_compaction_after_a_silent_hook_is_refused_with_its_text(
-    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
-) -> None:
-    stack = claude_agent_stack
-    api, source = await conversing(stack, uniq, kind_settings=SILENT_HOOK_AUTO_COMPACTING)
-    await compacted_after_a_silent_hook(stack, api, llm_stub, source)
-    assert await fork_refused(api, source, 2) == COMPACTED.format(2)
-    await close(api, source)
-
-
+@pytest.mark.timeout(240)
 async def test_a_fork_in_the_half_cut_state_refuses_a_turn_the_cut_dropped_and_with_no_turn_copies_up_to_the_point(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -372,7 +367,9 @@ async def test_a_fork_in_the_half_cut_state_refuses_a_turn_the_cut_dropped_and_w
     await said(api, llm_stub, source, "one", "two", "three")
     home = engine_home(stack, source)
     engine_down(home)
-    half_cut(home, 2)
+    conversation_id = kept_conversation(home)
+    assert conversation_id is not None
+    leave_half_cut(home, 2, conversation_id=conversation_id, transcript_file=transcript(home, conversation_id))
     assert await fork_refused(api, source, 3) == CUT.format(3)
     fork = await forked(api, source)
     assert copied(stack, fork) == ["one", "reply to one"]

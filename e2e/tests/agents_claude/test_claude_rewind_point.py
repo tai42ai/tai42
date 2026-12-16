@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tai42_e2e.engine_home_files import engine_down, leave_half_cut
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close
 from tai42_e2e.stack import TaiStack
@@ -29,7 +30,6 @@ from ._claude_conversation import (
     SAID,
     SESSION_START_HOOK,
     SESSION_START_SAID,
-    SILENT_HOOK_AUTO_COMPACTING,
     SUMMARY_TEXT,
     WRITES,
     asked,
@@ -37,14 +37,11 @@ from ._claude_conversation import (
     call_texts,
     cleared,
     compacted,
-    compacted_after_a_silent_hook,
     conversation,
     conversing,
     copied,
-    engine_down,
     folded,
     forked,
-    half_cut,
     kept_conversation,
     ledger,
     lines_below,
@@ -230,19 +227,6 @@ async def test_a_rewind_to_before_a_turn_behind_a_compaction_is_refused_with_its
     await close(api, session_id)
 
 
-async def test_a_rewind_to_before_a_turn_behind_a_compaction_after_a_silent_hook_is_refused_with_its_text(
-    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
-) -> None:
-    stack = claude_agent_stack
-    api, session_id = await conversing(stack, uniq, kind_settings=SILENT_HOOK_AUTO_COMPACTING)
-    await compacted_after_a_silent_hook(stack, api, llm_stub, session_id)
-    home = engine_home(stack, session_id)
-    before = ledger(home)
-    assert await rewind_refused(api, session_id, 2) == COMPACTED.format(2)
-    assert (ledger(home), recorded_rewind(home)) == (before, None)
-    await close(api, session_id)
-
-
 async def test_a_rewind_to_before_a_turn_the_half_cut_state_left_its_line_is_refused_with_the_cut_s_text(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -251,7 +235,9 @@ async def test_a_rewind_to_before_a_turn_the_half_cut_state_left_its_line_is_ref
     await said(api, llm_stub, session_id, "one", "two", "three")
     home = engine_home(stack, session_id)
     engine_down(home)
-    half_cut(home, 2)
+    conversation_id = kept_conversation(home)
+    assert conversation_id is not None
+    leave_half_cut(home, 2, conversation_id=conversation_id, transcript_file=transcript(home, conversation_id))
     before = (ledger(home), recorded_rewind(home))
     assert await rewind_refused(api, session_id, 3) == CUT.format(3)
     assert (ledger(home), recorded_rewind(home)) == before

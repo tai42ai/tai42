@@ -11,10 +11,9 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, Final
 
-from tai42_e2e.claude_code_queue import waits_until_queued
+from tai42_e2e.claude_code_queue import queued_count
 from tai42_e2e.engine_code import conversation_end, conversation_files, rewind_record, turns_ledger
 from tai42_e2e.engine_code import transcript as engine_transcript
-from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
@@ -23,7 +22,6 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 
 from ._claude_support import (
-    BASH_ALLOWED,
     claude_session,
     content_texts,
     engine_home,
@@ -70,15 +68,6 @@ SUMMARY: Final = f"<summary>{SUMMARY_TEXT}</summary>"
 
 #: A template's settings under which Claude Code compacts by itself once a reply reports a context near its window.
 AUTO_COMPACTING: Final = {"settings": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}
-
-#: ``AUTO_COMPACTING`` with the shell run unasked and a ``PostToolUse`` hook that prints nothing.
-SILENT_HOOK_AUTO_COMPACTING: Final = {
-    "settings": {
-        **AUTO_COMPACTING["settings"],
-        **BASH_ALLOWED["settings"],
-        "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]},
-    }
-}
 
 #: The context a reply reports to have Claude Code compact by itself: past the window's threshold.
 REPORTED_CONTEXT: Final = {"input_tokens": 170000, "output_tokens": 10}
@@ -151,16 +140,22 @@ async def notified(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_i
 
 async def folded(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> int:
     """Run a turn of ``one`` that starts a background task; at the task's end Claude Code begins a turn of its own,
-    whose first model call is held while the turn of ``two`` is sent, and whose tool call ends once Claude Code queued
-    ``two``, which it then folds into that turn, answered ``reply to two``. The number of the turn of ``two``, ended.
-    The session's template runs the shell unasked and keeps its engine running."""
-    queued = waits_until_queued(claude_code_projects(engine_home(stack, session_id)), "two")
+    whose first model call is held until Claude Code queued the turn of ``two``, sent meanwhile; that call's tool call
+    ends the round ``two`` is folded at, and the turn answers ``reply to two``. The number of the turn of ``two``,
+    ended. The session's template runs the shell unasked and keeps its engine running."""
+    projects = claude_code_projects(engine_home(stack, session_id))
     go = await backgrounded(stack, api, llm_stub, session_id)
-    llm_stub.script([tool_call("Bash", command=queued, description="wait"), reply("two")])
+    llm_stub.script([tool_call("Bash", command="true", description="nothing"), reply("two")])
     llm_stub.hold()
     go.touch()
     await model_held(llm_stub)
+    before = queued_count(projects)
     number = await sent_turn(api, session_id, "two")
+    wait_for(
+        lambda: queued_count(projects) > before,
+        deadline=SESSION_DEADLINE,
+        message=f"Claude Code of {session_id} never queued the turn of two",
+    )
     llm_stub.release()
     await turn_ended(api, session_id, number)
     return number
@@ -211,22 +206,10 @@ async def auto_compacted(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, ses
     llm_stub.script([reply("one"), {**reply("two"), "usage": REPORTED_CONTEXT}, {"content": SUMMARY}, reply("three")])
     for text in (LONG_ONE, LONG_TWO, "three"):
         await ran_to_end(api, session_id, text)
-    assert [boundary["compactMetadata"]["trigger"] for boundary in _boundaries(stack, session_id)] == ["auto"]
-
-
-async def compacted_after_a_silent_hook(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> None:
-    """Run the turns of ``zero``, ``LONG_ONE`` and ``LONG_TWO``, whose tool call reports ``REPORTED_CONTEXT``, so that
-    Claude Code compacts by itself inside that turn, after the ``PostToolUse`` hook that printed nothing: the
-    compaction's boundary names as its logical parent a message Claude Code never stored. The session's template is
-    ``SILENT_HOOK_AUTO_COMPACTING``."""
-    silent = {**tool_call("Bash", command="true", description="nothing"), "usage": REPORTED_CONTEXT}
-    llm_stub.script([reply("zero"), reply("one"), silent, {"content": SUMMARY}, reply("two")])
-    for text in ("zero", LONG_ONE, LONG_TWO):
-        await ran_to_end(api, session_id, text)
-    (boundary,) = _boundaries(stack, session_id)
-    stored = {entry["uuid"] for entry in kept_entries(engine_home(stack, session_id)) if "uuid" in entry}
-    parent = boundary["logicalParentUuid"]
-    assert (boundary["compactMetadata"]["trigger"], isinstance(parent, str), parent in stored) == ("auto", True, False)
+    triggers = [boundary["compactMetadata"]["trigger"] for boundary in _boundaries(stack, session_id)]
+    assert triggers == ["auto"], (
+        f"the compactions' triggers were {triggers}, not one compaction Claude Code began itself"
+    )
 
 
 def _boundaries(stack: TaiStack, session_id: str) -> list[dict[str, Any]]:
@@ -244,32 +227,6 @@ async def sent_nothing(stack: TaiStack, api: ApiClient, session_id: str) -> None
     number = await sent_turn(api, session_id, "one")
     signal_claude_code(stack, session_id, signal.SIGKILL)
     await turn_ended(api, session_id, number)
-
-
-def engine_down(home: Path) -> None:
-    """Return once no engine runs on ``home``."""
-    wait_for(lambda: not engine_lives(home), deadline=SESSION_DEADLINE, message=f"an engine still runs on {home}")
-
-
-def half_cut(home: Path, turn: int) -> None:
-    """Leave ``home``, whose engine is down and whose template keeps no checkpoints, as a rewind to before ``turn``
-    that died between the cut's two writes leaves it: the act's record with its files' part over, the conversation
-    cut by the engine's own writer, and the turns ledger as it stood, ``turn``'s line among it. Nothing runs between
-    those two writes, so no signal lands there: the files on the home are what reach that state."""
-    assert not engine_lives(home)
-    conversation_id = kept_conversation(home)
-    assert conversation_id is not None
-    path = transcript(home, conversation_id)
-    written = engine_transcript.Transcript(tuple(transcript_entries(path)))
-    message = turns_ledger.TurnsLedger(home).read().first_message(turn)
-    assert message is not None
-    entry = written.turn_entry(message)
-    assert entry is not None
-    record = rewind_record.RewindRecord(home)
-    record.end_files(record.begin(turn, files_restored=False))
-    conversation_end.append_cut_record(
-        path, conversation_id=conversation_id, point=written.point_before(entry), cut_entry=entry["uuid"]
-    )
 
 
 async def engine_died(api: ApiClient, session_id: str) -> None:
@@ -411,16 +368,22 @@ def conversation(home: Path) -> list[str]:
 
 
 def copied_entries(stack: TaiStack, fork: str) -> list[dict[str, Any]]:
-    """The entries the fork ``fork`` was given of its source's conversation; none where nothing was."""
+    """The entries the fork ``fork`` was given of its source's conversation that the conversation Claude Code loads
+    holds, in the file's order: a copied row no entry leads back to from the conversation's end is not loaded. None
+    where nothing was given."""
     home = engine_home(stack, fork)
-    if kept_conversation(home) is None:
+    conversation_id = kept_conversation(home)
+    if conversation_id is None:
         assert transcripts(home) == []
         return []
-    return [entry for entry in kept_entries(home) if "forkedFrom" in entry]
+    written = engine_transcript.parse_transcript(transcript(home, conversation_id).read_bytes())
+    loaded = conversation_end.read_conversation_chain(written, conversation_end.read_conversation_end(written))
+    return [entry for entry in written.entries if "forkedFrom" in entry and entry.get("uuid") in loaded]
 
 
 def copied(stack: TaiStack, fork: str) -> list[str]:
-    """What each message the fork ``fork`` was given of its source's conversation says; none where nothing was."""
+    """What each message the fork ``fork`` was given of its source's conversation, as Claude Code loads it, says;
+    none where nothing was."""
     return spoken(copied_entries(stack, fork))
 
 

@@ -11,7 +11,20 @@ import os
 from pathlib import Path
 from typing import Final
 
-from tai42_e2e.engine_code import conversation_files, credentials, life, placed_values, redaction
+from tai42_e2e.engine_code import (
+    conversation_end,
+    conversation_files,
+    credentials,
+    life,
+    placed_values,
+    redaction,
+    rewind_record,
+    transcript,
+    turn_point,
+    turns_ledger,
+)
+from tai42_e2e.session_driving import SESSION_DEADLINE
+from tai42_e2e.waiting import wait_for
 
 
 def engine_home_in(session_home: Path) -> Path:
@@ -31,6 +44,11 @@ def engine_lives(home: Path) -> bool:
         except BlockingIOError:
             return True
     return False
+
+
+def engine_down(home: Path) -> None:
+    """Return once no engine runs on ``home``."""
+    wait_for(lambda: not engine_lives(home), deadline=SESSION_DEADLINE, message=f"an engine still runs on {home}")
 
 
 #: The value that was placed, as the kept transcript holds it.
@@ -86,3 +104,28 @@ def leave_unwritable_transcript(home: Path) -> tuple[Path, Path]:
 def leave_endless_placed_values(home: Path) -> None:
     """Leave an owed redaction that never ends: its record is a pipe nobody writes."""
     os.mkfifo(home / placed_values.PLACED_VALUES_FILE)
+
+
+def leave_half_cut(home: Path, turn: int, *, conversation_id: str, transcript_file: Path) -> None:
+    """Leave a rewind to before ``turn`` that died between the cut's two writes: the act's record with its files'
+    part over, the conversation ``conversation_id``, kept in ``transcript_file``, cut where the engine cuts it, and
+    the turns ledger as it stood, ``turn``'s line among it. The engine is down and the template keeps no checkpoints.
+
+    A case cannot time a kill between those two writes, so the state is made by writing them.
+
+    Raises:
+        RuntimeError: an engine runs on ``home``.
+        NoTurnPointError: the engine would refuse a rewind to before ``turn``.
+    """
+    if engine_lives(home):
+        raise RuntimeError(f"an engine runs on {home}")
+    found = turn_point.find_turn_point(
+        turn,
+        turns_ledger.TurnsLedger(home).read().first_message(turn),
+        transcript.parse_transcript(transcript_file.read_bytes()),
+    )
+    record = rewind_record.RewindRecord(home)
+    record.end_files(record.begin(turn, files_restored=False))
+    conversation_end.append_cut_record(
+        transcript_file, conversation_id=conversation_id, point=found.point, cut_entry=found.entry
+    )

@@ -41,6 +41,7 @@ from engine import (  # noqa: E402
     redaction,
     rewind_record,
     transcript,
+    turn_point,
     turns_ledger,
 )
 
@@ -58,5 +59,6 @@ __all__ = [
     "redaction",
     "rewind_record",
     "transcript",
+    "turn_point",
     "turns_ledger",
 ]
