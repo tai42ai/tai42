@@ -5,14 +5,17 @@ from __future__ import annotations
 
 import importlib
 import json
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_kit.registry import StagedGeneration
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.sessions import kind_registry
 from tai42_skeleton.sessions.kind_registry import installed_kind
 
 from tai42_e2e import StackConfig, StackResources
@@ -62,6 +65,11 @@ def test_the_stack_installs_the_kind_with_its_connector_and_an_image_its_setting
     (connector,) = [entry for entry in manifest.connectors if entry.item == "claude_code"]
     assert connector.connector.id == "claude_code"
     (row,) = [entry for entry in manifest.agents if entry.module == "tai42_agents.claude_code"]
+    # As a boot does, the row's package is imported afresh into an empty registry: the process's imports and
+    # registrations of earlier tests stay out of it.
+    for name in [name for name in sys.modules if name == row.module or name.startswith(f"{row.module}.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(kind_registry, "_GENERATION", StagedGeneration(dict))
     with tai42_app.bound(TaiMCP(name="e2e-claude-code-stack")):
         importlib.import_module(row.module)
         settings_module = importlib.import_module(f"{row.module}.settings")
