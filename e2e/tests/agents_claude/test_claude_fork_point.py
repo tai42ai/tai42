@@ -24,6 +24,7 @@ from ._claude_conversation import (
     SESSION_START_HOOK,
     SUMMARY_TEXT,
     asked,
+    backgrounded,
     cleared,
     coded_error,
     compacted,
@@ -102,10 +103,7 @@ async def test_a_fork_after_a_turn_the_engine_died_in_unopened_and_a_later_turn_
 ) -> None:
     stack = claude_agent_stack
     api, source = await conversing(stack, uniq, keep_running=True, kind_settings=BASH_ALLOWED)
-    go = session_workspace(stack, source) / "go"
-    llm_stub.script([run_in_background(waits_for(go)), reply("one"), {"content": "noted"}])
-    number = await sent_turn(api, source, "one")
-    await turn_ended(api, source, number)
+    go = await backgrounded(stack, api, llm_stub, source, {"content": "noted"})
     llm_stub.hold()
     go.touch()
     # The task's end begins Claude Code's own turn, whose reply the model holds.

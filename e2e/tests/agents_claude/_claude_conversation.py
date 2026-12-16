@@ -102,13 +102,22 @@ def waits_for(path: Path) -> str:
     return f"until [ -e {path} ]; do sleep 0.1; done"
 
 
+async def backgrounded(
+    stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str, *then: dict[str, Any]
+) -> Path:
+    """Run a turn of ``one`` that starts a background task, ``then`` the model's replies after that turn's; the file
+    whose making ends the task. The session's template runs the shell unasked."""
+    go = session_workspace(stack, session_id) / "go"
+    llm_stub.script([run_in_background(waits_for(go)), reply("one"), *then])
+    await turn_ended(api, session_id, await sent_turn(api, session_id, "one"))
+    return go
+
+
 async def notified(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> int:
     """Run a turn of ``one`` that starts a background task, then the turn Claude Code begins of its own at the task's
     end, which answers ``noted``; the number that turn opened as. The session's template runs the shell unasked and
     keeps its engine running."""
-    go = session_workspace(stack, session_id) / "go"
-    llm_stub.script([run_in_background(waits_for(go)), reply("one"), {"content": "noted"}])
-    await turn_ended(api, session_id, await sent_turn(api, session_id, "one"))
+    go = await backgrounded(stack, api, llm_stub, session_id, {"content": "noted"})
     go.touch()
     opened = await event(api, session_id, "turn.ended", count=2)
     return int(opened["turn"])
@@ -119,10 +128,8 @@ async def folded(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id:
     whose first model call is held while the turn of ``two`` is sent, and whose tool call ends once Claude Code queued
     ``two``, which it then folds into that turn, answered ``reply to two``. The number of the turn of ``two``, ended.
     The session's template runs the shell unasked and keeps its engine running."""
-    go = session_workspace(stack, session_id) / "go"
     queued = waits_until_queued(claude_code_projects(engine_home(stack, session_id)), "two")
-    llm_stub.script([run_in_background(waits_for(go)), reply("one")])
-    await turn_ended(api, session_id, await sent_turn(api, session_id, "one"))
+    go = await backgrounded(stack, api, llm_stub, session_id)
     llm_stub.script([tool_call("Bash", command=queued, description="wait"), reply("two")])
     llm_stub.hold()
     go.touch()
