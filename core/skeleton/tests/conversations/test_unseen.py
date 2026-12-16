@@ -54,8 +54,8 @@ from .conftest import (
     serve_tool,
     standing_person,
 )
+from .thread_records import THREAD, client_record, operator_record, send_record
 
-THREAD = "bridge:line:+15550002222"
 T = 1_700_000_000.0
 # The target the ``line`` route binds, and another target a route may move to.
 ECHO: TurnTarget = ("tool", "echo")
@@ -68,49 +68,12 @@ def _line_route(route_name: str = "line", *, target_name: str = "echo") -> Conve
     return _tool_channel_route(route_name, target_name=target_name)
 
 
-_OUTCOMES: dict[str, dict[str, object]] = {
-    "answered": {"answer_status": "answered", "delivery_status": DeliveryStatus.PENDING_DELIVERY},
-    "error": {"answer_status": "error", "delivery_status": DeliveryStatus.PENDING_DELIVERY, "error": "internal detail"},
-    "silent": {"answer_status": None, "delivery_status": DeliveryStatus.SILENT},
-    "pending": {"answer_status": None, "delivery_status": DeliveryStatus.ACCEPTED},
-    "merged": {"answer_status": None, "delivery_status": DeliveryStatus.MERGED},
-    "superseded": {"answer_status": None, "delivery_status": DeliveryStatus.SUPERSEDED},
-}
-
-
 def _client(
-    message_id: str,
-    at: float,
-    *,
-    status: str = "answered",
-    target_action: str | None = "started",
-    route_name: str = "line",
-    thread_id: str = THREAD,
-    **over: object,
+    message_id: str, at: float, *, status: str = "answered", target_action: str | None = "started", **over: Any
 ) -> ConversationRecord:
-    """A participant's record at ``at`` with the outcome ``status`` names."""
-    fields: dict[str, object] = {
-        "message_id": message_id,
-        "route_name": route_name,
-        "door": channel_door("twilio"),
-        "thread_id": thread_id,
-        "client_address": "+15550002222",
-        "our_identity": "+15550001111",
-        "provider_message_id": f"P-{message_id}",
-        "origin": "client",
-        "inbound_text": f"text {message_id}",
-        "target_action": target_action,
-        "created_at": at,
-        "updated_at": at,
-        **_OUTCOMES[status],
-    }
-    if status in ("answered", "error"):
-        fields["answer"] = f"answer {message_id}"
-    if target_action is not None:
-        # A record a turn ran for belongs to the route's target.
-        fields["target_kind"], fields["target_name"] = ECHO
-    fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    """A participant's record with the outcome ``status`` names; a record a turn ran for is the route target's."""
+    target = ECHO if target_action is not None else None
+    return client_record(message_id, at, status=status, target=target, target_action=target_action, **over)
 
 
 def _operator(
@@ -120,51 +83,10 @@ def _operator(
     send: bool = True,
     status: str = "answered",
     target: TurnTarget = ECHO,
-    **over: object,
+    **over: Any,
 ) -> ConversationRecord:
     """An operator record: a hand send, or (``send=False``) a parked turn's late completion of ``target``."""
-    target_fields = {} if send else {"target_kind": target[0], "target_name": target[1]}
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=THREAD,
-        client_address="+15550002222",
-        our_identity="+15550001111",
-        origin="operator",
-        operator_send=send,
-        caller_principal="operator-1",
-        inbound_text="",
-        answer_status=status,  # type: ignore[arg-type]
-        answer=f"line {message_id}",
-        error="internal detail" if status == "error" else None,
-        delivery_status=DeliveryStatus.PENDING_DELIVERY,
-        created_at=at,
-        updated_at=at,
-        **target_fields,  # type: ignore[arg-type]
-        **over,  # type: ignore[arg-type]
-    )
-
-
-def _send(message_id: str, at: float, *, turn: str | None = None) -> ConversationRecord:
-    """A send record, made inside the turn ``turn`` names or (``None``) outside any turn."""
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=THREAD,
-        client_address="+15550002222",
-        our_identity="+15550001111",
-        origin="send",
-        sent_by="notify",
-        turn_message_id=turn,
-        inbound_text="",
-        answer_status="answered",
-        answer=f"sent {message_id}",
-        delivery_status=DeliveryStatus.DELIVERED,
-        created_at=at,
-        updated_at=at,
-    )
+    return operator_record(message_id, at, operator_send=send, target=None if send else target, status=status, **over)
 
 
 @pytest.fixture
@@ -313,7 +235,7 @@ async def test_an_operator_send_is_unseen(thread):
 
 
 async def test_a_send_outside_any_turn_is_unseen(thread):
-    await _seed(_client("c0", T), _send("s1", T + 1))
+    await _seed(_client("c0", T), send_record("s1", T + 1))
     assert _ids(await _read()) == ["s1"]
 
 
@@ -321,7 +243,7 @@ async def test_a_send_inside_a_failed_turn_is_surfaced_with_it(thread):
     await _seed(
         _client("c0", T),
         _client("c1", T + 1, status="error"),
-        _send("s1", T + 1.5, turn="c1"),
+        send_record("s1", T + 1.5, turn="c1"),
     )
     assert _ids(await _read()) == ["c1", "s1"]
 
@@ -330,7 +252,7 @@ async def test_a_send_inside_a_completed_turn_is_not_surfaced(thread):
     await _seed(
         _client("c0", T, status="error"),
         _client("c1", T + 1),
-        _send("s1", T + 1.5, turn="c1"),
+        send_record("s1", T + 1.5, turn="c1"),
         _client("c2", T + 2, status="error"),
     )
     assert _ids(await _read()) == ["c2"]

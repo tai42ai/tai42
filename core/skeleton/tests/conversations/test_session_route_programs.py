@@ -32,7 +32,6 @@ from ..tools._fake_states_facet import FakeStates, fake_app
 from .conftest import FakeChannel, FakeManager, _wire, opened_route_turn, serve_stores
 from .test_session_route_turn import (
     SESSION,
-    THREAD,
     T,
     _binding,
     _client,
@@ -50,6 +49,7 @@ from .test_session_route_turn import (
     _started,
     _TurnStates,
 )
+from .thread_records import THREAD
 
 
 @pytest.fixture(params=["agent", "session"])
@@ -138,12 +138,12 @@ async def test_the_start_program_reads_the_message_s_params_from_the_route_s_rec
     conversations_env, monkeypatch, target_kind
 ):
     conversations_env.seed_route("line")
-    _wired(monkeypatch, _program_route(target_kind, '{text: "\\(.message) for \\(.params.order)"}'))
-    await _seed(_delivered("m1", T, inbound_params={"order": "A-7"}))
+    _wired(monkeypatch, _program_route(target_kind, '{text: "\\(.message) for \\(.params.ref)"}'))
+    await _seed(_delivered("m1", T, inbound_params={"ref": "R-7"}))
 
     opened = await opened_route_turn(_opening("m1", "hi"))
 
-    assert opened.input == ShapedInput(text="hi for A-7")
+    assert opened.input == ShapedInput(text="hi for R-7")
 
 
 async def test_the_binding_reads_and_writes_the_input_the_start_program_built(

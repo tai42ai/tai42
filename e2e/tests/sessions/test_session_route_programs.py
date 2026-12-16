@@ -46,6 +46,7 @@ from tai42_e2e.session_route_targets import (
     operator_sends,
     route_owner,
     route_session,
+    routed_session_target,
     served_attachment,
     session_target,
 )
@@ -87,24 +88,6 @@ _REPLIES = (
 _GATHERS = '{text: (.messages | map(.text) | join("+")), attachments: [.attachments[].url]}'
 
 
-async def _routed(
-    api: ApiClient,
-    uniq: Callable[[str], str],
-    runs_as: str,
-    target_kind: str,
-    *,
-    kind_settings: dict[str, Any],
-    binding: dict[str, Any] | None = None,
-    **fields: Any,
-) -> tuple[str, str]:
-    """A poll-only api route to a :func:`session_target`, carrying the route's other ``fields``; ``(route, target
-    name)``."""
-    target = await session_target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
-    route = uniq("program-route").replace("_", "-")
-    await api_route(api, route, target_kind, target, runs_as, **fields)
-    return route, target
-
-
 def _program(content: str) -> dict[str, str]:
     return {"content": content}
 
@@ -125,7 +108,7 @@ async def test_a_start_program_builds_the_whole_input_the_kind_is_handed_and_the
             {"state": state_name, "input_injections": [{"jq": {"content": _READS_THE_BUILT_INPUT}, "into": "text"}]}
         ]
     }
-    route, target = await _routed(
+    route, target = await routed_session_target(
         api,
         uniq,
         runs_as,
@@ -155,7 +138,7 @@ async def test_a_start_program_building_null_drops_the_input_and_its_message_is_
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    route, target = await _routed(
+    route, target = await routed_session_target(
         api, uniq, runs_as, target_kind, kind_settings=_SHOW_UNSEEN, start_expr=_program(_SKIPS)
     )
     user = uniq("program-user")
@@ -182,7 +165,7 @@ async def test_a_start_program_that_fails_fails_the_turn_and_answers_the_sender_
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    route, target = await _routed(
+    route, target = await routed_session_target(
         api, uniq, runs_as, target_kind, kind_settings={}, start_expr=_program(_FAILS_ON_BOOM)
     )
 
@@ -203,7 +186,7 @@ async def test_a_missed_line_s_file_is_placed_in_the_turn_s_inbox_and_handed_wit
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    route, target = await _routed(
+    route, target = await routed_session_target(
         api, uniq, runs_as, target_kind, kind_settings=_SHOW_UNSEEN, start_expr=_program(_FAILS_ON_BOOM)
     )
     user = uniq("program-user")
@@ -233,7 +216,9 @@ async def test_a_reply_program_builds_each_final_s_reply_its_null_is_silence_and
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings={}, reply_expr=_program(_REPLIES))
+    route, target = await routed_session_target(
+        api, uniq, runs_as, target_kind, kind_settings={}, reply_expr=_program(_REPLIES)
+    )
     user = uniq("program-user")
 
     sent = [await route_message(api, route, user, text, wait_seconds=0) for text in ("hello", "bad", "quiet")]
@@ -307,7 +292,7 @@ async def test_a_route_that_gathers_hands_one_turn_every_message_s_text_and_file
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
     programs = {} if start_expr is None else {"start_expr": _program(start_expr)}
-    route, target = await _routed(
+    route, target = await routed_session_target(
         api,
         uniq,
         runs_as,

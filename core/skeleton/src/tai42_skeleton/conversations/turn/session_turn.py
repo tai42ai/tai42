@@ -20,12 +20,13 @@ from typing import Final
 
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.errors import OperationError
-from tai42_contract.interactions import MediaItem, served_media_id
+from tai42_contract.interactions import MediaItem
 from tai42_contract.sessions import SessionInput, SessionOrigin
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.thread_ids import thread_address
+from tai42_skeleton.conversations.turn.attachment_media import UnservedAttachmentError, served_attachment_ids
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _SilentOutcome, _ToolOutcome
 from tai42_skeleton.conversations.turn.route_identity import bind_route_turn
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
@@ -82,10 +83,11 @@ def _refusal(exc: OperationError) -> _FailedOutcome:
 
 def _session_input(text: str, attachments: list[MediaItem] | None) -> SessionInput | None:
     """The input the message carries; ``None`` where an attachment is no medium the platform serves."""
-    media_ids = [served_media_id(item.url) for item in attachments or []]
-    if any(media_id is None for media_id in media_ids):
+    try:
+        media_ids = served_attachment_ids(attachments)
+    except UnservedAttachmentError:
         return None
-    return SessionInput(text=text or None, attachments=[media_id for media_id in media_ids if media_id is not None])
+    return SessionInput(text=text or None, attachments=media_ids)
 
 
 async def _session_of(route: ConversationRoute, record: ConversationRecord) -> str:

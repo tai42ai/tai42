@@ -15,32 +15,23 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import Person, PersonAddress, channel_door
+from tai42_contract.conversations import Person, PersonAddress
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus, TurnTarget
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 
 from .conftest import FakeManager, _channel_route, _store, _wire, create_record
+from .thread_records import THREAD, client_record, operator_record, send_record
 
-THREAD = "bridge:line:+15550002222"
 T = 1_700_000_000.0
 SESSION = "s-1"
 OTHER = "s-2"
 # The turn's own message: newer than every record a case seeds before it.
 OWN = "own"
 _OWN_AT = T + 10_000
-
-_OUTCOMES: dict[str, dict[str, object]] = {
-    "answered": {"answer_status": "answered", "delivery_status": DeliveryStatus.PENDING_DELIVERY},
-    "error": {"answer_status": "error", "delivery_status": DeliveryStatus.PENDING_DELIVERY, "error": "internal detail"},
-    "silent": {"answer_status": None, "delivery_status": DeliveryStatus.SILENT},
-    "pending": {"answer_status": None, "delivery_status": DeliveryStatus.ACCEPTED},
-    "merged": {"answer_status": None, "delivery_status": DeliveryStatus.MERGED},
-    "superseded": {"answer_status": None, "delivery_status": DeliveryStatus.SUPERSEDED},
-}
 
 
 def _client(
@@ -50,32 +41,10 @@ def _client(
     status: str = "silent",
     target: TurnTarget | None = ("session", SESSION),
     target_action: str | None = "none",
-    route_name: str = "line",
-    thread_id: str = THREAD,
-    **over: object,
+    **over: Any,
 ) -> ConversationRecord:
     """A participant's record at ``at`` with the outcome ``status`` names, delivered to ``target``."""
-    fields: dict[str, object] = {
-        "message_id": message_id,
-        "route_name": route_name,
-        "door": channel_door("twilio"),
-        "thread_id": thread_id,
-        "client_address": "+15550002222",
-        "our_identity": "+15550001111",
-        "provider_message_id": f"P-{message_id}",
-        "origin": "client",
-        "inbound_text": f"text {message_id}",
-        "target_action": target_action,
-        "created_at": at,
-        "updated_at": at,
-        **_OUTCOMES[status],
-    }
-    if status in ("answered", "error"):
-        fields["answer"] = f"answer {message_id}"
-    if target is not None:
-        fields["target_kind"], fields["target_name"] = target
-    fields.update(over)
-    return ConversationRecord(**fields)  # type: ignore[arg-type]
+    return client_record(message_id, at, status=status, target=target, target_action=target_action, **over)
 
 
 def _started(message_id: str, at: float, *, session: str = SESSION, **over: Any) -> ConversationRecord:
@@ -94,55 +63,19 @@ def _intake(message_id: str, at: float, **over: Any) -> ConversationRecord:
 
 
 def _operator(
-    message_id: str, at: float, *, session: str | None = None, status: str = "answered", **over: object
+    message_id: str, at: float, *, session: str | None = None, status: str = "answered", **over: Any
 ) -> ConversationRecord:
     """An ``operator`` record: a hand send, or (``session``) that session's reply."""
-    target_fields = {} if session is None else {"target_kind": "session", "target_name": session}
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=THREAD,
-        client_address="+15550002222",
-        our_identity="+15550001111",
-        origin="operator",
-        operator_send=session is None,
-        caller_principal="operator-1" if session is None else "platform:session-reply",
-        inbound_text="",
-        answer_status=status,  # type: ignore[arg-type]
-        answer=f"line {message_id}",
-        error="internal detail" if status == "error" else None,
-        delivery_status=DeliveryStatus.PENDING_DELIVERY,
-        created_at=at,
-        updated_at=at,
-        **target_fields,  # type: ignore[arg-type]
-        **over,  # type: ignore[arg-type]
-    )
-
-
-def _send(message_id: str, at: float, *, turn: str | None = None, session: str | None = None) -> ConversationRecord:
-    """A send record made inside the turn ``turn`` names, or outside any turn; ``session``'s ask names it."""
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=THREAD,
-        client_address="+15550002222",
-        our_identity="+15550001111",
-        origin="send",
-        sent_by="notify" if session is None else "ask",
-        ask=None
-        if session is None
-        else AskSend(interaction_id=f"i-{message_id}", answer_format="text", sensitive=False),
-        turn_message_id=turn,
-        inbound_text="",
-        answer_status="answered",
-        answer=f"sent {message_id}",
-        delivery_status=DeliveryStatus.DELIVERED,
-        created_at=at,
-        updated_at=at,
-        target_kind=None if session is None else "session",
-        target_name=session,
+    if session is None:
+        return operator_record(message_id, at, operator_send=True, status=status, **over)
+    return operator_record(
+        message_id,
+        at,
+        operator_send=False,
+        target=("session", session),
+        status=status,
+        caller_principal="platform:session-reply",
+        **over,
     )
 
 
@@ -209,7 +142,7 @@ async def test_the_session_s_own_words_are_never_unseen_and_the_walk_goes_past_t
         _operator("o", T + 2),
         _before_kind("e", T + 3),
         _operator("r", T + 4, session=SESSION),
-        _send("a", T + 5, session=SESSION),
+        send_record("a", T + 5, session=SESSION),
     )
 
     assert _ids(await _read()) == ["o", "e"]
@@ -268,7 +201,7 @@ async def test_a_newer_message_neither_listed_nor_left_waiting(thread):
 
 
 async def test_a_message_whose_input_waits_on_the_queue_is_never_listed_with_what_rides_with_it(thread):
-    await _seed(_started("c0", T), _client("c1", T + 1), _send("s1", T + 1.5, turn="c1"), _operator("o", T + 2))
+    await _seed(_started("c0", T), _client("c1", T + 1), send_record("s1", T + 1.5, turn="c1"), _operator("o", T + 2))
 
     unseen = await _read(queued=("c1",))
 
@@ -283,20 +216,20 @@ async def test_an_operator_send_is_unseen(thread):
 
 
 async def test_a_send_outside_any_turn_is_unseen(thread):
-    await _seed(_started("c0", T), _send("s1", T + 1))
+    await _seed(_started("c0", T), send_record("s1", T + 1))
 
     assert _ids(await _read()) == ["s1"]
 
 
 async def test_a_send_inside_a_turn_ended_before_the_kind_is_surfaced_with_it(thread):
-    await _seed(_started("c0", T), _before_kind("c1", T + 1), _send("s1", T + 1.5, turn="c1"))
+    await _seed(_started("c0", T), _before_kind("c1", T + 1), send_record("s1", T + 1.5, turn="c1"))
 
     assert _ids(await _read()) == ["c1", "s1"]
 
 
 async def test_a_send_inside_the_session_s_started_turn_is_not_surfaced(thread):
     await _seed(
-        _before_kind("c0", T), _started("c1", T + 1), _send("s1", T + 1.5, turn="c1"), _before_kind("c2", T + 2)
+        _before_kind("c0", T), _started("c1", T + 1), send_record("s1", T + 1.5, turn="c1"), _before_kind("c2", T + 2)
     )
 
     assert _ids(await _read()) == ["c2"]
@@ -473,7 +406,7 @@ async def test_what_rides_with_a_waiting_message_waits_with_it_and_reaches_the_t
         _started("c0", T),
         _client("m1", T + 1, status="merged", target=None, target_action=None, successor_id="c2"),
         anchor,
-        _send("s1", T + 2.5, turn="c2"),
+        send_record("s1", T + 2.5, turn="c2"),
     )
     waiting = await _read(queued=("c2",) if waits_on == "the-queue" else ())
 

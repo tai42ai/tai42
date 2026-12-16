@@ -26,6 +26,7 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.outcome import _ResolvedOutcome
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -86,7 +87,7 @@ async def _turn(
     monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
     _wire(monkeypatch, FakeManager(route))
     # Every render meets the app's real template manager and use check, over the staged records.
-    monkeypatch.setattr(tool_turn_module, "tai42_app", instance.app)
+    monkeypatch.setattr(route_reply_module, "tai42_app", instance.app)
     monkeypatch.setattr(door_contract_module, "tai42_app", instance.app)
     thread = f"bridge:{route.route_name}:+15550002222"
     record = record_module._new_record(
@@ -152,7 +153,7 @@ async def test_the_late_delivery_maps_the_reply_in_the_continuation_s_re_bind_of
     assert runs_as is not None
 
     _wire(monkeypatch, FakeManager(route), FakeChannel())
-    monkeypatch.setattr(tool_turn_module, "tai42_app", instance.app)
+    monkeypatch.setattr(route_reply_module, "tai42_app", instance.app)
     monkeypatch.setattr(continuation_module, "bind_execution_identity", _binding)
     async with continuation_module.continuation_frame(runs_as, fingerprint, None):
         with delivery_fire("late-1"):

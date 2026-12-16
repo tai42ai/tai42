@@ -31,8 +31,8 @@ from tai42_skeleton.conversations.turn.outcome import (
     owed_line_text,
 )
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
+from tai42_skeleton.conversations.turn.route_reply import mapped_reply
 from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
-from tai42_skeleton.conversations.turn.tool_turn import mapped_reply
 from tai42_skeleton.sessions.address_reply import SessionReply
 
 logger = logging.getLogger(__name__)

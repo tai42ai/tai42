@@ -1,7 +1,7 @@
 """What the e2e sets drive a route's session target with: the owner whose key the route runs as, the target — an agent
-whose route opens a session per address, or a session opened first — with its target config's state binding, the
-session the route's turns run in, an address's thread on a poll-only api route, the operator's sends on it, and a
-served file as a message's attachment."""
+whose route opens a session per address, or a session opened first — with its target config's state binding, a
+poll-only api route to it, the session the route's turns run in, an address's thread on a poll-only api route, the
+operator's sends on it, and a served file as a message's attachment."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from urllib.parse import quote
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import opened, person_key, route_opened_session, template
+from tai42_e2e.session_driving import api_route, opened, person_key, route_opened_session, template
 from tai42_e2e.stack import TaiStack
 
 #: The target kinds a route delivers to a session through: every session-target case holds on both.
@@ -46,6 +46,24 @@ async def session_target(
     return target
 
 
+async def routed_session_target(
+    api: ApiClient,
+    uniq: Callable[[str], str],
+    runs_as: str,
+    target_kind: str,
+    *,
+    kind_settings: dict[str, Any],
+    binding: dict[str, Any] | None = None,
+    **fields: Any,
+) -> tuple[str, str]:
+    """A poll-only api route run as ``runs_as`` to a :func:`session_target`, carrying the route's other ``fields``;
+    ``(route, target name)``."""
+    target = await session_target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
+    route = uniq("session-route").replace("_", "-")
+    await api_route(api, route, target_kind, target, runs_as, **fields)
+    return route, target
+
+
 async def route_session(api: ApiClient, route: str, target_kind: str, target: str) -> str:
     """The session the route's turns run in: the target itself, or the one the agent target's route opened."""
     return target if target_kind == "session" else await route_opened_session(api, route)
@@ -73,6 +91,7 @@ __all__ = [
     "operator_sends",
     "route_owner",
     "route_session",
+    "routed_session_target",
     "served_attachment",
     "session_target",
 ]

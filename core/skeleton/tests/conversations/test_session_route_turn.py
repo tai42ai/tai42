@@ -18,14 +18,14 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import ConversationRoute, TargetConversationConfig, channel_door
+from tai42_contract.conversations import ConversationRoute, TargetConversationConfig
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import route_turn as route_turn_module
-from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus, MemoryAppended
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended, TurnTarget
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.session_replies import send_session_reply
@@ -50,8 +50,8 @@ from .conftest import (
     opened_route_turn,
     serve_stores,
 )
+from .thread_records import THREAD, client_record, operator_record, send_record
 
-THREAD = "bridge:line:+15550002222"
 OTHER_THREAD = "bridge:line:+15550003333"
 T = 1_700_000_000.0
 SESSION = "s-1"
@@ -112,39 +112,29 @@ def _client(
     at: float,
     *,
     status: str = "silent",
-    target: tuple[str, str] | None = ("session", SESSION),
+    target: TurnTarget | None = ("session", SESSION),
     target_action: str | None = "none",
     thread: str = THREAD,
     **over: Any,
 ) -> ConversationRecord:
-    outcome: dict[str, Any] = {
-        "silent": {"delivery_status": DeliveryStatus.SILENT},
-        "pending": {"delivery_status": DeliveryStatus.ACCEPTED},
-        "error": {
-            "delivery_status": DeliveryStatus.PENDING_DELIVERY,
-            "answer_status": "error",
-            "answer": f"line {message_id}",
-            "error": "internal detail",
-        },
-    }[status]
-    target_fields = {} if target is None else {"target_kind": target[0], "target_name": target[1]}
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
+    """A participant's message on ``thread`` with the outcome ``status`` names; an error's line is ``line <id>``."""
+    if status == "error":
+        over = {"answer": f"line {message_id}", **over}
+    return client_record(
+        message_id,
+        at,
+        status=status,
+        target=target,
+        target_action=target_action if target is not None else None,
         thread_id=thread,
-        client_address=thread.rsplit(":", 1)[1],
-        our_identity="+15550001111",
-        provider_message_id=f"P-{message_id}",
-        origin="client",
-        inbound_text=f"text {message_id}",
-        target_action=target_action if target is not None else None,  # type: ignore[arg-type]
-        created_at=at,
-        updated_at=at,
-        **outcome,
-        **target_fields,
+        client_address=_address(thread),
         **over,
     )
+
+
+def _address(thread: str) -> str:
+    """The participant's address a channel thread names."""
+    return thread.rsplit(":", 1)[1]
 
 
 def _delivered(message_id: str, at: float, **over: Any) -> ConversationRecord:
@@ -167,24 +157,17 @@ def _operator(
     **over: Any,
 ) -> ConversationRecord:
     """An ``operator`` record: a session's reply naming it (and the turn it answers), else a catalogue line."""
-    target = {} if session is None else {"target_kind": "session", "target_name": session}
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=thread,
-        client_address=thread.rsplit(":", 1)[1],
-        our_identity="+15550001111",
-        origin="operator",
+    return operator_record(
+        message_id,
+        at,
+        operator_send=False,
+        target=None if session is None else ("session", session),
         caller_principal="platform:session-reply",
-        turn_message_id=turn,
-        inbound_text="",
-        answer_status="answered",
         answer=f"reply {message_id}" if session is not None else f"line {message_id}",
         delivery_status=DeliveryStatus.DELIVERED,
-        created_at=at,
-        updated_at=at,
-        **target,
+        turn_message_id=turn,
+        thread_id=thread,
+        client_address=_address(thread),
         **over,
     )
 
@@ -195,45 +178,15 @@ def _reply(message_id: str, at: float, *, turn: str, session: str = SESSION) -> 
 
 
 def _operator_send(message_id: str, at: float, *, thread: str = THREAD) -> ConversationRecord:
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=thread,
-        client_address=thread.rsplit(":", 1)[1],
-        our_identity="+15550001111",
-        origin="operator",
+    """An operator's hand send on ``thread``."""
+    return operator_record(
+        message_id,
+        at,
         operator_send=True,
-        caller_principal="operator-1",
-        inbound_text="",
-        answer_status="answered",
         answer=f"sent {message_id}",
         delivery_status=DeliveryStatus.DELIVERED,
-        created_at=at,
-        updated_at=at,
-    )
-
-
-def _send(message_id: str, at: float, *, session: str | None = None) -> ConversationRecord:
-    """A send record made outside any turn: an ask naming the session that asks, else a send of no one's turn."""
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door=channel_door("twilio"),
-        thread_id=THREAD,
-        client_address="+15550002222",
-        our_identity="+15550001111",
-        origin="send",
-        sent_by="ask" if session is not None else "notify",
-        ask=AskSend(interaction_id=f"i-{message_id}", answer_format="text", sensitive=False) if session else None,
-        inbound_text="",
-        answer_status="answered",
-        answer=f"sent {message_id}",
-        delivery_status=DeliveryStatus.DELIVERED,
-        created_at=at,
-        updated_at=at,
-        target_kind=None if session is None else "session",
-        target_name=session,
+        thread_id=thread,
+        client_address=_address(thread),
     )
 
 
@@ -295,7 +248,7 @@ async def test_a_session_is_handed_what_it_neither_wrote_nor_was_handed_since_it
         _delivered("m2", T + 3),
         _operator("e2", T + 4),
         _client("m3", T + 5, status="error", target=None),
-        _send("n1", T + 6),
+        send_record("n1", T + 6),
         _delivered("m4", T + 7),
     )
 
@@ -330,7 +283,7 @@ async def test_the_session_s_own_words_are_never_handed_to_it_and_never_stop_its
         _reply("r1", T + 1, turn="m1"),
         _operator_send("o1", T + 2),
         _operator("re", T + 3, session=SESSION),
-        _send("a1", T + 4, session=SESSION),
+        send_record("a1", T + 4, session=SESSION),
         _reply("r2", T + 5, turn="m1"),
         _delivered("m2", T + 6),
     )
@@ -403,8 +356,8 @@ async def test_an_engine_originated_turn_s_reply_is_never_handed_to_its_session(
 async def test_a_session_s_own_ask_is_never_handed_to_it_and_another_session_s_is(route):
     await _seed(
         _started("m1", T),
-        _send("a1", T + 1, session=SESSION),
-        _send("a2", T + 2, session="s-2"),
+        send_record("a1", T + 1, session=SESSION),
+        send_record("a2", T + 2, session="s-2"),
         _delivered("m2", T + 3),
     )
 

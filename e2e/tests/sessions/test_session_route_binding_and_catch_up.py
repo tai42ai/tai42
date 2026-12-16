@@ -39,7 +39,6 @@ from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
-    api_route,
     event,
     events_named,
     input_reply,
@@ -48,7 +47,13 @@ from tai42_e2e.session_driving import (
     turn_reply,
 )
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
-from tai42_e2e.session_route_targets import api_thread_id, route_owner, route_session, session_target
+from tai42_e2e.session_route_targets import (
+    api_thread_id,
+    route_owner,
+    route_session,
+    routed_session_target,
+    session_target,
+)
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
 from tai42_e2e.waiting import wait_for_async
@@ -72,22 +77,6 @@ _INJECTION_JQ = r'"\(.last // "none")|\($input.text)"'
 _UPDATE_JQ = '[{op: "set", path: ["last"], value: .}]'
 # The outcome mark: the reply's first announced delivery status, written as ``note`` under the attached template.
 _MARK_JQ = '[{op: "set", path: ["note"], value: ($input.label + ":" + $input.status)}]'
-
-
-async def _routed(
-    api: ApiClient,
-    uniq: Callable[[str], str],
-    runs_as: str,
-    target_kind: str,
-    *,
-    kind_settings: dict[str, Any],
-    binding: dict[str, Any] | None = None,
-) -> tuple[str, str]:
-    """A poll-only api route to a :func:`session_target`; ``(route, target name)``."""
-    target = await session_target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
-    route = uniq("binding-route").replace("_", "-")
-    await api_route(api, route, target_kind, target, runs_as)
-    return route, target
 
 
 @asynccontextmanager
@@ -157,7 +146,9 @@ async def test_the_injection_reaches_the_kind_and_the_update_applies_once_over_t
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _last_binding(api, uniq)
-    route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings={"replies": 2}, binding=binding)
+    route, target = await routed_session_target(
+        api, uniq, runs_as, target_kind, kind_settings={"replies": 2}, binding=binding
+    )
 
     await route_message(api, route, uniq("bc-user"), "a", wait_seconds=0)
 
@@ -178,7 +169,9 @@ async def test_a_turn_that_fails_or_is_stopped_applies_no_update(
     runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _last_binding(api, uniq)
     kind_settings = {"malformed": "frameless"} if ending == "fails" else {"hold": True}
-    route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings=kind_settings, binding=binding)
+    route, target = await routed_session_target(
+        api, uniq, runs_as, target_kind, kind_settings=kind_settings, binding=binding
+    )
 
     await route_message(api, route, uniq("bc-user"), "a", wait_seconds=0)
     session_id = await route_session(api, route, target_kind, target)
@@ -247,7 +240,7 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_once_with_its_stat
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _mark_binding(api, uniq)
-    route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings={}, binding=binding)
+    route, target = await routed_session_target(api, uniq, runs_as, target_kind, kind_settings={}, binding=binding)
     user = uniq("bc-user")
 
     await route_message(api, route, user, "a", wait_seconds=0)
@@ -274,7 +267,7 @@ async def test_the_thread_s_lines_reach_the_address_s_next_turn_oldest_first_and
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings=_SHOW_UNSEEN)
+    route, target = await routed_session_target(api, uniq, runs_as, target_kind, kind_settings=_SHOW_UNSEEN)
     user = uniq("bc-user")
     thread_id = api_thread_id(route, runs_as, user)
 
@@ -447,7 +440,7 @@ async def test_an_update_with_no_op_id_applies_once_where_the_holder_is_lost_bef
     runs_as, api = route_owner(ownership_stack, uniq)
     state_name, binding = await _last_binding(api, uniq)
     script = {"lose_worker_at": "message.final"}
-    route, target = await _routed(api, uniq, runs_as, target_kind, kind_settings=script, binding=binding)
+    route, target = await routed_session_target(api, uniq, runs_as, target_kind, kind_settings=script, binding=binding)
     user = uniq("bc-user")
 
     await route_message(api, route, user, "a", wait_seconds=0)

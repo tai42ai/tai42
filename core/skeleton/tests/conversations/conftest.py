@@ -78,8 +78,8 @@ from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations import reference_check as reference_check_module
@@ -1386,7 +1386,7 @@ def _wire(
     # start/cancel/resume/extras jq slots, through the bound resource manager immediately before
     # evaluating them; a fake renders inline slots verbatim and a stored id from ``template_by_id``.
     fake_template_app = _FakeTemplateApp(template_by_id)
-    monkeypatch.setattr(tool_turn_module, "tai42_app", fake_template_app)
+    monkeypatch.setattr(route_reply_module, "tai42_app", fake_template_app)
     monkeypatch.setattr(door_contract_module, "tai42_app", fake_template_app)
     if channel is not None:
         # The reply's send and the turn's reply-window read resolve the SAME registered channel.

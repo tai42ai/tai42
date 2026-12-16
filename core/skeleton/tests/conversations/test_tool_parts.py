@@ -17,6 +17,7 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
+from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.states.context import current_state_context
 
@@ -44,7 +45,7 @@ async def test_tool_payload_builder_always_carries_the_thread_id(conversations_e
     # identity expr (".") surfaces the whole payload as the dispatched kwargs.
     route = _tool_channel_route(start_expr=".")
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(tool_turn_module, "tai42_app", _FakeTemplateApp())
+    monkeypatch.setattr(route_reply_module, "tai42_app", _FakeTemplateApp())
     monkeypatch.setattr(door_contract_module, "tai42_app", _FakeTemplateApp())
     record = record_module._new_record(
         route=route,
@@ -106,7 +107,7 @@ async def test_tool_start_expr_by_id_renders_then_maps(conversations_env, monkey
         runs_as_fingerprint="fp-1",
     )
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(tool_turn_module, "tai42_app", _FakeTemplateApp({"route-payload": "{echoed: .message}"}))
+    monkeypatch.setattr(route_reply_module, "tai42_app", _FakeTemplateApp({"route-payload": "{echoed: .message}"}))
     monkeypatch.setattr(door_contract_module, "tai42_app", _FakeTemplateApp({"route-payload": "{echoed: .message}"}))
     record = record_module._new_record(
         route=route,

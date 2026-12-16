@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, cast
 
 from tai42_contract.conversations import HandOverReceipt, reset_hand_over_receipt, set_hand_over_receipt
-from tai42_contract.interactions import served_media_id
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT
 
 from tai42_skeleton.conversations.turn import accessors
+from tai42_skeleton.conversations.turn.attachment_media import UnservedAttachmentError, served_attachment_ids
 from tai42_skeleton.conversations.turn.hand_over import hand_turn, take_back_turn
 
 if TYPE_CHECKING:
@@ -61,13 +61,10 @@ async def model_call_face(target_name: str) -> ModelCallFace | None:
 
 def _media_ids(attachments: list[MediaItem] | None) -> list[str]:
     """The turn's files as media ids; a file the platform does not serve raises :class:`ModelCallInputError`."""
-    media_ids: list[str] = []
-    for item in attachments or []:
-        media_id = served_media_id(item.url)
-        if media_id is None:
-            raise ModelCallInputError(f"attachment {item.url!r} is no medium the platform serves")
-        media_ids.append(media_id)
-    return media_ids
+    try:
+        return served_attachment_ids(attachments)
+    except UnservedAttachmentError as exc:
+        raise ModelCallInputError(str(exc)) from exc
 
 
 def _default_input(
