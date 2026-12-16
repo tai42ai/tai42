@@ -147,7 +147,8 @@ async def test_an_engine_turn_of_a_route_opened_session_answers_to_its_origin(
 ) -> None:
     key = person_key(ownership_stack, uniq)
     api = key.api(ownership_stack.base_url())
-    agent = await template(api, uniq, keep_running=True, kind_settings={"engine_event": "scheduled-wakeup"})
+    script = {"engine_event": "scheduled-wakeup", "engine_event_at": "between_turns"}
+    agent = await template(api, uniq, keep_running=True, kind_settings=script)
     route = await _route(api, uniq, key.key_id, "agent", agent)
     user = uniq("end-user")
 

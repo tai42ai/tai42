@@ -1,4 +1,5 @@
-"""The session's pure rules: the ended predicate, the idle definition, a kind's declarations."""
+"""The session's pure rules: the ended predicate, the idle definition, whether a turn runs or waits, a kind's
+declarations."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from tai42_contract.sessions import SessionRecord
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten, ended_detail, has_ended, state_read
 from tai42_skeleton.sessions.idle import idle_by_record, last_activity
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts, read_state_lifetime
+from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 
 _NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 _ID = "0b9e4c7e-0000-4000-8000-000000000001"
@@ -104,6 +106,23 @@ class _Kind:
         if isinstance(self._lifetime_value, Exception):
             raise self._lifetime_value
         return self._lifetime_value
+
+
+@pytest.mark.parametrize(
+    ("state", "runs_or_waits"),
+    [
+        ("opening", False),
+        ("idle", False),
+        ("running", True),
+        ("waiting", True),
+        ("failed", False),
+        ("expired", False),
+        ("closing", False),
+        ("closed", False),
+    ],
+)
+def test_a_turn_runs_or_waits_while_the_record_reads_running_or_waiting(state: str, runs_or_waits: bool) -> None:
+    assert turn_runs_or_waits(_record(state=state)) is runs_or_waits
 
 
 def test_a_kind_declares_its_engine_hosts_as_a_list_of_strings() -> None:

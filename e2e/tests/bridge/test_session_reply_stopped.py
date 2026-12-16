@@ -157,14 +157,15 @@ async def test_an_engine_turn_s_reply_stopped_part_way_sends_no_notice(
     identity = _random_address()
     client = _random_address()
     marker = uniq("stop-engine")
-    # The engine opens a turn of its own once it is up, its answer ``engine: <its event>``: a long one.
+    # The engine opens a turn of its own once the opening message's turn ended, its answer ``engine: <its event>``: a
+    # long one.
     route_name = await _route(
         bridge,
         uniq,
         channel="twilio",
         identity=identity,
         keep_running=True,
-        kind_settings={"engine_event": _long_text(marker, _TWILIO_TOKENS)},
+        kind_settings={"engine_event": _long_text(marker, _TWILIO_TOKENS), "engine_event_at": "between_turns"},
     )
     bridge.fake_twilio.send_barrier = _refuse_after_the_first_part(bridge, marker)
     try:

@@ -45,6 +45,7 @@ from tai42_skeleton.sessions.store import list_records, read_record
 from tai42_skeleton.sessions.template_reach import reached_build_sources, reached_template
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.turn_points import turn_point_refusal
+from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 from tai42_skeleton.sessions.writes import session_write
 
 
@@ -91,13 +92,9 @@ def _refuse_ended(record: SessionRecord) -> None:
         raise ended_refusal(detail)
 
 
-def _turn_open(record: SessionRecord) -> bool:
-    return record.state in {"running", "waiting"}
-
-
 def refuse_busy(record: SessionRecord) -> None:
     """Refuse an act while a turn runs or waits."""
-    if _turn_open(record):
+    if turn_runs_or_waits(record):
         raise ConflictError("a turn is running")
 
 
@@ -112,7 +109,7 @@ def close_refusal(record: SessionRecord, *, force_offered: bool) -> str | None:
 
     ``force_offered`` names ``force`` as the way past, for a door that takes it.
     """
-    if _turn_open(record):
+    if turn_runs_or_waits(record):
         return "a turn is running; close with force to stop it" if force_offered else "a turn is running"
     return open_work_refusal(record, closing=force_offered)
 
@@ -189,7 +186,7 @@ async def running_turn(session_id: str) -> int | None:
 async def stop_session(session_id: str) -> dict[str, Any]:
     """Stop the turn running or waiting now; the stop names it and can end no other."""
     record = await reached_session(session_id)
-    turn = await running_turn(session_id) if record.state in {"running", "waiting"} else None
+    turn = await running_turn(session_id) if turn_runs_or_waits(record) else None
     if turn is None:
         raise ConflictError("no turn is running or waiting")
     await _command(session_id, "stop", {"turn": turn})

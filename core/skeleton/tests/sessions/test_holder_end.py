@@ -263,7 +263,7 @@ def _end_waits_on_acts(monkeypatch: pytest.MonkeyPatch, hold: Hold) -> asyncio.E
 def _kind_holder(monkeypatch: pytest.MonkeyPatch, ends: asyncio.Event, *, engine_turn: bool = False) -> Holder:
     """A holder of a session with the open work ``w-1`` of turn 1 and, where ``engine_turn``, the engine's turn 1
     running; its hold drains until ``ends`` is set."""
-    record = SimpleNamespace(open_work={"w-1": 1})
+    record = SimpleNamespace(open_work={"w-1": 1}, state="running" if engine_turn else "idle")
     held = held_session(Hold("token-s-1"), kind=SimpleNamespace(name="kind-a"), record=record)
 
     async def reread(write: Any = None) -> Any:

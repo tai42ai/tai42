@@ -1,8 +1,9 @@
 """An engine-originated turn answers to the record's ``origin``, on the recording channel.
 
-The fake kind's engine, kept running, opens a turn of its own at its start. A route-opened session's engine turn
-delivers its ask and its final message to the address the record's ``origin`` names; an API-opened session's, whose
-``origin`` is null, delivers them nowhere.
+The fake kind's engine, kept running, opens a turn of its own: once the opening message's turn ended on a
+route-opened session, at its start on an API-opened one. A route-opened session's engine turn delivers its ask and its
+final message to the address the record's ``origin`` names; an API-opened session's, whose ``origin`` is null,
+delivers them nowhere.
 """
 
 from __future__ import annotations
@@ -45,7 +46,11 @@ async def test_an_engine_turn_s_ask_and_final_reach_the_route_opened_session_s_o
     key = person_key(stack, uniq)
     api = key.api(stack.base_url())
     question = uniq("engine-question")
-    script = {"engine_event": "scheduled-wakeup", "engine_ask": {"question": question}}
+    script = {
+        "engine_event": "scheduled-wakeup",
+        "engine_event_at": "between_turns",
+        "engine_ask": {"question": question},
+    }
     agent = await template(api, uniq, keep_running=True, kind_settings=script)
     identity, sender = uniq("line"), uniq("sender")
     name = uniq("route-engine").replace("_", "-")

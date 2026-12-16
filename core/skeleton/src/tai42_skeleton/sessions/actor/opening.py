@@ -41,6 +41,7 @@ from tai42_skeleton.sessions.log import (
 )
 from tai42_skeleton.sessions.queue import Command, pending_commands
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
+from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -170,7 +171,7 @@ async def take_over(holder: Holder) -> None:
     async with held.fenced() as write:
         await _refuse_lost_engine_turns(holder, write)
     acknowledged = await logged_acknowledgement(held.session_id)
-    open_turn = acknowledged.turn if record.state in {"running", "waiting"} else None
+    open_turn = acknowledged.turn if turn_runs_or_waits(record) else None
     resumed = None if open_turn is None else await _hold_open_turn(holder, open_turn)
     engine_state, reported = await _reattach(holder, acknowledged)
     await held.reread()
@@ -238,7 +239,7 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
     """
     held = holder.held
     turn = held.turn
-    still_open = held.record.state in {"running", "waiting"}
+    still_open = turn_runs_or_waits(held.record)
     if turn is not None and still_open and engine_state == "mid_turn":
         if resumed is not None:
             await launch_turn(holder, turn, resumed)

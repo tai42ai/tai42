@@ -14,7 +14,8 @@ own where the script says —, a shutdown report its failure or raise it, an int
 ``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host directory
 (``host_signals``) — a ``start`` failed before its hold where the script says —, and a held turn ended with its hold
 call ``fail`` and ``open_turn``, writing what each raised to that directory; and it makes the engine open a turn of
-its own once it is up — at its start, or while the holder waits on its rewind, its shutdown or a fork of the session,
+its own once it is up — at its start, once an input's turn ended and the session reads ``idle``, or while the holder
+waits on its rewind, its shutdown or a fork of the session,
 held there until the test releases it, the event itself held before its ``open_turn`` until the test lets it there
 and presented twice where the script says, the engine failing the session in that window where the script says —, and
 act through that turn after its end, writing what each act raised to the workspace. It names the image its
@@ -261,7 +262,7 @@ class ScriptSettings(BaseModel):
     shutdown_raises: bool = False
     interrupt_seconds: float = 0.0
     engine_event: str | None = None
-    engine_event_at: Literal["start", "rewind", "shutdown", "fork"] = "start"
+    engine_event_at: Literal["start", "between_turns", "rewind", "shutdown", "fork"] = "start"
     engine_event_named: EngineEventNamed = "open"
     engine_turn_then: Literal["fail"] | None = None
     signal_dir: str | None = None
@@ -407,12 +408,15 @@ class ScriptedKind:
         await self._engine_gone(rt)
 
     async def _between_turns(self, rt: SessionRuntime) -> None:
-        """Once the turn ended and the session reads ``idle``: the kind's own act there, then its engine's end, each
-        where the script names it."""
+        """Once the turn ended and the session reads ``idle``: the kind's own act there, then its engine's end or its
+        engine's own event, each where the script names it."""
         await _until_state(rt, "idle", _TURN_END_SECONDS)
         await self._step(rt, "between_turns")
         if await self._reports_engine_gone(rt, "between_turns"):
             await self._engine_gone(rt)
+        script = self._script(rt)
+        if script.engine_event is not None and script.engine_event_at == "between_turns":
+            await self._engine_event(rt, EngineEvent(frame_id=self._frame(rt), kind=script.engine_event))
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         script = ScriptSettings.model_validate(template.kind_settings)
@@ -767,7 +771,7 @@ class ScriptedKind:
                 await asyncio.sleep(script.engine_gone_end_seconds)  # noqa: TID251 — the script's slow end: a door's stop is read in it
             yield _usage_of_an_ended_engine()
             return
-        if "between_turns" in (script.fail_at, script.engine_gone_at):
+        if "between_turns" in (script.fail_at, script.engine_gone_at, script.engine_event_at):
             self._spawn(self._between_turns(rt))
 
     async def _turn_events(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:

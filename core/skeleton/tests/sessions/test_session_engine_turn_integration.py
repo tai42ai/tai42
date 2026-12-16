@@ -23,12 +23,15 @@ from tai42_contract.agent_kinds import (
     TurnUsage,
     UsageEvent,
 )
+from tai42_contract.sessions import SessionInput
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
+from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import fork_session, get_session
+from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions import writes
-from tai42_skeleton.sessions.actor import engine_turns
+from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.actor import holder as holder_module
 from tai42_skeleton.sessions.actor.held import HoldEndedError
 from tai42_skeleton.sessions.actor.running_holders import held_here, stop_holders
@@ -38,6 +41,8 @@ from tai42_skeleton.sessions.streams import wake_holder
 
 from .conftest import (
     ENGINE_ORIGIN,
+    SESSIONS_DOOR,
+    SentReplies,
     SessionWorld,
     call_held_between,
     commands_taken_and_done,
@@ -142,6 +147,42 @@ async def test_an_engine_event_during_a_turn_is_refused_at_the_call(world: Sessi
         await world.runtime.open_turn(ENGINE_ORIGIN, "fe5")
     world.kind.hold_turn.set()
     await world.until_event(session_id, "turn.ended")
+
+
+async def test_an_engine_event_after_an_answered_turn_s_end_opens_once_its_command_is_done(
+    world: SessionWorld, replies: SentReplies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    replies.session_id = session_id
+    reached, released = asyncio.Event(), asyncio.Event()
+    finish_answered = turns.finish_answered
+
+    async def held_finish(*args: Any, **kwargs: Any) -> None:
+        reached.set()
+        await park_until(released)
+        await finish_answered(*args, **kwargs)
+
+    monkeypatch.setattr(turns, "finish_answered", held_finish)
+    with state_context(SESSIONS_DOOR):
+        await deliver_input(
+            session_id, SessionInput(text="hi"), reply_to={"route": "line", "address": "alice", "message_id": "m-1"}
+        )
+    await asyncio.wait_for(reached.wait(), timeout=WAIT_TIMEOUT_S)
+    assert await world.state(session_id) == "idle"
+    assert await commands_taken_and_done(session_id, "input") == [(True, False)]
+    opening = asyncio.create_task(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"))
+
+    async def written() -> bool:
+        return opening.done() or await _engine_turn_commands(session_id) == 1
+
+    await poll_until(written)
+    assert not opening.done(), opening.result()
+    released.set()
+    turn = await asyncio.wait_for(opening, timeout=WAIT_TIMEOUT_S)
+    assert turn.turn == 2
+    await turn.end()
+    assert await commands_taken_and_done(session_id, "input") == [(True, True)]
+    await world.until_event(session_id, "turn.ended", count=2)
 
 
 async def _engine_turn_commands(session_id: str) -> int:
