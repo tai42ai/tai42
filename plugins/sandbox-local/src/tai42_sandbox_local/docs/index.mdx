@@ -135,7 +135,7 @@ a single box whose own disk is that storage.)
 A prepared environment is the directory
 `<SANDBOX_LOCAL_ROOT>/.tai-env/<digest>`, `<digest>` its cache key's. A prepare installs
 its `pip` packages in a virtual environment and its `npm` packages under a prefix
-there, with the host's `python3` and `npm`, in a preparation namespace of its own on
+there, with the host's `python3`, and `npm` with the `node` it runs on, in a preparation namespace of its own on
 the `egress` tier under the allow-list in force; the namespace ends once the installs
 end. The installs run as the provider's user under that user's own `pip` and `npm`
 configuration (such as `~/.config/pip/pip.conf` and `~/.npmrc`), its package index,
