@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,20 @@ def test_a_torn_last_line_is_skipped_and_the_end_is_what_stands_before_it(
     assert end_of(home, connected) == last_row(last)
 
 
+def test_an_empty_line_is_skipped(home: ConversationHome, connected: bool) -> None:
+    last = home.script.user("one")
+    home.script.line("")
+    assert end_of(home, connected) == last_row(last)
+
+
+def test_a_whole_last_row_without_its_newline_is_the_end(home: ConversationHome, connected: bool) -> None:
+    home.script.user("one")
+    row = {"type": "assistant", "uuid": "the-last-row", "parentUuid": home.script.last, "isSidechain": False}
+    with home.script.path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(row))
+    assert end_of(home, connected) == last_row("the-last-row")
+
+
 # --- The chain ------------------------------------------------------------------------------
 
 
@@ -241,26 +256,59 @@ def test_the_rows_a_compaction_kept_are_on_the_chain_from_an_end_the_list_names(
 # --- The record of a cut --------------------------------------------------------------------
 
 
+def record_line(point: str | None, cut_entry: str) -> str:
+    leaf = json.dumps(point)
+    return (
+        f'{{"type":"last-prompt","leafUuid":{leaf},"explicit":true,"rewound":true,"cutUuid":"{cut_entry}",'
+        '"sessionId":"the-id"}'
+    )
+
+
 @pytest.mark.parametrize("point", ["the-point", None])
-def test_the_cuts_record_is_appended_in_claude_codes_own_form(tmp_path: Path, point: str | None) -> None:
+@pytest.mark.parametrize(
+    "last_line",
+    ['{"type":"user"}\n', '{"type":"user"}', '{"type":"user","uui'],
+    ids=["whole", "whole without its newline", "torn"],
+)
+def test_the_cuts_record_is_appended_on_a_line_of_its_own(tmp_path: Path, point: str | None, last_line: str) -> None:
     transcript = tmp_path / "conversation.jsonl"
-    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    transcript.write_text(last_line, encoding="utf-8")
 
     append_cut_record(transcript, conversation_id="the-id", point=point, cut_entry="the-entry")
 
-    leaf = json.dumps(point)
-    assert transcript.read_text(encoding="utf-8").splitlines() == [
-        '{"type":"user"}',
-        f'{{"type":"last-prompt","leafUuid":{leaf},"explicit":true,"rewound":true,"cutUuid":"the-entry",'
-        '"sessionId":"the-id"}',
-    ]
+    assert transcript.read_text(encoding="utf-8") == f"{last_line}\n{record_line(point, 'the-entry')}\n"
+
+
+def test_the_cuts_record_is_one_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    transcript = tmp_path / "conversation.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    written: list[bytes] = []
+    write = os.write
+
+    def watch(fd: int, data: bytes) -> int:
+        written.append(bytes(data))
+        return write(fd, data)
+
+    monkeypatch.setattr(os, "write", watch)
+    append_cut_record(transcript, conversation_id="the-id", point="a", cut_entry="b")
+
+    assert written == [f"\n{record_line('a', 'b')}\n".encode()]
+
+
+def test_an_append_cut_short_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    transcript = tmp_path / "conversation.jsonl"
+    write = os.write
+    monkeypatch.setattr(os, "write", lambda fd, data: write(fd, data[:5]))
+    length = len(record_line("a", "b")) + 2
+    with pytest.raises(OSError, match=rf"^5 of the record's {length} bytes were appended to "):
+        append_cut_record(transcript, conversation_id="the-id", point="a", cut_entry="b")
 
 
 def test_a_second_cut_is_appended_after_the_first(tmp_path: Path) -> None:
     transcript = tmp_path / "conversation.jsonl"
     append_cut_record(transcript, conversation_id="the-id", point="a", cut_entry="b")
     append_cut_record(transcript, conversation_id="the-id", point=None, cut_entry="c")
-    assert [json.loads(line)["cutUuid"] for line in transcript.read_text(encoding="utf-8").splitlines()] == ["b", "c"]
+    assert transcript.read_text(encoding="utf-8") == f"\n{record_line('a', 'b')}\n\n{record_line(None, 'c')}\n"
 
 
 def test_an_append_that_fails_raises(tmp_path: Path) -> None:

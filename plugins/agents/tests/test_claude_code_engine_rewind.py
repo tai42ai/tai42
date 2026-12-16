@@ -60,8 +60,8 @@ class RewindHome(ConversationHome):
 
     def records(self) -> list[dict[str, Any]]:
         """The records of where the conversation ends, in the transcript's order."""
-        lines = self.script.path.read_text(encoding="utf-8").splitlines()
-        return [record for record in map(json.loads, lines) if record["type"] == "last-prompt"]
+        lines = self.script.path.read_text(encoding="utf-8").split("\n")
+        return [record for record in map(json.loads, filter(None, lines)) if record["type"] == "last-prompt"]
 
     def cut_record(self, point: str | None, cut_entry: str) -> dict[str, Any]:
         """The record a rewind appends, as Claude Code's own rewind writes it."""

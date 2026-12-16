@@ -123,7 +123,7 @@ def test_a_cut_appends_the_record_that_cuts_the_conversation_at_its_point(home: 
 
     record = home.script.path.read_text(encoding="utf-8").removeprefix(before)
     assert record == (
-        f'{{"type":"last-prompt","leafUuid":"{point}","explicit":true,"rewound":true,"cutUuid":"{second}",'
+        f'\n{{"type":"last-prompt","leafUuid":"{point}","explicit":true,"rewound":true,"cutUuid":"{second}",'
         f'"sessionId":"{stored}"}}\n'
     )
 

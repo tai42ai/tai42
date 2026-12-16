@@ -8,6 +8,7 @@ that record. A rewind cuts the conversation by appending such a record.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +60,12 @@ def append_cut_record(transcript_file: Path, *, conversation_id: str, point: str
 
     The record is the one Claude Code's own rewind writes, in the form it writes it: ``cut_entry``, the entry
     of the first message dropped, keeps that message out of the load where it was taken in during a turn.
+
+    It is one write that begins with a newline, whatever the file's last byte is, so the record stands on a
+    line of its own behind a last line cut short or without its newline.
+
+    Raises:
+        OSError: the file could not be opened, or the write was cut short.
     """
     record = {
         "type": _RECORD_TYPE,
@@ -68,8 +75,14 @@ def append_cut_record(transcript_file: Path, *, conversation_id: str, point: str
         "cutUuid": cut_entry,
         "sessionId": conversation_id,
     }
-    with transcript_file.open("a", encoding="utf-8") as file:
-        file.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+    line = f"\n{json.dumps(record, ensure_ascii=False, separators=(',', ':'))}\n".encode()
+    file = os.open(transcript_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+    try:
+        written = os.write(file, line)
+    finally:
+        os.close(file)
+    if written != len(line):
+        raise OSError(f"{written} of the record's {len(line)} bytes were appended to {transcript_file}")
 
 
 def _is_stored_row(entry: Entry) -> bool:
