@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -87,18 +88,20 @@ async def test_a_session_removed_while_the_wait_runs_ends_it(monkeypatch: pytest
 
 
 async def test_a_bounded_wait_ends_once_its_bound_passed(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
     blocks: list[float] = []
 
     async def read_stream(key: str, position: str, block_seconds: float) -> list[Any]:
         blocks.append(block_seconds)
+        now[0] += block_seconds
         return []
 
     _Stream(monkeypatch)
     monkeypatch.setattr(event_wait, "read_stream", read_stream)
+    monkeypatch.setattr(event_wait, "time", SimpleNamespace(monotonic=lambda: now[0]))
     with pytest.raises(WaitBoundPassedError):
         await wait_on_session_log("s1", _Reads(answers_on=None), bound_seconds=0.05)
-    assert blocks
-    assert all(0 < block <= 0.05 for block in blocks)
+    assert blocks == [0.05]
 
 
 async def test_an_ending_event_past_one_page_of_the_log_is_answered_without_a_block(
