@@ -452,7 +452,7 @@ class TurnDrive:
             _logger.warning("the session refused a turn the engine began: %s", frame.error)
             self._engine_turns.refuse_first()
             for message in held.messages:
-                await self._refuse(message.item)
+                await self._refuse_held(message)
             self._stop_refused_works()
             self._engine_turns.ask_next()
             self._on_quieter()
@@ -483,6 +483,14 @@ class TurnDrive:
     async def _drop(self, message: ReadItem) -> None:
         self._engine_turns.drop(message)
         await self._refuse(message)
+
+    async def _refuse_held(self, held: Held) -> None:
+        item = held.item
+        if isinstance(item, TaskUpdatedMessage | TaskNotificationMessage) and not self._lineage.is_refused(held.run_id):
+            # Held beside the refused turn, of no run it started: it is no part of that turn.
+            await self._write(item, held.run_id)
+        else:
+            await self._refuse(item)
 
     async def _refuse(self, message: ReadItem) -> None:
         if isinstance(message, TaskStartedMessage):

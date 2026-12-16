@@ -78,15 +78,23 @@ async def test_the_end_of_an_earlier_claude_codes_task_is_no_works_in_a_turn_tha
         await runs_turn(life, holder, 2)
 
 
+@pytest.mark.parametrize("is_refused", [False, True])
 @asynchronous
-async def test_the_end_of_an_earlier_claude_codes_task_is_no_works_beside_a_held_turn() -> None:
+async def test_the_end_of_an_earlier_claude_codes_task_is_no_works_beside_a_held_turn(
+    is_refused: bool, caplog: pytest.LogCaptureFixture
+) -> None:
     async with a_life() as (life, holder):
         await a_first_turn(life, holder)
         life.claude.play(frames.text_delta("by itself"), end_with_no_run(), frames.result())
-        holder.send(TurnOpenedFrame(seq=(await holder.next(EngineTurnFrame)).seq, turn=2))
-        await holder.next(TurnDoneFrame, 2)
+        seq = (await holder.next(EngineTurnFrame)).seq
+        if is_refused:
+            holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
+        else:
+            holder.send(TurnOpenedFrame(seq=seq, turn=2))
+            await holder.next(TurnDoneFrame, 2)
+        await runs_turn(life, holder, 2 if is_refused else 3)
         assert work_events(holder) == []
-        await runs_turn(life, holder, 3)
+        assert "a task an earlier Claude Code left running is over: done" in caplog.messages
 
 
 # --- A task of a held turn ------------------------------------------------------------------
@@ -264,6 +272,7 @@ async def test_what_a_numbered_turns_agent_started_beside_a_refused_turn_is_that
         await life.acted()
         assert stopped(life) == []
         await has_read(life, end_of_task("n", run_id="n1"))
+        await until(lambda: len(work_events(holder)) == 4)
         assert work_events(holder) == [
             (2, "background.started", "k1"),
             (2, "background.started", "n1"),
