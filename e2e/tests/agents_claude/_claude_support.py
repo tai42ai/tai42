@@ -425,9 +425,3 @@ async def played(
 async def written_down(home: Path, record: str, count: int) -> list[dict[str, Any]]:
     """The lines of ``record`` a script wrote on the engine's ``home``, in order, once ``count`` are written."""
     return await scripted_written_down(home, record, count, deadline=SESSION_DEADLINE)
-
-
-async def starts(home: Path, count: int) -> list[dict[str, Any]]:
-    """The ``engine_id``, ``options`` and ``remote_control`` of each start of ``stays_up.py`` on the engine's
-    ``home``, in order, once ``count`` are written; each has placed its credential file by then."""
-    return await written_down(home, "starts", count)

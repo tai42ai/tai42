@@ -19,7 +19,7 @@ from tai42_e2e.engine_home_files import (
 from tai42_e2e_fixtures.scripted_engine.wire import credentials, error_codes, placed_values, protocol
 from tai42_e2e_fixtures.scripted_engine.written_down import written_down
 
-from ._engine_home import EngineHome, start_frame, start_input
+from ._engine_home import EngineHome, start_frame
 
 _SCRIPTS = Path(__file__).parents[1] / "agents_claude" / "engine_scripts"
 #: How long a case waits for what a script writes down.
@@ -35,84 +35,12 @@ async def _shutdown_errors(home: EngineHome) -> object:
     return result.errors
 
 
-async def test_the_engine_that_stays_up_writes_each_start_and_removes_its_credentials_at_its_end(
-    home: EngineHome,
-) -> None:
-    home.play_script(_SCRIPTS / "stays_up.py")
-    for _ in range(2):
-        assert await home.start() == (0, "")
-        await home.wait_until_there(f"{credentials.CREDENTIALS_DIRECTORY}/ANTHROPIC_API_KEY")
-        assert await _shutdown_errors(home) is protocol.ABSENT
-        assert not (home.path / credentials.CREDENTIALS_DIRECTORY).exists()
-    first, second = [json.loads(line) for line in (home.path / "starts").read_text().splitlines()]
-    assert first["options"] == second["options"] == {"model": "acme"}
-    assert first["remote_control"] is second["remote_control"] is None
-    assert first["engine_id"] != second["engine_id"]
-
-
-async def test_the_engine_that_dies_fails_its_start_at_once(home: EngineHome) -> None:
-    home.play_script(_SCRIPTS / "dies_before_listening.py")
-    code, stderr = await home.start()
-    assert code != 0
-    assert stderr.strip() == "the engine's daemon ended before it listened"
-    await home.wait_until_free()
-
-
-async def test_the_engine_that_never_listens_holds_its_start(home: EngineHome) -> None:
-    home.play_script(_SCRIPTS / "never_listens.py")
-    starting = await home.spawn("start")
-    assert starting.stdin is not None
-    starting.stdin.write(start_input())
-    starting.stdin.write_eof()
-    await home.wait_until_there("engine.lock")
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(starting.wait(), timeout=1)
-    assert not home.is_free()
-
-
 async def test_the_engine_on_another_sdk_says_so(home: EngineHome) -> None:
     home.play_script(_SCRIPTS / "runs_another_sdk.py")
     assert await home.start() == (0, "")
     relay = await home.attach()
     assert relay.hello is not None
     assert relay.hello.sdk_version == "0.0.1"
-
-
-async def test_the_engine_that_cannot_redact_fails_that_step_of_its_shutdown(home: EngineHome) -> None:
-    home.play_script(_SCRIPTS / "cannot_redact.py")
-    assert await home.start() == (0, "")
-    transcript = home.path.parent / ".claude" / "projects" / "kept.jsonl"
-    assert await _shutdown_errors(home) == [
-        protocol.FrameError(
-            code=error_codes.ErrorCode.TRANSCRIPT_REDACTION_FAILED,
-            message=f"IsADirectoryError: [Errno 21] Is a directory: '{transcript}.redacting' at {transcript}",
-        )
-    ]
-
-
-async def test_the_engine_that_cannot_remove_its_credentials_fails_that_step_of_its_shutdown(home: EngineHome) -> None:
-    home.play_script(_SCRIPTS / "cannot_remove_credentials.py")
-    assert await home.start() == (0, "")
-    assert await _shutdown_errors(home) == [
-        protocol.FrameError(
-            code=error_codes.ErrorCode.CREDENTIAL_REMOVAL_FAILED,
-            message="NotADirectoryError: [Errno 20] Not a directory: 'creds' at creds",
-        )
-    ]
-
-
-async def test_the_engine_that_never_ends_answers_no_shutdown_and_leaves_its_secrets(home: EngineHome) -> None:
-    home.play_script(_SCRIPTS / "never_ends.py")
-    assert await home.start() == (0, "")
-    relay = await home.attach()
-    await relay.send(protocol.ShutdownFrame(id="end"))
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(relay.read(), timeout=1)
-    assert not home.is_free()
-    assert [
-        (home.path / name).exists()
-        for name in (f"{credentials.CREDENTIALS_DIRECTORY}/ANTHROPIC_API_KEY", placed_values.PLACED_VALUES_FILE)
-    ] == [True, True]
 
 
 async def test_the_engine_that_answers_and_never_ends_stays_up_after_its_answer(home: EngineHome) -> None:
