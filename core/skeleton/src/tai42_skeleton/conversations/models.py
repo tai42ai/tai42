@@ -292,17 +292,18 @@ class ConversationRecord(BaseModel):
     # refusal of it earns no could-not-deliver notice.
     engine_originated: bool = False
     # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
-    # start (the target received the turn's text as its run input, whether or not it completed) or the
+    # start (the target received the turn's text as its run input, whether or not it completed) — on a
+    # model-call target only where the call marked its hand-over receipt — or the
     # session that took the turn's message as its input ran its turn on it,
     # ``"resumed"`` when it committed a resume claim (the parked run received the turn's inbound as
     # its answer), ``"taken"`` when it committed a take (the turn delivered an outcome the target had
     # already settled; the target received nothing of this turn), ``"none"`` when the turn ran and
     # the target neither started, resumed nor took (manual mode, a pairing or greeting-only turn, a
-    # refusal before the visit, a cancel-only visit). ``None`` on a record that is not a turn (an
-    # operator send, a send record, a completion record) and on a turn whose own completion write
-    # never ran (a re-driven stranded intake, a lead the cancel watcher superseded). The next turn's
-    # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
-    # left pending. Admin read door only; the caller read door withholds it.
+    # refusal before the visit, a cancel-only visit) or a model call ran without marking its receipt.
+    # ``None`` on a record that is not a turn (an operator send, a send record, a completion record) and on a turn
+    # whose own completion write never ran (a re-driven stranded intake, a lead the cancel watcher superseded whose
+    # handing to its target does not stand). The next turn's ``turn.unseen`` read stops at this target's newest
+    # completed turn and re-reads what that turn left pending. Admin read door only; the caller read door withholds it.
     target_action: TargetAction | None = None
     # ``True`` on the intake record of a turn whose reply is a later record, never this one: a turn
     # whose visit left the target parked (the resuming turn's answer, or the park's completion
@@ -313,7 +314,8 @@ class ConversationRecord(BaseModel):
     # ``target_action``, the parked turn's target on a late completion record, which makes that
     # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
     # every record no turn ran for (a message no turn has run yet, a re-driven stranded intake, an
-    # operator send, a send no session made, a lead the cancel watcher superseded). A message a session took names
+    # operator send, a send no session made, a lead the cancel watcher superseded whose handing does not stand). A
+    # message a session took names
     # ``("session", <id>)``, and so does every record of that session's own words, its own line at its
     # next turn: each reply, an engine-originated turn's among them, and each ask. Admin read door only.
     target_kind: ConversationTargetKind | None = None

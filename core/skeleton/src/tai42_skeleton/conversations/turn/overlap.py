@@ -145,7 +145,8 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
 
     A record dropped by the cancel watcher names its successor; when that successor is a member
     of this batch (the turn that took its place), it rides the payload's ``superseded`` so its
-    text is not lost. Read from the thread's own index, newest first, bounded by the FIFO depth.
+    text is not lost; one whose message stands handed to its target is not carried, the target holding it already.
+    Read from the thread's own index, newest first, bounded by the FIFO depth.
     The bound counts only records that are not send records (an unreadable member counts): the
     index is read in batches of that depth until that many were read or the index ends, so the
     sends the thread holds never use up the bound.
@@ -168,7 +169,11 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
         if page.next is None:
             break
         after = page.next
-    carried = [r for r in read if _is_superseded(r) and r.successor_id in member_ids]
+    carried = [
+        r
+        for r in read
+        if _is_superseded(r) and r.successor_id in member_ids and not await store.turn_handed(r.message_id)
+    ]
     carried.sort(key=lambda r: (r.created_at, r.message_id))
     return carried
 

@@ -184,7 +184,8 @@ async def _run_tool_turn(
 
     The outcome is a :class:`_SilentOutcome` or a :class:`_ResolvedOutcome`; the target action is
     what the visit did with the tool, heard from its acts.
-    Stateless per message — no conversation memory. The inbound payload maps to
+    Each message is its own dispatch; the route keeps no conversation memory for the tool, and a model-call
+    target keeps its own in its thread (below). The inbound payload maps to
     the tool kwargs (``start_expr`` or a fixed
     ``{message, sender, our_identity, channel, route, turn}``), the tool runs under
     the bound execution identity (whose ``run_tool`` seam authorizes the dispatch), and the

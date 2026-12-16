@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from tai42_contract.conversations import channel_door
 
 from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus, TurnTarget
+from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 
 THREAD = "bridge:line:+15550002222"
 ADDRESS = "+15550002222"
@@ -89,6 +92,25 @@ def operator_record(
         fields["target_kind"], fields["target_name"] = target
     fields.update(over)
     return ConversationRecord(**fields)  # type: ignore[arg-type]
+
+
+def started_record(
+    message_id: str, at: float, *, session: str, status: str = "silent", **over: Any
+) -> ConversationRecord:
+    """A participant's message whose turn handed ``session``'s kind its input."""
+    return client_record(message_id, at, status=status, target=("session", session), target_action="started", **over)
+
+
+def session_reply_record(message_id: str, at: float, *, session: str, **over: Any) -> ConversationRecord:
+    """A reply ``session`` sent the address: an ``operator`` record under the session-reply principal."""
+    return operator_record(
+        message_id,
+        at,
+        operator_send=False,
+        target=("session", session),
+        caller_principal=SESSION_REPLY_PRINCIPAL,
+        **over,
+    )
 
 
 def send_record(

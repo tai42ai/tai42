@@ -28,6 +28,7 @@ from tai42_skeleton.conversations.turn.errors import ThreadAddressUnknownError
 from tai42_skeleton.conversations.turn.event_door import _resolve_event_thread
 from tai42_skeleton.conversations.turn.overlap import _gather_superseded
 from tai42_skeleton.conversations.turn.record import _superseded_record
+from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.conversations.operator_send import _person_target
 
@@ -381,3 +382,34 @@ async def test_a_receipt_for_an_id_in_no_record_raises_and_reaches_no_trace(worl
         await record_delivery_status("twilio", "never-sent", DeliveryReceipt.DELIVERED)
 
     assert traced == []
+
+
+async def _stopped_before(store, message_id: str, address: str, *, handed: bool) -> ConversationRecord:
+    """An api record its turn started, superseded by the lead this returns; its handing standing or none."""
+    thread = route_thread_id(CHAT.route_name, address)
+    now = time.time()
+    stopped = _api_inbound(message_id, thread, address, now - 100)
+    lead = _api_inbound(f"{message_id}-lead", thread, address, now - 90)
+    for record in (stopped, lead):
+        await create_record(store, record, route=CHAT, intake_token="w")
+    target = ("tool", "model-call")
+    if handed:
+        await store.mark_turn_handed(message_id, TurnHanding(target=target, unseen_pending=[], memory_appended=None))
+    started = _superseded_record(stopped, lead.message_id).model_copy(
+        update={"target_action": "started", "target_kind": target[0], "target_name": target[1]}
+    )
+    assert await store.complete_turn(started) == 1
+    return lead
+
+
+async def test_the_superseded_gather_leaves_out_a_record_whose_message_stands_handed(world):
+    await world.routes(CHAT)
+    store = world.lua_env.store
+    handed_lead = await _stopped_before(store, "handed", "alice/user-8", handed=True)
+    started_lead = await _stopped_before(store, "started", "alice/user-9", handed=False)
+
+    handed = await _gather_superseded(store, handed_lead, {handed_lead.message_id})
+    started = await _gather_superseded(store, started_lead, {started_lead.message_id})
+
+    assert handed == []
+    assert [record.message_id for record in started] == ["started"]

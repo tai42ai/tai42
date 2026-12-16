@@ -74,20 +74,16 @@ def _unavailable(cause: str) -> _FailedOutcome:
     return _FailedOutcome(error=cause, reply=None, owed="unavailable")
 
 
-def _refusal(exc: OperationError) -> _FailedOutcome:
+def _refusal(exc: OperationError | UnservedAttachmentError) -> _FailedOutcome:
     """The failed turn of a refusal: ``rejected_unsupported_type`` for the input's content, else ``unavailable``."""
-    if isinstance(exc, BadRequestError):
+    if isinstance(exc, (BadRequestError, UnservedAttachmentError)):
         return _FailedOutcome(error=f"input refused: {exc}", reply=None, owed="rejected_unsupported_type")
     return _unavailable(f"input refused: {exc}")
 
 
-def _session_input(text: str, attachments: list[MediaItem] | None) -> SessionInput | None:
-    """The input the message carries; ``None`` where an attachment is no medium the platform serves."""
-    try:
-        media_ids = served_attachment_ids(attachments)
-    except UnservedAttachmentError:
-        return None
-    return SessionInput(text=text or None, attachments=media_ids)
+def _session_input(text: str, attachments: list[MediaItem] | None) -> SessionInput:
+    """The input the message carries; an attachment that is no medium the platform serves raises."""
+    return SessionInput(text=text or None, attachments=served_attachment_ids(attachments))
 
 
 async def _session_of(route: ConversationRoute, record: ConversationRecord) -> str:
@@ -147,13 +143,10 @@ async def _run_session_turn(
 
     The session that took it, or the failed turn of a refusal.
     """
-    body = _session_input(text, attachments)
-    if body is None:
-        return _FailedOutcome(
-            error="input refused: an attachment is no medium the platform serves",
-            reply=None,
-            owed="rejected_unsupported_type",
-        )
+    try:
+        body = _session_input(text, attachments)
+    except UnservedAttachmentError as exc:
+        return _refusal(exc)
     async with AsyncExitStack() as turn_bind:
         bound = await bind_route_turn(turn_bind, route)
         if not isinstance(bound, CallerIdentity):

@@ -18,7 +18,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import SESSION_DEADLINE, api_route, route_message, state, template
-from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
+from tai42_e2e.state_records import declare_state, record_writes, thread_record_path, wait_record
 
 from ._bridge_support import BridgeHarness
 
@@ -69,13 +69,6 @@ async def _bound(api: ApiClient, uniq: Callable[[str], str], kind: str, name: st
     return state_name
 
 
-async def _record_path(api: ApiClient, state_name: str) -> str:
-    subject = (await wait_subjects(api, state_name, 1))[0]["subject"]
-    # The binding named no subject: the record keys on the address's thread.
-    assert subject["kind"] == "thread"
-    return record_path(state_name, subject)
-
-
 async def _last_is(api: ApiClient, path: str, value: str, turn: str) -> None:
     await wait_record(api, path, lambda record: record["data"].get("last") == value, f"{turn}'s update never landed")
 
@@ -92,7 +85,7 @@ async def test_an_agent_route_s_session_turns_inject_update_and_are_handed_an_op
 
     # Turn 1: no record yet, so the injection prefixes "none"; the update stores the session's answer.
     await route_message(api, route, user, "a", wait_seconds=0)
-    path = await _record_path(api, state_name)
+    path = await thread_record_path(api, state_name)
     first = "echo: none|a"
     await _last_is(api, path, first, "turn 1")
 
@@ -126,6 +119,6 @@ async def test_a_session_route_s_turn_injects_and_updates_through_the_session_s_
 
     await route_message(api, route, uniq("sb-user"), "x", wait_seconds=0)
 
-    path = await _record_path(api, state_name)
+    path = await thread_record_path(api, state_name)
     await _last_is(api, path, "echo: none|x", "the turn")
     assert len(await record_writes(api, path)) == 1

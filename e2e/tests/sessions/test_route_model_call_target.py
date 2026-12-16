@@ -111,6 +111,14 @@ def _scripted_start(key: str, ending: str, hold: str) -> str:
             id="stopped before its write",
         ),
         pytest.param("answer", "after-write", {"running": "cancel"}, "second", True, id="stopped after its write"),
+        pytest.param(
+            "answer",
+            "after-write",
+            {"running": "cancel", "deliver": "all"},
+            "second",
+            True,
+            id="stopped after its write, gathering",
+        ),
     ],
 )
 async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(

@@ -45,6 +45,15 @@ def record_path(state: str, subject: dict[str, Any]) -> str:
     return "/api/states/{}/records/{}/{}/{}/{}".format(*(quote(part, safe="") for part in parts))
 
 
+async def thread_record_path(api: ApiClient, state: str) -> str:
+    """The records door path of ``state``'s one record once it exists, keyed on the turn's thread.
+
+    A binding that names no subject keys its record so."""
+    (subject,) = await wait_subjects(api, state, 1)
+    assert subject["subject"]["kind"] == "thread", subject
+    return record_path(state, subject["subject"])
+
+
 async def wait_record(api: ApiClient, path: str, accept: Any, message: str) -> dict[str, Any]:
     """The record at ``path`` once ``accept(record)`` holds."""
 

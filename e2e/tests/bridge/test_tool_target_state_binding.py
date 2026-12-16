@@ -16,7 +16,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
+from tai42_e2e.state_records import declare_state, record_writes, thread_record_path, wait_record
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness
@@ -94,10 +94,7 @@ async def test_tool_route_binding_injects_from_the_record_and_updates_it_from_th
     first_value = f"none|{first}"
     await _reply(web, first_value)
 
-    subject = (await wait_subjects(api, state, 1))[0]["subject"]
-    # The binding named no subject: the record keys on the participant's thread.
-    assert subject["kind"] == "thread"
-    path = record_path(state, subject)
+    path = await thread_record_path(api, state)
     await wait_record(
         api, path, lambda record: record["data"].get("last") == first_value, "turn 1's update never landed"
     )

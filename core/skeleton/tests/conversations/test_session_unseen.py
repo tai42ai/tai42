@@ -24,7 +24,7 @@ from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 
 from .conftest import FakeManager, _channel_route, _store, _wire, create_record
-from .thread_records import THREAD, client_record, operator_record, send_record
+from .thread_records import THREAD, client_record, operator_record, send_record, session_reply_record, started_record
 
 T = 1_700_000_000.0
 SESSION = "s-1"
@@ -49,7 +49,7 @@ def _client(
 
 def _started(message_id: str, at: float, *, session: str = SESSION, **over: Any) -> ConversationRecord:
     """A message whose turn handed ``session``'s kind its input."""
-    return _client(message_id, at, target=("session", session), target_action="started", **over)
+    return started_record(message_id, at, session=session, **over)
 
 
 def _before_kind(message_id: str, at: float, **over: Any) -> ConversationRecord:
@@ -68,15 +68,7 @@ def _operator(
     """An ``operator`` record: a hand send, or (``session``) that session's reply."""
     if session is None:
         return operator_record(message_id, at, operator_send=True, status=status, **over)
-    return operator_record(
-        message_id,
-        at,
-        operator_send=False,
-        target=("session", session),
-        status=status,
-        caller_principal="platform:session-reply",
-        **over,
-    )
+    return session_reply_record(message_id, at, session=session, status=status, **over)
 
 
 @pytest.fixture

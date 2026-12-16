@@ -55,7 +55,13 @@ from tai42_e2e.session_route_targets import (
     session_target,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
+from tai42_e2e.state_records import (
+    declare_state,
+    record_path,
+    record_writes,
+    thread_record_path,
+    wait_record,
+)
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import (
     OUTWAITS_FIRST_NOTICE_MARK,
@@ -122,13 +128,6 @@ async def _last_binding(api: ApiClient, uniq: Callable[[str], str]) -> tuple[str
     return state_name, binding
 
 
-async def _record_of(api: ApiClient, state_name: str) -> str:
-    """The records door path of the one record of ``state_name``, keyed on the address's thread."""
-    (subject,) = await wait_subjects(api, state_name, 1)
-    assert subject["subject"]["kind"] == "thread"
-    return record_path(state_name, subject["subject"])
-
-
 async def _writes_of(api: ApiClient, state_name: str) -> int:
     """How many writes the ledgers of every record of ``state_name`` hold."""
     subjects = (await api.get(f"/api/states/{state_name}/subjects"))["subjects"]
@@ -157,7 +156,7 @@ async def test_the_injection_reaches_the_kind_and_the_update_applies_once_over_t
         "echo: none|a (1/2)",
         "echo: none|a (2/2)",
     ]
-    path = await _record_of(api, state_name)
+    path = await thread_record_path(api, state_name)
     await wait_record(api, path, lambda record: record["data"].get("last") == "echo: none|a (2/2)", "no update")
     assert len(await record_writes(api, path)) == 1
 
@@ -223,7 +222,7 @@ async def _mark_binding(api: ApiClient, uniq: Callable[[str], str]) -> tuple[str
 
 async def _marked(api: ApiClient, state_name: str, note: str) -> str:
     """The records door path of the state's one record, once its mark reads ``note``; the mark is written once."""
-    path = await _record_of(api, state_name)
+    path = await thread_record_path(api, state_name)
     await wait_record(api, path, lambda record: record["data"].get("m", {}).get("note") == note, f"no mark {note!r}")
     assert len(await record_writes(api, path)) == 1, "the held update applies exactly once"
     return path
@@ -447,7 +446,7 @@ async def test_an_update_with_no_op_id_applies_once_where_the_holder_is_lost_bef
     respawn_after_the_engine_ended_it(ownership_stack)
     session_id = await route_session(api, route, target_kind, target)
     assert await _texts(api, session_id, 1) == ["echo: none|a"]
-    path = await _record_of(api, state_name)
+    path = await thread_record_path(api, state_name)
     await wait_record(api, path, lambda record: record["data"].get("last") == "echo: none|a", "no update")
     await route_message(api, route, user, "b", wait_seconds=0)
 
