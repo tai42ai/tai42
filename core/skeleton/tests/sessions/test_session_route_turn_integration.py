@@ -54,6 +54,7 @@ from .conftest import (
     RecordedRouteTurn,
     SentReplies,
     SessionWorld,
+    call_held_between,
     hold_ended,
     holder_lost,
     taken_by_the_next_holder,
@@ -490,14 +491,7 @@ async def test_a_turn_stopped_before_its_kind_runs_never_reaches_it_and_its_hand
 ) -> None:
     placing = asyncio.Event()
     released = asyncio.Event()
-    place = turns.resolve_attachments
-
-    async def placed_once_released(*args: Any) -> ResolvedInput:
-        placing.set()
-        await park_until(released)
-        return await place(*args)
-
-    monkeypatch.setattr(turns, "resolve_attachments", placed_once_released)
+    monkeypatch.setattr(turns, "resolve_attachments", call_held_between(placing, released, turns.resolve_attachments))
     session_id = await world.opened()
     replies.session_id = session_id
     await _delivered(session_id, "hi")
