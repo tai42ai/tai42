@@ -8,9 +8,11 @@ the parks it indexes, and the mark's outlives every kill of the run still owed.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fakeredis import aioredis
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
 from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, KillDue
@@ -177,6 +179,37 @@ async def test_a_kill_of_an_answered_park_keeps_it_in_its_runs_index_to_the_kill
     assert await fake_redis.ttl(store.run_parks_key(_RID)) >= await fake_redis.ttl(store.kill_due_key("a1"))
     await store.clear_kill_due(fake_redis, "a1")
     assert await store.run_members(fake_redis, _RID) == []
+
+
+@pytest.fixture
+async def lua_redis() -> AsyncIterator[aioredis.FakeRedis]:
+    """An in-process Redis that runs the store's Lua scripts."""
+    client = aioredis.FakeRedis(decode_responses=True)
+    try:
+        yield client
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.parametrize("record", ["continuation", "kill"])
+async def test_a_clear_on_a_server_with_lua_takes_the_park_out_of_the_run_it_read_off_its_record(lua_redis, record):
+    store = InteractionStore("t:")
+    record_key, index_key, clear = {
+        "continuation": (store.continuation_due_key, store.continuation_due_index_key, store.clear_continuation_due),
+        "kill": (store.kill_due_key, store.kill_due_index_key, store.clear_kill_due),
+    }[record]
+    await lua_redis.hset(record_key("a1"), mapping={"run_delivery_id": _RID, "attempts": "0"})
+    await lua_redis.hset(record_key("b1"), mapping={"attempts": "0"})
+    await lua_redis.zadd(index_key, {"a1": 1, "b1": 1})
+    await lua_redis.sadd(store.run_parks_key(_RID), "a1", "c1")
+
+    await clear(lua_redis, "a1")
+    await clear(lua_redis, "b1")
+    await clear(lua_redis, "a1")
+
+    assert await lua_redis.exists(record_key("a1"), record_key("b1")) == 0
+    assert await lua_redis.zrange(index_key, 0, -1) == []
+    assert await lua_redis.smembers(store.run_parks_key(_RID)) == {"c1"}
 
 
 async def test_a_park_whose_kill_due_record_stands_is_revoked_once(fake_redis):

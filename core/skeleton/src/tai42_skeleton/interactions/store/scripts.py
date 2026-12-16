@@ -1,4 +1,4 @@
-"""The four atomic server-side Lua scripts the store's writes and reads run.
+"""The five atomic server-side Lua scripts the store's writes and reads run.
 
 Each folds a read-and-act sequence into one round trip so a concurrent caller can never observe or corrupt
 a torn intermediate state.
@@ -114,8 +114,8 @@ return #members
 # once), so even a rare double-fire across passes is harmless. A member whose record
 # hash has vanished (its TTL, a backstop past the record's bound, lapsed) is an orphan index
 # entry — reconciled off the index (ZREM) rather than re-firing a record that no
-# longer exists, and returns the ``'dropped'`` marker so the caller can surface a
-# LOUD terminal give-up (no further redelivery will ever fire that resume).
+# longer exists, and returns the ``'dropped'`` marker so the caller states the record
+# abandoned, loudly (no further redelivery will ever fire it).
 # With ARGV[5] = 'deadline', a claim before the record's ``deadline_ms`` never schedules its next
 # attempt past it, so a record whose deadline is its bound gets an attempt at that bound.
 #   KEYS[1] = continuation_due_index_key,  KEYS[2] = continuation_due_record_key  # noqa: ERA001 (Lua param docs)
@@ -140,4 +140,22 @@ if ARGV[5] == 'deadline' then
 end
 redis.call('ZADD', KEYS[1], next_at, ARGV[1])
 return redis.call('HGETALL', KEYS[2])
+"""
+
+
+# Atomic clear of a continuation-due or kill-due record: reads the record's ``run_delivery_id``, then
+# deletes the record and drops the park from its due index and from that run's park index, so the
+# run-index member leaves only with the record it was read off. The run-index key is built from the
+# value read at runtime — a single-node access (undeclared for Cluster), as the media script's.
+#   KEYS[1] = the owed record's key,  KEYS[2] = its due index
+#   ARGV[1] = interaction_id (member),  ARGV[2] = run-parks key prefix
+_PARK_DUE_CLEAR_LUA = """
+-- interactions:park-due-clear
+local run_delivery_id = redis.call('HGET', KEYS[1], 'run_delivery_id')
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+if run_delivery_id then
+    redis.call('SREM', ARGV[2] .. run_delivery_id, ARGV[1])
+end
+return 1
 """

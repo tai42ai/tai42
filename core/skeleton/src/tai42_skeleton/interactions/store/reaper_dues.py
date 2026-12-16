@@ -92,7 +92,7 @@ class _StoreReaperDues(_StoreKeys):
         already re-claimed this window by a racing reaper. Returns
         ``CONTINUATION_DROPPED`` when the member is an orphan whose record hash
         TTL-expired past its retention horizon (which this reconciles off the
-        index): a permanent give-up the caller must surface loudly. redis-py's
+        index): a permanent drop the caller states as abandoned, loudly. redis-py's
         async ``eval`` stub types a non-awaitable return; it is awaitable at runtime.
         """
         raw = await cast(
@@ -155,7 +155,7 @@ class _StoreReaperDues(_StoreKeys):
 
         The kill-due reaper leg's work list, mirroring :meth:`due_continuations`. A member survives
         until the kill's teardown and terminal delivery commit
-        (``clear_kill_due``), or the reaper gives it up past its deadline.
+        (``clear_kill_due``), or, past its deadline, the reaper closes it.
         """
         cutoff = int(now.timestamp() * 1000)
         raw = await r.zrangebyscore(self.kill_due_index_key, 0, cutoff)
@@ -170,7 +170,7 @@ class _StoreReaperDues(_StoreKeys):
         record's next-attempt score by an exponential backoff, never past the record's
         ``deadline_ms`` while the claim is before it, and returns it to re-fire, ``None``
         when not (or no longer) due, and :data:`KILL_DROPPED` when the record hash TTL-expired and
-        the orphan index member is reconciled off. The reaper's ordinary give-up is governed by the
+        the orphan index member is reconciled off. The reaper's close at the deadline is governed by the
         record's own ``deadline_ms`` (read here while the record still stands), not by this drop.
         The record's ``terminal`` is REQUIRED: a record without it raises ``KeyError`` rather than
         being read as any terminal. redis-py's async ``eval`` stub types a non-awaitable return; it

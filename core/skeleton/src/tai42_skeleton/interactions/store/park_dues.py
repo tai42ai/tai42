@@ -4,7 +4,7 @@ A park's continuation-due record (its resume, then its give-up) or its kill-due 
 park in its run's index, until the park's end is delivered. The record's deadline moves only where an
 attempt met a live drive; the give-up stage opens once past the resume's deadline; a dead letter that
 raised makes its record due at once; the clear deletes the record and takes the park out of its run's
-index in one MULTI.
+index in one script.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import cast
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
-from . import records, serde, ttl
+from . import records, scripts, ttl
 from .records import ContinuationDue, KillDue
 from .writes_base import _StoreWritesBase
 
@@ -42,25 +42,21 @@ class _StoreParkDues(_StoreWritesBase):
     async def _clear_park_due(self, r: Redis, record_key: str, index_key: str, interaction_id: str) -> None:
         """Delete ``record_key`` and ``interaction_id``'s members of ``index_key`` and of the record's run index.
 
-        The record's ``run_delivery_id`` is read under WATCH, so the run-index member leaves only with
-        the record it was read off.
+        One script reads the record's ``run_delivery_id`` and deletes, so the run-index member leaves only
+        with the record it was read off. redis-py's async ``eval`` stub types a non-awaitable return; it is
+        awaitable at runtime.
         """
-        async with r.pipeline() as pipe:
-            while True:
-                try:
-                    await pipe.watch(record_key)
-                    run_delivery_id = serde.as_str(
-                        await cast("Awaitable[str | bytes | None]", pipe.hget(record_key, "run_delivery_id"))
-                    )
-                    pipe.multi()
-                    pipe.delete(record_key)
-                    pipe.zrem(index_key, interaction_id)
-                    self._queue_run_leave(pipe, run_delivery_id, interaction_id)
-                    await pipe.execute()
-                except WatchError:
-                    continue
-                else:
-                    return
+        await cast(
+            "Awaitable[int]",
+            r.eval(
+                scripts._PARK_DUE_CLEAR_LUA,
+                2,
+                record_key,
+                index_key,
+                interaction_id,
+                self.run_parks_key(""),
+            ),
+        )
 
     async def open_continuation_giveup(self, r: Redis, interaction_id: str, next_attempt_at_ms: int) -> bool:
         """Open the continuation-due record's give-up stage, once: ``giveup_since`` now, ``attempts`` 0.

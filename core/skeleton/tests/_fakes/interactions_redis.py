@@ -533,7 +533,10 @@ class FakeRedis:
           on an orphan member whose record TTL-expired (reconciled off the index).
         * ``interactions:media-set-or-extend`` — reads the group media index, SADDs
           the add's new ids, then set-or-extends (EXPIRE NX then GT) the index and every
-          member ``media:{id}`` key to the group horizon, all in one call."""
+          member ``media:{id}`` key to the group horizon, all in one call.
+        * ``interactions:park-due-clear`` — reads the owed record's ``run_delivery_id``,
+          deletes the record, drops the member from its due index and from that run's
+          park index, all in one call."""
         keys = keys_and_args[:numkeys]
         args = keys_and_args[numkeys:]
         if "interactions:pending-deadline-purge" in script:
@@ -603,6 +606,15 @@ class FakeRedis:
             for field, value in self._hashes.get(record_key, {}).items():
                 flat.extend((field, value))
             return flat
+        if "interactions:park-due-clear" in script:
+            record_key, index_key = keys[0], keys[1]
+            member, run_parks_prefix = str(args[0]), str(args[1])
+            run_delivery_id = self._hget(record_key, "run_delivery_id")
+            self._delete(record_key)
+            self._zrem(index_key, member)
+            if run_delivery_id is not None:
+                self._srem(run_parks_prefix + run_delivery_id, member)
+            return 1
         raise NotImplementedError("FakeRedis.eval only emulates the interactions Lua scripts")
 
     async def sadd(self, key, *members) -> int:

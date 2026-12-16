@@ -125,7 +125,7 @@ class ContinuationRetryDrop(enum.Enum):
     DROPPED = "dropped"
 
 
-# The reaper surfaces a loud terminal give-up when the claim returns this.
+# The reaper states the resume abandoned, loudly, when the claim returns this.
 CONTINUATION_DROPPED: Final = ContinuationRetryDrop.DROPPED
 
 # The Redis TTL of each record the machinery owes a park, in horizons (the interactions idle TTL):
@@ -137,9 +137,9 @@ CONTINUATION_DUE_TTL_HORIZONS: Final = 3
 class KillRetryDrop(enum.Enum):
     """The sole non-record outcome of ``claim_kill_retry`` when the kill-due record hash is gone.
 
-    An orphan index member whose kill-due record TTL-expired (a backstop past the give-up
+    An orphan index member whose kill-due record TTL-expired (a backstop past the record's
     deadline): reconciled off the index, carrying no fields — distinct from ``None`` (not yet / no
-    longer due). The reaper's ordinary give-up reads the record's ``deadline_ms`` while it still
+    longer due). The reaper's close at the deadline reads the record's ``deadline_ms`` while it still
     exists; this marker is only the ancient-orphan reconcile.
     """
 

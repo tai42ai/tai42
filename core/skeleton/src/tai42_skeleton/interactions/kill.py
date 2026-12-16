@@ -246,8 +246,8 @@ async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired:
     await store.clear_kill_due(r, due.interaction_id)
 
 
-async def close_kill_at_bound(store: InteractionStore, due: KillDue) -> None:
-    """The kill's dead letter up to its end: :func:`_end_killed_park` at the bound, every key fired again.
+async def fire_and_deliver_kill_at_bound(store: InteractionStore, due: KillDue) -> None:
+    """The kill's dead letter: :func:`_end_killed_park` at the bound, every key fired again; the record stands.
 
     A raise before the delivery is logged and the close goes on; a live drive's
     :class:`DriveInProgressError` and a raise of the delivery propagate, the record standing.

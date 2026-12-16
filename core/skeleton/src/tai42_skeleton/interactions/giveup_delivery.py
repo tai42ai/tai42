@@ -5,8 +5,8 @@ record alone. The driver that parked is asked first, through the registered give
 same frame a receiver-less drive of the park runs in
 (:func:`~tai42_skeleton.interactions.continuation.continuation_scope`); when no driver owns a record
 of the park, the platform delivers the run's single FAILED through the same delivery ladder a drive's
-terminal takes. At the give-up's bound :func:`close_abandoned_resume` fires the park's keys through
-the kill seam and delivers the run's FAILED itself.
+terminal takes. At the give-up's bound :func:`fire_and_deliver_resume_at_bound` fires the park's keys
+through the kill seam and delivers the run's FAILED itself.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unma
 from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
 from tai42_skeleton.tools.stage_frames import drive_output_stages
 
-__all__ = ["RESUME_ABANDONED_REASON", "close_abandoned_resume", "deliver_park_giveup"]
+__all__ = ["RESUME_ABANDONED_REASON", "deliver_park_giveup", "fire_and_deliver_resume_at_bound"]
 
 
 # The failed-terminal outcome the platform delivers for a resume never driven within its horizon. The
@@ -160,8 +160,8 @@ async def deliver_park_giveup(store: InteractionStore, due: ContinuationDue) -> 
         await clear_due(store, due.interaction_id)
 
 
-async def close_abandoned_resume(store: InteractionStore, due: ContinuationDue) -> None:
-    """The resume's dead letter up to its end: the park's keys fired through the kill seam, then its FAILED.
+async def fire_and_deliver_resume_at_bound(store: InteractionStore, due: ContinuationDue) -> None:
+    """The resume's dead letter: the park's keys fired through the kill seam, then its FAILED; the record stands.
 
     The park's key and each chained-call key of its lineage are fired with
     :data:`RESUME_ABANDONED_REASON` (:func:`~tai42_skeleton.interactions.kill.fire_park_lineage` at the

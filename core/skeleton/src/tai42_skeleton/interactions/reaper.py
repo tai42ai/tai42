@@ -33,8 +33,13 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     dispatch_continuation,
     redeliver_continuation,
 )
-from tai42_skeleton.interactions.giveup_delivery import close_abandoned_resume, deliver_park_giveup
-from tai42_skeleton.interactions.kill import EXPIRY_KILL_REASON, close_kill_at_bound, kill_park, redeliver_kill
+from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup, fire_and_deliver_resume_at_bound
+from tai42_skeleton.interactions.kill import (
+    EXPIRY_KILL_REASON,
+    fire_and_deliver_kill_at_bound,
+    kill_park,
+    redeliver_kill,
+)
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import (
     CONTINUATION_DROPPED,
@@ -316,7 +321,7 @@ async def _redeliver_one_continuation(r: Redis, store: InteractionStore, interac
 
 
 async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: ContinuationDue) -> None:
-    """The resume's dead letter: its keys fired and its end delivered (:func:`close_abandoned_resume`), then closed.
+    """Close the resume at its bound: its dead letter (:func:`fire_and_deliver_resume_at_bound`), its event, its clear.
 
     A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
     moves and nothing else happens this pass. Then ``interactions_resume_abandoned`` is emitted, an
@@ -324,7 +329,7 @@ async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: Continu
     due at once, so the next pass repeats the close, and propagates.
     """
     try:
-        await close_abandoned_resume(store, due)
+        await fire_and_deliver_resume_at_bound(store, due)
         await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
         logger.error(
             "resume for interaction %s (run %s) abandoned at its bound: it was never driven and its give-up never "
@@ -429,7 +434,7 @@ async def _redeliver_one_kill(r: Redis, store: InteractionStore, interaction_id:
 
 
 async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) -> None:
-    """The kill's dead letter: its keys fired and its terminal delivered (:func:`close_kill_at_bound`), then closed.
+    """Close the kill at its bound: its dead letter (:func:`fire_and_deliver_kill_at_bound`), its event, its clear.
 
     A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
     moves and nothing else happens this pass. Then ``interactions_kill_abandoned`` is emitted, an
@@ -437,7 +442,7 @@ async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) 
     due at once, so the next pass repeats the close, and propagates.
     """
     try:
-        await close_kill_at_bound(store, due)
+        await fire_and_deliver_kill_at_bound(store, due)
         await _emit_kill_abandoned(due.interaction_id, due.run_delivery_id)
         logger.error(
             "whole-run kill for interaction %s (run %s) closed at its bound: its attempts never completed; the "
