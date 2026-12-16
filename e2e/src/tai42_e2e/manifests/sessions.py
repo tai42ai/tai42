@@ -3,11 +3,12 @@
 The clock stack runs every session on short limits and a fast walk, so a sleep, an expiry and a
 retried close are reached within a case; the take-over stack lets a holder's lease lapse within one, and bounds a
 worker's stop of its holders within seconds; the session-routes stack adds the conversation routes and the recording
-channels to it; the retention stack removes an ended session within seconds of its end.
+channels, with their split caps, to it; the retention stack removes an ended session within seconds of its end.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING
 from tai42_e2e.manifests.agent_templates import agent_kind_row, build_agent_templates_stack
 from tai42_e2e.manifests.connectors import channel_installed_connector
 from tai42_e2e.manifests.tool_entries import _CONNECTIONS_TOOLS_ENTRY, _SESSIONS_TOOLS_ENTRY
+from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL, RECORDING_PLAIN_CHANNEL
 from tai42_e2e_kinds.names import DECLARING_KINDS_MODULE, TRANSIENT_KIND_MODULE
 
 if TYPE_CHECKING:
@@ -32,6 +34,10 @@ UNDECLARED_DOOR_INPUT_MODULE = "tai42_e2e_fixtures.undeclared_door_input"
 
 #: The channels that record what they are handed, each with a door a test posts a participant's message to.
 RECORDING_CHANNEL_MODULE = "tai42_e2e_fixtures.recording_channel"
+
+#: The split cap of each recording channel: they declare none, reaching no medium, and a channel with no cap refuses
+#: every send.
+RECORDING_MAX_MESSAGE_CHARS = {RECORDING_CHANNEL: 8000, RECORDING_PLAIN_CHANNEL: 8000}
 
 #: The fake connect-ask step, registered on the connections facade at the module's import.
 CONNECT_ASK_STEP_MODULE = "tai42_e2e_fixtures.connect_ask_step"
@@ -161,8 +167,8 @@ def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> St
 
 def build_session_routes_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The take-over stack with the conversation routes mounted over the stack's Redis, the recording channels loaded
-    and the fake channel item's ``many`` connector installed: a route-opened session's home, its holder lost within a
-    case."""
+    with their split caps and the fake channel item's ``many`` connector installed: a route-opened session's home, its
+    holder lost within a case."""
     base = build_sessions_takeover_stack(res, variants)
     manifest = {
         **base.manifest,
@@ -177,6 +183,7 @@ def build_session_routes_stack(res: StackResources, variants: Variants) -> Stack
         **base.env,
         "CONVERSATIONS_REDIS_URL": res.redis_url,
         "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
+        "CONVERSATIONS_MAX_MESSAGE_CHARS": json.dumps(RECORDING_MAX_MESSAGE_CHARS),
     }
     return replace(base, name="session-routes", manifest=manifest, env=env)
 
@@ -231,6 +238,7 @@ def build_sessions_without_public_address_stack(res: StackResources, variants: V
 __all__ = [
     "MANAGED_MCP_SERVER_MODULE",
     "RECORDING_CHANNEL_MODULE",
+    "RECORDING_MAX_MESSAGE_CHARS",
     "SANDBOX_FAKE_MODULE",
     "SESSIONS_CLOCK_IDLE_SECONDS",
     "SESSIONS_CLOCK_LIFETIME_SECONDS",

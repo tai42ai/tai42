@@ -1,8 +1,9 @@
 """What a holder keeps of the session it holds: its token, the kind, the pinned template, the engine's state.
 
 Nothing here is the only copy of a fact: the record, the log and the commands are Postgres, the
-compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kind.attach`` at a take and made false
-by the kind's report of its engine's end.
+compute is the ledger's. ``engine_up`` is the holder's own fact, read from ``kind.attach`` at a take, made true by
+the kind's ``start`` and false by its ``shutdown``, by the compute's sleep, end or bringing up, and by the kind's report
+of its engine's end.
 """
 
 from __future__ import annotations
@@ -202,9 +203,10 @@ class HeldSession:
     ``bridge_calls`` holds every bridge call of this hold from its presentation to its task's end, by its ``call_id``.
     ``partner_ids`` names the session a fork of this one opens while the fork runs; ``held_under``
     names, on that fork-opened session, the source whose hold this one is a part of. ``engine_epoch``
-    moves at every start or end of the engine and every wake of the compute by this holder. ``hold`` is
-    the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end`` is set
-    by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
+    moves at every change of ``engine_up``: a take's attach finding the engine up, a start or end of the engine, or a
+    wake of the compute with it up.
+    ``hold`` is the hold this session is held under, the source's while a fork of it opens this one. ``compute_to_end``
+    is set by the failure's write — a failure this holder wrote whose compute is still to be ended — and cleared by the
     drain once it ended that compute. ``ask_waiters`` holds, by ask id, the future each bridge call's pending ask is
     waited on through, until the ask's end is handed to it. ``engine_found_gone`` is set by the kind's report of its
     engine's end, inside or between turns, and by a take-over that wrote a ``worker lost`` end or an engine's loss, and
@@ -265,10 +267,6 @@ class HeldSession:
             yield
         finally:
             self.engine_call = None
-
-    def compute_woken(self) -> None:
-        """Mark that this holder brought the compute up: an engine event written before belongs to no engine now."""
-        self.engine_epoch += 1
 
     @property
     def fence_ids(self) -> tuple[str, ...]:

@@ -4,7 +4,8 @@ that wrote it was lost before.
 
 The fake kind's script fails a step through ``rt.fail`` called from a task of the engine's own, which the step awaits,
 and can end its own worker right after that ``fail`` was written; the worker is respawned on the take-over stack,
-whose leases lapse within seconds.
+whose leases lapse within seconds. A task of the engine's own that raises fails the session through ``rt.fail`` with
+what it raised.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from tai42_e2e.session_driving import (
     turn_reply,
 )
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_kinds.engine import ENGINE_TASK_FAILED_CODE
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -98,4 +100,20 @@ async def test_a_kind_s_failure_whose_holder_was_lost_before_executing_it_is_exe
     names = await event_names(api, session_id)
     assert (names.count("session.failed"), names.count("turn.started"), "input.dropped" in names) == (1, 1, False)
     assert names.index("session.failed") < names.index("turn.started")
+    await close(api, session_id)
+
+
+async def test_a_kind_s_own_task_that_raises_fails_the_session_with_what_it_raised(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    script = {"engine_event": "noticed", "engine_event_at": "start", "hold_before_open": True}
+    session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
+
+    failed = await event(api, session_id, "session.failed")
+    assert failed["data"] == {
+        "code": ENGINE_TASK_FAILED_CODE,
+        "message": "the script holds or presents twice an engine event with no signal_dir",
+    }
+    await state(api, session_id, "failed", compute="none")
     await close(api, session_id)

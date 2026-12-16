@@ -739,6 +739,24 @@ async def test_the_walk_sleeps_an_idle_session_and_an_input_wakes_it(world: Sess
     await world.until_event(session_id, "turn.ended")
 
 
+async def test_an_input_that_wakes_a_compute_slept_under_its_holder_starts_the_engine_on_it(
+    world: SessionWorld,
+) -> None:
+    from tai42_skeleton.sessions.store import read_record
+
+    session_id = await world.opened(keep_running=True)
+    await world.send(session_id, "one")
+    await world.until_event(session_id, "turn.ended")
+    record = await read_record(session_id)
+    assert record is not None
+    assert record.sandbox_session_id is not None
+    await world.sandbox.sleep_session(record.sandbox_session_id)
+    await world.send(session_id, "two")
+    await world.until_event(session_id, "turn.ended", count=2)
+    assert len(await world.events_named(session_id, "session.woke")) == 1
+    assert world.kind.calls.count("start") == 2
+
+
 async def _listed_while_held(session_id: str) -> SessionRecord:
     """The session as a walk listed it while a holder held it, that holder released since."""
     from tai42_skeleton.sessions.store import read_record

@@ -20,6 +20,7 @@ from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.failure import Ending
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
 from tai42_skeleton.sessions.log import newest_event
+from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +73,7 @@ async def write_turn_end(
             await also(write)
         if turn.engine_gone_message is not None:
             await write_engine_loss(held, write, turn.engine_gone_message)
-        if record.state in {"running", "waiting"}:
+        if turn_runs_or_waits(record):
             await write.set(held.session_id, state="idle", last_turn_at=await write.now())
         if end.done:
             await write.done(end.command_id)

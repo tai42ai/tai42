@@ -15,6 +15,7 @@ read from the stack's Postgres, one transaction time per write.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -31,6 +32,7 @@ from tai42_e2e.session_driving import (
     event,
     event_names,
     events_named,
+    frames,
     input_reply,
     lose_the_holder,
     opened,
@@ -211,7 +213,9 @@ async def test_a_stop_read_while_a_report_ends_the_turn_is_done_at_that_one_end_
     script = {"engine_gone_at": "turn", "ask": {"question": "Go on?"}, "engine_gone_end_seconds": 5}
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "deploy"})
-    asked = await event(api, session_id, "ask")
+    # Read as it arrives: a read of the log up to the stream's idle would return only after the slow end.
+    arrived = api.sse_until_event(f"/api/sessions/{session_id}/events", "ask")
+    (asked,) = [frame for frame in frames(await asyncio.wait_for(arrived, SESSION_DEADLINE)) if frame["event"] == "ask"]
 
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": 1}
     ended = await event(api, session_id, "turn.ended")
@@ -295,10 +299,18 @@ async def test_a_report_inside_the_placement_drops_the_input_in_its_write_and_th
 
     await route_message(api, route, sender, "second", wait_seconds=20)
     assert await turn_reply(api, session_id) == "echo: second"
-    expected = (
-        ["start", "place", "start", "place"] if keep_running else ["start", "place", "shutdown", "start", "place"]
-    )
-    assert await engine_acts(api, session_id) == expected
+    if keep_running:
+        assert await engine_acts(api, session_id) == ["start", "place", "start", "place"]
+    else:
+        # The turn ends with no open work and no keep_running: the engine is shut down after it.
+        assert await _acts_reach(api, session_id, "shutdown", 2) == [
+            "start",
+            "place",
+            "shutdown",
+            "start",
+            "place",
+            "shutdown",
+        ]
     assert (await event_names(api, session_id)).count("turn.started") == 1
     await close(api, session_id)
 

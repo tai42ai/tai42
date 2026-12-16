@@ -14,7 +14,8 @@ own where the script says —, a shutdown report its failure or raise it, an int
 ``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host directory
 (``host_signals``) — a ``start`` failed before its hold where the script says —, and a held turn ended with its hold
 call ``fail`` and ``open_turn``, writing what each raised to that directory; and it makes the engine open a turn of
-its own once it is up — at its start, or while the holder waits on its rewind, its shutdown or a fork of the session,
+its own once it is up — at its start, once an input's turn ended and the session reads ``idle``, or while the holder
+waits on its rewind, its shutdown or a fork of the session,
 held there until the test releases it, the event itself held before its ``open_turn`` until the test lets it there
 and presented twice where the script says, the engine failing the session in that window where the script says —, and
 act through that turn after its end, writing what each act raised to the workspace. It names the image its
@@ -34,12 +35,15 @@ question before its message, and the engine names its event's kind at the turn's
 neither. The engine can end under its holder where the script says (:data:`EngineGonePoint`): the kind reports it
 through ``rt.engine_gone`` from inside a kind call, from a task of its own after one, or between turns, and a turn the
 end cut stops as the holder ends it, its ``usage`` reported with no frame and no figure. Every event the script does
-not malform carries the engine's own frame id, unique per session across workers."""
+not malform carries the engine's own frame id, unique per session across workers. A held turn the script leaves
+unanswered ends, once stopped, with its usage alone, no reply. A task of the engine's own that raises fails the
+session through ``rt.fail`` with what it raised (:data:`ENGINE_TASK_FAILED_CODE`)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from itertools import count
@@ -113,6 +117,8 @@ from tai42_e2e_kinds.host_signals import (
     write_opened,
 )
 
+logger = logging.getLogger(__name__)
+
 #: The file the agent file is written to, at the workspace's root.
 AGENT_FILE = "AGENTS.md"
 
@@ -150,8 +156,8 @@ UNLISTED_EVENT = "engine.thought"
 WORK_WORDS = "the work's own words"
 WORK_TOKENS = 7
 
-#: Where a turn's worded work speaks: before anything else of the turn — under ``hold``, before the hold, the work left
-#: open —, or after the turn's own ``usage``, the work finished there.
+#: Where a turn's worded work speaks: before anything else of the turn — under ``hold`` before the hold, with an ``ask``
+#: before the ask, the work left open —, or after the turn's own ``usage``, the work finished there.
 WordedWork = Literal["before", "after"]
 
 #: What a malformed turn emits in place of its message: an event outside the vocabulary, a message carrying no
@@ -194,6 +200,9 @@ _ENGINE_GONE_ARRIVALS = "engine_gone"
 
 #: What the kind reports as its engine's end, where the script names no text.
 ENGINE_GONE_TEXT = "the engine's process exited"
+
+#: The code of the session's failure a task of the engine's own that raised writes, its message what the task raised.
+ENGINE_TASK_FAILED_CODE = "engine_task_failed"
 
 #: The kind calls the script can hold until the test releases them.
 HeldCall = Literal["attach", "start", "fork"]
@@ -260,7 +269,7 @@ class ScriptSettings(BaseModel):
     shutdown_raises: bool = False
     interrupt_seconds: float = 0.0
     engine_event: str | None = None
-    engine_event_at: Literal["start", "rewind", "shutdown", "fork"] = "start"
+    engine_event_at: Literal["start", "between_turns", "rewind", "shutdown", "fork"] = "start"
     engine_event_named: EngineEventNamed = "open"
     engine_turn_then: Literal["fail"] | None = None
     signal_dir: str | None = None
@@ -269,6 +278,7 @@ class ScriptSettings(BaseModel):
     hold_call: HeldCall | None = None
     act_after_end: bool = False
     act_after_hold: bool = False
+    unanswered_after_hold: bool = False
     lose_worker_at: LossPoint | None = None
     lose_worker_after: int = Field(default=1, ge=1)
     malformed: Malformed | None = None
@@ -360,14 +370,14 @@ class ScriptedKind:
         if not await self._fails(rt, script, step):
             return True
         if script.engine_gone_at == "once_failed":
-            self._spawn(self._engine_gone_once_failed(rt))
+            self._spawn(rt, self._engine_gone_once_failed(rt))
         if script.fail_code is None:
             raise RuntimeError(script.fail_text)
         failing = rt.fail(script.fail_code, script.fail_text)
         await (asyncio.ensure_future(failing) if script.fail_from_task else failing)
         await self._lose_worker_at(rt, "fail_written")
         if script.lose_worker_at == "failed":
-            self._spawn(self._lose_worker_once_failed(rt))
+            self._spawn(rt, self._lose_worker_once_failed(rt))
         return False
 
     async def _lose_worker_once_failed(self, rt: SessionRuntime) -> None:
@@ -392,12 +402,17 @@ class ScriptedKind:
         return script.engine_gone_calls is None or number in script.engine_gone_calls
 
     async def _engine_gone(self, rt: SessionRuntime) -> None:
-        """Report the engine's end through ``rt.engine_gone``, as many times as the script says."""
+        """Report the engine's end through ``rt.engine_gone``, as many times as the script says, then mark it down."""
         script = self._script(rt)
         self._engine_ended.add(rt.session.id)
         for _ in range(script.engine_gone_reports):
             await rt.engine_gone(script.engine_gone_text)
-        await mark_engine_up(rt.sandbox, False)
+        try:
+            sandbox = rt.sandbox
+        except RuntimeRefused:
+            # No compute is up: the engine ended with it, so it is already down.
+            return
+        await mark_engine_up(sandbox, False)
 
     async def _engine_gone_once_failed(self, rt: SessionRuntime) -> None:
         """Report the engine's end at the loop turn the held record reads ``failed``."""
@@ -405,12 +420,15 @@ class ScriptedKind:
         await self._engine_gone(rt)
 
     async def _between_turns(self, rt: SessionRuntime) -> None:
-        """Once the turn ended and the session reads ``idle``: the kind's own act there, then its engine's end, each
-        where the script names it."""
+        """Once the turn ended and the session reads ``idle``: the kind's own act there, then its engine's end or its
+        engine's own event, each where the script names it."""
         await _until_state(rt, "idle", _TURN_END_SECONDS)
         await self._step(rt, "between_turns")
         if await self._reports_engine_gone(rt, "between_turns"):
             await self._engine_gone(rt)
+        script = self._script(rt)
+        if script.engine_event is not None and script.engine_event_at == "between_turns":
+            await self._engine_event(rt, EngineEvent(frame_id=self._frame(rt), kind=script.engine_event))
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         script = ScriptSettings.model_validate(template.kind_settings)
@@ -420,10 +438,23 @@ class ScriptedKind:
         versions = ",".join(str(document.version) for document in previous) or "none"
         await rt.sandbox.put_file(".previous-build", versions.encode())
 
-    def _spawn(self, work: Awaitable[None]) -> None:
-        task = asyncio.ensure_future(work)
+    def _spawn(self, rt: SessionRuntime, work: Awaitable[None]) -> None:
+        """Run ``work`` as a task of the engine's own; one that raises fails ``rt``'s session with what it raised.
+
+        A failure that could not fail the session ends the task and is logged at its end with what the work raised.
+        """
+        task = asyncio.ensure_future(_failing_the_session(rt, work))
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+
+        def _end_spawned_task(finished: asyncio.Task[None]) -> None:
+            self._tasks.discard(finished)
+            if finished.cancelled():
+                return
+            exc = finished.exception()
+            if exc is not None:
+                logger.error("session %s: its engine's task failure could not fail it", rt.session.id, exc_info=exc)
+
+        task.add_done_callback(_end_spawned_task)
 
     async def _record(self, rt: SessionRuntime, act: EngineAct) -> None:
         if self._script(rt).record_engine_acts:
@@ -439,9 +470,11 @@ class ScriptedKind:
         await hold_call(script.signal_dir, call)
 
     async def start(self, rt: SessionRuntime) -> None:
+        """Start a new engine: none of the works an engine before it held is open on it."""
         script = self._script(rt)
         self._runtimes[rt.session.id] = rt
         self._engine_ended.discard(rt.session.id)
+        self._open_work.pop(rt.session.id, None)
         started = await self._step(rt, "start") if script.fail_before_hold else None
         await self._hold(rt, "start")
         await self._record(rt, "start")
@@ -452,7 +485,7 @@ class ScriptedKind:
         if started and rt.session.id not in self._engine_ended:
             await mark_engine_up(rt.sandbox, True)
         if started and script.engine_event is not None and script.engine_event_at == "start":
-            self._spawn(self._engine_event(rt, EngineEvent(frame_id=self._frame(rt), kind=script.engine_event)))
+            self._spawn(rt, self._engine_event(rt, EngineEvent(frame_id=self._frame(rt), kind=script.engine_event)))
 
     async def _engine_event(self, rt: SessionRuntime, event: EngineEvent) -> None:
         """Run the engine's event as a turn of its own, kept in the engine's state until its end."""
@@ -544,7 +577,7 @@ class ScriptedKind:
         if (await read_engine_state(rt.sandbox)).worker_lost:
             return
         on = rt if raised_on is None else raised_on
-        self._spawn(self._engine_event(on, EngineEvent(frame_id=self._frame(on), kind=script.engine_event)))
+        self._spawn(on, self._engine_event(on, EngineEvent(frame_id=self._frame(on), kind=script.engine_event)))
         if script.signal_dir is not None:
             await wait_for_release(script.signal_dir)
         elif script.lose_worker_at == "engine_turn":
@@ -579,7 +612,7 @@ class ScriptedKind:
             await self._engine_gone(rt)
         await self._step(rt, "place")
         if reports_after:
-            self._spawn(self._engine_gone(rt))
+            self._spawn(rt, self._engine_gone(rt))
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         """Report the engine's state, matching what it holds to what the log acknowledged; an engine not up is gone.
@@ -601,7 +634,7 @@ class ScriptedKind:
         if state.asking is not None and acknowledged.turn is not None:
             return "mid_turn"
         if state.event is not None:
-            self._spawn(self._engine_event(rt, state.event))
+            self._spawn(rt, self._engine_event(rt, state.event))
             if acknowledged.turn is not None and acknowledged.turn.frame_id == state.event.frame_id:
                 return "mid_turn"
         return self._script(rt).attach_state
@@ -720,10 +753,13 @@ class ScriptedKind:
                     EngineFrame(event="message.delta", frame_id=self._frame(rt), text=word) for word in reply.split(" ")
                 ]
             frames.append(EngineFrame(event="message.final", frame_id=self._frame(rt), text=reply))
-        frames.append(EngineFrame(event="usage", frame_id=self._frame(rt), tokens=1))
+        frames.append(self._usage_frame(rt))
         if script.worded_work == "after":
             frames += self._worded_work_frames(rt, finished=True)
         return frames
+
+    def _usage_frame(self, rt: SessionRuntime) -> EngineFrame:
+        return EngineFrame(event="usage", frame_id=self._frame(rt), tokens=1)
 
     async def _present(
         self, rt: SessionRuntime, state: SessionEngineState, frames: list[EngineFrame]
@@ -762,8 +798,8 @@ class ScriptedKind:
                 await asyncio.sleep(script.engine_gone_end_seconds)  # noqa: TID251 — the script's slow end: a door's stop is read in it
             yield _usage_of_an_ended_engine()
             return
-        if "between_turns" in (script.fail_at, script.engine_gone_at):
-            self._spawn(self._between_turns(rt))
+        if "between_turns" in (script.fail_at, script.engine_gone_at, script.engine_event_at):
+            self._spawn(rt, self._between_turns(rt))
 
     async def _turn_events(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         script = self._script(rt)
@@ -799,6 +835,13 @@ class ScriptedKind:
                     raise
                 if rt.session.id in self._engine_ended:
                     return
+                if script.unanswered_after_hold:
+                    yield _kind_event(self._usage_frame(rt))
+                    return
+            if script.ask is not None:
+                async for event in self._present(rt, state, frames):
+                    yield event
+                frames = []
             if script.ask is not None and script.ask_beside is not None:
                 beside = await self._asked_beside_call(rt, script.ask, script.ask_beside, state, interrupted)
                 if beside is None:
@@ -817,7 +860,7 @@ class ScriptedKind:
         if script.work_ask is not None or script.work_call_tool is not None:
             for frame in frames:
                 if frame.event == "background.started":
-                    self._spawn(self._act_in_work(rt, str(frame.work_id)))
+                    self._spawn(rt, self._act_in_work(rt, str(frame.work_id)))
 
     async def _act_in_work(self, rt: SessionRuntime, work_id: str) -> None:
         """Once the turn that started ``work_id`` ended, ask through the work and call the script's tool through the
@@ -946,7 +989,7 @@ class ScriptedKind:
         reports_after = await self._reports_engine_gone(rt, "after_shutdown")
         result = await self._shut_down(rt)
         if reports_after:
-            self._spawn(self._engine_gone(rt))
+            self._spawn(rt, self._engine_gone(rt))
         return result
 
     async def _shut_down(self, rt: SessionRuntime) -> ShutdownResult:
@@ -972,6 +1015,20 @@ def work_acts_path(work_id: str) -> str:
 def _call_result(result: BridgeCallResult) -> dict[str, Any]:
     """A bridge call's result as the engine reports it."""
     return {"ok": result.ok, "result": result.result, "error": result.error}
+
+
+async def _failing_the_session(rt: SessionRuntime, work: Awaitable[None]) -> None:
+    """Await ``work``; where it raises, fail ``rt``'s session with what it raised, the kind's own failure.
+
+    A ``HoldEnded`` of the work ends the task with nothing answered: its act is left to the next holder. A raise of
+    ``rt.fail`` ends the task with it.
+    """
+    try:
+        await work
+    except HoldEnded:
+        return
+    except Exception as error:
+        await rt.fail(ENGINE_TASK_FAILED_CODE, str(error))
 
 
 async def _until_state(rt: SessionRuntime, wanted: str, seconds: float) -> None:
@@ -1084,6 +1141,7 @@ __all__ = [
     "AGENT_FILE",
     "ENDED_TURN_ACTS_FILE",
     "ENGINE_GONE_TEXT",
+    "ENGINE_TASK_FAILED_CODE",
     "ENGINE_TOOL",
     "READ_FILE_PREFIX",
     "UNLISTED_EVENT",

@@ -31,6 +31,7 @@ from tai42_skeleton.sessions.open_work import open_work_refusal
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.turn_points import turn_point_refusal
+from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -110,7 +111,7 @@ async def _rewind_refusal(holder: Holder, turn: int) -> str | None:
     record = await held.reread()
     if has_ended(record, _now()):
         return ended_detail(record, _now())
-    if held.turn is not None:
+    if turn_runs_or_waits(record):
         return "a turn is running"
     if record.open_work:
         return open_work_refusal(record)

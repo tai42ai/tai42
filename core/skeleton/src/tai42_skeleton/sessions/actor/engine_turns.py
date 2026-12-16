@@ -54,6 +54,7 @@ from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.log import newest_event
 from tai42_skeleton.sessions.queue import Command, pending_commands
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
+from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 from tai42_skeleton.sessions.writes import SessionWrite
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
         if ended or running is None or running.number != number:
             raise ActRefusedError(f"turn {number} ended")
         return number
-    if held.turn is not None:
+    if turn_runs_or_waits(await held.reread()):
         raise ActRefusedError("a turn is running")
     with refused_where_unbound():
         await bound_session_identity(held.record)

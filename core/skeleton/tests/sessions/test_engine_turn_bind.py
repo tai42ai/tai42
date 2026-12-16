@@ -31,15 +31,21 @@ _REFUSAL = "the engine door's identity cannot be bound: its key is disabled"
 
 @pytest.fixture
 def holder(ac_env: Any, monkeypatch: pytest.MonkeyPatch) -> Holder:
-    """A holder of a session opened as the key ``k-open``, which is disabled; nothing on its log."""
+    """A holder of an idle session opened as the key ``k-open``, which is disabled; nothing on its log."""
     ac_env.add_policy("k-open", scopes=["sessions"], policy_data={"disabled": True, KEY_FINGERPRINT_CLAIM: "fp-open"})
 
     async def nothing_logged(*args: Any, **kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(engine_turns, "newest_event", nothing_logged)
-    record = SimpleNamespace(key="k-open", owner="usr-alice")
-    return Holder(held_session(Hold("token-s-1"), record=record), continued=True)
+    record = SimpleNamespace(key="k-open", owner="usr-alice", state="idle")
+    held = held_session(Hold("token-s-1"), record=record)
+
+    async def reread(write: Any = None) -> Any:
+        return record
+
+    monkeypatch.setattr(held, "reread", reread)
+    return Holder(held, continued=True)
 
 
 async def test_the_call_is_refused_with_the_bind_s_text_naming_its_cause(holder: Holder) -> None:
