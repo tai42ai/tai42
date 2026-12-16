@@ -62,7 +62,6 @@ def build_options(
     cli_path: str,
     write_log_line: Callable[[str], None],
     resume: str | None = None,
-    resume_session_at: str | None = None,
     platform_servers: Mapping[str, McpServerConfig] | None = None,
     platform_permissions: Mapping[str, bool | list[str]] | None = None,
     can_use_tool: CanUseTool | None = None,
@@ -78,7 +77,6 @@ def build_options(
         cli_path: The Claude Code binary.
         write_log_line: Takes each line Claude Code writes on its stderr.
         resume: The conversation to go on with; ``None`` starts a new one.
-        resume_session_at: The entry of that conversation to go on from; ``None`` is its end.
         platform_servers: The platform's own MCP servers, beside the composed ones.
         platform_permissions: What the platform sets in the settings' ``permissions``: a list is added to the
             one there, any other value stands over it.
@@ -109,7 +107,6 @@ def build_options(
         "include_partial_messages": True,
         "mcp_servers": {**options.get("mcp_servers", {}), **(platform_servers or {})},
         "resume": resume,
-        "resume_session_at": resume_session_at,
         "settings": json.dumps(settings) if settings else None,
         "stderr": write_log_line,
         "system_prompt": {"type": "preset", "preset": "claude_code", "append": APPENDED_TEXT},

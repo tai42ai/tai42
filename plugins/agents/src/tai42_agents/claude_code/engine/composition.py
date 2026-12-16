@@ -258,7 +258,6 @@ class Engine:
                 cli_path=bundled_claude_path(),
                 write_log_line=_write_log_line,
                 resume=point.resume,
-                resume_session_at=point.resume_session_at,
                 platform_servers=self._bridge.mcp_servers(),
                 platform_permissions=_PLATFORM_PERMISSIONS,
                 can_use_tool=self._permissions.decide_tool_call,
