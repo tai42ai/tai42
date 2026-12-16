@@ -12,15 +12,18 @@ from pathlib import Path
 from typing import Any, Final
 
 from tai42_e2e.claude_code_queue import waits_until_queued
-from tai42_e2e.engine_code import conversation_files, rewind_record, turns_ledger
+from tai42_e2e.engine_code import conversation_end, conversation_files, rewind_record, turns_ledger
+from tai42_e2e.engine_code import transcript as engine_transcript
+from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
 from tai42_e2e.session_driving import SESSION_DEADLINE, event, event_names, events_named, input_reply, state
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.waiting import wait_for, wait_for_async
 
 from ._claude_support import (
+    BASH_ALLOWED,
     claude_session,
     content_texts,
     engine_home,
@@ -65,6 +68,26 @@ SUMMARY_TEXT: Final = "a summary"
 #: That summary as the model gives it.
 SUMMARY: Final = f"<summary>{SUMMARY_TEXT}</summary>"
 
+#: A template's settings under which Claude Code compacts by itself once a reply reports a context near its window.
+AUTO_COMPACTING: Final = {"settings": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}
+
+#: ``AUTO_COMPACTING`` with the shell run unasked and a ``PostToolUse`` hook that prints nothing.
+SILENT_HOOK_AUTO_COMPACTING: Final = {
+    "settings": {
+        **AUTO_COMPACTING["settings"],
+        **BASH_ALLOWED["settings"],
+        "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]},
+    }
+}
+
+#: The context a reply reports to have Claude Code compact by itself: past the window's threshold.
+REPORTED_CONTEXT: Final = {"input_tokens": 170000, "output_tokens": 10}
+
+# Long enough that the conversation holds about the context reported; a shorter one has Claude Code compact to the
+# turn's prompt alone, which keeps no point before the turn.
+LONG_ONE: Final = "one " + "lorem ipsum " * 25000
+LONG_TWO: Final = "two " + "dolor sit " * 25000
+
 #: The prompts the cases send, each beside the reply the model gives it.
 SAID: Final = tuple(text for word in ("one", "two", "three", "four") for text in (word, f"reply to {word}"))
 
@@ -79,6 +102,9 @@ COMPACTED: Final = (
     "turn {} has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only its "
     "summary and the last messages before it; name another turn"
 )
+
+#: The refusal of the point before a turn a rewind's cut dropped.
+CUT: Final = "turn {} has no point in the conversation Claude Code resumes: a rewind dropped it; name another turn"
 
 
 async def conversing(stack: TaiStack, uniq: Callable[[str], str], **fields: Any) -> tuple[ApiClient, str]:
@@ -179,6 +205,34 @@ async def compacted(api: ApiClient, llm_stub: LlmStub, session_id: str) -> None:
     await ran_to_end(api, session_id, "/compact")
 
 
+async def auto_compacted(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> None:
+    """Run the turns of ``LONG_ONE``, ``LONG_TWO``, whose reply reports ``REPORTED_CONTEXT``, and ``three``, in which
+    Claude Code compacts by itself before it asks the model. The session's template is ``AUTO_COMPACTING``."""
+    llm_stub.script([reply("one"), {**reply("two"), "usage": REPORTED_CONTEXT}, {"content": SUMMARY}, reply("three")])
+    for text in (LONG_ONE, LONG_TWO, "three"):
+        await ran_to_end(api, session_id, text)
+    assert [boundary["compactMetadata"]["trigger"] for boundary in _boundaries(stack, session_id)] == ["auto"]
+
+
+async def compacted_after_a_silent_hook(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> None:
+    """Run the turns of ``zero``, ``LONG_ONE`` and ``LONG_TWO``, whose tool call reports ``REPORTED_CONTEXT``, so that
+    Claude Code compacts by itself inside that turn, after the ``PostToolUse`` hook that printed nothing: the
+    compaction's boundary names as its logical parent a message Claude Code never stored. The session's template is
+    ``SILENT_HOOK_AUTO_COMPACTING``."""
+    silent = {**tool_call("Bash", command="true", description="nothing"), "usage": REPORTED_CONTEXT}
+    llm_stub.script([reply("zero"), reply("one"), silent, {"content": SUMMARY}, reply("two")])
+    for text in ("zero", LONG_ONE, LONG_TWO):
+        await ran_to_end(api, session_id, text)
+    (boundary,) = _boundaries(stack, session_id)
+    stored = {entry["uuid"] for entry in kept_entries(engine_home(stack, session_id)) if "uuid" in entry}
+    parent = boundary["logicalParentUuid"]
+    assert (boundary["compactMetadata"]["trigger"], isinstance(parent, str), parent in stored) == ("auto", True, False)
+
+
+def _boundaries(stack: TaiStack, session_id: str) -> list[dict[str, Any]]:
+    return [entry for entry in kept_entries(engine_home(stack, session_id)) if "compactMetadata" in entry]
+
+
 async def ran_to_end(api: ApiClient, session_id: str, text: str) -> None:
     """Run a turn of ``text`` to its end, whatever it answers, and the session idle after it."""
     await turn_ended(api, session_id, await sent_turn(api, session_id, text))
@@ -190,6 +244,32 @@ async def sent_nothing(stack: TaiStack, api: ApiClient, session_id: str) -> None
     number = await sent_turn(api, session_id, "one")
     signal_claude_code(stack, session_id, signal.SIGKILL)
     await turn_ended(api, session_id, number)
+
+
+def engine_down(home: Path) -> None:
+    """Return once no engine runs on ``home``."""
+    wait_for(lambda: not engine_lives(home), deadline=SESSION_DEADLINE, message=f"an engine still runs on {home}")
+
+
+def half_cut(home: Path, turn: int) -> None:
+    """Leave ``home``, whose engine is down and whose template keeps no checkpoints, as a rewind to before ``turn``
+    that died between the cut's two writes leaves it: the act's record with its files' part over, the conversation
+    cut by the engine's own writer, and the turns ledger as it stood, ``turn``'s line among it. Nothing runs between
+    those two writes, so no signal lands there: the files on the home are what reach that state."""
+    assert not engine_lives(home)
+    conversation_id = kept_conversation(home)
+    assert conversation_id is not None
+    path = transcript(home, conversation_id)
+    written = engine_transcript.Transcript(tuple(transcript_entries(path)))
+    message = turns_ledger.TurnsLedger(home).read().first_message(turn)
+    assert message is not None
+    entry = written.turn_entry(message)
+    assert entry is not None
+    record = rewind_record.RewindRecord(home)
+    record.end_files(record.begin(turn, files_restored=False))
+    conversation_end.append_cut_record(
+        path, conversation_id=conversation_id, point=written.point_before(entry), cut_entry=entry["uuid"]
+    )
 
 
 async def engine_died(api: ApiClient, session_id: str) -> None:
@@ -257,10 +337,15 @@ def asked(llm_stub: LlmStub, text: str, among: Collection[str]) -> list[str]:
 
 def call_texts(llm_stub: LlmStub, text: str) -> list[str]:
     """Every text the messages of the first call of the turn of ``text`` hold, in order."""
-    calls = [_texts_of(request["messages"]) for request in llm_stub.message_turns]
-    for request, texts in zip(llm_stub.message_turns, calls, strict=True):
+    return _texts_of(first_call(llm_stub, text)["messages"])
+
+
+def first_call(llm_stub: LlmStub, text: str) -> dict[str, Any]:
+    """The model's first call of the turn of ``text``."""
+    for request in llm_stub.message_turns:
         if text in _texts_of(_since_the_last_reply(request["messages"])):
-            return texts
+            return request
+    calls = [_texts_of(request["messages"]) for request in llm_stub.message_turns]
     raise AssertionError(f"the model was never asked {text!r}; what each call held: {calls}")
 
 

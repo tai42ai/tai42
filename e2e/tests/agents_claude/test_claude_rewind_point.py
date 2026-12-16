@@ -1,70 +1,65 @@
 """A rewind of a ``claude_code`` session to its point before a turn: the files restored with the conversation where
-they are checkpointed, the conversation cut and gone on from at the point; the point before the first turn, after a
-clear, after a session start hook, before the ``/compact`` turn and before the turn an automatic compaction ran in; a
-second rewind to an earlier turn; a turn
-under the cut whose Claude Code was killed; a prompt folded into a turn of Claude Code's own; and the rewinds
-refused, each with its text and nothing moved."""
+they are checkpointed, the conversation cut and gone on from at the point; behind a last line cut short on the disk;
+the point before the first turn, after a clear, after a session start hook, before the ``/compact`` turn and before
+the turn an automatic compaction ran in; a second rewind to an earlier turn; a turn under the cut whose Claude Code was
+killed; a prompt folded into a turn of Claude Code's own; and the rewinds refused, each with its text and nothing
+moved."""
 
 from __future__ import annotations
 
-import signal
 from collections.abc import Callable
-from typing import Final
+from pathlib import Path
 
 import pytest
 
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import SESSION_DEADLINE, close
+from tai42_e2e.session_driving import close
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
 
 from ._claude_conversation import (
+    AUTO_COMPACTING,
     CHECKPOINTS,
     CLEAR_COMMAND,
     COMPACTED,
+    CUT,
+    LONG_ONE,
+    LONG_TWO,
     NO_POINT,
     NOTES,
     SAID,
     SESSION_START_HOOK,
     SESSION_START_SAID,
-    SUMMARY,
+    SILENT_HOOK_AUTO_COMPACTING,
     SUMMARY_TEXT,
     WRITES,
     asked,
+    auto_compacted,
     call_texts,
     cleared,
     compacted,
+    compacted_after_a_silent_hook,
     conversation,
     conversing,
+    copied,
+    engine_down,
     folded,
+    forked,
+    half_cut,
     kept_conversation,
-    kept_entries,
     ledger,
     lines_below,
     notified,
-    ran_to_end,
     recorded_rewind,
-    reply,
     rewind_refused,
     rewound,
     said,
     sent_nothing,
+    transcript,
     wrote,
 )
-from ._claude_support import BASH_ALLOWED, claude_code_pids, engine_home, session_workspace, signal_claude_code
+from ._claude_support import BASH_ALLOWED, claude_code_killed, engine_home, session_workspace
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
-
-#: A template's settings under which Claude Code compacts by itself once a reply reports a context near its window.
-_AUTO_COMPACTING: Final = {"settings": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}
-
-#: The context the reply to the second turn reports: past the window's threshold.
-_REPORTED_CONTEXT: Final = {"input_tokens": 170000, "output_tokens": 10}
-
-# Long enough that the conversation holds about the context reported; a shorter one has Claude Code compact to the
-# turn's prompt alone, which keeps no point before the turn.
-_LONG_ONE: Final = "one " + "lorem ipsum " * 25000
-_LONG_TWO: Final = "two " + "dolor sit " * 25000
 
 
 @pytest.mark.timeout(240)
@@ -89,6 +84,44 @@ async def test_a_rewind_cuts_the_conversation_and_the_next_turn_goes_on_from_its
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]
     assert kept_conversation(home) == conversation_id
     await close(api, session_id)
+
+
+@pytest.mark.timeout(240)
+async def test_a_rewind_behind_a_last_line_cut_short_drops_the_turns_for_good(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, session_id = await conversing(stack, uniq)
+    await said(api, llm_stub, session_id, "one", "two")
+    home = engine_home(stack, session_id)
+    engine_down(home)
+    conversation_id = kept_conversation(home)
+    assert conversation_id is not None
+    _cut_last_line_short(transcript(home, conversation_id))
+
+    assert await rewound(api, session_id, 2) is False
+    await said(api, llm_stub, session_id, "three", "four")
+    assert asked(llm_stub, "three", SAID) == ["one", "reply to one", "three"]
+    assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]
+    fork = await forked(api, session_id)
+    assert [text for text in copied(stack, fork) if text in SAID] == [
+        "one",
+        "reply to one",
+        "three",
+        "reply to three",
+        "four",
+        "reply to four",
+    ]
+    await close(api, fork)
+    await close(api, session_id)
+
+
+def _cut_last_line_short(path: Path) -> None:
+    """Cut the last line of the transcript ``path`` in half, its newline with it, as a kill inside Claude Code's write
+    leaves it."""
+    whole = path.read_text(encoding="utf-8").removesuffix("\n")
+    last = whole.rpartition("\n")[2]
+    path.write_text(whole[: len(whole) - len(last) // 2], encoding="utf-8")
 
 
 async def test_a_rewind_to_before_the_first_turn_keeps_the_conversation_and_sends_the_model_the_next_input_alone(
@@ -197,6 +230,34 @@ async def test_a_rewind_to_before_a_turn_behind_a_compaction_is_refused_with_its
     await close(api, session_id)
 
 
+async def test_a_rewind_to_before_a_turn_behind_a_compaction_after_a_silent_hook_is_refused_with_its_text(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, session_id = await conversing(stack, uniq, kind_settings=SILENT_HOOK_AUTO_COMPACTING)
+    await compacted_after_a_silent_hook(stack, api, llm_stub, session_id)
+    home = engine_home(stack, session_id)
+    before = ledger(home)
+    assert await rewind_refused(api, session_id, 2) == COMPACTED.format(2)
+    assert (ledger(home), recorded_rewind(home)) == (before, None)
+    await close(api, session_id)
+
+
+async def test_a_rewind_to_before_a_turn_the_half_cut_state_left_its_line_is_refused_with_the_cut_s_text(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, session_id = await conversing(stack, uniq)
+    await said(api, llm_stub, session_id, "one", "two", "three")
+    home = engine_home(stack, session_id)
+    engine_down(home)
+    half_cut(home, 2)
+    before = (ledger(home), recorded_rewind(home))
+    assert await rewind_refused(api, session_id, 3) == CUT.format(3)
+    assert (ledger(home), recorded_rewind(home)) == before
+    await close(api, session_id)
+
+
 async def test_a_rewind_to_before_the_compact_turn_goes_on_from_the_summary_and_the_messages_it_kept(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -216,19 +277,13 @@ async def test_a_rewind_to_before_the_turn_an_automatic_compaction_ran_in_goes_o
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack
-    api, session_id = await conversing(stack, uniq, kind_settings=_AUTO_COMPACTING)
-    llm_stub.script([reply("one"), {**reply("two"), "usage": _REPORTED_CONTEXT}, {"content": SUMMARY}, reply("three")])
-    for text in (_LONG_ONE, _LONG_TWO, "three"):
-        await ran_to_end(api, session_id, text)
-    compactions = [
-        entry["compactMetadata"] for entry in kept_entries(engine_home(stack, session_id)) if "compactMetadata" in entry
-    ]
-    assert [compaction["trigger"] for compaction in compactions] == ["auto"]
+    api, session_id = await conversing(stack, uniq, kind_settings=AUTO_COMPACTING)
+    await auto_compacted(stack, api, llm_stub, session_id)
     assert await rewound(api, session_id, 3) is False
     await said(api, llm_stub, session_id, "four")
     texts = call_texts(llm_stub, "four")
     assert any(SUMMARY_TEXT in text for text in texts)
-    assert [text for text in texts if text in (*SAID, _LONG_ONE, _LONG_TWO)] == ["reply to two", "four"]
+    assert [text for text in texts if text in (*SAID, LONG_ONE, LONG_TWO)] == ["reply to two", "four"]
     await close(api, session_id)
 
 
@@ -241,12 +296,7 @@ async def test_a_turn_under_the_cut_whose_claude_code_was_killed_is_the_conversa
     await wrote(api, llm_stub, stack, session_id, "one", "two")
     assert await rewound(api, session_id, 2) is True
     await wrote(api, llm_stub, stack, session_id, "three")
-    killed = signal_claude_code(stack, session_id, signal.SIGKILL)
-    wait_for(
-        lambda: killed not in claude_code_pids(stack, session_id),
-        deadline=SESSION_DEADLINE,
-        message=f"the Claude Code of {session_id} never ended",
-    )
+    claude_code_killed(stack, session_id)
 
     await said(api, llm_stub, session_id, "four")
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]
@@ -266,6 +316,16 @@ async def test_a_rewind_to_before_a_prompt_folded_into_a_turn_of_claude_code_s_o
     await said(api, llm_stub, session_id, "three", "four")
     assert asked(llm_stub, "three", SAID) == ["one", "reply to one", "three"]
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]
+    fork = await forked(api, session_id)
+    assert [text for text in copied(stack, fork) if text in SAID] == [
+        "one",
+        "reply to one",
+        "three",
+        "reply to three",
+        "four",
+        "reply to four",
+    ]
+    await close(api, fork)
     await close(api, session_id)
 
 

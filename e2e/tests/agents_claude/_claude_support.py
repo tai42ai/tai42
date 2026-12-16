@@ -371,6 +371,16 @@ def signal_claude_code(stack: TaiStack, session_id: str, signal_number: int) -> 
     return pid
 
 
+def claude_code_killed(stack: TaiStack, session_id: str) -> None:
+    """Kill the session's Claude Code with ``SIGKILL`` and return once it is gone."""
+    killed = signal_claude_code(stack, session_id, signal.SIGKILL)
+    wait_for(
+        lambda: killed not in claude_code_pids(stack, session_id),
+        deadline=SESSION_DEADLINE,
+        message=f"the Claude Code of {session_id} never ended",
+    )
+
+
 def kill_engine(stack: TaiStack, session_id: str) -> None:
     """Kill the session's engine daemon and every Claude Code it runs, the daemon stopped first so that it sees none
     of them end."""

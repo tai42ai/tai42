@@ -31,6 +31,7 @@ from engine import (  # noqa: E402
     bridge_names,
     codec,
     commands,
+    conversation_end,
     conversation_files,
     credentials,
     error_codes,
@@ -39,6 +40,7 @@ from engine import (  # noqa: E402
     protocol,
     redaction,
     rewind_record,
+    transcript,
     turns_ledger,
 )
 
@@ -46,6 +48,7 @@ __all__ = [
     "bridge_names",
     "codec",
     "commands",
+    "conversation_end",
     "conversation_files",
     "credentials",
     "error_codes",
@@ -54,5 +57,6 @@ __all__ = [
     "protocol",
     "redaction",
     "rewind_record",
+    "transcript",
     "turns_ledger",
 ]
