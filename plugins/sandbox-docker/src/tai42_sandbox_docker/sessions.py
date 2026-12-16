@@ -228,15 +228,20 @@ class DockerSandboxSession(ManagedSandboxSession):
     ) -> ExecResult:
         """Run ``argv`` to completion and return its :class:`ExecResult`.
 
-        A host-side timeout kills the exec and raises :class:`SandboxExecTimeoutError`. After a kill
-        that leaves nothing holding the exec's output, its counts cover every byte the exec produced
-        where its output ends within the grace; else they are the bytes received, and a grace that
-        passes first, or a read that fails, is noted on the error as counts that may miss output. A
-        kill that fails, or finds a process still holding the exec's output, cuts the read at once:
-        the counts are the bytes received, and the kill is logged and noted on the raised error.
-        Output past ``max_output_bytes`` kills it the same way and returns its result kept to the
-        bound, marked truncated; any other failure (an engine error, a stdin it cannot close, a
-        cancelled call) kills it and propagates.
+        A host-side timeout, or output past ``max_output_bytes``, kills the exec. After a kill that
+        leaves nothing holding the exec's output, the read goes on to the output's end for at most
+        the grace, and a grace that passes first is noted as output the counts may miss; a kill that
+        fails, or finds a process still holding the output, cuts the read at once and is logged and
+        noted. A read that fails after the kill is noted as output the counts may miss too.
+
+        The timeout raises :class:`SandboxExecTimeoutError` with those notes, its counts every byte
+        the exec produced where the read reached the output's end, else the bytes received. Past the
+        bound it returns the result kept to the bound, marked truncated, with the exit status the
+        read or else the kill found, and logs the notes as warnings; where neither found one, it
+        raises :class:`SandboxError` with the notes. Any other failure of the exec it started (an
+        engine error, a stdin it cannot close), or a cancelled call, kills the exec and propagates;
+        a cancellation while a timeout or the bound stops the exec raises once the kill is done, with
+        the timeout as its cause at a timeout.
         """
         exit_code, output = await self._run_to_completion(
             argv, cwd=cwd, stdin=stdin, timeout_seconds=timeout_seconds, max_output_bytes=max_output_bytes
