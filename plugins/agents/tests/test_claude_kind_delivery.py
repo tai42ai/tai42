@@ -8,7 +8,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_bytes, frame_id
@@ -78,6 +78,7 @@ class Kind:
         self.kills: list[str] = []
         self.starts_the_next_relay = True
         self.act_error: Exception | None = None
+        self.fail_error: Exception | None = None
         self.report_error: Exception | None = None
         self.kill_error: Exception | None = None
         self.hold = asyncio.Event()
@@ -91,6 +92,8 @@ class Kind:
             raise self.act_error
 
     async def fail(self, runtime: SessionRuntime, frame: FailFrame) -> None:
+        if self.fail_error is not None:
+            raise self.fail_error
         await runtime.fail(frame.code, frame.message)
 
     async def _ended(self, name: str, cause: object) -> None:
@@ -809,6 +812,54 @@ def test_an_act_that_raises_ends_the_relays_with_its_frame_unanswered(frame: UpF
     run(scenario)
 
 
+async def _cut_act(hold: Hold, handle: FakeExecHandle, frame: UpFrame) -> None:
+    hold.kind.act_error = HoldEnded("the hold ended")
+    send(handle, frame)
+
+
+async def _cut_event(hold: Hold, handle: FakeExecHandle) -> None:
+    await _cut_act(hold, handle, event(1))
+
+
+async def _cut_call(hold: Hold, handle: FakeExecHandle) -> None:
+    await _cut_act(hold, handle, call(1))
+
+
+async def _cut_fail(hold: Hold, handle: FakeExecHandle) -> None:
+    hold.kind.fail_error = HoldEnded("the hold ended")
+    send(handle, FailFrame(seq=1, code="resume_failed", message="no"))
+
+
+async def _cut_kill_report(hold: Hold, handle: FakeExecHandle) -> None:
+    hold.kind.kill_error = HoldEnded("the hold ended")
+    handle.exit(137, output_truncated=True)
+
+
+@pytest.mark.parametrize(
+    "cut", [_cut_event, _cut_call, _cut_fail, _cut_kill_report], ids=["event", "call", "fail", "relay_killed"]
+)
+def test_an_act_the_hold_end_cuts_is_answered_nothing_and_reported_to_none(
+    caplog: pytest.LogCaptureFixture, cut: Callable[[Hold, FakeExecHandle], Coroutine[Any, Any, None]]
+) -> None:
+    async def scenario(hold: Hold) -> None:
+        handle = await hold.opened()
+        waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
+        await read(handle)
+        await cut(hold, handle)
+        cause = await cause_of(waiting)
+        assert isinstance(cause, HoldDroppedError)
+        assert str(cause) == "the hold ended"
+        await hold.wait_closed()
+        assert hold.kind.ends == []
+        assert hold.runtime.failures == []
+        assert hold.runtime.gone == []
+        assert handle.written.empty()
+        assert hold.sandbox.started.empty()
+
+    run(scenario)
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
+
+
 def test_a_platform_that_refuses_the_failure_ends_the_relays(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _refuse(self: FakeSessionRuntime, code: str, message: str) -> None:
         raise RuntimeError("the hold ended")
@@ -862,7 +913,7 @@ def test_a_report_the_platform_refuses_is_logged_and_the_waiting_member_released
     report: tuple[str, str],
 ) -> None:
     async def scenario(hold: Hold) -> None:
-        hold.kind.report_error = SessionRuntimeRefusedError("the hold ended")
+        hold.kind.report_error = RuntimeRefused("no report of an engine's end is taken")
         handle = await hold.opened()
         waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
         await read(handle)
@@ -876,7 +927,28 @@ def test_a_report_the_platform_refuses_is_logged_and_the_waiting_member_released
     [record] = [record for record in caplog.records if record.levelname == "ERROR"]
     assert record.getMessage() == "session session-1: the end of the engine's relay was not reported"
     assert record.exc_info is not None
-    assert str(record.exc_info[1]) == "the hold ended"
+    assert str(record.exc_info[1]) == "no report of an engine's end is taken"
+
+
+@_REPORTED_ENDS
+def test_a_report_the_hold_end_cuts_ends_the_relays_with_nothing_more(
+    caplog: pytest.LogCaptureFixture,
+    end: Callable[[Hold, FakeExecHandle], Coroutine[Any, Any, None]],
+    report: tuple[str, str],
+) -> None:
+    async def scenario(hold: Hold) -> None:
+        hold.kind.report_error = HoldEnded("the hold ended")
+        handle = await hold.opened()
+        waiting = asyncio.create_task(hold.delivery.request(InterruptFrame(id="1", turn=1)))
+        await read(handle)
+        await end(hold, handle)
+        assert str(await cause_of(waiting)) == report[1]
+        await hold.wait_closed()
+        assert hold.kind.ends == [report]
+        assert hold.sandbox.started.empty()
+
+    run(scenario)
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
 
 
 @_REPORTED_ENDS

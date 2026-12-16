@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Final
 
-from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError
+from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
 from tai42_contract.sandbox import SandboxError, SessionSandbox
 
 from tai42_agents.claude_code.engine.codec import ProtocolFault, frame_id, write_down_frame
@@ -123,12 +123,14 @@ class DeliveryActs:
     ``act`` is given the frame and its id, which names it over every engine life, and is awaited before the next frame
     is read. It returns for a ``LoggedFrame`` once the log holds it, and for an ``AskingFrame`` once its act is
     started. What it raises ends the relays and is ``act_failed``'s. ``fail`` is the engine's ``fail``, acted on as
-    ``act`` is.
+    ``act`` is. A ``HoldEnded`` any act raises ends the relays as the hold's end: its frame is answered nothing and
+    acknowledged by nothing, and no end is reported.
 
     ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``protocol_fault``, with what was
-    read, and ``act_failed`` are called once the relays ended and the waiting members are released; the platform's
-    refusal of such a report is logged, and any other error it raises is raised from the relays' end. ``relay_killed``
-    returns whether the next relay is started. None of these four is called inside ``Delivery.end_unreported``.
+    read, and ``act_failed`` are called once the relays ended and the waiting members are released; a
+    ``RuntimeRefused`` of such a report is logged, a ``HoldEnded`` ends it with the hold, and any other error it raises
+    is raised from the relays' end. ``relay_killed`` returns whether the next relay is started. None of these four is
+    called inside ``Delivery.end_unreported``.
     """
 
     act: Callable[[SessionRuntime, LoggedFrame | AskingFrame | FiguresFrame, str], Awaitable[None]]
@@ -432,7 +434,7 @@ class Delivery:
             return
         runtime = self._runtime()
         if runtime is None or isinstance(end, HoldDroppedError):
-            logger.info("the engine's relay ended with the session's hold: %s", error)
+            _log_hold_end(error)
             return
         try:
             if isinstance(error, EngineGoneError):
@@ -443,16 +445,23 @@ class Delivery:
             elif error.code is ErrorCode.ENGINE_PROTOCOL:
                 await self._acts.protocol_fault(runtime, str(error))
             # The kind was told of a killed relay where it chose the end.
-        except SessionRuntimeRefusedError:
-            # Refused once the hold ended, the next holder finding the engine's state itself, and during ``start``,
-            # where the contract takes no report of an engine's end, ``fail`` included: no other report is left.
+        except HoldEnded:
+            # The next holder finds the engine's state itself.
+            _log_hold_end(error)
+        except RuntimeRefused:
+            # Refused during ``start``, where the contract takes no report of an engine's end, ``fail`` included: no
+            # other report is left.
             logger.exception("session %s: the end of the engine's relay was not reported", runtime.session.id)
 
     def _hold_end(self, error: Exception) -> Exception:
-        """The hold's end where the hold or its compute is gone, whichever error met it first; ``error`` otherwise."""
+        """The hold's end where the hold or its compute is gone or ``error`` is an act it cut; ``error`` otherwise."""
         try:
             self._sandbox()
         except HoldDroppedError as dropped:
+            return dropped
+        if isinstance(error, HoldEnded):
+            dropped = HoldDroppedError(str(error))
+            dropped.__cause__ = error
             return dropped
         return error
 
@@ -511,6 +520,10 @@ class Delivery:
                 raise
         else:
             raise ProtocolFault("a frame out of its place", frame.type.encode())
+
+
+def _log_hold_end(error: Exception) -> None:
+    logger.info("the engine's relay ended with the session's hold: %s", error)
 
 
 class Deliveries:
