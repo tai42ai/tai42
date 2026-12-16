@@ -195,8 +195,9 @@ async def send_conversation_thread_message(
     the send target on a LINKED person's aggregated thread — it must be one of the person's
     addresses (400 otherwise); with no ``address`` the target is the thread's newest record
     that is not a send record, and a person thread with no such record and no ``address`` is a
-    400. The send writes the transcript only: the route's target reads the message at its next
-    turn, in that turn's ``turn.unseen``.
+    400. The send writes the transcript only: a tool target reads the message at its next turn,
+    in that turn's ``turn.unseen``; an agent or session target's session is handed it as an
+    ``assistant`` line before its next turn on the thread, once.
     The send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and
     never interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the
     wait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a
