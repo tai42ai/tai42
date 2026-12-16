@@ -22,7 +22,7 @@ from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.credentials import CREDENTIALS_DIRECTORY, KEY_FILES_FOLDER
 from tai42_agents.claude_code.engine.protocol import ConnectionSignin, CredentialsFrame, SettingSignin
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
-from tai42_agents.claude_code.kind.home import read_session_home, replace_home_tree
+from tai42_agents.claude_code.kind.home import SessionHome, replace_home_tree
 from tai42_agents.claude_code.settings import SIGNIN_FALLBACK_SETTING, ClaudeConnectionEntry, deployment_settings
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
@@ -51,7 +51,7 @@ class _Placed:
     secret: Sequence[str]
 
 
-async def place_credentials(rt: SessionRuntime, delivery: Delivery) -> None:
+async def place_credentials(rt: SessionRuntime, delivery: Delivery, session_home: SessionHome) -> None:
     """Write the turn's credential files over the last ones, and tell the engine of them, its options composed anew.
 
     Returns once the engine read the files, or once they are written where no engine is up. Raises
@@ -59,7 +59,7 @@ async def place_credentials(rt: SessionRuntime, delivery: Delivery) -> None:
     relays ended and the engine did not.
     """
     seconds = deployment_settings().exec_timeout_seconds
-    home = await read_session_home(rt.sandbox, timeout_seconds=seconds)
+    home = await session_home.read(rt.sandbox, timeout_seconds=seconds)
     signin, model_credential = _model_credential(rt.credentials, home)
     shared = _placed_connections(rt)
     options = compose_options(

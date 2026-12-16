@@ -27,6 +27,7 @@ from tai42_agents.claude_code.settings import claude_code_settings
 
 from ._kind_engine import HELLO, LOOK, REFUSED, Hold, read, run, send
 from ._session_runtime_fake import (
+    HOME_READ,
     SESSION_HOME,
     ExecCall,
     FakeExecHandle,
@@ -67,7 +68,7 @@ def runtime(*, scrubs: bool = False) -> FakeSessionRuntime:
 
 
 async def started(hold: Hold) -> FakeExecHandle:
-    starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+    starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
     relay = await hold.relay(HELLO)
     assert (await read(relay))["type"] == "attach"
     await starting
@@ -88,7 +89,7 @@ def result(frame_id: str, *errors: FrameError) -> ShutdownResultFrame:
 
 
 async def failure_of(hold: Hold) -> str | None:
-    return (await shut_down_engine(hold.runtime, hold.delivery)).failure
+    return (await shut_down_engine(hold.runtime, hold.delivery, hold.home)).failure
 
 
 def nothing_reported(hold: Hold) -> bool:
@@ -117,7 +118,7 @@ def test_the_engine_ends_and_its_failures_are_the_result(errors: list[FrameError
         assert not ending.done()
         relay.exit(0)
         assert await ending == failure
-        assert [call.argv for call in hold.sandbox.execs] == [LOOK]
+        assert [call.argv for call in hold.sandbox.execs] == [HOME_READ, LOOK]
         assert nothing_reported(hold)
 
     run(runtime(scrubs=True), scenario)
@@ -154,7 +155,7 @@ def test_an_engine_with_no_relay_to_it_is_joined_first() -> None:
         send(relay, result(await asked(relay)))
         relay.exit(0)
         assert await ending is None
-        assert [call.argv for call in hold.sandbox.execs] == [LOOK]
+        assert [call.argv for call in hold.sandbox.execs] == [HOME_READ, LOOK]
 
     run(runtime(), scenario)
 
@@ -311,7 +312,7 @@ def test_an_engine_that_ended_before_its_answer_is_settled(last: list[UpFrame]) 
         relay.exit(0)
         (await hold.relay()).exit(REFUSED)
         assert await ending is None
-        assert [call.argv for call in hold.sandbox.execs][2:] == [SETTLE]
+        assert [call.argv for call in hold.sandbox.execs][3:] == [SETTLE]
         assert nothing_reported(hold)
 
     run(runtime(), scenario)
@@ -320,8 +321,8 @@ def test_an_engine_that_ended_before_its_answer_is_settled(last: list[UpFrame]) 
 def test_the_code_is_written_and_settle_run_at_every_call() -> None:
     async def scenario(hold: Hold) -> None:
         assert await settled(hold) is None
-        look, write, settle = hold.sandbox.execs
-        assert look.argv == LOOK
+        read_home, look, write, settle = hold.sandbox.execs
+        assert (read_home.argv, look.argv) == (HOME_READ, LOOK)
         assert write.argv[2] == ("mkdir -p /session/home/.tai42/engine && tar -x -C /session/home/.tai42/engine")
         assert (settle.argv, settle.cwd, settle.env) == (
             SETTLE,
@@ -330,7 +331,7 @@ def test_the_code_is_written_and_settle_run_at_every_call() -> None:
         )
         assert (settle.stdin, settle.timeout_seconds) == (None, 1)
         assert await settled(hold) is None
-        assert len(hold.sandbox.execs) == 6
+        assert len(hold.sandbox.execs) == 7
         assert nothing_reported(hold)
 
     run(runtime(), scenario)
@@ -343,7 +344,7 @@ def test_a_home_no_engine_ever_ran_on_is_settled_without_a_relay() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = no_socket
         assert await failure_of(hold) is None
-        assert [call.argv for call in hold.sandbox.execs][2:] == [SETTLE]
+        assert [call.argv for call in hold.sandbox.execs][3:] == [SETTLE]
         assert hold.sandbox.started.empty()
 
     run(runtime(), scenario)
@@ -485,7 +486,7 @@ def test_a_session_whose_exec_holds_no_home_is_the_results(scrubs: bool, clauses
     async def scenario(hold: Hold) -> None:
         hold.sandbox.home = None
         assert await failure_of(hold) == f"the session's exec holds no HOME{clauses}"
-        assert hold.sandbox.execs == []
+        assert [call.argv for call in hold.sandbox.execs] == [HOME_READ]
         assert hold.reports == []
         assert hold.runtime.failures == []
 

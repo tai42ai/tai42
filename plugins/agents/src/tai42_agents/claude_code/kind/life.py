@@ -35,7 +35,7 @@ from tai42_agents.claude_code.engine.protocol import (
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, Delivery, EngineGoneError
 from tai42_agents.claude_code.kind.home import (
     SessionCommandError,
-    read_session_home,
+    SessionHome,
     run_engine_command,
     write_engine_code,
 )
@@ -87,7 +87,7 @@ async def join_engine(
     return await delivery.open(attach, relay_settings(), home=home)
 
 
-async def start_engine(rt: SessionRuntime, delivery: Delivery) -> None:
+async def start_engine(rt: SessionRuntime, delivery: Delivery, session_home: SessionHome) -> None:
     """Bring the engine up, or join the one that is, and keep a relay to it."""
     if delivery.is_open:
         return
@@ -95,14 +95,16 @@ async def start_engine(rt: SessionRuntime, delivery: Delivery) -> None:
         await rt.fail(ErrorCode.ENGINE_START_FAILED, refusal)
         return
     try:
-        home = await _home_to_start_in(rt)
+        home = await _home_to_start_in(rt, session_home)
         _refuse_other_sdk(await _running_engine(rt, delivery, home) or await _new_engine(rt, delivery, home))
     except _StartFailedError as failed:
         await delivery.close()
         await rt.fail(failed.code, str(failed))
 
 
-async def attach_engine(rt: SessionRuntime, delivery: Delivery, acknowledged: Acknowledged) -> EngineState:
+async def attach_engine(
+    rt: SessionRuntime, delivery: Delivery, session_home: SessionHome, acknowledged: Acknowledged
+) -> EngineState:
     """Join the engine a lost holder left, and tell it what the log holds of its frames."""
     turn = acknowledged.turn
     attach = AttachFrame(
@@ -111,7 +113,7 @@ async def attach_engine(rt: SessionRuntime, delivery: Delivery, acknowledged: Ac
         asks=[RaisedAsk(frame_id=ask.frame_id, ask_id=ask.ask_id) for ask in acknowledged.asks],
         held=[],
     )
-    home = await read_session_home(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
+    home = await session_home.read(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
     try:
         hello = await _in_time(join_engine(rt, delivery, home, attach))
     except EngineGoneError:
@@ -139,9 +141,9 @@ async def _in_time(hello: Awaitable[HelloFrame]) -> HelloFrame:
         raise ProtocolFault("the engine gave no hello", f"nothing within {seconds} seconds".encode()) from None
 
 
-async def _home_to_start_in(rt: SessionRuntime) -> str:
+async def _home_to_start_in(rt: SessionRuntime, session_home: SessionHome) -> str:
     try:
-        return await read_session_home(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
+        return await session_home.read(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
     except (SessionCommandError, SandboxError) as error:
         raise _StartFailedError(ErrorCode.ENGINE_START_FAILED, str(error)) from error
 

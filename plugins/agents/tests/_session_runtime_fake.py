@@ -54,6 +54,8 @@ NOW = datetime(2030, 1, 1, tzinfo=UTC)
 SESSION_HOME = "/session/home"
 #: The engine's home in ``SESSION_HOME``.
 ENGINE_HOME = f"{SESSION_HOME}/.tai42"
+#: The exec that reads the session's ``HOME``.
+HOME_READ = ["printenv", "HOME"]
 
 _KILLED = -9
 
@@ -142,8 +144,8 @@ class FakeSessionSandbox(SessionSandbox):
     ``on_exec`` raises to fail the exec. Each interactive exec is put on ``started`` for the test to play;
     ``start_error`` set, the next ones fail to start with it.
 
-    Every exec holds ``home`` as its ``HOME``, ``None`` for none: ``printenv HOME`` prints it, as the session's own
-    does, and is counted in ``home_reads`` rather than kept in ``execs``.
+    Every exec holds ``home`` as its ``HOME``, ``None`` for none: ``printenv HOME``, kept in ``execs`` as any exec,
+    prints it as the session's own does.
     """
 
     root = "/workspace"
@@ -155,12 +157,16 @@ class FakeSessionSandbox(SessionSandbox):
         self.started: asyncio.Queue[FakeExecHandle] = asyncio.Queue()
         self.start_error: SandboxError | None = None
         self.files: dict[str, bytes] = dict(files or {})
-        self.home_reads = 0
         self._policy = SandboxPolicy(egress="egress", isolation="none", scrub_transcript=scrub_transcript, durable=True)
 
     @property
     def policy(self) -> SandboxPolicy:
         return self._policy
+
+    @property
+    def home_reads(self) -> int:
+        """How many of ``execs`` read the ``HOME``."""
+        return sum(call.argv == HOME_READ for call in self.execs)
 
     @property
     def workspace_path(self) -> str:
@@ -175,13 +181,10 @@ class FakeSessionSandbox(SessionSandbox):
         stdin: bytes | None = None,
         timeout_seconds: float,
     ) -> ExecResult:
-        if list(argv) == ["printenv", "HOME"]:
-            self.home_reads += 1
-            if self.home is None:
-                return exited(1)
-            return ExecResult(exit_code=0, stdout=f"{self.home}\n", stderr="")
         call = _exec_call(argv, cwd, env, stdin, timeout_seconds)
         self.execs.append(call)
+        if call.argv == HOME_READ:
+            return exited(1) if self.home is None else ExecResult(exit_code=0, stdout=f"{self.home}\n", stderr="")
         return self.on_exec(call)
 
     async def exec_start(

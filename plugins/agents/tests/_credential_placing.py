@@ -15,10 +15,11 @@ from tai42_contract.connectors.models import ResolvedConnection
 from tai42_agents.claude_code.engine.protocol import AttachFrame, HelloFrame, TakenFrame
 from tai42_agents.claude_code.kind.credentials import place_credentials
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
+from tai42_agents.claude_code.kind.home import SessionHome
 from tai42_agents.claude_code.kind.relay import RelaySettings
 
 from ._kind_engine import read, send
-from ._session_runtime_fake import SESSION_HOME, FakeExecHandle, FakeSessionRuntime
+from ._session_runtime_fake import HOME_READ, SESSION_HOME, FakeExecHandle, FakeSessionRuntime
 from ._waits import DEADLINE_SECONDS
 
 
@@ -34,6 +35,7 @@ class Hold:
     ) -> None:
         self.runtime = FakeSessionRuntime(credentials=credentials, connection_entries=entries)
         self.reported: list[str] = []
+        self.home = SessionHome()
         self.delivery = Delivery(
             self.runtime,
             DeliveryActs(
@@ -62,14 +64,15 @@ class Hold:
     async def placed(self) -> tuple[dict[str, str], dict[str, Any]]:
         """Place with an engine that takes the frame; the files written, and the frame."""
         handle = await self.opened()
-        placing = asyncio.create_task(place_credentials(self.runtime, self.delivery))
+        placing = asyncio.create_task(place_credentials(self.runtime, self.delivery, self.home))
         frame = await read(handle)
         send(handle, TakenFrame(id=frame.pop("id")))
         await asyncio.wait_for(placing, DEADLINE_SECONDS)
         return self.files(), frame
 
     def files(self) -> dict[str, str]:
-        [call] = self.runtime.sandbox.execs
+        read_home, call = self.runtime.sandbox.execs
+        assert read_home.argv == HOME_READ
         with tarfile.open(fileobj=io.BytesIO(call.stdin or b"")) as tar:
             contents = {member.name: tar.extractfile(member) for member in tar}
         return {name: content.read().decode() for name, content in contents.items() if content is not None}

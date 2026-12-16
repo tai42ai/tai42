@@ -25,7 +25,7 @@ from tai42_agents.claude_code.kind.credentials import credentials_home
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryEndedError, EngineGoneError
 from tai42_agents.claude_code.kind.home import (
     SessionCommandError,
-    read_session_home,
+    SessionHome,
     run_engine_command,
     write_engine_code,
 )
@@ -55,10 +55,10 @@ fi
 """
 
 
-async def shut_down_engine(rt: SessionRuntime, delivery: Delivery) -> ShutdownResult:
+async def shut_down_engine(rt: SessionRuntime, delivery: Delivery, session_home: SessionHome) -> ShutdownResult:
     """Bring the engine down, or settle what the last one left where none is up."""
     try:
-        home = await read_session_home(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
+        home = await session_home.read(rt.sandbox, timeout_seconds=deployment_settings().exec_timeout_seconds)
     except (SessionCommandError, SandboxError) as error:
         return ShutdownResult(failure=f"{error}{_unknown(rt.sandbox)}")
     with delivery.end_unreported():

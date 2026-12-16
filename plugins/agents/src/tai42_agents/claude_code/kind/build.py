@@ -17,7 +17,7 @@ from tai42_contract.sandbox import SessionSandbox
 from tai42_contract.sessions import AgentTemplate, StoredFolder
 
 from tai42_agents.claude_code.declaration import ClaudeCodeDeclaration, plugin_directory
-from tai42_agents.claude_code.kind.home import read_session_home, run_session_command, write_home_tree
+from tai42_agents.claude_code.kind.home import SessionHome, run_session_command, write_home_tree
 from tai42_agents.claude_code.settings import deployment_settings
 
 _AGENT_FILE: Final = "CLAUDE.md"
@@ -123,14 +123,16 @@ async def _stored_bytes(file_id: str) -> bytes:
     return data
 
 
-async def build_session(rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
+async def build_session(
+    rt: SessionRuntime, session_home: SessionHome, template: AgentTemplate, previous: list[AgentTemplate]
+) -> None:
     """Write ``template``'s files, after removing those only the documents of ``previous`` name.
 
     A build stopped part-way leaves, run again with the same ``previous``, what one run leaves.
     """
     sandbox = rt.sandbox
     timeout_seconds = deployment_settings().exec_timeout_seconds
-    home = await read_session_home(sandbox, timeout_seconds=timeout_seconds)
+    home = await session_home.read(sandbox, timeout_seconds=timeout_seconds)
     await _remove_dropped_files(sandbox, home, template, previous, timeout_seconds=timeout_seconds)
     await sandbox.put_file(_AGENT_FILE, template.instructions.encode())
     for skill in _skills(template):

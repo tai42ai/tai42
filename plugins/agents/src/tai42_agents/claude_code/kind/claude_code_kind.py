@@ -75,19 +75,21 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         """Write ``template``'s files into the session."""
-        await build_session(rt, template, previous)
+        await build_session(rt, self._hold_of(rt).home, template, previous)
 
     async def start(self, rt: SessionRuntime) -> None:
         """Bring the engine up, or join the one that is."""
-        await start_engine(rt, self._hold_of(rt).delivery)
+        hold = self._hold_of(rt)
+        await start_engine(rt, hold.delivery, hold.home)
 
     async def place_credentials(self, rt: SessionRuntime) -> None:
         """Write the turn's credential files and have the engine read them.
 
         Returns too where the failure is handed to the platform's ``fail``; what is raised is the platform's to read.
         """
+        hold = self._hold_of(rt)
         try:
-            await place_credentials(rt, self._hold_of(rt).delivery)
+            await place_credentials(rt, hold.delivery, hold.home)
         except (SessionCommandError, SandboxError) as error:
             await rt.fail(ErrorCode.HOME_WRITE_FAILED, str(error))
         except DeliveryEndedError as ended:
@@ -100,7 +102,7 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
         hold = self._hold_of(rt)
         await hold.take_up(rt, acknowledged.turn)
         # A raise ends the hold, and what is kept of it goes with it.
-        state = await attach_engine(rt, hold.delivery, acknowledged)
+        state = await attach_engine(rt, hold.delivery, hold.home, acknowledged)
         hold.attached(state, acknowledged.turn)
         return state
 
@@ -126,7 +128,8 @@ class ClaudeCodeKind(ClaudeCodeDeclaration):
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
         """Bring the engine down, or settle what the last one left."""
-        return await shut_down_engine(rt, self._hold_of(rt).delivery)
+        hold = self._hold_of(rt)
+        return await shut_down_engine(rt, hold.delivery, hold.home)
 
     # --- What the engine sends, and the relays' end: inside a turn the turn's, outside one the session's ---
 

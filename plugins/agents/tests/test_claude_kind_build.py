@@ -17,10 +17,11 @@ from tai42_contract.sandbox import ExecResult, SandboxError
 from tai42_contract.sessions import AgentTemplate, StoredFolder
 
 from tai42_agents.claude_code.kind.build import build_session
-from tai42_agents.claude_code.kind.home import SessionCommandError
+from tai42_agents.claude_code.kind.home import SessionCommandError, SessionHome
 
 from ._session_runtime_fake import (
     ENGINE_HOME,
+    HOME_READ,
     ExecCall,
     FakeSessionRuntime,
     FakeSessionSandbox,
@@ -64,7 +65,14 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _build(sandbox: FakeSessionSandbox, template: AgentTemplate, *previous: AgentTemplate) -> None:
-    asyncio.run(build_session(FakeSessionRuntime(sandbox, template=template), template, list(previous)))
+    asyncio.run(build_session(FakeSessionRuntime(sandbox, template=template), SessionHome(), template, list(previous)))
+
+
+def _past_the_home_read(sandbox: FakeSessionSandbox) -> list[ExecCall]:
+    """The execs of a build after its first, the read of the home."""
+    read_home, *execs = sandbox.execs
+    assert read_home.argv == HOME_READ
+    return execs
 
 
 def _commands(**commands: str) -> dict[str, Any]:
@@ -94,7 +102,7 @@ def test_a_first_build_writes_the_templates_files(stored: StoredFiles) -> None:
         ".claude/commands/review.md": b"Review it.",
         ".claude/commands/plan.md": "Plan é.".encode(),
     }
-    [plugin] = sandbox.execs
+    [plugin] = _past_the_home_read(sandbox)
     directory = f"{ENGINE_HOME}/plugins/notes"
     assert plugin.argv == ["sh", "-c", f"mkdir -p {directory} && tar -x -C {directory}"]
     assert plugin.timeout_seconds == 7
@@ -107,7 +115,7 @@ def test_a_template_of_instructions_alone_writes_the_agent_file_alone(kind_setti
     sandbox = FakeSessionSandbox()
     _build(sandbox, agent_template(kind_settings=kind_settings))
     assert sandbox.files == {"CLAUDE.md": b"Answer briefly."}
-    assert sandbox.execs == []
+    assert _past_the_home_read(sandbox) == []
 
 
 def test_a_version_that_drops_no_file_removes_nothing(stored: StoredFiles) -> None:
@@ -115,7 +123,7 @@ def test_a_version_that_drops_no_file_removes_nothing(stored: StoredFiles) -> No
     skill = stored.folder("charts", "library/plots", {"SKILL.md": b"new"})
     moved = StoredFolder(name="charts", source="library/older", files=["library/older/SKILL.md"])
     _build(sandbox, agent_template(version=2, skills=[skill]), agent_template(skills=[moved]))
-    assert sandbox.execs == []
+    assert _past_the_home_read(sandbox) == []
     assert sandbox.files[".claude/skills/charts/SKILL.md"] == b"new"
     assert stored.read == ["library/plots/SKILL.md"]
 
@@ -136,7 +144,7 @@ def test_a_version_move_names_each_dropped_file_and_each_folders_directory_inner
         kind_settings=_commands(plan="Plan again."),
     )
     _build(sandbox, template, previous)
-    [removal] = sandbox.execs
+    [removal] = _past_the_home_read(sandbox)
     assert _removal(removal) == [
         [
             ".claude/commands/review.md",
@@ -184,7 +192,7 @@ def test_a_build_removes_in_one_command_what_any_previous_document_names_and_the
         kind_settings=_commands(draft="Draft it.", plan="Plan it."),
     )
     _build(sandbox, agent_template(version=3, kind_settings=_commands(plan="Plan again.")), built, started)
-    [removal] = sandbox.execs
+    [removal] = _past_the_home_read(sandbox)
     assert _removal(removal) == [
         [
             ".claude/commands/draft.md",
@@ -201,7 +209,7 @@ def test_a_previous_version_past_a_bound_lowered_since_is_still_removed(monkeypa
     sandbox = FakeSessionSandbox()
     previous = agent_template(kind_settings={"max_turns": 50, **_commands(review="Review it.")})
     _build(sandbox, agent_template(version=2), previous)
-    [removal] = sandbox.execs
+    [removal] = _past_the_home_read(sandbox)
     assert _removal(removal) == [[".claude/commands/review.md"], []]
 
 
@@ -418,7 +426,7 @@ def test_a_folder_with_no_pinned_files_is_refused(field: str) -> None:
     assert str(raised.value) == "the stored folder charts has no pinned files"
     with pytest.raises(RuntimeError, match=r"^the stored folder charts has no pinned files$"):
         _build(sandbox, agent_template(version=2), unpinned)
-    assert sandbox.execs == []
+    assert [call.argv for call in sandbox.execs] == [HOME_READ, HOME_READ]
 
 
 def test_a_build_in_a_session_whose_exec_holds_no_home_raises_that_cause_with_nothing_written(
@@ -430,4 +438,4 @@ def test_a_build_in_a_session_whose_exec_holds_no_home_raises_that_cause_with_no
     with pytest.raises(SessionCommandError, match=r"^the session's exec holds no HOME$"):
         _build(sandbox, template)
     assert sandbox.files == {}
-    assert sandbox.execs == []
+    assert [call.argv for call in sandbox.execs] == [HOME_READ]

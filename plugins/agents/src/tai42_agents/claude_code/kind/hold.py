@@ -51,6 +51,7 @@ from tai42_agents.claude_code.kind.delivery import (
 )
 from tai42_agents.claude_code.kind.engine_requests import EngineRequests, RequestFrame
 from tai42_agents.claude_code.kind.engine_turns import EngineTurns
+from tai42_agents.claude_code.kind.home import SessionHome
 from tai42_agents.claude_code.kind.turn_events import TurnFigures, kind_event
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,8 @@ class Hold:
         """Hold no turn and bind nothing."""
         #: The relays the hold's frames go and come through.
         self.delivery = delivery
+        #: The session's home, read once through each sandbox handle of the hold.
+        self.home = SessionHome()
         self._figures = TurnFigures()
         self._requests = EngineRequests(
             delivery, runtime_of_turn=self._runtime_of_turn, runtime_of_work=self._runtime_of_work

@@ -25,7 +25,15 @@ from tai42_agents.claude_code.kind.credentials import CredentialPlacementError
 from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, RELAY_KILLED, DeliveryEndedError
 
 from ._kind_engine import REFUSED, next_relay, read, send, started
-from ._session_runtime_fake import ExecCall, FakeExecHandle, FakeSessionRuntime, agent_template, exited
+from ._session_runtime_fake import (
+    HOME_READ,
+    ExecCall,
+    FakeExecHandle,
+    FakeSessionRuntime,
+    FakeSessionSandbox,
+    agent_template,
+    exited,
+)
 from ._waits import DEADLINE_SECONDS, until
 
 pytestmark = pytest.mark.usefixtures("claude_deployment")
@@ -130,6 +138,52 @@ def test_an_attach_no_engine_accepts_is_gone() -> None:
         (await next_relay(rt)).exit(REFUSED)
         assert await attaching == "gone"
         assert rt.failures == []
+
+    run(scenario)
+
+
+# --- The session's home ---------------------------------------------------------------------
+
+
+def test_the_home_is_read_once_through_a_handle_for_every_member_of_the_hold() -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt = session()
+        await kind.build(rt, agent_template(instructions="Review."), [])
+        await kind.place_credentials(rt)
+        placed = len(rt.sandbox.execs)
+        await kind.place_credentials(rt)
+        assert rt.sandbox.home_reads == 1
+        [write] = rt.sandbox.execs[placed:]
+        assert write.argv[2].startswith("mkdir -p /session/home/.tai42/creds ")
+        assert rt.failures == []
+
+    run(scenario)
+
+
+def test_the_home_is_read_again_through_another_handle() -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        rt = session()
+        first = rt.sandbox
+        await kind.place_credentials(rt)
+        rt.compute = FakeSessionSandbox()
+        rt.compute.home = "/other/home"
+        await kind.place_credentials(rt)
+        assert (first.home_reads, rt.sandbox.home_reads) == (1, 1)
+        [_, write] = rt.sandbox.execs
+        assert "/other/home/.tai42/creds" in write.argv[2]
+
+    run(scenario)
+
+
+def test_the_home_is_read_again_by_the_next_hold() -> None:
+    async def scenario(kind: ClaudeCodeKind) -> None:
+        sandbox = FakeSessionSandbox()
+        rt = FakeSessionRuntime(sandbox, credentials=SIGNED_IN)
+        await kind.place_credentials(rt)
+        rt.end_hold()
+        await until(lambda: rt not in kind._holds)
+        await kind.place_credentials(FakeSessionRuntime(sandbox, credentials=SIGNED_IN))
+        assert sandbox.home_reads == 2
 
     run(scenario)
 
@@ -284,6 +338,6 @@ def test_credentials_in_a_session_whose_exec_holds_no_home_fail_the_session() ->
         rt.sandbox.home = None
         await kind.place_credentials(rt)
         assert rt.failures == [("home_write_failed", "the session's exec holds no HOME")]
-        assert rt.sandbox.execs == []
+        assert [call.argv for call in rt.sandbox.execs] == [HOME_READ]
 
     run(scenario)

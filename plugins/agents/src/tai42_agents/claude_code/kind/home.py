@@ -39,6 +39,20 @@ async def read_session_home(sandbox: SessionSandbox, *, timeout_seconds: float) 
     return home
 
 
+class SessionHome:
+    """The session's home as read through one sandbox handle, kept until the handle is another."""
+
+    def __init__(self) -> None:
+        """Hold no home read."""
+        self._read: tuple[SessionSandbox, str] | None = None
+
+    async def read(self, sandbox: SessionSandbox, *, timeout_seconds: float) -> str:
+        """The ``HOME`` of ``sandbox``'s execs, read through it where the home kept was read through another."""
+        if self._read is None or self._read[0] is not sandbox:
+            self._read = (sandbox, await read_session_home(sandbox, timeout_seconds=timeout_seconds))
+        return self._read[1]
+
+
 async def run_session_command(
     sandbox: SessionSandbox, argv: Sequence[str], *, stdin: bytes | None = None, timeout_seconds: float
 ) -> None:

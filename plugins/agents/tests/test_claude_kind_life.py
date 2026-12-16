@@ -25,6 +25,7 @@ from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 from ._kind_engine import HELLO, LOOK, REFUSED, Hold, read, run, send
 from ._session_runtime_fake import (
+    HOME_READ,
     SESSION_HOME,
     ExecCall,
     FakeSessionRuntime,
@@ -127,13 +128,14 @@ def test_the_relays_bounds_are_the_deployments() -> None:
 
 def test_an_engine_that_answers_is_joined_and_nothing_is_written() -> None:
     async def scenario(hold: Hold) -> None:
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         assert await read(await hold.relay(HELLO)) == EMPTY_ATTACH
         await starting
-        [look] = hold.sandbox.execs
+        read_home, look = hold.sandbox.execs
+        assert read_home.argv == HOME_READ
         assert (look.argv, look.cwd, look.env, look.timeout_seconds) == (LOOK, None, {}, 7)
         assert hold.delivery.is_open
-        await start_engine(hold.runtime, hold.delivery)
+        await start_engine(hold.runtime, hold.delivery, hold.home)
         assert hold.sandbox.started.empty()
         assert hold.runtime.failures == []
 
@@ -146,12 +148,12 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
     template = agent_template(kind_settings={"model": "m", "remote_control": {"enabled": terminal}})
 
     async def scenario(hold: Hold) -> None:
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         await hold.refuse()
         assert await read(await hold.relay(HELLO)) == EMPTY_ATTACH
         await starting
-        look, write, start = hold.sandbox.execs
-        assert hold.sandbox.home_reads == 1
+        read_home, look, write, start = hold.sandbox.execs
+        assert read_home.argv == HOME_READ
         assert look.argv == LOOK
         assert write.argv[2] == ("mkdir -p /session/home/.tai42/engine && tar -x -C /session/home/.tai42/engine")
         assert write.timeout_seconds == 7
@@ -187,11 +189,11 @@ def test_a_start_writes_the_code_runs_the_daemon_and_joins_it(scrubs: bool, term
 
 def test_an_engine_whose_hello_cannot_be_read_is_started_anew(caplog: pytest.LogCaptureFixture) -> None:
     async def scenario(hold: Hold) -> None:
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         (await hold.relay()).send(b"not a frame\n")
         await hold.relay(HELLO)
         await starting
-        assert [call.argv for call in hold.sandbox.execs][2:] == [START]
+        assert [call.argv for call in hold.sandbox.execs][3:] == [START]
         assert hold.runtime.failures == []
 
     with caplog.at_level(logging.WARNING):
@@ -204,10 +206,10 @@ def test_an_engine_whose_hello_cannot_be_read_is_started_anew(caplog: pytest.Log
 def test_a_home_with_no_socket_is_started_on_without_a_relay_to_it() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = failing(is_look, exited(1, ""))
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         await hold.relay(HELLO)
         await starting
-        assert [call.argv for call in hold.sandbox.execs][2:] == [START]
+        assert [call.argv for call in hold.sandbox.execs][3:] == [START]
         assert hold.sandbox.started.empty()
         assert hold.runtime.failures == []
 
@@ -217,7 +219,7 @@ def test_a_home_with_no_socket_is_started_on_without_a_relay_to_it() -> None:
 @pytest.mark.usefixtures("short_deadline")
 def test_a_silent_engine_is_waited_for_no_longer_than_a_command() -> None:
     async def scenario(hold: Hold) -> None:
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         silent = [await hold.relay(), await hold.relay()]
         await starting
         assert [relay.killed for relay in silent] == [True, True]
@@ -254,7 +256,7 @@ def test_a_start_that_fails_is_handed_to_the_platform_and_returns(
 ) -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = failing(step, end)
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         await hold.refuse()
         await starting
         assert hold.runtime.failures == [failure]
@@ -270,7 +272,7 @@ def test_a_start_that_fails_is_handed_to_the_platform_and_returns(
 )
 def test_an_engine_that_ends_before_its_hello_is_the_starts_failure(frames: list[FatalFrame], message: str) -> None:
     async def scenario(hold: Hold) -> None:
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         await hold.refuse()
         (await hold.relay(*frames)).exit(REFUSED)
         await starting
@@ -282,7 +284,7 @@ def test_an_engine_that_ends_before_its_hello_is_the_starts_failure(frames: list
 
 def test_a_started_engine_whose_hello_cannot_be_read_is_the_protocols_failure() -> None:
     async def scenario(hold: Hold) -> None:
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         await hold.refuse()
         (await hold.relay()).send(b"not a frame\n")
         await starting
@@ -296,7 +298,7 @@ def test_a_started_engine_whose_hello_cannot_be_read_is_the_protocols_failure() 
 @pytest.mark.parametrize("was_up", [True, False])
 def test_an_engine_of_another_sdk_is_refused_and_left(was_up: bool) -> None:
     async def scenario(hold: Hold) -> None:
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         if not was_up:
             await hold.refuse()
         relay = await hold.relay(HelloFrame(engine_id="life", sdk_version="0.1.0", state="idle", unanswered=[]))
@@ -316,7 +318,7 @@ def test_an_engine_of_another_sdk_is_refused_and_left(was_up: bool) -> None:
 
 def test_no_engine_is_started_or_joined_under_model_replay(replay_refusal: str) -> None:
     async def scenario(hold: Hold) -> None:
-        await start_engine(hold.runtime, hold.delivery)
+        await start_engine(hold.runtime, hold.delivery, hold.home)
         assert hold.runtime.failures == [("engine_start_failed", replay_refusal)]
         assert hold.sandbox.execs == []
         assert hold.sandbox.started.empty()
@@ -332,7 +334,7 @@ def test_a_failure_the_platform_refuses_is_raised(monkeypatch: pytest.MonkeyPatc
 
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = failing(is_start, exited(1, "no"))
-        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery))
+        starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
         await hold.refuse()
         with pytest.raises(RuntimeError, match=r"^the hold ended$"):
             await starting
@@ -344,9 +346,9 @@ def test_a_hold_that_ended_is_raised_by_both() -> None:
     async def scenario(hold: Hold) -> None:
         hold.runtime.compute = None
         with pytest.raises(RuntimeError, match=r"^session session-1 has no compute up$"):
-            await start_engine(hold.runtime, hold.delivery)
+            await start_engine(hold.runtime, hold.delivery, hold.home)
         with pytest.raises(RuntimeError, match=r"^session session-1 has no compute up$"):
-            await attach_engine(hold.runtime, hold.delivery, Acknowledged(frame_id=None, turn=None))
+            await attach_engine(hold.runtime, hold.delivery, hold.home, Acknowledged(frame_id=None, turn=None))
         assert hold.runtime.failures == []
 
     run(FakeSessionRuntime(), scenario)
@@ -381,7 +383,7 @@ def test_the_engine_is_mid_turn_where_it_runs_the_logs_turn(
     acknowledged: Acknowledged, hello: HelloFrame, state: str
 ) -> None:
     async def scenario(hold: Hold) -> None:
-        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, acknowledged))
+        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.home, acknowledged))
         await hold.relay(hello)
         assert await attaching == state
         assert hold.delivery.is_open
@@ -395,7 +397,7 @@ def test_the_engine_is_told_what_the_log_holds() -> None:
 
     async def scenario(hold: Hold) -> None:
         for acknowledged in (ON_TURN_4, BETWEEN_TURNS):
-            attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, acknowledged))
+            attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.home, acknowledged))
             relay = await hold.relay()
             sent.append(await read(relay))
             send(relay, HELLO)
@@ -417,12 +419,12 @@ def test_the_engine_is_told_what_the_log_holds() -> None:
 
 def test_a_refused_join_is_gone() -> None:
     async def scenario(hold: Hold) -> None:
-        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, ON_TURN_4))
+        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.home, ON_TURN_4))
         await hold.refuse()
         assert await attaching == "gone"
         assert hold.runtime.failures == []
         assert hold.reports == []
-        assert [call.argv for call in hold.sandbox.execs] == [LOOK]
+        assert [call.argv for call in hold.sandbox.execs] == [HOME_READ, LOOK]
 
     run(FakeSessionRuntime(), scenario)
 
@@ -430,7 +432,7 @@ def test_a_refused_join_is_gone() -> None:
 @pytest.mark.parametrize("hello", [mid_turn(4), HELLO])
 def test_an_engine_up_under_model_replay_is_left_and_fails_the_session(hello: HelloFrame, replay_refusal: str) -> None:
     async def scenario(hold: Hold) -> None:
-        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, ON_TURN_4))
+        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.home, ON_TURN_4))
         relay = await hold.relay(hello)
         assert await attaching == "idle"
         assert hold.runtime.failures == [("engine_start_failed", replay_refusal)]
@@ -444,7 +446,7 @@ def test_an_engine_up_under_model_replay_is_left_and_fails_the_session(hello: He
 @pytest.mark.usefixtures("replay_refusal")
 def test_a_refused_join_is_gone_under_model_replay_too() -> None:
     async def scenario(hold: Hold) -> None:
-        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, ON_TURN_4))
+        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.home, ON_TURN_4))
         await hold.refuse()
         assert await attaching == "gone"
         assert hold.runtime.failures == []
@@ -455,7 +457,7 @@ def test_a_refused_join_is_gone_under_model_replay_too() -> None:
 def test_a_home_with_no_socket_is_gone() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = failing(is_look, exited(1, ""))
-        assert await attach_engine(hold.runtime, hold.delivery, ON_TURN_4) == "gone"
+        assert await attach_engine(hold.runtime, hold.delivery, hold.home, ON_TURN_4) == "gone"
         assert hold.sandbox.started.empty()
         assert hold.runtime.failures == []
 
@@ -465,7 +467,7 @@ def test_a_home_with_no_socket_is_gone() -> None:
 def test_a_socket_that_cannot_be_looked_for_fails_the_session() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.on_exec = failing(is_look, SandboxError("the host is gone"))
-        assert await attach_engine(hold.runtime, hold.delivery, ON_TURN_4) == "idle"
+        assert await attach_engine(hold.runtime, hold.delivery, hold.home, ON_TURN_4) == "idle"
         message = "the engine's socket could not be looked for: the host is gone"
         assert hold.runtime.failures == [("engine_protocol", message)]
 
@@ -476,7 +478,7 @@ def test_a_socket_that_cannot_be_looked_for_fails_the_session() -> None:
 @pytest.mark.parametrize("said", [b"not a frame\n", None])
 def test_an_attach_with_no_hello_to_read_fails_the_session(said: bytes | None) -> None:
     async def scenario(hold: Hold) -> None:
-        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, ON_TURN_4))
+        attaching = asyncio.create_task(attach_engine(hold.runtime, hold.delivery, hold.home, ON_TURN_4))
         relay = await hold.relay()
         if said is not None:
             relay.send(said)
@@ -492,9 +494,9 @@ def test_an_attach_with_no_hello_to_read_fails_the_session(said: bytes | None) -
 def test_a_start_in_a_session_whose_exec_holds_no_home_fails_with_that_cause() -> None:
     async def scenario(hold: Hold) -> None:
         hold.sandbox.home = None
-        await start_engine(hold.runtime, hold.delivery)
+        await start_engine(hold.runtime, hold.delivery, hold.home)
         assert hold.runtime.failures == [("engine_start_failed", "the session's exec holds no HOME")]
-        assert hold.sandbox.execs == []
+        assert [call.argv for call in hold.sandbox.execs] == [HOME_READ]
         assert hold.sandbox.started.empty()
 
     run(FakeSessionRuntime(), scenario)
@@ -504,8 +506,8 @@ def test_an_attach_in_a_session_whose_exec_holds_no_home_raises_that_cause() -> 
     async def scenario(hold: Hold) -> None:
         hold.sandbox.home = ""
         with pytest.raises(SessionCommandError, match=r"^the session's exec holds no HOME$"):
-            await attach_engine(hold.runtime, hold.delivery, Acknowledged(frame_id=None, turn=None))
-        assert hold.sandbox.execs == []
+            await attach_engine(hold.runtime, hold.delivery, hold.home, Acknowledged(frame_id=None, turn=None))
+        assert [call.argv for call in hold.sandbox.execs] == [HOME_READ]
         assert hold.sandbox.started.empty()
 
     run(FakeSessionRuntime(), scenario)

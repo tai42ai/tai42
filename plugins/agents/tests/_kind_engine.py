@@ -27,6 +27,7 @@ from tai42_agents.claude_code.engine.protocol import (
     UpFrame,
 )
 from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
+from tai42_agents.claude_code.kind.home import SessionHome
 
 from ._session_runtime_fake import ENGINE_HOME, FakeExecHandle, FakeSessionRuntime, FakeSessionSandbox
 from ._waits import DEADLINE_SECONDS
@@ -41,7 +42,7 @@ TOOL = BridgeToolDefinition(name="relay_send", description="Send an event", sche
 
 
 class Hold:
-    """The hold's runtime and delivery.
+    """The hold's runtime, delivery and session home.
 
     ``acted`` is each frame the kind was handed, ``reports`` each end of the relays it was told of.
     """
@@ -51,6 +52,7 @@ class Hold:
         self.acted: list[object] = []
         self.reports: list[tuple[str, str]] = []
         self.act_error: Exception | None = None
+        self.home = SessionHome()
         self.delivery = Delivery(
             runtime,
             DeliveryActs(
