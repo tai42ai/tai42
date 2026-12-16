@@ -1,4 +1,4 @@
-"""The engine's life around a rewind of a ``claude_code`` session: the engine kept running ends its Claude Code before
+"""The engine's life around a rewind of a ``claude_code`` session: the engine kept running ends its Claude Code for
 the act and stays up after it, one not kept running is brought up for the act and down after it with no failure, and
 neither needs a credential for the act."""
 

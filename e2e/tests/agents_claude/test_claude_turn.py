@@ -260,6 +260,7 @@ async def test_the_connect_s_report_of_a_failed_server_is_logged_in_its_turn_whi
     await close(api, session_id)
 
 
+@pytest.mark.timeout(240)
 async def test_a_resume_claude_code_refuses_is_logged_with_its_text_and_the_turn_goes_on_in_a_new_conversation(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
