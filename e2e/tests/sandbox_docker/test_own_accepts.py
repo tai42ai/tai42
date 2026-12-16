@@ -5,8 +5,7 @@ provider's own chain: they stand through a reload that swaps the tier chains, an
 container at its end, at the recovery that meets a container stopped outside the provider, and,
 where the netfilter helper cannot run, the end stands with the failure logged.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

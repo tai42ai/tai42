@@ -5,8 +5,7 @@ and exits. The engine then stops reading the stdin, so the write still buffered 
 the stream open: the output ends with the command's exit code within the exec's timeout, and
 the write in flight raises the closed-stream error.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

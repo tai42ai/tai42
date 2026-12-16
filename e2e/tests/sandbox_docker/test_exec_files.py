@@ -4,8 +4,7 @@ An exec whose command leaves a process holding its output ends once that process
 and leaves no output identity of its own behind in ``/tmp``: the next exec in the session lists
 only its own.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

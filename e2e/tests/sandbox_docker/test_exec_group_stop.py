@@ -8,8 +8,7 @@ the command's own exit status, and the process is gone after each. Several execs
 left such a process leave no zombie behind: the session container's init reaps what the
 wrapper keeps in each command's group.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

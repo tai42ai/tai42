@@ -1,14 +1,12 @@
 """A perpetual background task DYING on a live SUT flips ``/ready`` and self-recovers.
 
-The healthy leg (``test_dead_task_readiness``) proves ``/ready`` names no dead task
-while every perpetual task runs. This leg induces a genuine death in the running SUT and
-asserts the whole recovery chain on reality: the ``e2e_kill_perpetual_task`` probe ends a
-named run-until-cancelled lifespan task through the app's own ``_on_perpetual_task_done``
-seam, so the dead-task marker is set, ``/ready`` names the task and returns 503, and the
-process requests its own graceful exit. On the SUPERVISED recycle stack (the harness
-respawn-on-exit supervisor stands in for compose ``restart: unless-stopped``) the
-self-exited worker is respawned and rejoins the bus census at a bumped generation, and a
-fresh process readies again with the marker unset.
+This leg induces a genuine death in the running SUT and asserts the whole recovery chain on
+reality: the ``e2e_kill_perpetual_task`` probe ends a named run-until-cancelled lifespan
+task through the app's own ``_on_perpetual_task_done`` seam, so the dead-task marker is set,
+``/ready`` names the task and returns 503, and the process requests its own graceful exit.
+On the SUPERVISED recycle stack (the harness respawn-on-exit supervisor stands in for
+compose ``restart: unless-stopped``) the self-exited worker is respawned and rejoins the bus
+census at a bumped generation, and a fresh process readies again with the marker unset.
 
 Both perpetual-task-bearing processes are covered: the serve worker directly (it owns the
 ``/ready`` door, so the 503 truth is read there), and the backend runtime worker through

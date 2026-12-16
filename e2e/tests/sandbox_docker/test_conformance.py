@@ -7,11 +7,10 @@ refusals, the prepared environment, and the network items on the three tiers —
 :func:`tai42_kit.sandbox.run_sandbox_conformance` against
 :class:`~tai42_sandbox_docker.provider.DockerSandbox` connected to the rootless-dind engine the
 harness ``sandbox`` compose profile stands up, its ledger on the job's Redis. The network probes
-dial the profile's private listener and public peers from inside each session
-(``_support.NETWORK_PROBE``); ``TAI_SANDBOX_INTERNAL_CIDRS`` names the profile's private network.
+dial the profile's private listener and public peers from inside each session;
+``TAI_SANDBOX_INTERNAL_CIDRS`` names the profile's private network.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

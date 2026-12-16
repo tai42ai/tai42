@@ -3,8 +3,7 @@
 The environment is an image on the engine, tagged by its key and carrying the environment's
 markers, which the provider's listing reads.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

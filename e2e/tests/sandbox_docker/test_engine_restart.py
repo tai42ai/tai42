@@ -7,8 +7,7 @@ installs the filter again, and so does a prepare's build. The recovery after the
 the sessions that ran across it: their stopped containers removed, the persistent row asleep with
 its volumes kept and woken with its workspace's content, the ephemeral row removed.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

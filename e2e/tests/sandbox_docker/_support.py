@@ -1,15 +1,13 @@
 """Shared coordinates and the live-engine harness for the docker-gated sandbox leg.
 
 This module is imported ONLY when the ``sandbox_docker`` collection gate is on
-(``TAI_E2E_SANDBOX_DOCKER=1`` feeds ``HarnessSettings.sandbox_docker``, which the
-parent ``tests/conftest.py`` passes to ``gated_collect_ignore``). With the gate off
+(``TAI_E2E_SANDBOX_DOCKER=1`` feeds ``HarnessSettings.sandbox_docker``). With the gate off
 the whole directory stays out of collection, so the real
 ``tai42_sandbox_docker`` provider is never imported when docker is absent — the
 suite cannot break a bare ``pytest`` run.
 
 The provider registers itself against ``tai42_app`` as an import side effect, so a
-recording stub app is bound HERE first — the same bind-before-import the plugin's
-own unit conftest does — before the provider module loads. Nothing else in the
+recording stub app is bound HERE first, before the provider module loads. Nothing else in the
 pytest process touches ``tai42_app`` (the SUT app runs in the harness's spawned
 subprocesses, never in-process), so the stub bind is inert for every other suite.
 

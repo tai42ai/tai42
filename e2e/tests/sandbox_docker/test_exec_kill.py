@@ -9,8 +9,7 @@ the kill stops that child too. The last kills a command that writes without paus
 lands with part of an output frame received: its output still ends with the killed status,
 never an error.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

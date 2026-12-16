@@ -7,8 +7,7 @@ included. The kill reports what it found as a line of its own output, which the 
 still delivers, so the deadline's stop does not wait on the engine: once the reader reads
 on, the exec times out at once, its kill noted as failed nowhere.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

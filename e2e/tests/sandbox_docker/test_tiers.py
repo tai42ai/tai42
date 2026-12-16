@@ -5,8 +5,7 @@ through the engine's resolver; and a reload to an allow-list of two public addre
 running ``egress`` session, which then reaches both and no other public address, until a reload
 to no list opens it again.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

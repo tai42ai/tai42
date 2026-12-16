@@ -5,8 +5,7 @@ no version payload, its mTLS client identity being the only way in; the session 
 credential and no engine socket; and two sessions' workspaces are apart. What each tier reaches is
 the conformance suite's network items.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

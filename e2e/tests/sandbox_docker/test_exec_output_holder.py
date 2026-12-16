@@ -7,8 +7,7 @@ noted; and a ``kill()`` that leaves the output held ends the output at once with
 command's own exit code, which the kill read from the wrapper, though the engine records no exit
 code for an exec whose output is still held.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations

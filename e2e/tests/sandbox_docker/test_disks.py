@@ -3,8 +3,7 @@
 The workspace and the home are two named volumes of the session's key: a sleep keeps both, and
 a wake onto another tier mounts the same two in a container on that tier's network alone.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
