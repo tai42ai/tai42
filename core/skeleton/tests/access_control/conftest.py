@@ -923,3 +923,51 @@ def store_holding(monkeypatch: pytest.MonkeyPatch):
         return storage
 
     return _install
+
+
+# -- the seeded default roles, their holders and the auth backend over them ------------------
+
+
+@pytest.fixture
+async def seeded_role_store(monkeypatch: pytest.MonkeyPatch, bound_app):
+    """The in-memory versioned store holding the seeded default roles, the role caches reset."""
+    import tai42_skeleton.versioning as versioning_module
+    from tai42_skeleton.access_control import role_grants as role_grants_module
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
+
+    from .._fakes.memory_versioned_store import MemoryVersionedStore
+
+    # The route harness rebinds a minimal app when the bound one has no ``http`` seam; this keeps the fake bound.
+    bound_app.http = object()
+    mem = MemoryVersionedStore()
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
+    role_grants_module.reset_role_grants_cache()
+    reset_route_index()
+    await seed_default_roles()
+    return mem
+
+
+@pytest.fixture
+def role_holders(seeded_role_store, pg: FakeAccessControlPg) -> FakeAccessControlPg:
+    """The seeded roles with one policy holding each: ``ed`` the ``editor`` role, ``vw`` the ``viewer`` role."""
+    from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+
+    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={ROLE_POINTER_KEY: "editor"})
+    pg.add_policy("vw", scopes=["*"], condition={"content": viewer_jq()}, policy_data={ROLE_POINTER_KEY: "viewer"})
+    return pg
+
+
+@pytest.fixture
+def role_holders_auth_backend(monkeypatch: pytest.MonkeyPatch, role_holders: FakeAccessControlPg):
+    """The auth backend over the role holders' tokens ``ed`` and ``vw`` and an administrator's ``root``."""
+    from tai42_skeleton.access_control import policy as policy_module
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+
+    from ._auth_backend import TokenTableVerifier, auth_backend
+
+    role_holders.add_policy("root", scopes=["*"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    return auth_backend(TokenTableVerifier({"ed": "ed", "vw": "vw", "root": "root"}), AccessControlSettings())
