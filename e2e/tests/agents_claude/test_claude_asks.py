@@ -26,9 +26,8 @@ from tai42_e2e.stack import TaiStack
 from ._claude_support import (
     DONE,
     TAKE_OVER_CASE_TIMEOUT,
-    ask_kept,
+    answered_by_the_next_holder,
     claude_session,
-    lose_the_holder_for_good,
     sent_turn,
     signed_in,
     told_results,
@@ -181,9 +180,7 @@ async def test_an_ask_raised_before_a_take_over_is_matched_by_its_frame_and_rais
     _, asks, _, _, answer, told = _ASKS["question"]
     api, session_id, number, raised = await _asking(takeover_stack, llm_stub, uniq, asks)
     ask_id = raised["data"]["ask_id"]
-    await ask_kept(api, ask_id)
-    api = lose_the_holder_for_good(takeover_stack, api)
-    await api.post(f"/api/interactions/{ask_id}/answer", json={"answer": answer})
+    api = await answered_by_the_next_holder(takeover_stack, api, ask_id, answer)
 
     ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False

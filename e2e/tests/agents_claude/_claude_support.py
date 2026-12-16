@@ -192,6 +192,23 @@ def platform_call(tool: str, **arguments: Any) -> dict[str, Any]:
     return tool_call(f"{bridge_names.BRIDGE_TOOL_PREFIX}{tool}", **arguments)
 
 
+#: The model's reply that asks the person whether to go on.
+ASKS_TO_GO_ON: Final = tool_call(
+    "AskUserQuestion",
+    questions=[
+        {
+            "question": "Go on?",
+            "header": "Go on",
+            "options": [{"label": "yes", "description": "Go on"}, {"label": "no", "description": "Stop"}],
+            "multiSelect": False,
+        }
+    ],
+)
+
+#: The person's answer ``yes`` to ``ASKS_TO_GO_ON``.
+GO_ON: Final = {"q1": "yes"}
+
+
 def told_results(request: dict[str, Any]) -> list[tuple[str, bool]]:
     """The text and whether it is an error of each tool result the model is told in ``request``'s last message."""
     told: list[tuple[str, bool]] = []
@@ -256,7 +273,7 @@ def lose_the_holder_for_good(stack: TaiStack, api: ApiClient) -> ApiClient:
     return api.at(stack.base_url(stack.port_b))
 
 
-async def ask_kept(api: ApiClient, ask_id: str) -> None:
+async def _ask_kept(api: ApiClient, ask_id: str) -> None:
     """Wait until the ask ``ask_id`` can be answered: one its holder logged and never kept is withdrawn at a
     take-over."""
 
@@ -264,6 +281,17 @@ async def ask_kept(api: ApiClient, ask_id: str) -> None:
         return ask_id in await pending_ids(api)
 
     await wait_for_async(kept, deadline=SESSION_DEADLINE, message=f"ask {ask_id} was never kept")
+
+
+async def answered_by_the_next_holder(
+    stack: TaiStack, api: ApiClient, ask_id: str, answer: dict[str, Any]
+) -> ApiClient:
+    """Lose the session's holder for good once the ask ``ask_id`` is kept, and post ``answer`` to it through the
+    other replica; the person's client there."""
+    await _ask_kept(api, ask_id)
+    api = lose_the_holder_for_good(stack, api)
+    await api.post(f"/api/interactions/{ask_id}/answer", json={"answer": answer})
+    return api
 
 
 async def kind_events(api: ApiClient, session_id: str, turn: int) -> list[tuple[str, dict[str, Any]]]:

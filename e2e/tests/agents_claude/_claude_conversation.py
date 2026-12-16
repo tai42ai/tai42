@@ -165,9 +165,18 @@ async def folded(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id:
     whose first model call is held until Claude Code queued the turn of ``two``, sent meanwhile; that call's tool call
     ends the round ``two`` is folded at, and the turn answers ``reply to two``. The number of the turn of ``two``,
     ended. The session's template runs the shell unasked and keeps its engine running."""
-    home = engine_home(stack, session_id)
     go = await backgrounded(stack, api, llm_stub, session_id)
     llm_stub.script([tool_call("Bash", command="true", description="nothing"), reply("two")])
+    number = await queued_two(stack, api, llm_stub, session_id, go)
+    await turn_ended(api, session_id, number)
+    return number
+
+
+async def queued_two(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str, go: Path) -> int:
+    """Make ``go``, which ends the background task, with the model held, so the turn Claude Code begins at the task's
+    end waits on its first model call; send the turn of ``two`` and release the model once Claude Code queued it. The
+    number of the turn of ``two``."""
+    home = engine_home(stack, session_id)
     llm_stub.hold()
     go.touch()
     await model_held(llm_stub)
@@ -179,7 +188,6 @@ async def folded(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id:
         message=f"Claude Code of {session_id} never queued the turn of two",
     )
     llm_stub.release()
-    await turn_ended(api, session_id, number)
     return number
 
 

@@ -25,13 +25,14 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 
 from ._claude_support import (
+    ASKS_TO_GO_ON,
     BASH_ALLOWED,
     DONE,
+    GO_ON,
     TAKE_OVER_CASE_TIMEOUT,
-    ask_kept,
+    answered_by_the_next_holder,
     claude_session,
     kind_events,
-    lose_the_holder_for_good,
     model_held,
     sent_turn,
     session_workspace,
@@ -154,21 +155,12 @@ async def test_a_task_that_ends_while_a_platform_turn_runs_reaches_the_model_and
 async def test_an_engine_s_turn_running_at_a_take_over_goes_on_under_the_next_holder_and_ends_once(
     takeover_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    region = {
-        "question": "Go on?",
-        "header": "Go on",
-        "options": [{"label": "yes", "description": "Go on"}, {"label": "no", "description": "Stop"}],
-        "multiSelect": False,
-    }
-    llm_stub.script([_background(1), DONE, tool_call("AskUserQuestion", questions=[region]), DONE])
+    llm_stub.script([_background(1), DONE, ASKS_TO_GO_ON, DONE])
     api, session_id, number = await _waiting_in_the_background(takeover_stack, uniq)
     raised = await event(api, session_id, "ask")
     own = raised["turn"]
     assert own == number + 1
-    ask_id = raised["data"]["ask_id"]
-    await ask_kept(api, ask_id)
-    api = lose_the_holder_for_good(takeover_stack, api)
-    await api.post(f"/api/interactions/{ask_id}/answer", json={"answer": {"q1": "yes"}})
+    api = await answered_by_the_next_holder(takeover_stack, api, raised["data"]["ask_id"], GO_ON)
 
     ended = await turn_ended(api, session_id, own, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False

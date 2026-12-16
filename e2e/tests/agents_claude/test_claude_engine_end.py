@@ -19,6 +19,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 from ._claude_support import (
+    ASKS_TO_GO_ON,
     BASH_ALLOWED,
     DONE,
     ENGINE_ENDED,
@@ -101,13 +102,7 @@ async def test_an_engine_killed_between_turns_is_the_session_s_error_and_the_nex
 async def test_a_question_in_flight_at_the_engine_s_end_is_withdrawn_and_nothing_of_it_reaches_the_next_engine(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    question = {
-        "question": "Go on?",
-        "header": "Go on",
-        "options": [{"label": "yes", "description": "Go on"}, {"label": "no", "description": "Stop"}],
-        "multiSelect": False,
-    }
-    llm_stub.script([tool_call("AskUserQuestion", questions=[question]), DONE])
+    llm_stub.script([ASKS_TO_GO_ON, DONE])
     api = await signed_in(claude_agent_stack, uniq)
     session_id = await claude_session(api, uniq)
     number = await sent_turn(api, session_id, "ask")
