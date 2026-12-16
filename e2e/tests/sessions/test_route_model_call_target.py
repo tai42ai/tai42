@@ -5,8 +5,9 @@ what it was handed under its ``key`` and marks the turn's hand-over receipt at i
 The thread's missed lines are the operator's sends on the address's thread.
 
 Cases: with no program the call is handed ``{input: {text, attachments, unseen}}`` and the address's thread, a missed
-line handed once; a failure before its write, and a stop by a newer message before it, each with three missed lines,
-taking the stamp back and the next turn handed the lines, and a stop after its write leaving the stamp; a saved call
+line handed once; a failure before its write, and a stop by a newer message before it on a route delivering every
+message, each with three missed lines, taking the stamp back and the next turn handed the lines and the message, and a
+stop after its write leaving the stamp; a saved call
 baking ``thread`` keeping it, two addresses sharing it; and a route that gathers a text and then a photo into one call
 with both, in order.
 """
@@ -98,15 +99,28 @@ def _scripted_start(key: str, ending: str, hold: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("ending", "hold", "stamp_stands"),
+    ("ending", "hold", "overlap", "second_text", "stamp_stands"),
     [
-        pytest.param("fail-before-write", "none", False, id="failed before its write"),
-        pytest.param("answer", "before-write", False, id="stopped before its write"),
-        pytest.param("answer", "after-write", True, id="stopped after its write"),
+        pytest.param("fail-before-write", "none", {}, "second", False, id="failed before its write"),
+        pytest.param(
+            "answer",
+            "before-write",
+            {"running": "cancel", "deliver": "all"},
+            "first\n\nsecond",
+            False,
+            id="stopped before its write",
+        ),
+        pytest.param("answer", "after-write", {"running": "cancel"}, "second", True, id="stopped after its write"),
     ],
 )
 async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(
-    ownership_stack: TaiStack, uniq: Callable[[str], str], ending: str, hold: str, stamp_stands: bool
+    ownership_stack: TaiStack,
+    uniq: Callable[[str], str],
+    ending: str,
+    hold: str,
+    overlap: dict[str, str],
+    second_text: str,
+    stamp_stands: bool,
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
     key = uniq("model-call")
@@ -119,7 +133,7 @@ async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(
         _MODEL_CALL,
         runs_as,
         start_expr={"content": _scripted_start(key, ending, hold)},
-        overlap={"running": "cancel"} if stops else {},
+        overlap=overlap,
     )
     user = uniq("mc-user")
     await route_message(api, route, user, "zero", wait_seconds=20)
@@ -132,7 +146,7 @@ async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(
     first = await _answered(api, route, sent["message_id"])
     if not stops:
         await route_message(api, route, user, "second", wait_seconds=0)
-    handed_second = await _handed(ownership_stack, key, "second")
+    handed_second = await _handed(ownership_stack, key, second_text)
     stamped = (await ownership_stack.api().get(f"/api/conversations/{route}/messages/{sent['message_id']}"))[
         "memory_appended"
     ]
@@ -144,6 +158,7 @@ async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(
         assert _lines(handed_second) == []
     elif stops:
         assert _lines(handed_second) == missed
+        assert handed_second["input"]["text"] == "first\n\nsecond"
     else:
         assert first["answer_status"] == "error"
         assert _lines(handed_second) == [*missed, ("user", "first"), ("assistant", first["answer"])]

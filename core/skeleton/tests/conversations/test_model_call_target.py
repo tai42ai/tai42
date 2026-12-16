@@ -248,15 +248,13 @@ class _HeldModelCall(_ModelCall):
         return "never"
 
 
-@pytest.mark.parametrize(("marks", "handed_again"), [(False, True), (True, False)], ids=["before", "after"])
-async def test_a_stop_by_a_newer_message_takes_the_stamp_back_only_before_the_write(
-    conversations_env, monkeypatch, marks, handed_again
-):
+async def _stop_the_second_by_a_third(
+    conversations_env, monkeypatch, tools: _HeldModelCall, overlap: OverlapPolicy
+) -> tuple[ConversationRecord, ConversationRecord]:
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
     conversations_env.seed_route("model-line")
-    tools = _HeldModelCall(marks=marks)
-    _serve(monkeypatch, tools, _route(overlap=OverlapPolicy(running="cancel")))
+    _serve(monkeypatch, tools, _route(overlap=overlap))
 
     failed = await _turn("first", "P1")
     stopped = await _accept("second", "P2")
@@ -267,9 +265,30 @@ async def test_a_stop_by_a_newer_message_takes_the_stamp_back_only_before_the_wr
 
     record = await _store().get_record(stopped)
     assert record is not None
-    assert (record.memory_appended is None) is handed_again
-    first_lines = [("user", "first"), ("assistant", failed.answer)]
-    assert _lines(tools.calls[2]) == (first_lines if handed_again else [])
+    return failed, record
+
+
+async def test_a_stop_by_a_newer_message_before_the_write_hands_the_lines_and_the_message_to_the_next_turn(
+    conversations_env, monkeypatch
+):
+    tools = _HeldModelCall(marks=False)
+    failed, stopped = await _stop_the_second_by_a_third(
+        conversations_env, monkeypatch, tools, OverlapPolicy(running="cancel", deliver="all")
+    )
+
+    assert stopped.memory_appended is None
+    assert _lines(tools.calls[2]) == [("user", "first"), ("assistant", failed.answer)]
+    assert tools.calls[2]["input"]["text"] == "second\n\nthird"
+
+
+async def test_a_stop_by_a_newer_message_after_the_write_keeps_the_stamp(conversations_env, monkeypatch):
+    tools = _HeldModelCall(marks=True)
+    _, stopped = await _stop_the_second_by_a_third(
+        conversations_env, monkeypatch, tools, OverlapPolicy(running="cancel")
+    )
+
+    assert stopped.memory_appended is not None
+    assert _lines(tools.calls[2]) == []
 
 
 async def test_a_start_program_setting_thread_fails_the_turn_where_the_target_exposes_it(

@@ -33,6 +33,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import record as record_module
+from tai42_skeleton.conversations.turn.unseen import _status
 from tai42_skeleton.utils.redis_typing import awaited
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
@@ -173,10 +174,8 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
 
 
 def _is_superseded(record: ConversationRecord) -> bool:
-    """Whether ``record`` sits at a superseded overlap outcome on either door."""
-    if record.delivery_status is DeliveryStatus.SUPERSEDED:
-        return True
-    return record.delivery_status is DeliveryStatus.PENDING_DELIVERY and record.answer_status == "superseded"
+    """Whether ``record``'s overlap outcome is ``superseded`` on either door, at any delivery state of its marker."""
+    return _status(record) == "superseded"
 
 
 async def _persist_overlap(store, record: ConversationRecord) -> int:
