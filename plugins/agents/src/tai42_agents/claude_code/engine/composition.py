@@ -440,10 +440,11 @@ class Engine:
         error = None if task.cancelled() else task.exception()
         if error is None:
             return
-        if self._failure.done():
-            _logger.error("a further failure of the engine's", exc_info=error)
-        else:
+        if not self._failure.done():
             self._failure.set_exception(error)
+        elif error is not self._failure.exception():
+            # Each act that meets the loss of Claude Code raises the one error it was lost by.
+            _logger.error("a further failure of the engine's", exc_info=error)
 
 
 def _write_log_line(line: str) -> None:

@@ -7,6 +7,7 @@ run of its task: an agent resumed under its ``task_id`` is another work.
 from __future__ import annotations
 
 import asyncio
+import logging
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
@@ -17,6 +18,8 @@ from claude_agent_sdk import TaskNotificationMessage, TaskStartedMessage, TaskUp
 
 from .protocol import ABSENT, Absent, EngineEvent
 from .task_lineage import TaskLineage
+
+_logger: Final = logging.getLogger(__name__)
 
 #: The event of a work's end.
 WORK_FINISHED: Final = "background.finished"
@@ -162,6 +165,10 @@ class EngineTasks:
         return [self._started(task)]
 
     async def _finish(self, message: TaskNotificationMessage) -> list[BoundEvent]:
+        if message.data.get("run_id") is None and not self._is_open(message.task_id):
+            # Claude Code names the run of every task it started itself: this one an earlier Claude Code left running.
+            _logger.warning("a task an earlier Claude Code left running is over: %s", message.summary)
+            return []
         task = self._run_of(message)
         if task.finished:
             return []
@@ -208,6 +215,9 @@ class EngineTasks:
         if self._lineage.is_undecided(task_id):
             return False
         return self._lineage.is_refused(task_id) or self._runs_now(task_id)
+
+    def _is_open(self, task_id: str) -> bool:
+        return any(task.task_id == task_id and task.is_work and not task.finished for task in self._runs.values())
 
     def _runs_now(self, task_id: str) -> bool:
         return task_id in self._current_runs and not self._runs[self._current_runs[task_id]].finished

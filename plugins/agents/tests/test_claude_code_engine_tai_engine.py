@@ -453,9 +453,25 @@ async def test_a_second_failure_goes_to_the_log(caplog: pytest.LogCaptureFixture
         await life.next_message()
         holder.send(InterruptFrame(id="stop", turn=1))
         await life.requested()
+        # The stop is answered ahead of the end: each fails by an error of its own.
+        life.claude.refuse("interrupt", "it does not stop")
+        life.claude.die(3)
+        assert "it does not stop" in await _fatal_of(holder)
+        assert "a further failure of the engine's" in caplog.text
+        assert "exit code 3" in caplog.text
+
+
+@asynchronous
+async def test_one_failure_that_ends_two_acts_is_told_once(caplog: pytest.LogCaptureFixture) -> None:
+    async with a_life() as (life, holder):
+        life.claude.hold("interrupt")
+        holder.send(turn_frame(1))
+        await life.next_message()
+        holder.send(InterruptFrame(id="stop", turn=1))
+        await life.requested()
         life.claude.die(3)
         assert "exit code 3" in await _fatal_of(holder)
-        assert "a further failure of the engine's" in caplog.text
+        assert "a further failure of the engine's" not in caplog.text
 
 
 # --- The shutdown ---------------------------------------------------------------------------

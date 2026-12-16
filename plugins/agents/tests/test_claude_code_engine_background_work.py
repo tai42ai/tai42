@@ -284,6 +284,24 @@ def test_a_report_on_a_run_never_started_raises(
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("known", ["no", "in the foreground", "finished"])
+def test_the_end_of_a_task_no_run_is_named_of_and_no_work_is_open_of_makes_no_event(
+    tasks: EngineTasks, caplog: pytest.LogCaptureFixture, known: str
+) -> None:
+    async def go() -> None:
+        if known != "no":
+            await tasks.read(started("t", background=known == "finished"), 1)
+        if known == "finished":
+            await tasks.read(notified("t"), 1)
+        await tasks.read(started("another"), 1)
+        end = _message("task_notification", "t", None, status="stopped", summary="it was left", output_file="")
+        assert await tasks.read(end, None) == []
+        assert caplog.messages == ["a task an earlier Claude Code left running is over: it was left"]
+        assert tasks.open_works() == {"another-run"}
+
+    asyncio.run(go())
+
+
 def test_an_output_file_that_cannot_be_read_raises(tasks: EngineTasks, tmp_path: Path) -> None:
     async def go() -> None:
         await tasks.read(started("t"), 1)

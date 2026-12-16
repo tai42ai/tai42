@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -629,6 +630,39 @@ async def test_with_work_open_the_turn_is_failed_and_the_engine_ends() -> None:
         await assert_fatal(life, holder)
         assert codes(holder) == [(1, "engine_result_error")]
         assert [frame.turn for frame in sent(holder, TurnDoneFrame)] == [1]
+
+
+@pytest.fixture
+def engine_log(_home: None) -> Iterator[Path]:
+    """The file the engine's log lines go to, as they do where the daemon's stderr is that file."""
+    log = Path("engine.log")
+    handler = logging.FileHandler(log)
+    logging.getLogger().addHandler(handler)
+    try:
+        yield log
+    finally:
+        logging.getLogger().removeHandler(handler)
+        handler.close()
+
+
+@pytest.mark.parametrize("is_engines", [False, True])
+@asynchronous
+async def test_with_work_open_the_engines_end_tells_claude_codes_last_words(engine_log: Path, is_engines: bool) -> None:
+    async with a_life() as (life, holder):
+        await _a_first_turn_with_work(life, holder)
+        if is_engines:
+            await _in_an_unnumbered_turn(life, holder)
+            holder.send(TurnOpenedFrame(seq=sent(holder, EngineTurnFrame)[0].seq, turn=2))
+            await holder.until(lambda: (2, "message.delta", "by itself") in holder.events())
+        else:
+            holder.send(turn_frame(2))
+            await life.next_message()
+        with engine_log.open("a") as log:
+            log.write("claude: its last words\n")
+        life.claude.write_unreadable_line()
+        last = await holder.to_the_end()
+        sdks_line = f"Fatal error in message reader: {UNREADABLE_LINE}"
+        assert last == FatalFrame(message=f"{FATAL}\nclaude: its last words\n{sdks_line}")
 
 
 def _numbered(seq: int, turn: int) -> DownFrame:
