@@ -111,8 +111,7 @@ class _Server:
 
     @property
     def open_connections(self) -> int:
-        with self._server.connections_lock:
-            return len(self._server.connections)
+        return _open_connections(self._server)
 
     @property
     def listening(self) -> bool:
@@ -159,8 +158,15 @@ async def _loopback_server() -> AsyncIterator[_Server]:
             srv.stopping.set()
             srv.shutdown()
             _shut_served_connections(srv)
+            poll_until_blocking(lambda: _open_connections(srv) == 0)  # server_close joins handlers unbounded
             srv.server_close()
             poll_until_blocking(lambda: not thread.is_alive())
+
+
+def _open_connections(srv: Any) -> int:
+    """The connections the server's handlers still serve."""
+    with srv.connections_lock:
+        return len(srv.connections)
 
 
 def _shut_served_connections(srv: Any) -> None:
@@ -373,14 +379,20 @@ async def test_the_server_stops_and_ends_its_connections_when_the_release_fails(
     async def fail_release() -> None:
         raise RuntimeError("release failed")
 
+    async def request_once(target: _Server) -> dict[str, int]:
+        response = await guarded_request("GET", f"{target.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+        return {"status": response.status, "open_connections": target.open_connections}
+
     release = release_loop_bound_resources
     _allow_loopback(monkeypatch)
     monkeypatch.setitem(globals(), "release_loop_bound_resources", fail_release)
     served: _Server | None = None
+    seen: dict[str, int] = {}
     try:
         with pytest.raises(RuntimeError, match="release failed"):
             async with _loopback_server() as served:
-                await guarded_request("GET", f"{served.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+                seen = await request_once(served)
+        assert seen == {"status": 200, "open_connections": 1}
         assert served is not None
         assert not served.listening
         assert served.open_connections == 0

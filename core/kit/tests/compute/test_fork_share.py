@@ -40,7 +40,7 @@ from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.job import job_name
 from tai42_kit.compute.testing import report_to
 from tai42_kit.compute.wire_sockets import wire_sockets
-from tai42_kit.process_testing import process_exists
+from tai42_kit.process_existence import process_exists
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages

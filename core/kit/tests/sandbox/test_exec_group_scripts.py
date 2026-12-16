@@ -19,10 +19,10 @@ from pathlib import Path
 
 import pytest
 
+from tai42_kit.process_existence import process_exists
 from tai42_kit.process_testing import (
     kill_process,
     kill_process_group,
-    process_exists,
     process_has_ended,
     process_stat_fields,
 )

@@ -16,7 +16,7 @@ import threading
 from typing import cast
 
 import redis
-from tai42_kit.process_testing import process_exists
+from tai42_kit.process_existence import process_exists
 
 # Index 0 carries the ``e2e:rec:*`` probe records the SUT-side ``e2e_record``
 # tool writes; stacks are pinned to 1-15 so their FLUSHDB never wipes it.

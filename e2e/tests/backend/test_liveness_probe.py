@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tai42_kit.process_testing import process_exists
+from tai42_kit.process_existence import process_exists
 
 from tai42_e2e import Infra, spawning, wait_for_async
 from tai42_e2e.binaries import venv_console_script

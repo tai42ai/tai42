@@ -24,7 +24,8 @@ from tai42_kit.compute import (
     ComputeWorkerLostError,
     WorkerTraceback,
 )
-from tai42_kit.process_testing import loop_serves_while_a_descendant_computes, process_exists
+from tai42_kit.process_existence import process_exists
+from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from .gil_holding import BRIEF_SUBJECT, ENDLESS_SUBJECT, GIL_HOLDING_PATTERN

@@ -33,7 +33,7 @@ import signal
 from collections.abc import Callable
 
 import pytest
-from tai42_kit.process_testing import process_exists
+from tai42_kit.process_existence import process_exists
 
 from tai42_e2e import Infra, wait_for_async
 from tai42_e2e.probe_records import first_record

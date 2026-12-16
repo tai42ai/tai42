@@ -1,4 +1,4 @@
-"""The host processes a test started: killed, ended, gone or alive, holding or awaiting a lock, computing.
+"""The host processes a test started: killed, ended or gone, holding or awaiting a lock, computing.
 
 A process is named by pid or process group, a thread by name; a lock is a ``flock`` or a POSIX record lock.
 A kill sends ``SIGKILL``; a process or group already gone is the outcome asked for, never an error.
@@ -11,10 +11,11 @@ import contextlib
 import os
 import signal
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from tai42_kit.process_existence import process_exists
 from tai42_kit.time_testing import condition_holds_within_bound, poll_until
 
 __all__ = [
@@ -24,8 +25,6 @@ __all__ = [
     "kill_process_group",
     "loop_serves_while_a_descendant_computes",
     "posix_lock_pids",
-    "process_exists",
-    "process_group_alive",
     "process_has_ended",
     "process_is_gone",
     "process_stat_fields",
@@ -37,14 +36,6 @@ _SERVING_PASSES = 3
 
 # The states of a process that has exited and awaits its reaper: a zombie, or one being reaped.
 _ENDED_STATES = frozenset({"Z", "X"})
-
-
-def process_exists(pid: int) -> bool:
-    """Whether the host process ``pid`` exists; one exited but not yet reaped, or another user owns, still does.
-
-    No process has a number below one: ``kill`` reads such a number as a set of processes.
-    """
-    return pid > 0 and _signal_reaches(os.kill, pid)
 
 
 async def process_is_gone(pid: int) -> bool:
@@ -89,25 +80,6 @@ def kill_process_group(pgid: int) -> None:
 def a_thread_named(name: str) -> bool:
     """Whether a thread of this process named ``name`` is alive."""
     return any(thread.name == name for thread in threading.enumerate())
-
-
-def process_group_alive(group: int) -> bool:
-    """Whether any process of the process group ``group`` still exists, one another user owns among them.
-
-    No group has a number below one: ``killpg`` reads ``0`` as this process's own group.
-    """
-    return group > 0 and _signal_reaches(os.killpg, group)
-
-
-def _signal_reaches(send: Callable[[int, int], None], target: int) -> bool:
-    """Whether ``send`` with no signal finds ``target``; a refusal to signal it means it exists."""
-    try:
-        send(target, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 def flock_pids(path: Path) -> tuple[frozenset[int], frozenset[int]]:

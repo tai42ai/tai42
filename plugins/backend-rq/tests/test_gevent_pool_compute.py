@@ -17,7 +17,7 @@ import textwrap
 import time
 
 import pytest
-from tai42_kit.process_testing import process_group_alive
+from tai42_kit.process_existence import process_group_exists
 
 _BOUND = 60
 
@@ -63,9 +63,9 @@ def test_a_gevent_pool_worker_process_evaluates_jq_and_leaves_nothing_running() 
         assert process.returncode == 0, stderr
         assert json.loads(stdout.strip().splitlines()[-1]) == [2, 4, 6], stderr
         deadline = time.monotonic() + 5
-        while process_group_alive(process.pid) and time.monotonic() < deadline:
+        while process_group_exists(process.pid) and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert not process_group_alive(process.pid), "the process's compute pool outlived it"
+        assert not process_group_exists(process.pid), "the process's compute pool outlived it"
     finally:
-        if process_group_alive(process.pid):
+        if process_group_exists(process.pid):
             os.killpg(process.pid, signal.SIGKILL)
