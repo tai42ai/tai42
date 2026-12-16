@@ -28,6 +28,7 @@ from ._claude_support import (
     session_workspace,
     signal_claude_code,
     signed_in,
+    tool_call,
     turn_ended,
 )
 
@@ -36,9 +37,6 @@ CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
 
 #: A template's settings under which Claude Code writes the workspace's files without asking.
 WRITES: Final = {"permission_mode": "acceptEdits"}
-
-#: A template's settings under which Claude Code runs its shell without asking.
-SHELL: Final = {"settings": {"permissions": {"allow": ["Bash"]}}}
 
 #: A template's settings whose ``SessionStart`` hook says a line as Claude Code begins a conversation.
 SESSION_START_HOOK: Final = {
@@ -88,12 +86,7 @@ def reply(text: str) -> dict[str, Any]:
 
 def run_in_background(command: str) -> dict[str, Any]:
     """The model's reply that has Claude Code run ``command`` as a background task."""
-    return {
-        "tool_call": {
-            "name": "Bash",
-            "arguments": {"command": command, "description": "wait", "run_in_background": True},
-        }
-    }
+    return tool_call("Bash", command=command, description="wait", run_in_background=True)
 
 
 def waits_for(path: Path) -> str:
@@ -124,8 +117,7 @@ async def wrote(api: ApiClient, llm_stub: LlmStub, stack: TaiStack, session_id: 
     ``reply to <its text>``."""
     notes = session_workspace(stack, session_id) / NOTES
     for text in texts:
-        write = {"tool_call": {"name": "Write", "arguments": {"file_path": str(notes), "content": text}}}
-        llm_stub.script([write, reply(text)])
+        llm_stub.script([tool_call("Write", file_path=str(notes), content=text), reply(text)])
         assert await input_reply(api, session_id, text) == f"reply to {text}"
         assert notes.read_text(encoding="utf-8") == text
 

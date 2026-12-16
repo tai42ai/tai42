@@ -16,14 +16,12 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close, event
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
 
 from ._claude_conversation import (
     COMPACTED,
     NO_POINT,
     SAID,
     SESSION_START_HOOK,
-    SHELL,
     SUMMARY_TEXT,
     asked,
     cleared,
@@ -47,9 +45,11 @@ from ._claude_conversation import (
     waits_for,
 )
 from ._claude_support import (
+    BASH_ALLOWED,
     CLAUDE_CODE,
     engine_home,
     kill_engine,
+    model_held,
     sent_turn,
     session_workspace,
     turn_ended,
@@ -100,7 +100,7 @@ async def test_a_fork_after_a_turn_the_engine_died_in_unopened_and_a_later_turn_
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack
-    api, source = await conversing(stack, uniq, keep_running=True, kind_settings=SHELL)
+    api, source = await conversing(stack, uniq, keep_running=True, kind_settings=BASH_ALLOWED)
     go = session_workspace(stack, source) / "go"
     llm_stub.script([run_in_background(waits_for(go)), reply("one"), {"content": "noted"}])
     number = await sent_turn(api, source, "one")
@@ -108,7 +108,7 @@ async def test_a_fork_after_a_turn_the_engine_died_in_unopened_and_a_later_turn_
     llm_stub.hold()
     go.touch()
     # The task's end begins Claude Code's own turn, whose reply the model holds.
-    wait_for(lambda: llm_stub.held_replies == 1, deadline=60, message="Claude Code never began a turn of its own")
+    await model_held(llm_stub)
     kill_engine(stack, source)
     await engine_died(api, source)
     llm_stub.reset()
@@ -127,7 +127,7 @@ async def test_a_fork_after_an_engine_turn_s_open_was_refused_and_a_notification
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = claude_agent_stack
-    api, source = await conversing(stack, uniq, keep_running=True, kind_settings=SHELL)
+    api, source = await conversing(stack, uniq, keep_running=True, kind_settings=BASH_ALLOWED)
     first, second = (session_workspace(stack, source) / name for name in ("first", "second"))
     calls = [run_in_background(waits_for(path))["tool_call"] for path in (first, second)]
     llm_stub.script([{"tool_calls": calls}, reply("one"), {"content": "refused"}, {"content": "noted"}])

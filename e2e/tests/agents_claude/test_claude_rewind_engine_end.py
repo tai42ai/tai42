@@ -13,7 +13,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import SESSION_DEADLINE, close, event_names, events_named, state
+from tai42_e2e.session_driving import close, event_names, events_named, state
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 
@@ -38,6 +38,7 @@ from ._claude_support import (
     claude_code_pids,
     engine_home,
     kill_engine,
+    model_held,
     session_workspace,
     signal_claude_code,
     signal_engine_daemon,
@@ -144,7 +145,7 @@ async def test_a_prompt_written_under_a_cut_before_the_engine_was_killed_is_the_
     llm_stub.hold()
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "three"})
     # The prompt is in the conversation once the model is asked it.
-    wait_for(lambda: llm_stub.held_replies == 1, deadline=SESSION_DEADLINE, message="the model was never asked three")
+    await model_held(llm_stub)
     kill_engine(stack, session_id)
     await engine_died(api, session_id)
     llm_stub.reset()
