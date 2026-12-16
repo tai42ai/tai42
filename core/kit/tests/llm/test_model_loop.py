@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fastmcp.utilities.types import Image
+from fastmcp.utilities.types import Audio, Image
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.language_models.model_profile import ModelProfile
@@ -16,7 +16,7 @@ from tai42_contract.monitoring import SpanKind, StepRole, TraceContext
 from tai42_contract.tools import ClientToolError
 
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
-from tai42_kit.llm.platform_tools import media_content_block, platform_tool_handle
+from tai42_kit.llm.platform_tools import UncarriedMediaResultError, media_content_block, platform_tool_handle
 from tai42_kit.llm.stream_projection import LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
@@ -168,6 +168,18 @@ async def test_a_media_result_reaches_the_model_as_its_content_block() -> None:
     assert {key: block[key] for key in ("type", "base64", "mime_type")} == {
         key: expected[key] for key in ("type", "base64", "mime_type")
     }
+
+
+async def test_an_audio_result_ends_the_run_with_the_uncarried_media_error() -> None:
+    call = _RecordingCall(listen=Audio(data=b"wav-bytes", format="wav"))
+    model = _model(answer(tool_calls=[_call("listen", {}, "c1")]), answer("I heard it."))
+    loop = await _loop(model, call)
+
+    with pytest.raises(UncarriedMediaResultError) as raised:
+        await loop.run([HumanMessage("listen")])
+
+    assert str(raised.value) == "tool listen answered audio: the model loop carries no audio block in a tool message"
+    assert len(model.sent) == 1
 
 
 async def test_the_step_bound_counts_model_requests_and_raises_at_the_bound() -> None:

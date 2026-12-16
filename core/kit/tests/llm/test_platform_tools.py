@@ -15,6 +15,7 @@ from tai42_contract.tools import ClientToolError
 
 from tai42_kit.llm.platform_tools import (
     DuplicateToolNameError,
+    UncarriedMediaResultError,
     check_unique_tool_names,
     media_content_block,
     on_error,
@@ -91,17 +92,13 @@ async def test_any_other_failure_of_the_call_leaves_the_handle_as_it_is() -> Non
             Image(data=b"png-bytes", format="png"),
             {"type": "image", "base64": _b64(b"png-bytes"), "mime_type": "image/png"},
         ),
-        (
-            Audio(data=b"wav-bytes", format="wav"),
-            {"type": "audio", "base64": _b64(b"wav-bytes"), "mime_type": "audio/wav"},
-        ),
         (File(data=b"%PDF", format="pdf"), {"type": "file", "base64": _b64(b"%PDF"), "mime_type": "application/pdf"}),
         (
             File(data=b"plain words", format="txt"),
             {"type": "file", "base64": _b64(b"plain words"), "mime_type": "text/plain"},
         ),
     ],
-    ids=["image", "audio", "file", "text-file"],
+    ids=["image", "file", "text-file"],
 )
 def test_a_media_block_is_the_librarys_content_block_of_its_kind(media: Any, block: dict[str, Any]) -> None:
     converted = dict(media_content_block(media))
@@ -123,6 +120,17 @@ async def test_a_media_result_reaches_the_tool_message_as_its_content_block(medi
     assert {key: block[key] for key in ("type", "base64", "mime_type")} == {
         key: value for key, value in media_content_block(media).items() if key in ("type", "base64", "mime_type")
     }
+
+
+async def test_an_audio_result_raises_that_the_loop_carries_no_audio_block() -> None:
+    handle = platform_tool_handle("listen", "", _RecordingCall(result=Audio(data=b"wav-bytes", format="wav")))
+
+    with pytest.raises(UncarriedMediaResultError) as raised:
+        await handle.ainvoke(_tool_call("listen", {}))
+
+    assert str(raised.value) == "tool listen answered audio: the model loop carries no audio block in a tool message"
+    assert (raised.value.tool, raised.value.kind) == ("listen", "audio")
+    assert not isinstance(raised.value, ToolException)
 
 
 async def test_a_preset_runs_its_base_tool_with_the_fixed_kwargs_under_the_models_arguments() -> None:

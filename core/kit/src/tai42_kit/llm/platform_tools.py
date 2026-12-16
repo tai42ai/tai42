@@ -2,10 +2,12 @@
 
 A handle is a ``StructuredTool`` of the tool's name whose arguments are an open object: the call
 its caller gives, ``call(name, arguments)``, validates them. The handle returns the call's result,
-a media block (:data:`~tai42_kit.media.MediaBlock`) as the library's content block of its kind. A
-call that raises :class:`~tai42_contract.tools.ClientToolError` raises a ``ToolException`` with
-the error's text, which :func:`on_error` hands the library's ``ToolErrorMiddleware`` as an error
-tool message; every other exception leaves the handle as it is.
+an image or a file as the library's content block of its kind. An audio result raises
+:class:`UncarriedMediaResultError`: the library's tool path carries no audio block in a tool
+message, turning it into JSON text. A call that raises
+:class:`~tai42_contract.tools.ClientToolError` raises a ``ToolException`` with the error's text,
+which :func:`on_error` hands the library's ``ToolErrorMiddleware`` as an error tool message; every
+other exception leaves the handle as it is.
 """
 
 from __future__ import annotations
@@ -14,13 +16,11 @@ import base64
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
-from fastmcp.utilities.types import Audio, Image
+from fastmcp.utilities.types import Audio, File, Image
 from langchain.agents.middleware import ToolCallRequest
 from langchain_core.messages.content import (
-    AudioContentBlock,
     FileContentBlock,
     ImageContentBlock,
-    create_audio_block,
     create_file_block,
     create_image_block,
 )
@@ -34,6 +34,7 @@ from tai42_kit.media import MediaBlock
 __all__ = [
     "DuplicateToolNameError",
     "ToolCall",
+    "UncarriedMediaResultError",
     "check_unique_tool_names",
     "media_content_block",
     "on_error",
@@ -57,6 +58,16 @@ class DuplicateToolNameError(ValueError):
         super().__init__(f"duplicate tool name {name}")
 
 
+class UncarriedMediaResultError(ValueError):
+    """A tool answered a media kind the model loop carries no content block for in a tool message."""
+
+    def __init__(self, tool: str, kind: str) -> None:
+        """Name the tool and the kind of media it answered."""
+        self.tool = tool
+        self.kind = kind
+        super().__init__(f"tool {tool} answered {kind}: the model loop carries no {kind} block in a tool message")
+
+
 def check_unique_tool_names(names: Iterable[str]) -> None:
     """Raise :class:`DuplicateToolNameError` for the first name of ``names`` that an earlier one already holds."""
     seen: set[str] = set()
@@ -73,14 +84,11 @@ def on_error(exc: Exception, request: ToolCallRequest) -> str | None:
     return None
 
 
-def media_content_block(media: MediaBlock) -> ImageContentBlock | AudioContentBlock | FileContentBlock:
-    """``media`` as the library's image, audio or file content block, its data base64 with its mime type."""
+def media_content_block(media: Image | File) -> ImageContentBlock | FileContentBlock:
+    """``media`` as the library's image or file content block, its data base64 with its mime type."""
     if isinstance(media, Image):
         image = media.to_image_content()
         return create_image_block(base64=image.data, mime_type=image.mimeType)
-    if isinstance(media, Audio):
-        audio = media.to_audio_content()
-        return create_audio_block(base64=audio.data, mime_type=audio.mimeType)
     resource = media.to_resource_content().resource
     if isinstance(resource, TextResourceContents):
         data = base64.b64encode(resource.text.encode()).decode()
@@ -95,6 +103,8 @@ async def _run_call(call: ToolCall, name: str, arguments: dict[str, Any]) -> Any
     except ClientToolError as exc:
         raise ToolException(str(exc)) from exc
     if isinstance(result, MediaBlock):
+        if isinstance(result, Audio):
+            raise UncarriedMediaResultError(name, "audio")
         return [media_content_block(result)]
     return result
 
