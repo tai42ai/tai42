@@ -458,8 +458,9 @@ stays up while work is open.
 
 Claude Code may begin a turn by itself between a person's, for example when background work ends.
 The engine opens it through the platform as a turn of the session, with its origin. Where the
-platform refuses it, the refusal is written as `engine_turn_refused` and what Claude Code writes in
-that turn is dropped.
+platform refuses it, what Claude Code writes in that turn is dropped. A refusal because a turn still
+runs leaves nothing in the session's log. One that comes after the turn waited for its place is written
+as `engine_turn_refused`, and a credential that does not resolve as `credential_unresolved`.
 
 ### Model call replay
 
