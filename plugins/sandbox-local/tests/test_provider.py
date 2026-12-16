@@ -7,6 +7,7 @@ enforce, and the recovery.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import subprocess
@@ -45,6 +46,18 @@ from .fake_host import FakeHost
 def _compute_dirs(root: Path, key: str) -> list[Path]:
     """The compute directories of ``key`` under the provider's control directory."""
     return sorted(path for path in (root / ".tai-sandbox").glob(f"{key}.*") if path.is_dir())
+
+
+def _refuse_new_entries_in(monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+    """Make ``os.mkdir`` refuse a new entry in ``directory``, as the kernel does in a directory closed to writes."""
+    make_directory = os.mkdir
+
+    def refuse_in_the_directory(path: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(path).parent == directory and not os.path.lexists(path):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        make_directory(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", refuse_in_the_directory)
 
 
 async def _dead_holder_compute(root: Path, key: str) -> Path:
@@ -237,16 +250,13 @@ async def test_idempotent_adopt_keeps_existing_file(sandbox: LocalSandbox, local
         await second.destroy()
 
 
-async def test_unwritable_root_raises_naming_root(sandbox: LocalSandbox, local_root: Path) -> None:
-    if os.geteuid() == 0:
-        pytest.skip("root bypasses directory permission bits")
-    os.chmod(local_root, 0o500)
-    try:
-        with pytest.raises(SandboxError) as excinfo:
-            await sandbox.create_session(session_spec(workspace_key="denied", durability="persistent"))
-        assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
-    finally:
-        os.chmod(local_root, 0o700)
+async def test_unwritable_root_raises_naming_root(
+    sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refuse_new_entries_in(monkeypatch, local_root)
+    with pytest.raises(SandboxError) as excinfo:
+        await sandbox.create_session(session_spec(workspace_key="denied", durability="persistent"))
+    assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
 
 
 # -- capability rejection --------------------------------------------------------
@@ -523,20 +533,17 @@ async def test_the_recovery_under_another_spelling_of_the_root_leaves_a_running_
 # -- provider host-error branches ------------------------------------------------
 
 
-async def test_an_unwritable_control_directory_names_root(sandbox: LocalSandbox, local_root: Path) -> None:
+async def test_an_unwritable_control_directory_names_root(
+    sandbox: LocalSandbox, local_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An unwritable control directory makes the compute directory's ``mkdir`` fail, surfacing a
     typed error NAMING the configured root rather than a silent scratch downgrade."""
-    if os.geteuid() == 0:
-        pytest.skip("root bypasses directory permission bits")
     control = local_root / ".tai-sandbox"
     control.mkdir()
-    os.chmod(control, 0o500)
-    try:
-        with pytest.raises(SandboxError) as excinfo:
-            await sandbox.create_session(session_spec(workspace_key="eph-denied", durability="ephemeral"))
-        assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
-    finally:
-        os.chmod(control, 0o700)
+    _refuse_new_entries_in(monkeypatch, control)
+    with pytest.raises(SandboxError) as excinfo:
+        await sandbox.create_session(session_spec(workspace_key="eph-denied", durability="ephemeral"))
+    assert str(local_root) in str(excinfo.value), "the error did not name the configured root"
 
 
 # -- absolute-path containment (the contract's, every provider's) ----------------
