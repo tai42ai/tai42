@@ -163,8 +163,8 @@ def test_the_runtime_and_those_it_binds_are_the_contracts() -> None:
 def test_the_runtime_refuses_a_turn_and_a_dropped_sandbox() -> None:
     async def scenario() -> None:
         fake = FakeSessionRuntime()
-        fake.open_turn_refusal = RuntimeError("a turn is running")
-        with pytest.raises(RuntimeError, match=r"^a turn is running$"):
+        fake.open_turn_refusal = RuntimeRefused("a turn is running")
+        with pytest.raises(RuntimeRefused, match=r"^a turn is running$"):
             await fake.open_turn(EngineOrigin(kind="timer"), "engine:1")
         assert fake.sandbox is fake.compute
         fake.compute = None
