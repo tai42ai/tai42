@@ -23,7 +23,7 @@ def coordinates() -> Iterator[Coordinates]:
 def local_root(tmp_path: Path, coordinates: Coordinates, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """The provider's root for the test, the deployment's private network the private listener's address.
 
-    A session's ``PATH`` starts with this process's interpreter's directory, whose ``python`` makes a prepared
+    A session's ``PATH`` starts with this process's interpreter's directory, whose ``python3`` makes a prepared
     environment's ``venv``.
     """
     root = tmp_path / "root"
