@@ -13,8 +13,7 @@ import pytest
 
 from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.sandbox.conformance_harness import ledger_on
-from tai42_kit.sandbox.network import ReachPolicy
-from tai42_kit.sandbox.reach_in_force import put_reach_in_force
+from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 
 from . import fake_network
 from .host_tools import host_tool
@@ -64,10 +63,9 @@ def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
 
 @pytest.fixture(autouse=True)
 def open_reach() -> Iterator[None]:
-    """A reach in force with no allow-list and no engine host, as a deployment with neither builds it."""
-    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
-    yield
-    put_reach_in_force(None)
+    """Every test runs with the open reach in force."""
+    with open_reach_in_force():
+        yield
 
 
 @pytest.fixture

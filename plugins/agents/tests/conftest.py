@@ -57,7 +57,7 @@ from tai42_contract.template import ImageReference, TemplatedText, TemplateNotFo
 from tai42_contract.tools import ClientTool
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import InMemoryOtelReader
-from tai42_kit.sandbox import ReachPolicy, put_reach_in_force
+from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 
 from ._sandbox_fake import FakeSandbox, make_fake_sandbox, permissive_sandbox_policy
 
@@ -483,11 +483,10 @@ def _reset_sandbox_facets() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _open_reach() -> Iterator[None]:
-    """A reach in force with no allow-list and no engine host, as a deployment with neither builds it."""
-    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
-    yield
-    put_reach_in_force(None)
+def open_reach() -> Iterator[None]:
+    """Every test runs with the open reach in force."""
+    with open_reach_in_force():
+        yield
 
 
 @pytest.fixture(autouse=True)

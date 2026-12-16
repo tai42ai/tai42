@@ -17,10 +17,10 @@ import fakeredis
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import SandboxNetwork, SandboxSessionSpec
-from tai42_kit.sandbox import ClaimRenewal, ProviderRef, put_reach_in_force
+from tai42_kit.sandbox import ClaimRenewal, ProviderRef
 from tai42_kit.sandbox.conformance_harness import ledger_on, no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionRow
-from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 from tai42_kit.time_testing import poll_until
 
 
@@ -58,10 +58,9 @@ def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
 
 @pytest.fixture(autouse=True)
 def open_reach() -> Iterator[None]:
-    """A reach in force with no allow-list and no engine host, as a deployment with neither builds it."""
-    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
-    yield
-    put_reach_in_force(None)
+    """Every test runs with the open reach in force."""
+    with open_reach_in_force():
+        yield
 
 
 @pytest.fixture

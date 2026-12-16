@@ -73,7 +73,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.doors import register_door
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.sandbox.conformance_harness import ledger_on
-from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
 
@@ -314,10 +314,9 @@ def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
 
 @pytest.fixture
 def open_reach() -> Iterator[None]:
-    """A sandbox reach in force with no allow-list and no engine host, as a deployment with neither builds it."""
-    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
-    yield
-    put_reach_in_force(None)
+    """The open reach in force for the test."""
+    with open_reach_in_force():
+        yield
 
 
 @pytest.fixture(autouse=True)
