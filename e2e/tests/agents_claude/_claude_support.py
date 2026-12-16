@@ -26,14 +26,15 @@ from tai42_e2e.engine_home_files import engine_home_in
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import CLAUDE_CODE
+from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
     events,
     events_named,
+    holding_process,
     opened,
     person,
-    state,
     template,
 )
 from tai42_e2e.stack import TaiStack
@@ -240,24 +241,29 @@ async def turn_started(
     return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never started turn {turn}")
 
 
-#: The bound of a case that loses its holder: the take-over's own deadline, then a wake and a turn.
+#: The bound of a case that loses its holder: the take-over's own deadline, beside the case's other waits.
 TAKE_OVER_CASE_TIMEOUT: Final = TAKE_OVER_DEADLINE + 2 * SESSION_DEADLINE + 60
 
 
-async def lost_with_its_compute(api: ApiClient, session_id: str, turn: int, llm_stub: LlmStub) -> None:
-    """Assert the take-over of a session whose holder was lost while turn ``turn`` ran.
+def lose_the_holder_for_good(stack: TaiStack, api: ApiClient) -> ApiClient:
+    """Kill the worker holding the session and leave it down; ``api``'s person through the other replica, whose walk
+    takes the session over.
 
-    The compute's holder is the lost worker, so the compute and its engine ended with it. The next holder ended the
-    turn ``worker lost`` with its error, the session stays idle, and the next input wakes a compute and runs its turn.
+    The fake sandbox records the worker that made a compute as its holder, and a worker that boots removes each
+    compute whose holder no longer runs, its engine with it: the engine goes on only while the lost worker stays down.
     """
-    ended = await turn_ended(api, session_id, turn, deadline=TAKE_OVER_DEADLINE)
-    assert (ended["data"]["stopped"], ended["data"]["cause"]) == (True, "worker lost")
-    errors = [frame["data"] for frame in await events_named(api, session_id, "error") if frame["turn"] == turn]
-    assert {"code": "worker_lost", "message": f"turn {turn} was lost with its worker"} in errors
-    await state(api, session_id, "idle")
-    llm_stub.script([DONE])
-    after = await sent_turn(api, session_id, "again")
-    assert (await turn_ended(api, session_id, after))["data"]["stopped"] is False
+    stack.kill(holding_process(stack))
+    return api.at(stack.base_url(stack.port_b))
+
+
+async def ask_kept(api: ApiClient, ask_id: str) -> None:
+    """Wait until the ask ``ask_id`` can be answered: one its holder logged and never kept is withdrawn at a
+    take-over."""
+
+    async def kept() -> bool:
+        return ask_id in await pending_ids(api)
+
+    await wait_for_async(kept, deadline=SESSION_DEADLINE, message=f"ask {ask_id} was never kept")
 
 
 async def kind_events(api: ApiClient, session_id: str, turn: int) -> list[tuple[str, dict[str, Any]]]:

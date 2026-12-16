@@ -1,9 +1,7 @@
 """The delivery of a ``claude_code`` engine's frames on the holder's side, its engine and Claude Code real and its model
-scripted: a turn at a take-over lost with the fake sandbox's compute, which ends with the worker that holds it, its
-question withdrawn and nothing of it handed, a relay that ends at the kind's own output bound followed by the next with
-every frame written once in order, and a frame past the frame bound read whole from its file. A turn going on across
-a take-over, its answer handed once and its figures summed once, needs a compute that outlives its holder, which no
-host-process provider has."""
+scripted: a turn going on across a take-over with its answer handed once and its figures summed once, a relay that ends
+at the kind's own output bound followed by the next with every frame written once in order, and a frame past the frame
+bound read whole from its file."""
 
 from __future__ import annotations
 
@@ -14,19 +12,22 @@ import pytest
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, event, events_named, lose_the_holder, state
+from tai42_e2e.session_driving import TAKE_OVER_DEADLINE, close, event, events_named, state
 from tai42_e2e.stack import TaiStack
 
 from ._claude_support import (
     BASH_ALLOWED,
     TAKE_OVER_CASE_TIMEOUT,
+    ask_kept,
     claude_session,
     kind_events,
-    lost_with_its_compute,
+    lose_the_holder_for_good,
     ran_turn,
     sent_turn,
     signed_in,
+    told_results,
     tool_call,
+    turn_ended,
 )
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
@@ -48,8 +49,8 @@ def small_relay_stack(claude_agent_stack: TaiStack) -> Iterator[TaiStack]:
 
 
 @pytest.mark.timeout(TAKE_OVER_CASE_TIMEOUT)
-@pytest.mark.needs("process:restart", "mutable")
-async def test_a_turn_at_a_take_over_is_lost_with_the_compute_and_hands_nothing(
+@pytest.mark.needs("topology:replicas", "process:restart", "mutable")
+async def test_a_turn_across_a_take_over_hands_its_answer_once_and_sums_its_figures_once(
     takeover_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     question = {
@@ -69,14 +70,22 @@ async def test_a_turn_at_a_take_over_is_lost_with_the_compute_and_hands_nothing(
     session_id = await claude_session(api, uniq, keep_running=True)
     number = await sent_turn(api, session_id, "go")
     raised = await event(api, session_id, "ask")
-    lose_the_holder(takeover_stack)
+    ask_id = raised["data"]["ask_id"]
+    await ask_kept(api, ask_id)
+    api = lose_the_holder_for_good(takeover_stack, api)
+    await api.post(f"/api/interactions/{ask_id}/answer", json={"answer": {"q1": "yes"}})
 
-    await lost_with_its_compute(api, session_id, number, llm_stub)
-    withdrawn = [frame["data"] for frame in await events_named(api, session_id, "ask.withdrawn")]
-    assert withdrawn == [{"ask_id": raised["data"]["ask_id"], "cause": "worker lost"}]
-    assert "message.final" not in [name for name, _ in await kind_events(api, session_id, number)]
-    assert (await events_named(api, session_id, "turn.ended"))[0]["turn"] == number
-    assert len(await events_named(api, session_id, "ask")) == 1
+    ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
+    assert ended["data"]["stopped"] is False
+    _, after = llm_stub.message_turns
+    ((text, is_error),) = told_results(after)
+    assert ("yes" in text, is_error) == (True, False)
+    logged = await kind_events(api, session_id, number)
+    assert [name for name, _ in logged] == ["tool.call", "tool.result", "message.final", "usage"]
+    (_, final), (_, usage) = logged[-2:]
+    assert final == {"text": "done", "structured": None}
+    assert (usage["input_tokens"], usage["output_tokens"]) == (15, 3)
+    assert len(await events_named(api, session_id, "turn.ended")) == 1
     await close(api, session_id)
 
 

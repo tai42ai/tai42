@@ -1,9 +1,7 @@
 """The turns a ``claude_code`` engine opens of its own, on the holder's side, its engine and Claude Code real and its
 model scripted: one a background task's end begins, opened with no kind and named at its end by the kind Claude Code
 gives it, two opened in order, one whose credential no longer resolves refused with the refusal's text, a task ending
-while a platform turn runs, and one running at a take-over lost with the fake sandbox's compute, which ends with the
-worker that holds it. An own turn going on across a take-over needs a compute that outlives its holder, which no
-host-process provider has."""
+while a platform turn runs, and one going on across a take-over."""
 
 from __future__ import annotations
 
@@ -17,10 +15,10 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
+    TAKE_OVER_DEADLINE,
     close,
     event,
     events_named,
-    lose_the_holder,
     state,
 )
 from tai42_e2e.stack import TaiStack
@@ -30,9 +28,10 @@ from ._claude_support import (
     BASH_ALLOWED,
     DONE,
     TAKE_OVER_CASE_TIMEOUT,
+    ask_kept,
     claude_session,
     kind_events,
-    lost_with_its_compute,
+    lose_the_holder_for_good,
     model_held,
     sent_turn,
     session_workspace,
@@ -151,8 +150,8 @@ async def test_a_task_that_ends_while_a_platform_turn_runs_reaches_the_model_and
 
 
 @pytest.mark.timeout(TAKE_OVER_CASE_TIMEOUT)
-@pytest.mark.needs("process:restart", "mutable")
-async def test_an_engine_s_turn_running_at_a_take_over_is_lost_with_the_compute_and_ends_once(
+@pytest.mark.needs("topology:replicas", "process:restart", "mutable")
+async def test_an_engine_s_turn_running_at_a_take_over_goes_on_under_the_next_holder_and_ends_once(
     takeover_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     region = {
@@ -166,10 +165,13 @@ async def test_an_engine_s_turn_running_at_a_take_over_is_lost_with_the_compute_
     raised = await event(api, session_id, "ask")
     own = raised["turn"]
     assert own == number + 1
-    lose_the_holder(takeover_stack)
+    ask_id = raised["data"]["ask_id"]
+    await ask_kept(api, ask_id)
+    api = lose_the_holder_for_good(takeover_stack, api)
+    await api.post(f"/api/interactions/{ask_id}/answer", json={"answer": {"q1": "yes"}})
 
-    await lost_with_its_compute(api, session_id, own, llm_stub)
-    started = [frame["turn"] for frame in await events_named(api, session_id, "turn.started")]
-    assert started[:2] == [number, own]
-    assert [frame["turn"] for frame in await events_named(api, session_id, "turn.ended")] == started
+    ended = await turn_ended(api, session_id, own, deadline=TAKE_OVER_DEADLINE)
+    assert ended["data"]["stopped"] is False
+    assert [frame["turn"] for frame in await events_named(api, session_id, "turn.started")] == [number, own]
+    assert [frame["turn"] for frame in await events_named(api, session_id, "turn.ended")] == [number, own]
     await close(api, session_id)

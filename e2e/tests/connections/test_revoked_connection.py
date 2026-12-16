@@ -99,8 +99,9 @@ async def test_an_owner_s_revoked_connection_refuses_the_turn_naming_it_with_the
     stack = ownership_stack
     owner, _token, api = _owner(stack, uniq)
     await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-revoked-turn"})
-    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings={"report_credentials": True})
     await _ended_and_enabled(stack, owner)
+    # The end passed the owner's templates to the administrator, so the owner writes this one after it.
+    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings={"report_credentials": True})
 
     stack.restart_with_env({SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})})
     try:
