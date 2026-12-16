@@ -1,13 +1,16 @@
-"""``langchain_deep_agent`` over the REAL ``sandbox-local`` provider.
+"""``langchain_deep_agent`` over the REAL direct/host ``sandbox-local`` provider.
 
 The deep agent's durable scratch backend roots its file tree at
-``{session.workspace_path}/project``, so a run drives the built-in ``write_file`` /
-``read_file`` tools straight onto the local session's workspace. A write-then-read round-trip
-shows the deep agent's write and its read reach the same file over ``sandbox-local``. Fully
-deterministic (the scripted LLM stub drives the two file-tool turns; no extra host runtime).
+``{session.workspace_path}/project`` (never a hardcoded ``/workspace``), so a run drives the
+built-in ``write_file`` / ``read_file`` tools straight onto the direct provider's host-dir
+workspace. A write-then-read round-trip proves the deep agent is provider-agnostic and that
+its file ops resolve workspace-relative against ``sandbox-local`` — it would FAIL under the
+old hardcoded ``/workspace/project`` root. Fully deterministic (the scripted LLM stub drives
+the two file-tool turns; no extra host runtime).
 
 This deterministic leg drives a TOOL-FACE run (no ``thread_id``): its scratch is a fresh
-ephemeral session's workspace. The cross-session DURABILITY of a persistent
+ephemeral host workspace, which is all that is needed to exercise the workspace-relative
+resolution over the direct provider. The cross-session HOST-DIR DURABILITY of a persistent
 workspace is proven directly against the provider in ``test_sandbox_local_durability.py``.
 """
 
@@ -60,6 +63,6 @@ async def test_deep_agent_scratch_round_trips_through_the_local_provider(
     # write_file turn + read_file turn + synthesis = three model round-trips.
     assert len(requests) == 3, f"expected 3 LLM round-trips, saw {len(requests)}"
     # The token is nowhere in the prompt, so it can only reach the third completion as the
-    # read_file tool result — proving the write and its read resolved to the SAME
-    # workspace under the local provider.
+    # read_file tool result — proving the write and its read resolved to the SAME host-dir
+    # workspace under the direct provider.
     assert token in json.dumps(requests[2]), "the read-back scratch never reached the model over the local provider"
