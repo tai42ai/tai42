@@ -41208,6 +41208,16 @@
             },
             "description": "Unsupported media type."
           },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
           "503": {
             "content": {
               "application/json": {

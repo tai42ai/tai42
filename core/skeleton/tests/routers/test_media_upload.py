@@ -9,12 +9,14 @@ import pytest
 from tai42_contract.interactions import MediaKind, MediaStoreUnavailableError
 
 from tai42_skeleton.interactions.media_ingest import MediaOverCapError, MediaTypeRefusedError
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.routers import media as router
 
 from .._http_responses import response_json
 from .interactions._harness import make_request
 
 _BOUNDARY = "xyz"
+_NO_METADATA_BACKEND = "inbound media metadata requires the redis conversations backend"
 
 
 def _multipart(*, with_file: bool = True) -> bytes:
@@ -63,6 +65,7 @@ async def test_a_file_is_ingested_as_the_caller_s_pending_media(ingest: dict[str
         (MediaOverCapError("over", cap=10), 413, "the file exceeds the media read bound (10 bytes)"),
         (MediaTypeRefusedError("no", mime="text/html"), 415, "text/html is not an accepted media type"),
         (MediaStoreUnavailableError("no blob provider"), 503, "no blob provider"),
+        (NotSupportedError(_NO_METADATA_BACKEND), 501, _NO_METADATA_BACKEND),
     ],
 )
 async def test_each_refusal_answers_its_status(
