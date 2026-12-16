@@ -235,7 +235,7 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
     return False
 
 
-async def _turn_away(r: Redis, store: InteractionStore, due: ContinuationDue | KillDue) -> None:
+async def _move_record_deadline(r: Redis, store: InteractionStore, due: ContinuationDue | KillDue) -> None:
     """An attempt on ``due`` met a live drive: move its deadline one horizon on, and do nothing else."""
     logger.info("interaction %s: a live drive turned its owed attempt away; its deadline moves", due.interaction_id)
     await store.mark_drive_alive(r, due, interactions_settings().idle_ttl_seconds)
@@ -304,7 +304,7 @@ async def _redeliver_one_continuation(r: Redis, store: InteractionStore, interac
     try:
         await deliver_park_giveup(store, due)
     except DriveInProgressError:
-        await _turn_away(r, store, due)
+        await _move_record_deadline(r, store, due)
         return False
     except Exception:
         logger.error(
@@ -326,7 +326,7 @@ async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: Continu
     try:
         await close_abandoned_resume(store, due)
     except DriveInProgressError:
-        await _turn_away(r, store, due)
+        await _move_record_deadline(r, store, due)
         return
     await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
     logger.error(
@@ -418,7 +418,7 @@ async def _redeliver_one_kill(r: Redis, store: InteractionStore, interaction_id:
         )
         alive = False
     if alive:
-        await _turn_away(r, store, due)
+        await _move_record_deadline(r, store, due)
         return True
     standing = await store.read_kill_due(r, interaction_id)
     if standing is not None and _now_ms() >= standing.deadline_ms:
@@ -437,7 +437,7 @@ async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) 
     try:
         await close_kill_at_bound(store, due)
     except DriveInProgressError:
-        await _turn_away(r, store, due)
+        await _move_record_deadline(r, store, due)
         return
     await _emit_kill_abandoned(due.interaction_id, due.run_delivery_id)
     logger.error(
