@@ -12,7 +12,7 @@ import pytest
 import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import states as states_ops
+from tai42_skeleton.operations import state_templates as state_templates_ops
 
 from .._fakes.stored_programs import InstalledPrograms, install_stored_programs
 
@@ -70,7 +70,7 @@ async def installed(monkeypatch: pytest.MonkeyPatch) -> tuple[InstalledPrograms,
     )
     for index in range(_BLOBS):
         programs.store.items[f"media/blob{index:05d}.bin"] = b"\xff\xfe" + bytes([index % 256])
-    await states_ops.put_state_template(
+    await state_templates_ops.put_state_template(
         "t", {"schema": _SCHEMA, "template_jq": {"top": {"purpose": "input", "jq": {"id": _TOP}}}}
     )
     calls = _Calls()

@@ -56,11 +56,24 @@ async def install_templates(
     for doc, _jq in entries:
         await service.refuse_existing_template(doc.name, replace=replace)
 
+    async with checked_library_write(templates_library_changes(entries, library_files)) as write:
+        return await service.put_templates([doc for doc, _jq in entries], replace=replace, before_write=write.commit)
+
+
+def templates_library_changes(
+    entries: Sequence[tuple[StateTemplateDocument, str | None]],
+    library_files: Callable[[frozenset[str]], JqLibraryChanges] = _no_files,
+) -> Callable[[frozenset[str]], JqLibraryChanges]:
+    """The library changes of installing every ``(document, jq)`` of ``entries`` beside ``library_files``.
+
+    Called with every stored library id, it answers the changes ``library_files`` makes of them with each ``jq`` as
+    its document's jq file, ``None`` removing it.
+    """
+
     def changes(stored: frozenset[str]) -> JqLibraryChanges:
         return {**library_files(stored), **{template_file_id(doc.name): jq for doc, jq in entries}}
 
-    async with checked_library_write(changes) as write:
-        return await service.put_templates([doc for doc, _jq in entries], replace=replace, before_write=write.commit)
+    return changes
 
 
 async def install_template(
@@ -87,4 +100,10 @@ def register_states_jq_library_referee() -> None:
     tai42_app.storage.register_jq_library_referee(instance.app.states.jq_library_referee)
 
 
-__all__ = ["install_template", "install_templates", "register_states_jq_library_referee", "uninstall_template"]
+__all__ = [
+    "install_template",
+    "install_templates",
+    "register_states_jq_library_referee",
+    "templates_library_changes",
+    "uninstall_template",
+]

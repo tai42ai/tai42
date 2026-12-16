@@ -26,7 +26,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
-from .._fakes.template_holders import app_held_by, app_held_templates, app_write_refused_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 from ..template.test_resource_manager import _InMemoryStorage
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 

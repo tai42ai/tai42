@@ -26,7 +26,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.reads import template_reads
 
-from ..template._manager_fixtures import _InMemoryStorage, _no_holders
+from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _no_write_refusals
 
 _FILES = {
     "jq-library/files/base.jq": "def base: 5;",
@@ -45,7 +45,12 @@ class _Stored:
         self.store = _InMemoryStorage(items)
         registry.register_storage(lambda: self.store)  # type: ignore[arg-type]
         self.holder = StoredJqLibrary(lambda: self.manager)
-        self.manager = ResourceManager(registry.provider, on_evicted=self.holder.evicted, held_by=_no_holders)
+        self.manager = ResourceManager(
+            registry.provider,
+            on_evicted=self.holder.evicted,
+            held_templates=_no_holders,
+            write_refused_by=_no_write_refusals,
+        )
 
     def loads_of(self, path: str) -> int:
         return self.store.loads.count(path)
@@ -206,7 +211,9 @@ async def test_a_load_inside_a_callers_reads_block_records_nothing_of_the_librar
 
 
 async def test_with_no_storage_provider_there_is_no_library() -> None:
-    manager = ResourceManager(None, on_evicted=lambda _eviction: None, held_by=_no_holders)
+    manager = ResourceManager(
+        None, on_evicted=lambda _eviction: None, held_templates=_no_holders, write_refused_by=_no_write_refusals
+    )
     assert await StoredJqLibrary(lambda: manager).current() is NO_LIBRARY
 
 

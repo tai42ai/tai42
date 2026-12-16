@@ -29,7 +29,7 @@ from tai42_kit.utils.data.jq_worker import compile_job
 import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.operations import ConflictError, OperationFailedError, ValidationRejectedError
-from tai42_skeleton.operations import states as states_ops
+from tai42_skeleton.operations import state_templates as state_templates_ops
 from tai42_skeleton.states import db as states_db
 
 from .._fakes.stored_programs import InstalledPrograms, install_stored_programs, restore_backup, storage_rows
@@ -72,7 +72,7 @@ async def installed(monkeypatch: pytest.MonkeyPatch) -> InstalledPrograms:
             _PART_B: _GOOD_INPUT,
         },
     )
-    await states_ops.put_state_template("t", _INPUT_TEMPLATE)
+    await state_templates_ops.put_state_template("t", _INPUT_TEMPLATE)
     programs.bus.publish_calls.clear()
     return programs
 
@@ -185,7 +185,7 @@ async def test_the_templates_door_refusal_names_the_template_the_site_and_the_co
 async def test_the_declarations_check_and_the_reconcile_programs_judge_a_write_of_their_text(
     installed: InstalledPrograms, path: str, site: str, refusal: str
 ) -> None:
-    await states_ops.put_state_template("d", _CHECK_AND_RECONCILE_TEMPLATE)
+    await state_templates_ops.put_state_template("d", _CHECK_AND_RECONCILE_TEMPLATE)
     before = _stored(installed, path)
 
     with pytest.raises(ConflictError) as caught:
@@ -199,7 +199,7 @@ async def test_the_declarations_check_and_the_reconcile_programs_judge_a_write_o
 async def test_bad_jq_over_a_text_a_program_body_includes_at_depth_is_refused_and_the_text_is_unchanged(
     monkeypatch: pytest.MonkeyPatch, installed: InstalledPrograms, door: str
 ) -> None:
-    await states_ops.put_state_template("n", _NESTED_TEMPLATE)
+    await state_templates_ops.put_state_template("n", _NESTED_TEMPLATE)
 
     with pytest.raises(_REFUSALS[door]) as caught:
         await _DOORS[door](monkeypatch, _PART_B, _BAD_JQ)
@@ -217,7 +217,7 @@ async def test_bad_jq_over_a_text_a_program_body_includes_at_depth_is_refused_an
 async def test_good_jq_over_a_text_a_program_body_includes_at_depth_is_written(
     monkeypatch: pytest.MonkeyPatch, installed: InstalledPrograms, door: str
 ) -> None:
-    await states_ops.put_state_template("n", _NESTED_TEMPLATE)
+    await state_templates_ops.put_state_template("n", _NESTED_TEMPLATE)
 
     await _DOORS[door](monkeypatch, _PART_B, ".ledger | length > 1")
 
@@ -228,7 +228,7 @@ async def test_good_jq_over_a_text_a_program_body_includes_at_depth_is_written(
 async def test_the_include_refusal_names_the_written_text_and_the_site_of_the_body_that_reads_it(
     installed: InstalledPrograms,
 ) -> None:
-    await states_ops.put_state_template("n", _NESTED_TEMPLATE)
+    await state_templates_ops.put_state_template("n", _NESTED_TEMPLATE)
 
     with pytest.raises(ConflictError) as caught:
         await templates_ops.upload_template(_PART_B, _BAD_JQ)
@@ -239,7 +239,7 @@ async def test_the_include_refusal_names_the_written_text_and_the_site_of_the_bo
 
 
 async def test_every_template_that_refuses_the_content_is_named(installed: InstalledPrograms) -> None:
-    await states_ops.put_state_template("u", _INPUT_TEMPLATE)
+    await state_templates_ops.put_state_template("u", _INPUT_TEMPLATE)
 
     with pytest.raises(ConflictError) as caught:
         await templates_ops.upload_template(_INPUT, _BAD_JQ)
@@ -338,7 +338,7 @@ async def test_bad_jq_over_a_text_an_inline_program_body_includes_is_refused(
     installed: InstalledPrograms, site: str
 ) -> None:
     installed.store.items[_PART_X] = b"true"
-    await states_ops.put_state_template("i", _INLINE_BODY_TEMPLATES[site])
+    await state_templates_ops.put_state_template("i", _INLINE_BODY_TEMPLATES[site])
 
     with pytest.raises(ConflictError) as caught:
         await templates_ops.upload_template(_PART_X, _BAD_SECOND_LINE)
@@ -354,7 +354,7 @@ async def test_a_template_whose_inline_program_body_renders_to_bad_jq_is_not_sav
     installed.store.items[_PART_X] = _BAD_SECOND_LINE.encode("utf-8")
 
     with pytest.raises(ValidationRejectedError, match="template 'i'"):
-        await states_ops.put_state_template("i", _INLINE_BODY_TEMPLATES[site])
+        await state_templates_ops.put_state_template("i", _INLINE_BODY_TEMPLATES[site])
 
     assert await installed.service.get_template("i") is None
 
@@ -385,7 +385,7 @@ async def test_a_template_whose_inline_body_uses_jinja_control_and_renders_to_va
 ) -> None:
     body = f"{{% if true %}}{_RENDERED_BODIES[site]}{{% else %}}.ledger | ({{% endif %}}"
 
-    await states_ops.put_state_template("i", _inline_body_template(site, body))
+    await state_templates_ops.put_state_template("i", _inline_body_template(site, body))
 
     assert await installed.service.get_template("i") is not None
 
@@ -405,6 +405,6 @@ async def test_the_template_save_compiles_each_inline_body_once(
     monkeypatch.setattr(jq_util, "compute_pool", _CountingPool)
     body = _RENDERED_BODIES[site]
 
-    await states_ops.put_state_template("i", _inline_body_template(site, body))
+    await state_templates_ops.put_state_template("i", _inline_body_template(site, body))
 
     assert compiled.count(body) == 1

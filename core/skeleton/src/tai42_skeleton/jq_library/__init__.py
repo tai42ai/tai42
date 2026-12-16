@@ -21,6 +21,7 @@ from tai42_skeleton.jq_library.writes import (
     NoLibraryStoreError,
     checked_library_files,
     checked_library_write,
+    library_after,
     stored_text,
     template_library_file,
 )
@@ -37,6 +38,7 @@ __all__ = [
     "StoredJqLibrary",
     "checked_library_files",
     "checked_library_write",
+    "library_after",
     "library_candidate",
     "stored_text",
     "template_file_id",

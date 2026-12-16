@@ -5,7 +5,8 @@ files stored when it starts: its changes are computed from a fresh listing, the 
 verified as one, every registered jq library referee is asked whether a stored jq program breaks against that
 library, and every file it removes is checked deletable. Only then does the caller's block run, with that library
 pinned as the current one, and :meth:`LibraryWrite.commit` stores the changes under one fleet eviction of the whole
-library place.
+library place. :func:`library_after` builds the library the same changes leave, writing nothing, for a check that
+judges on the library a write is about to make.
 
 Lock order: the library lock (fleet, ``bus.exclusive("jq-library")``) is outer and the states attachments lock is
 inner; the set door and the backup library section take only the outer one; no code path takes the attachments
@@ -22,7 +23,7 @@ from typing import Final
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplateNotFoundError
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import pinned
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, pinned
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import EvictTemplate
@@ -42,6 +43,7 @@ __all__ = [
     "NoLibraryStoreError",
     "checked_library_files",
     "checked_library_write",
+    "library_after",
     "stored_text",
     "template_library_file",
 ]
@@ -117,11 +119,7 @@ async def checked_library_write(
     manager = tai42_app.storage.resource_manager
     async with instance.app.bus.exclusive(LIBRARY_LOCK_NAME):
         if not manager.has_provider:
-            texts = sorted(file_id for file_id, text in changes(frozenset()).items() if text is not None)
-            if texts:
-                raise NoLibraryStoreError(
-                    f"jq library files {texts} cannot be stored: no storage provider is registered"
-                )
+            _refuse_texts_without_store(changes(frozenset()))
             yield LibraryWrite(manager, {})
             return
         stored = frozenset(await manager.list_resources(LIBRARY_DIR_ID))
@@ -138,6 +136,28 @@ async def checked_library_write(
             for file_id in sorted(file_id for file_id, text in applied.items() if text is None):
                 await manager.refuse_held_object(file_id)
             yield LibraryWrite(manager, applied)
+
+
+async def library_after(changes: Callable[[frozenset[str]], JqLibraryChanges]) -> JqLibrary:
+    """The verified library the changes ``changes`` makes of the stored ids would leave; nothing stored or pinned.
+
+    The library :func:`checked_library_write` pins for the same ``changes``, built without its lock and without
+    asking its referees. Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when that library refuses,
+    and :class:`NoLibraryStoreError` when a change stores a text with no storage provider registered; with none and
+    no such change it is the empty library.
+    """
+    manager = tai42_app.storage.resource_manager
+    if not manager.has_provider:
+        _refuse_texts_without_store(changes(frozenset()))
+        return NO_LIBRARY
+    return await library_candidate(manager, changes(frozenset(await manager.list_resources(LIBRARY_DIR_ID))))
+
+
+def _refuse_texts_without_store(changes: JqLibraryChanges) -> None:
+    """Raise :class:`NoLibraryStoreError` when ``changes`` stores a text; called with no storage provider."""
+    texts = sorted(file_id for file_id, text in changes.items() if text is not None)
+    if texts:
+        raise NoLibraryStoreError(f"jq library files {texts} cannot be stored: no storage provider is registered")
 
 
 def checked_library_files(files: object) -> dict[str, str]:

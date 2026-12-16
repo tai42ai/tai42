@@ -36,6 +36,7 @@ from tai42_contract.states.rendered import (
 )
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.states.template_jq import input_order, template_jq_prelude
+from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.states.service.base import _StatesServiceBase
@@ -276,10 +277,8 @@ class _TemplateMixin(_StatesServiceBase):
                 continue
             try:
                 resolved_body, _by_id = await self._resolve_template_body(name, body)
-                template = await validate_template(resolved_body)
-                await self._compile_by_id_declarations_check(template)
-                await self._compile_by_id_template_jq(template)
-                await self._compile_by_id_reconcile(template)
+                template = validate_template(resolved_body)
+                await compile_programs(template, tai42_app.storage.resource_manager.render_templated_text)
             except TemplateValidationError as exc:
                 if not isinstance(exc.__cause__, JqProgramError):
                     raise

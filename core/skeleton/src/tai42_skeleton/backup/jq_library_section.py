@@ -11,10 +11,15 @@ section errors naming everything refused, with nothing written. Nothing the arch
 ``overwrite`` writes every archived file and template; ``skip`` only the files and templates the target does not
 hold. The archived templates are ``[]`` when the states feature is off; archived templates restored into a target
 without it are refused by the feature's gate.
+
+:func:`restored_jq_library` answers what the restore in progress leaves (the templates it writes and the library
+it makes), so a check made before this section runs, such as the storage section's stored-text check, judges on
+the store as the restore leaves it.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
@@ -22,13 +27,15 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import StateTemplateDocument
-from tai42_kit.backup.payload import read_payload_version
+from tai42_kit.backup.payload import BackupPayloadVersionError, read_payload_version
 from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.utils.data.jq_library import JqLibrary
 
-from tai42_skeleton.backup.registry import current_import_mode
-from tai42_skeleton.jq_library import NoLibraryStoreError
+from tai42_skeleton.backup.registry import current_import_mode, restored_view
+from tai42_skeleton.jq_library import NoLibraryStoreError, library_after
 from tai42_skeleton.jq_library.backup import ArchivedLibraryFiles, export_files
 from tai42_skeleton.states.backup import export_templates
+from tai42_skeleton.states.template_install import templates_library_changes
 from tai42_skeleton.template.errors import HolderUnreadableError, StoredObjectHeldError
 
 _SECTION = "jq_library"
@@ -68,6 +75,65 @@ def _archived_templates(rows: object) -> tuple[list[ArchivedTemplate], list[str]
     return entries, refused
 
 
+def _read(payload: dict[str, Any]) -> tuple[bool, ArchivedLibraryFiles, list[ArchivedTemplate], list[str]]:
+    """The payload as the import mode reads it: whether it overwrites, its files, its templates and its refused rows.
+
+    A payload of another version, or of a malformed shape, raises.
+    """
+    read_payload_version(payload, supported=_VERSION, section=_SECTION)
+    overwrite = current_import_mode() == "overwrite"
+    files = ArchivedLibraryFiles(payload.get("files"), overwrite=overwrite)
+    entries, refused = _archived_templates(payload.get("templates"))
+    return overwrite, files, entries, refused
+
+
+async def _landing(entries: list[ArchivedTemplate], *, overwrite: bool) -> tuple[list[ArchivedTemplate], set[str]]:
+    """The archived templates the restore writes, and the names of the archived templates the target holds.
+
+    ``overwrite`` writes every archived template; otherwise only the ones the target does not hold.
+    """
+    stored = {doc.name for doc, _jq in entries if await tai42_app.states.get_template(doc.name) is not None}
+    return [(doc, jq) for doc, jq in entries if overwrite or doc.name not in stored], stored
+
+
+@dataclass(frozen=True)
+class RestoredJqLibrary:
+    """What the ``jq_library`` restore in progress leaves: the templates it writes and the library it makes."""
+
+    templates: dict[str, StateTemplateDocument]
+    """Each template the restore writes, by name, taking the place of the stored one."""
+    library: JqLibrary
+    """The verified library of the stored files with the restore's files and template jq files in place."""
+
+
+async def restored_jq_library() -> RestoredJqLibrary | None:
+    """What the ``jq_library`` restore in progress leaves; ``None`` outside one, or when it leaves the store as is.
+
+    Read as the importer reads its payload, against the store as the import found it: the templates the import
+    mode writes, and the library :func:`~tai42_skeleton.jq_library.library_after` builds of the changes the
+    importer's write makes. A payload the importer refuses whole, a unit whose library refuses and a unit no
+    storage provider can store put nothing; the importer reports them.
+    """
+    return await restored_view(_SECTION, _restore_left)
+
+
+async def _restore_left(payload: Any) -> RestoredJqLibrary | None:
+    if not isinstance(payload, dict):
+        return None
+    try:
+        overwrite, files, entries, refused = _read(payload)
+    except (BackupPayloadVersionError, TypeError, ValueError):
+        return None
+    if refused:
+        return None
+    try:
+        landing, _stored = await _landing(entries, overwrite=overwrite)
+        library = await library_after(templates_library_changes(landing, files.changes))
+    except _REFUSALS:
+        return None
+    return RestoredJqLibrary({doc.name: doc for doc, _jq in landing}, library)
+
+
 def _tally(created: int, updated: int, skipped_existing: int) -> dict[str, int]:
     return {"created": created, "updated": updated, "skipped_existing": skipped_existing}
 
@@ -87,17 +153,13 @@ async def import_jq_library(payload: dict[str, Any]) -> BackupSectionReport:
     ``updated`` and ``skipped_existing``. A refused unit reports its refusals as errors and every archived piece as
     skipped, with nothing written. A payload of any other version, or of a malformed shape, raises.
     """
-    read_payload_version(payload, supported=_VERSION, section=_SECTION)
-    overwrite = current_import_mode() == "overwrite"
-    files = ArchivedLibraryFiles(payload.get("files"), overwrite=overwrite)
-    entries, refused = _archived_templates(payload.get("templates"))
+    overwrite, files, entries, refused = _read(payload)
     if refused:
         return _refused_report(refused, files, len(entries) + len(refused))
     from tai42_skeleton.app import instance
 
     try:
-        stored = {doc.name for doc, _jq in entries if await tai42_app.states.get_template(doc.name) is not None}
-        landing = [(doc, jq) for doc, jq in entries if overwrite or doc.name not in stored]
+        landing, stored = await _landing(entries, overwrite=overwrite)
         await instance.app.states.put_templates(landing, replace=overwrite, library_files=files.changes)
     except _REFUSALS as exc:
         return _refused_report([f"jq library: {exc}"], files, len(entries))
@@ -123,4 +185,10 @@ def register_jq_library_backup_section(registry: Any) -> None:
     registry.register_section(_SECTION, export_jq_library, import_jq_library, secret=False)
 
 
-__all__ = ["export_jq_library", "import_jq_library", "register_jq_library_backup_section"]
+__all__ = [
+    "RestoredJqLibrary",
+    "export_jq_library",
+    "import_jq_library",
+    "register_jq_library_backup_section",
+    "restored_jq_library",
+]

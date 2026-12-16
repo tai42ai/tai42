@@ -19,7 +19,6 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
-from tai42_skeleton.operations import states as states_ops
 from tai42_skeleton.operations.backup import import_backup
 from tai42_skeleton.states import backup as states_backup
 from tai42_skeleton.states import db as states_db
@@ -61,11 +60,20 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
     states_store = FakeStatesStore()
     service = StatesService(store=states_store)  # type: ignore[arg-type]
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
-    monkeypatch.setattr(states_ops, "_states", lambda: service)
     referees = fresh_referees(monkeypatch)
     for referee in PLATFORM_TEMPLATE_DELETE_REFEREES:
         referees.register(referee)
     return InstalledPrograms(store=store, bus=bus, service=service, states_store=states_store)
+
+
+class _RestoringApp:
+    """The app with ``registry`` as its backup facet; every other facet is the app's own."""
+
+    def __init__(self, registry: BackupRegistry) -> None:
+        self.backup = registry
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(instance.app, name)
 
 
 async def restore_backup(
@@ -76,8 +84,7 @@ async def restore_backup(
     """Restore ``sections`` through the real core sections in ``mode``: each section's errors, by name."""
     registry = BackupRegistry()
     register_core_sections(registry)
-    app = SimpleNamespace(backup=registry, storage=instance.app.storage, states=instance.app.states)
-    monkeypatch.setattr(tai42_app, "_impl", app)
+    monkeypatch.setattr(tai42_app, "_impl", _RestoringApp(registry))
     try:
         result = await import_backup({"version": 1, "sections": sections}, list(sections), mode=mode)
     finally:
@@ -90,6 +97,12 @@ def storage_rows(texts: dict[str, str]) -> dict[str, dict[str, Any]]:
     return {path: {"content_text": text, "content_type": None} for path, text in texts.items()}
 
 
-def states_payload(templates: list[dict[str, Any]]) -> dict[str, Any]:
-    """The states section's payload holding ``templates`` and nothing else."""
-    return {"version": 1, "templates": templates, "declarations": [], "attachments": [], "aliases": [], "records": []}
+def jq_library_payload(
+    *templates: tuple[dict[str, Any], str | None], files: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """The jq_library section's payload holding the uploaded ``files`` and each ``(document, jq)`` of ``templates``."""
+    return {
+        "version": 2,
+        "files": files or {},
+        "templates": [{"document": {"kind": "state-template", **document}, "jq": jq} for document, jq in templates],
+    }

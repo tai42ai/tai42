@@ -16,9 +16,9 @@ pytest.importorskip("jq")
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.backup import sections
 from tai42_skeleton.backup.jq_library_section import export_jq_library, import_jq_library
 from tai42_skeleton.backup.registry import import_mode
+from tai42_skeleton.backup.storage_section import export_storage, import_storage
 from tai42_skeleton.jq_library import library_candidate
 from tai42_skeleton.jq_library.backup import declare_library_prefix_marks
 from tai42_skeleton.operations.state_templates import put_state_template
@@ -73,7 +73,7 @@ async def test_the_storage_section_refuses_an_archived_library_path_and_writes_n
     }
 
     with import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await import_storage(payload)
 
     assert report.errors == [
         "template 'jq-library/files/b.jq': path is under 'jq-library/', which is marked not backed up"
@@ -86,7 +86,7 @@ async def test_the_storage_section_refuses_an_archived_library_path_and_writes_n
 async def test_the_storage_section_exports_nothing_of_the_library_place(place: LibraryPlace) -> None:
     place.store.items["notes/a.txt"] = "kept"
 
-    payload = await sections._export_storage()
+    payload = await export_storage()
 
     assert set(payload) == {"notes/a.txt"}
 

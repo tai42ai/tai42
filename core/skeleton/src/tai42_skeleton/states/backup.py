@@ -32,10 +32,9 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
-from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
-from tai42_kit.backup.payload import BackupPayloadVersionError, read_payload_version
+from tai42_contract.states.models import AttachBody, StateDeclaration, WriteOrigin
+from tai42_kit.backup.payload import read_payload_version
 
-from tai42_skeleton.backup.registry import restored_view
 from tai42_skeleton.jq_library import template_library_file
 from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -263,33 +262,6 @@ async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
     return BackupSectionReport(created=created, updated=updated, skipped=skipped, errors=errors, details=tally)
 
 
-async def restored_state_templates() -> dict[str, StateTemplateDocument]:
-    """The state templates the states restore in progress puts, by name; ``{}`` outside one.
-
-    Every template of the payload replaces the stored one of its name. A payload the importer
-    refuses whole, or an entry that is not a template document, puts nothing; the importer
-    reports it.
-    """
-    return await restored_view(_SECTION, _templates_put) or {}
-
-
-async def _templates_put(payload: Any) -> dict[str, StateTemplateDocument]:
-    if not isinstance(payload, dict):
-        return {}
-    try:
-        read_payload_version(payload, supported=_VERSION, section=_SECTION)
-    except BackupPayloadVersionError:
-        return {}
-    templates: dict[str, StateTemplateDocument] = {}
-    for entry in payload.get("templates") or []:
-        try:
-            document = StateTemplateDocument.model_validate(entry)
-        except ValueError:
-            continue
-        templates[document.name] = document
-    return templates
-
-
 def register_states_backup_section(registry: Any) -> None:
     """Register the ``states`` section on ``registry`` — called once per app construction.
 
@@ -304,5 +276,4 @@ __all__ = [
     "export_templates",
     "import_states",
     "register_states_backup_section",
-    "restored_state_templates",
 ]

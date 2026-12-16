@@ -12,6 +12,7 @@ from tai42_skeleton.app.epoch import Epoch, building, epoch_being_built
 from tai42_skeleton.app.lifecycle import serving_core_access
 from tai42_skeleton.backup.storage_section import export_storage
 from tai42_skeleton.conversations.media_meta import INBOUND_MEDIA_BLOB_PREFIX
+from tai42_skeleton.jq_library import LIBRARY_DIR_ID
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.storage import list_resources
 from tai42_skeleton.operations.templates import list_templates
@@ -53,9 +54,9 @@ def _media_marks() -> tuple[list[str], list[str]]:
     return sorted(storage.not_backed_up_prefixes()), sorted(storage.unlisted_prefixes())
 
 
-def test_the_media_prefix_is_marked_once_after_start_and_once_after_each_reload() -> None:
+def test_the_media_and_library_prefixes_are_marked_once_after_start_and_once_after_each_reload() -> None:
     manifest = Manifest.model_validate({})
-    expected = ([INBOUND_MEDIA_BLOB_PREFIX], [INBOUND_MEDIA_BLOB_PREFIX])
+    expected = ([INBOUND_MEDIA_BLOB_PREFIX, f"{LIBRARY_DIR_ID}/"], [INBOUND_MEDIA_BLOB_PREFIX])
 
     async def run() -> None:
         async with instance.app.app_context(manifest):

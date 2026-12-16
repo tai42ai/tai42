@@ -11,6 +11,7 @@ import signal
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
@@ -25,9 +26,11 @@ from tai42_kit.compute import (
     WorkerTraceback,
 )
 
+from .forked import fork_child
 from .heartbeat import GIL_HOLDING_PATTERN, GIL_HOLDING_SUBJECT, tick_ratio
 
 _WORKER_MODULES = Path(__file__).parent / "worker_modules"
+_FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
 
 
 def _gone(pid: int) -> bool:
@@ -261,6 +264,64 @@ async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to
     assert pool.broken
 
 
+@pytest.mark.filterwarnings(_FORK_WARNING)
+async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_from_its_process_lives() -> None:
+    pool = ComputePool(1, max_tasks=10_000)
+    pool.start()
+    gate_read, gate_write = os.pipe()
+    try:
+        worker = await pool.run(os.getpid)
+
+        def wait_for_the_gate() -> int:
+            os.close(gate_write)
+            return len(os.read(gate_read, 1))
+
+        # The child holds a copy of every descriptor the pool's process held at the fork.
+        child = fork_child(wait_for_the_gate)
+        os.kill(worker, signal.SIGSTOP)
+        # Payloads larger than a pipe's buffer: the library's sending thread blocks writing the first one.
+        jobs = [asyncio.ensure_future(pool.run(len, "x" * 1_000_000)) for _ in range(4)]
+        await asyncio.sleep(0.3)
+        os.kill(worker, signal.SIGKILL)
+
+        outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+
+        assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
+        await asyncio.wait_for(asyncio.to_thread(pool.stop), 10)
+    finally:
+        os.close(gate_write)
+        os.close(gate_read)
+    assert child.result() == 0
+    pool.stop()
+
+
+async def test_a_job_its_caller_cancels_as_the_pool_ends_is_cancelled_and_the_end_fails_the_others(
+    pool: ComputePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The library holds both jobs and never settles them.
+    monkeypatch.setattr(ProcessPool, "schedule", lambda *_, **__: ProcessFuture())
+    settle = Future.set_running_or_notify_cancel
+    cancelled_by_its_caller: list[Future[object]] = []
+
+    def cancelled_as_the_end_settles_it(future: Future[object]) -> bool:
+        # The first job's caller cancels it right after the end took it from the jobs the pool holds.
+        if not cancelled_by_its_caller:
+            cancelled_by_its_caller.append(future)
+            assert future.cancel()
+        return settle(future)
+
+    monkeypatch.setattr(Future, "set_running_or_notify_cancel", cancelled_as_the_end_settles_it)
+    jobs = [asyncio.ensure_future(pool.run(operator.add, 1, 1)) for _ in range(2)]
+    await asyncio.sleep(0)
+
+    pool.stop()
+
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+    assert cancelled_by_its_caller
+    assert sum(isinstance(outcome, asyncio.CancelledError) for outcome in outcomes) == 1, outcomes
+    assert sum(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes) == 1, outcomes
+
+
 async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
     pool: ComputePool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -274,6 +335,18 @@ async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
 
     with pytest.raises(ComputePoolUnavailableError, match="broke while running"):
         await pool.run(operator.add, 1, 1)
+
+
+async def test_a_broken_pool_does_not_start_again(pool: ComputePool) -> None:
+    os.kill(await pool.run(os.getpid), signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while not pool.broken:
+        assert time.monotonic() < deadline, "the library never reported the pool broken"
+        await asyncio.sleep(0.05)
+
+    with pytest.raises(ComputePoolUnavailableError, match="broke; a broken pool does not start again"):
+        pool.start()
+    assert pool.broken
 
 
 def test_a_pool_not_started_running_or_stopped_is_not_broken(pool: ComputePool) -> None:

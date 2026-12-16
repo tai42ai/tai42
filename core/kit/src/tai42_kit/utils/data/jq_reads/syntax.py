@@ -533,7 +533,7 @@ class JqParser:
             if self._at_op(":"):
                 self._next()
                 return SyntaxNode("entry", (var, self._parse_object_value()))
-            return SyntaxNode("entry", (var,))
+            return SyntaxNode("entry", (var,), name=tok.text)
         if tok.kind == "str":
             return self._parse_string_entry(tok)
         if tok.kind == "op" and tok.text == "(":
@@ -546,19 +546,19 @@ class JqParser:
     def _parse_word_entry(self, tok: Token) -> SyntaxNode:
         if self._at_op(":"):
             self._next()
-            return SyntaxNode("entry", (self._parse_object_value(),))
+            return SyntaxNode("entry", (self._parse_object_value(),), name=tok.text)
         if tok.text == "__loc__":
             raise UnboundedProgramError("'__loc__' without '$'")
-        return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=tok.text),))
+        return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=tok.text),), name=tok.text)
 
     def _parse_string_entry(self, tok: Token) -> SyntaxNode:
         key = self._parse_string(tok)
+        literal = literal_string(tok)
         if self._at_op(":"):
             self._next()
-            return SyntaxNode("entry", (key, self._parse_object_value()))
-        literal = literal_string(tok)
+            return SyntaxNode("entry", (key, self._parse_object_value()), name=literal or "")
         if literal is not None:
-            return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=literal),))
+            return SyntaxNode("entry", (SyntaxNode("key", (SyntaxNode("identity"),), name=literal),), name=literal)
         return SyntaxNode("entry", (key, SyntaxNode("dynamic_index", (SyntaxNode("identity"), key))))
 
     def _parse_object_value(self) -> SyntaxNode:

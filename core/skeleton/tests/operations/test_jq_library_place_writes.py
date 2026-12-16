@@ -20,7 +20,7 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
-from ..template._manager_fixtures import _InMemoryStorage, _no_holders
+from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _no_write_refusals
 
 _LIBRARY_FILE = "jq-library/files/base.jq"
 
@@ -40,7 +40,12 @@ _WRITE_DOORS: dict[str, Callable[[str], Awaitable[object]]] = {
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _InMemoryStorage:
     store = _InMemoryStorage({_LIBRARY_FILE: "def base: 5;"})
-    manager = ResourceManager(store, on_evicted=instance.app._fire_template_evicted, held_by=_no_holders)
+    manager = ResourceManager(
+        store,
+        on_evicted=instance.app._fire_template_evicted,
+        held_templates=_no_holders,
+        write_refused_by=_no_write_refusals,
+    )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())

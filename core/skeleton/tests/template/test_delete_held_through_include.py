@@ -15,7 +15,7 @@ import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import states as states_ops
+from tai42_skeleton.operations import state_templates as state_templates_ops
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.stored_programs import InstalledPrograms, install_stored_programs
@@ -44,7 +44,7 @@ async def installed(monkeypatch: pytest.MonkeyPatch) -> InstalledPrograms:
         },
     )
     programs.store.items[_BLOB] = b"\xff\xfe"
-    await states_ops.put_state_template(
+    await state_templates_ops.put_state_template(
         "t", {"schema": _SCHEMA, "template_jq": {"top": {"purpose": "input", "jq": {"id": _TOP}}}}
     )
     return programs
