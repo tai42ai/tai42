@@ -20,6 +20,7 @@ from tai42_contract.sandbox import (
     SandboxRefusedError,
     SandboxResourceReading,
 )
+from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import (
     ClaimLostError,
     ComputeMarkers,
@@ -49,7 +50,6 @@ from .conftest import (
     local_sandbox,
     session_row,
     session_spec,
-    standing,
 )
 from .fake_host import FakeHost
 
@@ -241,7 +241,7 @@ async def test_a_compute_is_a_kept_holder_with_pasta_attached_and_its_tier_s_rul
     lists = rule_lists(tier, way_hosts=("192.0.2.7",), internal_cidrs=(), reach=_NO_REACH)
     assert (directory / "rules.v4").read_text() == lists.v4
     assert (directory / "rules.v6").read_text() == lists.v6
-    assert standing(pid)
+    assert not process_has_ended(pid)
     await sandbox._destroy_compute(ref)
 
 
@@ -402,7 +402,7 @@ async def test_a_holder_gone_before_it_is_kept_fails_the_create_and_nothing_is_l
 
     def keep_a_dead_one(self: holder_start.StartedHolder) -> None:
         os.kill(self.pid, 9)
-        poll_until_blocking(lambda: not standing(self.process.pid))
+        poll_until_blocking(lambda: process_has_ended(self.process.pid))
         keep(self)
 
     monkeypatch.setattr(holder_start.StartedHolder, "keep", keep_a_dead_one)
@@ -469,7 +469,7 @@ async def test_a_compute_left_on_the_key_is_ended_after_a_renewal_and_another_ke
     assert standing_at_the_renewal == [True]
     assert not compute_directory_of(left).exists()
     assert isinstance(left_pid, int)
-    assert not standing(left_pid)
+    assert process_has_ended(left_pid)
     assert compute_directory_of(other).is_dir()
     assert caplog.messages == [f"ended the compute {compute_directory_of(left)} left on workspace ws"]
     for kept in (ref, other):
@@ -536,7 +536,7 @@ async def test_a_destroy_kills_the_holder_and_removes_the_compute_directory_once
     pid = ref["holder_pid"]
     assert await sandbox._destroy_compute(ref) is True
     assert isinstance(pid, int)
-    assert not standing(pid)
+    assert process_has_ended(pid)
     assert _computes_left(local_root) == []
     assert await sandbox._destroy_compute(ref) is False
 
@@ -548,7 +548,7 @@ async def test_the_destroy_of_a_compute_whose_holder_was_killed_outside_removes_
     pid = ref["holder_pid"]
     assert isinstance(pid, int)
     os.kill(pid, 9)
-    await poll_until(lambda: not standing(pid))
+    await poll_until(lambda: process_has_ended(pid))
     assert await sandbox._destroy_compute(ref) is True
     assert _computes_left(local_root) == []
 
@@ -561,7 +561,7 @@ async def test_the_listing_names_each_held_compute_and_removes_a_dead_one(
     pid = dead["holder_pid"]
     assert isinstance(pid, int)
     os.kill(pid, 9)
-    await poll_until(lambda: not standing(pid))
+    await poll_until(lambda: process_has_ended(pid))
 
     with caplog.at_level(logging.WARNING):
         listed = await sandbox._list_objects()

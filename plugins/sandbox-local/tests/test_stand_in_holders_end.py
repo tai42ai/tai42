@@ -12,9 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tai42_kit.process_testing import process_has_ended
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
-from .conftest import standing
 from .fake_host import FakeHost
 
 _STAND_INS = ("conftest.py", "fake_host.py", "fake_holder.py")
@@ -29,7 +29,9 @@ asyncio_default_fixture_loop_scope = function
 _EACH_END = """
 import asyncio
 
-from .conftest import create_compute, standing
+from tai42_kit.process_testing import process_has_ended
+
+from .conftest import create_compute
 from .fake_host import FakeHost
 
 
@@ -59,7 +61,7 @@ def test_no_holder_of_an_earlier_test_runs(tmp_path_factory):
     logs = tmp_path_factory.getbasetemp().rglob("holders.log")
     pids = [pid for log in logs for pid in FakeHost(log.parent).holder_pids()]
     assert len(pids) == 4
-    assert [pid for pid in pids if standing(pid)] == []
+    assert [pid for pid in pids if not process_has_ended(pid)] == []
 """
 
 # The run ends as a test that overruns its timeout ends it: at once, with no teardown.
@@ -124,4 +126,4 @@ def test_no_holder_outlives_a_test_run_that_ends_mid_test(tmp_path: Path) -> Non
     assert ended.returncode == 3, ended.stdout
     pids = _holder_pids(tmp_path)
     assert len(pids) == 1
-    poll_until_blocking(lambda: not any(standing(pid) for pid in pids))
+    poll_until_blocking(lambda: all(process_has_ended(pid) for pid in pids))

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tai42_kit.process_testing import process_has_ended
 
 from tai42_agents.claude_code.engine.login import (
     LoginReadError,
@@ -27,7 +28,6 @@ from tai42_agents.claude_code.engine.login import (
 from tai42_agents.claude_code.engine.protocol import AnswerFrame
 
 from ._claude_login_process import ADDRESS, FOREVER, read_record, write_claude
-from ._engine_home import runs
 from ._session_home import enter_session_home
 from ._waits import until
 
@@ -132,7 +132,7 @@ def test_a_status_that_does_not_end_is_refused_and_ended(
     assert str(raised.value) == (
         f"the sign-in status read did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (2){tail}"
     )
-    assert not runs(read_record(tmp_path)["pid"])
+    assert process_has_ended(read_record(tmp_path)["pid"])
 
 
 @pytest.mark.parametrize(
@@ -238,7 +238,7 @@ def test_no_address_in_time_ends_the_process_and_asks_nothing(
         f"the sign-in process printed no address within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (2){tail}"
     )
     assert person.asked == []
-    assert not runs(read_record(tmp_path)["pid"])
+    assert process_has_ended(read_record(tmp_path)["pid"])
 
 
 @pytest.mark.parametrize(("stderr", "tail"), TAILS)
@@ -277,7 +277,7 @@ def test_a_process_that_waits_on_after_the_code_is_ended(
     assert str(raised.value) == (
         f"the sign-in process did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (2){tail}"
     )
-    assert not runs(read_record(tmp_path)["pid"])
+    assert process_has_ended(read_record(tmp_path)["pid"])
 
 
 @pytest.mark.parametrize("outcome", [ANSWERED, EXPIRED, WITHDRAWN])
@@ -288,7 +288,7 @@ def test_a_process_that_ended_while_the_question_was_open_is_the_cause_at_every_
     binary = write_claude(tmp_path, PLAIN, ["err", stderr], ["exit", 5])
 
     with pytest.raises(SignInError) as raised:
-        _sign_in(engine_home, binary, _Person(outcome, until=lambda: not runs(read_record(tmp_path)["pid"])))
+        _sign_in(engine_home, binary, _Person(outcome, until=lambda: process_has_ended(read_record(tmp_path)["pid"])))
 
     assert str(raised.value) == f"the sign-in process ended before the code arrived (5){tail}"
 
@@ -298,7 +298,7 @@ def test_an_exit_0_while_the_question_was_open_clears_the_failure(engine_home: P
     mark_login_failed(engine_home)
 
     with pytest.raises(SignInError) as raised:
-        _sign_in(engine_home, binary, _Person(ANSWERED, until=lambda: not runs(read_record(tmp_path)["pid"])))
+        _sign_in(engine_home, binary, _Person(ANSWERED, until=lambda: process_has_ended(read_record(tmp_path)["pid"])))
 
     assert str(raised.value) == "the sign-in process ended before the code arrived (0)"
     assert not login_failed_stands(engine_home)
@@ -337,7 +337,7 @@ def test_a_question_nobody_answered_ends_the_process_without_its_stderr(
         _sign_in(engine_home, binary, _Person(outcome))
 
     assert str(raised.value) == message
-    assert not runs(read_record(tmp_path)["pid"])
+    assert process_has_ended(read_record(tmp_path)["pid"])
 
 
 def test_a_question_that_cannot_be_put_ends_the_process_and_raises_as_it_is(engine_home: Path, tmp_path: Path) -> None:
@@ -348,7 +348,7 @@ def test_a_question_that_cannot_be_put_ends_the_process_and_raises_as_it_is(engi
         _sign_in(engine_home, binary, _Person(failure))
 
     assert raised.value is failure
-    assert not runs(read_record(tmp_path)["pid"])
+    assert process_has_ended(read_record(tmp_path)["pid"])
 
 
 def test_a_cancelled_sign_in_ends_the_process(engine_home: Path, tmp_path: Path) -> None:
@@ -364,7 +364,7 @@ def test_a_cancelled_sign_in_ends_the_process(engine_home: Path, tmp_path: Path)
 
     asyncio.run(cancel_once_asked())
 
-    assert not runs(read_record(tmp_path)["pid"])
+    assert process_has_ended(read_record(tmp_path)["pid"])
 
 
 def test_a_child_that_keeps_the_pipes_open_holds_back_no_exit(engine_home: Path, tmp_path: Path) -> None:

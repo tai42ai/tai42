@@ -1,7 +1,7 @@
-"""The host processes a test started: killed, gone or alive, holding or awaiting a lock, computing; a thread by name.
+"""The host processes a test started: killed, ended, gone or alive, holding or awaiting a lock, computing.
 
-A process is named by pid or process group; a lock is a ``flock`` or a POSIX record lock. A kill sends
-``SIGKILL``; a process or group already gone is the outcome asked for, never an error.
+A process is named by pid or process group, a thread by name; a lock is a ``flock`` or a POSIX record lock.
+A kill sends ``SIGKILL``; a process or group already gone is the outcome asked for, never an error.
 """
 
 from __future__ import annotations
@@ -25,12 +25,17 @@ __all__ = [
     "loop_serves_while_a_descendant_computes",
     "posix_lock_pids",
     "process_group_alive",
+    "process_has_ended",
     "process_is_gone",
+    "process_stat_fields",
     "until_a_descendant_computes",
 ]
 
 # The loop passes that show the loop serving: a loop a job holds makes none until the job ends.
 _SERVING_PASSES = 3
+
+# The states of a process that has exited and awaits its reaper: a zombie, or one being reaped.
+_ENDED_STATES = frozenset({"Z", "X"})
 
 
 def _process_exists(pid: int) -> bool:
@@ -48,6 +53,24 @@ async def process_is_gone(pid: int) -> bool:
     (an orphan, reaped by init).
     """
     return await condition_holds_within_bound(lambda: not _process_exists(pid))
+
+
+def process_stat_fields(pid: int) -> list[str]:
+    """The fields of process ``pid``'s ``stat`` after its command name, its state first; none once it is gone.
+
+    The fields are read past the last ``)``, since the command name may hold any character.
+    """
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):  # reaped before the open, or between the open and the read
+        return []
+    return stat.rpartition(")")[2].split()
+
+
+def process_has_ended(pid: int) -> bool:
+    """Whether process ``pid`` has ended: gone, or exited and awaiting its reaper."""
+    fields = process_stat_fields(pid)
+    return not fields or fields[0] in _ENDED_STATES
 
 
 def kill_process(pid: int) -> None:
@@ -140,9 +163,13 @@ def _pids_locking(lines: Iterable[str], kind: str, subject: str) -> tuple[frozen
 
 
 def _children(pid: int) -> list[int]:
-    """The live child processes of ``pid``, from every one of its threads."""
+    """The live child processes of ``pid``, from every one of its threads; none once it is gone."""
     children: list[int] = []
-    for task in Path(f"/proc/{pid}/task").iterdir():
+    try:
+        tasks = list(Path(f"/proc/{pid}/task").iterdir())
+    except FileNotFoundError:  # the process ended
+        return children
+    for task in tasks:
         try:
             children.extend(int(child) for child in (task / "children").read_text().split())
         except FileNotFoundError:  # the thread ended while it was read
@@ -156,13 +183,12 @@ def _descendants_cpu_ticks() -> int:
     pending = _children(os.getpid())
     while pending:
         pid = pending.pop()
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            pending.extend(_children(pid))
-        except (FileNotFoundError, ProcessLookupError):  # the process ended while it was read
+        fields = process_stat_fields(pid)
+        if not fields:
             continue
-        user, system = stat.rsplit(")", 1)[1].split()[11:13]
+        user, system = fields[11:13]
         ticks += int(user) + int(system)
+        pending.extend(_children(pid))
     return ticks
 
 

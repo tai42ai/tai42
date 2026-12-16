@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxNetwork
+from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import ComputeHolder
 from tai42_kit.sandbox.host_compute_record import current_boot_id
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
@@ -157,10 +158,6 @@ async def _held(host: _Host) -> AsyncIterator[_Held]:
 @pytest.fixture
 def host(tmp_path: Path) -> _Host:
     return _Host(tmp_path / "root", "/home/no-such-user/session")
-
-
-def _ended(pid: int) -> bool:
-    return not Path(f"/proc/{pid}").exists() or ") Z " in Path(f"/proc/{pid}/stat").read_text()
 
 
 def _ip_json(tools: HostTools, *arguments: str) -> list[dict]:
@@ -328,7 +325,7 @@ async def test_the_holders_death_ends_every_process_of_the_session_and_pasta(hos
             assert len(pasta) == 1
             os.kill(held.pid, signal.SIGKILL)
             assert running.wait(15) != 0
-            wait_for(lambda: _ended(pasta[0]), deadline=15, message="pasta outlived the holder")
+            wait_for(lambda: process_has_ended(pasta[0]), deadline=15, message="pasta outlived the holder")
         with pytest.raises(SandboxError, match="is gone"):
             await held.confine("none")
 

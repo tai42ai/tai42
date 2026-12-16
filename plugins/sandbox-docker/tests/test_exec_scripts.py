@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from tai42_kit.process_testing import kill_process, kill_process_group
+from tai42_kit.process_testing import kill_process, kill_process_group, process_has_ended
 from tai42_kit.sandbox.exec_group_scripts import KILL_NOTHING_RUNNING, KILL_SIGNALLED, KILL_SIGNALLED_OUTPUT_HELD
 from tai42_kit.sandbox.exec_status_scripts import STATUS_WAIT_SECONDS
 
@@ -105,15 +105,8 @@ async def _until_exists(path: Path) -> None:
 
 
 async def _until_gone(pid: int) -> None:
-    """Wait until ``pid`` has exited: no process, or a zombie awaiting its reaper."""
-    stat = Path(f"/proc/{pid}/stat")
-    while True:
-        try:
-            state = stat.read_text().rsplit(")", 1)[1].split()[0]
-        except (FileNotFoundError, ProcessLookupError):
-            return
-        if state == "Z":
-            return
+    """Wait until ``pid`` has exited: no process, or one awaiting its reaper."""
+    while not process_has_ended(pid):
         await asyncio.sleep(0.01)
 
 

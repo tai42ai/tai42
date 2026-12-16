@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_kit.process_testing import kill_process, kill_process_group
+from tai42_kit.process_testing import kill_process, kill_process_group, process_has_ended, process_stat_fields
 from tai42_kit.sandbox.exec_group_scripts import (
     KILL_NOTHING_RUNNING,
     KILL_NOTHING_RUNNING_OUTPUT_HELD,
@@ -96,19 +96,14 @@ async def _until_exists(path: Path) -> None:
 
 
 def _is_dead(pid: int) -> bool:
-    """Whether ``pid`` is gone, or a zombie its reaper has not collected yet (seen where ``/proc`` is)."""
+    """Whether ``pid`` is gone, or has exited and awaits its reaper (seen where ``/proc`` is)."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     if not Path("/proc/self/stat").exists():
         return False
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, ProcessLookupError):
-        return True
-    # The state follows the last ``)``, since the command name may hold any character.
-    return stat.rpartition(")")[2].split()[0] == "Z"
+    return process_has_ended(pid)
 
 
 async def _until_dead(pid: int) -> None:
@@ -118,13 +113,10 @@ async def _until_dead(pid: int) -> None:
 def _group_members(pgid: int) -> list[int]:
     """The processes whose process group is ``pgid``, zombies too: until reaped, a kill of the group finds them."""
     members = []
-    for stat_path in Path("/proc").glob("[0-9]*/stat"):
-        try:
-            fields = stat_path.read_text().rpartition(")")[2].split()
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        if int(fields[2]) == pgid:
-            members.append(int(stat_path.parent.name))
+    for entry in Path("/proc").glob("[0-9]*"):
+        fields = process_stat_fields(int(entry.name))
+        if fields and int(fields[2]) == pgid:
+            members.append(int(entry.name))
     return members
 
 

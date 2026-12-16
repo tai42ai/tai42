@@ -17,6 +17,7 @@ import fakeredis
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import SandboxNetwork, SandboxSessionSpec
+from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef
 from tai42_kit.sandbox.conformance_harness import ledger_on, no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionRow
@@ -172,15 +173,6 @@ async def create_compute(
     return await sandbox._create_compute(row, made, ("192.0.2.7",), None, renew)
 
 
-def standing(pid: int) -> bool:
-    """Whether process ``pid`` runs: it exists and is no zombie."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except (FileNotFoundError, ProcessLookupError):
-        return False
-    return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
-
-
 async def all_ended(pids: list[int]) -> None:
     """Return once none of ``pids`` stands: a holder killed with the process it was started by ends after it."""
-    await poll_until(lambda: not any(standing(pid) for pid in pids))
+    await poll_until(lambda: all(process_has_ended(pid) for pid in pids))

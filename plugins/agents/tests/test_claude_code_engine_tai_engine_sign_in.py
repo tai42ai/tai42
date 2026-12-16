@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tai42_kit.process_testing import process_has_ended
 
 from tai42_agents.claude_code.engine import composition
 from tai42_agents.claude_code.engine.protocol import (
@@ -37,7 +38,7 @@ from ._claude_login_process import (
 from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import Session
-from ._engine_home import runs, start_of
+from ._engine_home import start_of
 from ._engine_life import Holder, Life, a_first_turn, a_life, on_login
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS, until
@@ -162,7 +163,7 @@ async def test_a_question_the_platform_refuses_ends_the_turn_with_its_text(claud
         holder.send(AskRaisedFrame(seq=asked.seq, error="the session takes no question"))
         await holder.next(TurnDoneFrame)
         assert holder.events() == [(1, "error", "the session takes no question")]
-        assert not runs(last_auth()["pid"])
+        assert process_has_ended(last_auth()["pid"])
         assert life.claude.acts == []
 
 
@@ -184,7 +185,7 @@ async def test_a_stop_while_the_question_is_open_ends_the_sign_in(claude_auth: C
         asked = await holder.next(AskFrame)
         holder.send(AskRaisedFrame(seq=asked.seq, ask_id="ask-1"), InterruptFrame(id="stop", turn=1))
         await holder.next(TurnDoneFrame)
-        await until(lambda: not runs(last_auth()["pid"]))
+        await until(lambda: process_has_ended(last_auth()["pid"]))
         holder.send(CODE)
         await holder.taken("stop", "code")
         assert holder.events() == []
@@ -199,7 +200,7 @@ async def test_the_turns_timeout_ends_a_sign_in_that_prints_no_address(claude_au
         await holder.next(TurnDoneFrame)
         text = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (2); it was stopped"
         assert holder.events() == [(1, "error", text)]
-        await until(lambda: not runs(last_auth()["pid"]))
+        await until(lambda: process_has_ended(last_auth()["pid"]))
 
 
 @asynchronous
@@ -221,7 +222,7 @@ async def test_the_turns_clock_stands_while_the_question_is_open_and_runs_on_aft
         await holder.next(TurnDoneFrame)
         text = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (3600); it was stopped"
         assert holder.events() == [(1, "error", text)]
-        await until(lambda: not runs(last_auth()["pid"]))
+        await until(lambda: process_has_ended(last_auth()["pid"]))
 
 
 @asynchronous
@@ -232,7 +233,7 @@ async def test_a_shutdown_while_the_question_is_open_ends_the_sign_in(claude_aut
         asked = await holder.next(AskFrame)
         holder.send(AskRaisedFrame(seq=asked.seq, ask_id="ask-1"), ShutdownFrame(id="end"))
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
-        assert not runs(last_auth()["pid"])
+        assert process_has_ended(last_auth()["pid"])
         assert life.claude.acts == []
         await life.running
 
@@ -252,7 +253,7 @@ async def test_a_sign_in_that_was_stopped_ends_before_the_next_turns_begins(clau
         await holder.taken("stop", next_turn.id)
         assert last_auth()["pid"] == stopped
         await answer_with_the_code(holder, 2, ask=2)
-        assert not runs(stopped)
+        assert process_has_ended(stopped)
         life.claude.play(frames.result(await life.next_message()))
         await holder.next(TurnDoneFrame, 2)
         assert holder.events() == [(2, "message.final", "done")]
@@ -273,7 +274,7 @@ async def test_a_shutdown_waits_for_the_end_of_a_sign_in_that_was_stopped(claude
         holder.send(ShutdownFrame(id="end"))
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
         assert ending.done()
-        assert not runs(last_auth()["pid"])
+        assert process_has_ended(last_auth()["pid"])
         await life.running
 
 
@@ -288,7 +289,7 @@ async def test_a_shutdown_ends_a_login_read_between_turns(claude_auth: Callable[
         await until(lambda: last_auth()["pid"] != read_before)
         holder.send(ShutdownFrame(id="end"))
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
-        assert not runs(last_auth()["pid"])
+        assert process_has_ended(last_auth()["pid"])
         assert len(life.clients) == 1
         await life.running
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_kit.process_testing import kill_process
+from tai42_kit.process_testing import kill_process, process_has_ended
 from tai42_kit.sandbox.exec_group_scripts import (
     KILL_SIGNALLED,
     KILL_SIGNALLED_OUTPUT_HELD,
@@ -76,16 +76,8 @@ async def _until_written(path: Path) -> str:
     return path.read_text()
 
 
-def _gone(pid: int) -> bool:
-    """Whether ``pid`` has exited: no process, or a zombie awaiting its reaper."""
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except (FileNotFoundError, ProcessLookupError):
-        return True
-
-
 async def _until_gone(pid: int) -> None:
-    await poll_until(lambda: _gone(pid))
+    await poll_until(lambda: process_has_ended(pid))
 
 
 async def test_a_kill_of_a_running_argv_reports_its_killed_status_before_its_finding(tmp_path) -> None:

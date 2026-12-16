@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tai42_kit.process_testing import process_has_ended
 
 from tai42_agents.claude_code.engine import engine_log, life
 from tai42_agents.claude_code.engine.codec import read_up_frame, write_down_frame
@@ -35,7 +36,6 @@ from ._engine_home import (
     EngineHome,
     ended,
     kill,
-    runs,
     start_frame,
 )
 from ._fetch_nothing import fetch_nothing
@@ -189,12 +189,12 @@ def test_a_daemon_whose_start_was_killed_goes_on_to_listen_and_the_next_start_jo
 def test_a_killed_daemons_processes_end_before_its_home_is_free(daemon_home: EngineHome, child: str) -> None:
     daemon_home.start(child=child)
     daemon, left = daemon_home.pids()
-    assert runs(left)
+    assert not process_has_ended(left)
 
     kill(daemon)
 
     wait_until(daemon_home.lock_is_free)
-    assert not runs(left)
+    assert process_has_ended(left)
     assert (daemon_home.path / "told").exists()
     assert daemon_home.log() == ""
 
@@ -210,7 +210,7 @@ def test_a_stop_sent_to_the_guard_and_the_daemon_together_frees_the_home_once_th
     os.kill(daemon, signal.SIGTERM)
 
     wait_until(daemon_home.lock_is_free)
-    assert not runs(left)
+    assert process_has_ended(left)
     assert (daemon_home.path / "told").exists()
 
 
@@ -218,12 +218,12 @@ def test_settle_after_a_daemon_was_killed_pays_once_its_processes_have_ended(dae
     daemon_home.start(child="stays")
     daemon, left = daemon_home.pids()
     kill(daemon)
-    wait_until(lambda: not runs(daemon))
-    assert runs(left)
+    wait_until(lambda: process_has_ended(daemon))
+    assert not process_has_ended(left)
     left_running_at_the_pay: list[bool] = []
 
     def redact_owed() -> None:
-        left_running_at_the_pay.append(runs(left))
+        left_running_at_the_pay.append(not process_has_ended(left))
 
     assert settle(daemon_home.path, redact_owed) == 0
 

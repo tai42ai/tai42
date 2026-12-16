@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 import pytest
 from tai42_contract.sandbox import ExecResult, SandboxExecHandle
 
+from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import (
     HostProcess,
     ManagedSandbox,
@@ -158,10 +159,9 @@ def _live_pids_in(workdir: Path) -> list[int]:
         try:
             if Path(os.readlink(entry / "cwd")) != workdir:
                 continue
-            state = (entry / "stat").read_text().rsplit(")", 1)[1].split()[0]
-        except (FileNotFoundError, PermissionError, ProcessLookupError):
+        except (FileNotFoundError, PermissionError):  # the process ended, or another user's
             continue
-        if state != "Z":
+        if not process_has_ended(int(entry.name)):
             pids.append(int(entry.name))
     return pids
 

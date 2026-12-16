@@ -49,6 +49,7 @@ import time
 
 from tai42_kit.backend.reshaped_threads import bind_future_chaining
 from tai42_kit.compute import ComputePool, ComputePoolUnavailableError, compute_pool, stop_compute_pool
+from tai42_kit.process_testing import process_stat_fields
 
 bind_future_chaining()
 logging.basicConfig(level=logging.WARNING)
@@ -59,13 +60,10 @@ def report(seen):
 
 
 def ended(pid):
-    # A main thread that ended shows as a zombie while the process's other threads still run.
-    try:
-        with open(f"/proc/{pid}/stat") as stat:
-            zombie = stat.read().rpartition(")")[2].split()[0] == "Z"
-        return zombie and len(os.listdir(f"/proc/{pid}/task")) == 1
-    except (FileNotFoundError, ProcessLookupError):
-        return True
+    # A main thread that ended shows as a zombie while the process's other threads still run, so a
+    # zombie has ended once its thread count, the 18th field, is one.
+    fields = process_stat_fields(pid)
+    return not fields or (fields[0] == "Z" and fields[17] == "1")
 
 
 def ended_within(pid, seconds):
@@ -705,12 +703,8 @@ def test_a_host_that_ends_before_it_reads_the_search_path_fails_its_start_and_le
             seen = {{"raised": None}}
         children = []
         for entry in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                with open(f"/proc/{{entry}}/stat") as stat:
-                    if stat.read().rpartition(")")[2].split()[1] == str(os.getpid()):
-                        children.append(entry)
-            except (FileNotFoundError, ProcessLookupError):
-                continue  # the process ended as the list was read
+            if process_stat_fields(int(entry))[1:2] == [str(os.getpid())]:
+                children.append(entry)
         seen["children"] = children
         report(seen)
         """,

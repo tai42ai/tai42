@@ -18,6 +18,7 @@ from tai42_contract.sandbox import (
     SandboxError,
     SandboxRefusedError,
 )
+from tai42_kit.process_testing import process_has_ended
 from tai42_kit.sandbox import (
     ClaimLostError,
     EnvironmentMarkers,
@@ -42,7 +43,7 @@ from tai42_sandbox_local.network import rule_lists, write_rule_lists
 from tai42_sandbox_local.provider import LocalSandbox
 from tai42_sandbox_local.session_root import DiskMount
 
-from .conftest import all_ended, create_compute, session_row, session_spec, standing
+from .conftest import all_ended, create_compute, session_row, session_spec
 from .fake_host import FakeHost
 
 _NO_REACH = ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=())
@@ -158,7 +159,7 @@ async def test_a_prepare_removes_a_tree_and_a_stopped_preparer_standing_under_th
     assert standing_at_the_renewal[0] is True
     assert not stopped.exists()
     assert not unheld.exists()
-    assert not standing(stopped_pid)
+    assert process_has_ended(stopped_pid)
     assert other.is_dir()
     assert sorted(path.name for path in (environment / "venv").iterdir()) == ["bin"]
     assert (environment / "venv" / "bin" / "alpha").is_file()
@@ -333,7 +334,7 @@ async def test_the_removal_ends_every_preparation_of_the_key_and_its_tree_and_ke
 
     assert not held.exists()
     assert not unheld.exists()
-    assert not standing(held_pid)
+    assert process_has_ended(held_pid)
     assert not _environment(local_root).exists()
     assert other.is_dir()
     assert _environment(local_root, K2).is_dir()

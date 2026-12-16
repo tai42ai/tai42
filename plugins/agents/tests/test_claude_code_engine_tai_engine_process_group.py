@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tai42_kit.process_testing import process_has_ended
 
 from tai42_agents.claude_code.engine.codec import write_down_frame
 from tai42_agents.claude_code.engine.protocol import AskFrame
@@ -15,7 +16,7 @@ from tai42_agents.claude_code.engine.protocol import AskFrame
 from ._asynchronous import asynchronous
 from ._claude_login_process import FOREVER, PRINTS_ADDRESS, SIGNED_IN, SIGNED_OUT, read_record, write_claude_commands
 from ._claude_turn_engine import turn_frame
-from ._engine_home import EngineHome, kill, runs, start_daemon, start_of
+from ._engine_home import EngineHome, kill, start_daemon, start_of
 from ._engine_life import ATTACH, Holder, on_login
 from ._session_home import enter_session_home
 from ._waits import until, wait_until
@@ -51,13 +52,13 @@ def start(home: EngineHome, **members: Any) -> int:
 def assert_ends_with(daemon: int, home: EngineHome) -> None:
     """Assert that the newest process of Claude Code's ends once ``daemon`` is killed, before the home is free."""
     process = read_record(home.path)["pid"]
-    assert runs(process)
+    assert not process_has_ended(process)
     assert os.getpgid(process) == daemon
 
     kill(daemon)
 
     wait_until(home.lock_is_free)
-    assert not runs(process)
+    assert process_has_ended(process)
 
 
 def test_a_sign_in_that_waits_for_its_code_ends_with_a_killed_daemon(home: EngineHome) -> None:
