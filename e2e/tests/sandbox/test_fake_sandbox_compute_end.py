@@ -111,17 +111,22 @@ async def test_the_fall_of_a_dead_workers_compute_ends_its_daemon(sandbox: Any, 
     assert not daemon.stands()
 
 
-async def test_the_end_of_a_root_s_processes_ends_every_daemon_its_computes_left(
+async def test_the_end_of_a_root_s_processes_ends_and_names_every_daemon_its_computes_left(
     sandbox: Any, root: Path, tmp_path: Path, watched: list[ComputeHolder]
 ) -> None:
-    daemons = [await _daemon(await _compute(sandbox, key), watched) for key in ("one", "two")]
+    computes = [await _compute(sandbox, key) for key in ("one", "two")]
+    daemons = [await _daemon(compute, watched) for compute in computes]
     compute_elsewhere = str(tmp_path.parent / "elsewhere" / "compute")
     with subprocess.Popen(
         ["sleep", "600"], env={**os.environ, sandbox_compute_processes.COMPUTE_VARIABLE: compute_elsewhere}
     ) as elsewhere:
         try:
-            await sandbox_compute_processes.end_processes_under(root)
+            ended = await sandbox_compute_processes.end_processes_under(root)
             assert [daemon.stands() for daemon in daemons] == [False, False]
+            # Each process it ended is named, with its compute.
+            assert sorted((process.holder.pid, str(process.compute)) for process in ended) == sorted(
+                (daemon.pid, compute.id) for daemon, compute in zip(daemons, computes, strict=True)
+            )
             # A compute under another root keeps its processes.
             assert elsewhere.poll() is None
         finally:

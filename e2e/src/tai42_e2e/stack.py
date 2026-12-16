@@ -206,17 +206,20 @@ class TaiStack:
         return errors
 
     def _reap_sandbox_processes(self) -> list[str]:
-        """End every process the fake sandbox's computes of this stack left running: a process an exec started
-        outside its group outlives the worker that ran the exec, and no compute's end reaches it once the workers
-        are gone."""
+        """End every process the fake sandbox's computes of this stack left running, and name each as a leak: a
+        process an exec started outside its group outlives the worker that ran the exec, and no compute's end
+        reaches it once the workers are gone."""
         root = self.config.env.get(ROOT_SETTING)
         if root is None:
             return []
         try:
-            asyncio.run(end_processes_under(Path(root).resolve()))
+            ended = asyncio.run(end_processes_under(Path(root).resolve()))
         except SandboxError as exc:
             return [f"fake sandbox processes: {exc}"]
-        return []
+        return [
+            f"process {process.holder.pid} of the fake compute {process.compute} still ran at teardown (leak)"
+            for process in ended
+        ]
 
     def _release_ports(self) -> list[str]:
         """Assert every allocated port was released. A SIGKILL closes the listen socket

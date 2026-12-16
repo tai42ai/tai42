@@ -13,6 +13,7 @@ import os
 import signal
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -32,9 +33,9 @@ async def end_compute_processes(directory: Path) -> None:
     await _end_processes(lambda compute: compute == directory)
 
 
-async def end_processes_under(root: Path) -> None:
-    """Kill every process of a compute that lies under ``root``, and return once none runs."""
-    await _end_processes(lambda compute: root in compute.parents)
+async def end_processes_under(root: Path) -> list[ComputeProcess]:
+    """Kill every process of a compute that lies under ``root``, and return those it killed once none runs."""
+    return await _end_processes(lambda compute: root in compute.parents)
 
 
 async def end_fallen_processes(parent: Path) -> None:
@@ -42,10 +43,13 @@ async def end_fallen_processes(parent: Path) -> None:
     await _end_processes(lambda compute: compute.parent == parent and not compute.exists())
 
 
-async def _end_processes(of: Callable[[Path], bool]) -> None:
+async def _end_processes(of: Callable[[Path], bool]) -> list[ComputeProcess]:
     deadline = time.monotonic() + _END_WAIT_SECONDS
+    ended: dict[ComputeHolder, ComputeProcess] = {}
     # Read again after each kill: a process may have started another one meanwhile.
-    while processes := _processes(of):
+    while found := _processes(of):
+        processes = [process.holder for process in found]
+        ended |= {process.holder: process for process in found}
         if time.monotonic() > deadline:
             pids = ", ".join(str(process.pid) for process in processes)
             raise SandboxError(
@@ -57,11 +61,20 @@ async def _end_processes(of: Callable[[Path], bool]) -> None:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(process.pid, signal.SIGKILL)
         await asyncio.sleep(_POLL_SECONDS)  # noqa: TID251 — a killed process that is no child gives no signal of its end
+    return list(ended.values())
 
 
-def _processes(of: Callable[[Path], bool]) -> list[ComputeHolder]:
+@dataclass(frozen=True, slots=True)
+class ComputeProcess:
+    """A process of a fake compute, by its identity, and the compute its environment names."""
+
+    holder: ComputeHolder
+    compute: Path
+
+
+def _processes(of: Callable[[Path], bool]) -> list[ComputeProcess]:
     """Each running process whose environment names a compute ``of`` takes, by its identity."""
-    found: list[ComputeHolder] = []
+    found: list[ComputeProcess] = []
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
@@ -70,7 +83,7 @@ def _processes(of: Callable[[Path], bool]) -> list[ComputeHolder]:
             continue
         # One that ended since its environment was read has no identity.
         with contextlib.suppress(SandboxError):
-            found.append(ComputeHolder.of_process(int(entry)))
+            found.append(ComputeProcess(ComputeHolder.of_process(int(entry)), compute))
     return found
 
 
