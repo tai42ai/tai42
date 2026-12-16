@@ -6,13 +6,12 @@ The engine and Claude Code run as they ship; the model's replies are the stack's
 
 from __future__ import annotations
 
-import fcntl
 import json
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any, Final
 
-from tai42_e2e.engine_code import conversation_files, life, rewind_record, turns_ledger
+from tai42_e2e.engine_code import conversation_files, rewind_record, turns_ledger
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
@@ -299,17 +298,3 @@ def first_message(home: Path, turn: int) -> str:
 def recorded_rewind(home: Path) -> rewind_record.RecordedRewind | None:
     """The engine's record of the last rewind on ``home``; ``None`` where it has none."""
     return rewind_record.RewindRecord(home).read()
-
-
-def engine_lives(home: Path) -> bool:
-    """Whether a process holds the engine's lock on ``home``; none does where no start ever made the lock."""
-    try:
-        lock = (home / life.LOCK_NAME).open("rb")
-    except FileNotFoundError:
-        return False
-    with lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-    return False

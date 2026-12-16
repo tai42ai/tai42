@@ -10,12 +10,13 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.connections import disconnect_all
+from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import SESSION_DEADLINE, close, event_names, events_named, state
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 
-from ._claude_conversation import CHECKPOINTS, NOTES, WRITES, conversing, engine_lives, rewound, wrote
+from ._claude_conversation import CHECKPOINTS, NOTES, WRITES, conversing, rewound, wrote
 from ._claude_support import CLAUDE_CODE, claude_code_pids, engine_home, session_workspace
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
