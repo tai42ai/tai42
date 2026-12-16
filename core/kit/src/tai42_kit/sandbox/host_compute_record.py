@@ -17,9 +17,9 @@ import enum
 import fcntl
 import logging
 import os
+import secrets
 import shutil
 import tempfile
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -177,20 +177,14 @@ async def make_compute_directory(
     end_holder: EndHolder,
     fields: Mapping[str, JsonValue] | None = None,
 ) -> MadeCompute:
-    """Make a fresh compute directory ``<parent>/<key>.<suffix>`` with its record, this process its holder.
+    """Make a fresh compute directory with its record, this process its holder.
 
-    ``<key>`` is the key ``markers`` name; ``fields`` are the provider's fields of the record. The
-    parent is resolved first. An ephemeral session's workspace is a fresh directory inside it. A
+    The directory is minted under the resolved ``parent`` for the key ``markers`` name; ``fields`` are
+    the provider's fields of the record. An ephemeral session's workspace is a fresh directory inside it. A
     record that cannot be written removes the directory, which no reader knows yet; a workspace that
     cannot be made removes the directory through :func:`remove_compute_directory`.
     """
-    parent = parent.resolve()
-    directory = parent / f"{markers.key}.{uuid.uuid4().hex}"
-    try:
-        os.makedirs(parent, exist_ok=True)
-        os.mkdir(directory)
-    except OSError as exc:
-        raise SandboxError(f"the compute directory {directory} cannot be made: {exc}") from exc
+    directory = mint_compute_directory(parent.resolve(), markers.key)
     try:
         record = await write_compute_record(
             directory, markers=markers, holder=ComputeHolder.of_process(os.getpid()), fields=fields
@@ -211,6 +205,26 @@ async def make_compute_directory(
     return MadeCompute(directory=directory, record=record, scratch=scratch)
 
 
+def mint_compute_directory(parent: Path, key: str) -> Path:
+    """Make ``<parent>/<key>.<8 hex>`` under a name no directory has, ``parent`` made where missing."""
+    try:
+        os.makedirs(parent, exist_ok=True)
+        while True:
+            directory = parent / f"{key}.{secrets.token_hex(4)}"
+            try:
+                os.mkdir(directory)
+            except FileExistsError:
+                continue
+            return directory
+    except OSError as exc:
+        raise SandboxError(f"a compute directory of the key {key} cannot be made in {parent}: {exc}") from exc
+
+
+def compute_key_of(directory: Path) -> str:
+    """The key the name of a compute directory :func:`mint_compute_directory` made carries."""
+    return directory.name.rpartition(".")[0]
+
+
 def list_compute_directories(parent: Path) -> list[Path]:
     """Every directory of the resolved ``parent``, sorted; none where ``parent`` is not there."""
     parent = parent.resolve()
@@ -224,8 +238,8 @@ def list_compute_directories(parent: Path) -> list[Path]:
 
 
 def list_compute_directories_of_key(parent: Path, key: str) -> list[Path]:
-    """The directories of the resolved ``parent`` that :func:`make_compute_directory` made for ``key``, sorted."""
-    return [directory for directory in list_compute_directories(parent) if directory.name.rpartition(".")[0] == key]
+    """The compute directories of the resolved ``parent`` minted for ``key``, sorted."""
+    return [directory for directory in list_compute_directories(parent) if compute_key_of(directory) == key]
 
 
 async def remove_computes_left_on_key(parent: Path, key: str, *, renew: ClaimRenewal, end_holder: EndHolder) -> None:

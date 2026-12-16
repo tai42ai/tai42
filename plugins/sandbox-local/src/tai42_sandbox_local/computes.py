@@ -18,7 +18,6 @@ import ctypes
 import fcntl
 import logging
 import os
-import secrets
 import shutil
 import signal
 from collections.abc import AsyncIterator, Iterable
@@ -37,9 +36,11 @@ from tai42_kit.sandbox import (
     EnvironmentMarkers,
     ProviderRef,
     StandingCompute,
+    compute_key_of,
     destroy_recorded_compute,
     list_compute_directories,
     list_compute_directories_of_key,
+    mint_compute_directory,
     read_standing_computes,
     write_compute_record,
 )
@@ -139,7 +140,7 @@ class HostComputes:
         One whose record is not written is removed before this raises.
         """
         async with self.lock():
-            directory = _mint_directory(self._parent_of(markers), markers.key)
+            directory = mint_compute_directory(self._parent_of(markers), markers.key)
             try:
                 await write_compute_record(directory, markers=markers, holder=None)
             except BaseException as failed:
@@ -207,7 +208,7 @@ class HostComputes:
             except OSError as exc:
                 raise SandboxError(f"the compute directory {directory} cannot be removed: {exc}") from exc
         logger.warning(
-            "removed the compute directory %s of the key %s: it has no record", directory, _key_of(directory)
+            "removed the compute directory %s of the key %s: it has no record", directory, compute_key_of(directory)
         )
 
 
@@ -296,26 +297,6 @@ async def _wait_ended(process_fd: int, pid: int) -> None:
         ) from exc
     finally:
         loop.remove_reader(process_fd)
-
-
-def _mint_directory(parent: Path, key: str) -> Path:
-    """Make ``<parent>/<key>.<8 hex>`` under a name no directory has."""
-    try:
-        os.makedirs(parent, exist_ok=True)
-        while True:
-            directory = parent / f"{key}.{secrets.token_hex(4)}"
-            try:
-                os.mkdir(directory)
-            except FileExistsError:
-                continue
-            return directory
-    except OSError as exc:
-        raise SandboxError(f"a compute directory of the key {key} cannot be made in {parent}: {exc}") from exc
-
-
-def _key_of(directory: Path) -> str:
-    """The key a compute directory's name carries."""
-    return directory.name.rpartition(".")[0]
 
 
 def _has_record(directory: Path) -> bool:
