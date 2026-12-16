@@ -634,17 +634,18 @@ conversation is carried: nothing else Claude Code keeps there is copied. With th
 redacted of are replaced with `[REDACTED]` in the copy (see
 [Stated residual and redaction](#stated-residual-and-redaction)).
 
-Where there is nothing to carry (the source has no conversation, or it was cleared, or the turn is
-the conversation's first), the new session starts a new one. Where the copy cannot be made, the new
-session fails with `fork_failed`, whose text says why; a turn with no point in the source's
+Where there is nothing to carry (the source has no conversation, or the turn is its first), the new
+session starts a new one. Of a source that was cleared, nothing from before the `/clear` is carried:
+the copy begins with what Claude Code itself writes at a clear. Where the copy cannot be made, the
+new session fails with `fork_failed`, whose text says why; a turn with no point in the source's
 conversation gives the texts listed for the rewind, below.
 
 **Rewind.** A rewind of the session to before a turn brings the engine up and takes Claude Code's
 conversation back to the message before that turn: the turns from it on are dropped, and Claude
 Code resumes from there. With `file_checkpointing` on, the files Claude Code checkpointed are first
 restored to that point, and `session.rewound` carries `files_restored: true`; with it off, the files
-stay as they are and `files_restored` is false. A rewind to before the conversation's first turn
-leaves none: the next turn starts a new one.
+stay as they are and `files_restored` is false. After a rewind to before the conversation's first
+turn the conversation stays, with no turn in it: the next message is its first.
 
 The rewind is refused with `rewind_refused`, nothing moved, where:
 
@@ -663,8 +664,7 @@ done is reported as done. One that had moved nothing is refused with the engine'
 left between is refused with "the engine ended during the rewind to turn N; the files may be
 restored to its point already and the conversation may be cut already: rewind again to finish it",
 and a home that cannot be read with "the engine ended during the rewind to turn N and its home could
-not be read: …; rewind again". A rewind asked again for the same turn finishes what was left, or
-reports the result of the one that was done.
+not be read: …; rewind again". A rewind asked again for the same turn finishes what was left.
 
 ### The image and the pin
 
