@@ -883,6 +883,8 @@ jobs:
         # dial listeners on host addresses: the documentation addresses 198.51.100.9-13
         # (public) and a private one the host's resolver names sandbox-local-listener, on a
         # dummy link. The sandbox_local set is backendless, so it runs on this leg alone.
+        # The docker sandbox step below relies on the relaxed knob too: without it
+        # rootlesskit cannot clone() the user namespace its rootless dind daemon needs.
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq'
         env:
           PASST_RELEASE: 2026_12_04.a39d958
@@ -956,13 +958,6 @@ jobs:
         env:
           TAI_E2E_SANDBOX_DOCKER: "1"
         run: |
-          # Ubuntu-24.04 runners ship kernel.apparmor_restrict_unprivileged_userns=1,
-          # which blocks rootlesskit from clone()-ing the user namespace the rootless
-          # dind daemon needs — it exits(1) with "fork/exec /proc/self/exe: operation
-          # not permitted". Relax it on the runner so the engine boots; the daemon
-          # still runs fully rootless.
-          # Tolerant of kernels without the knob.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
           scripts/compose-up.sh sandbox sandbox-engine
           uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
           docker compose --profile sandbox down -v
