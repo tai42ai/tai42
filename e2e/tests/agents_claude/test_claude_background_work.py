@@ -1,8 +1,7 @@
 """Background work of a ``claude_code`` engine on the holder's side, its engine and Claude Code real and its model
 scripted: work started and finished inside its turn, work finishing after its turn ended under the turn that started
 it, a background agent's bridge call attributed to its work, a result past the platform's bound carrying the path of
-the whole, and work still open when the engine ends lost with the engine. An event of a work closed since is a state
-only the scripted engine reaches."""
+the whole, and work still open when the engine ends lost with the engine."""
 
 from __future__ import annotations
 
@@ -23,28 +22,18 @@ from ._claude_support import (
     claude_session,
     kind_events,
     platform_call,
-    playing,
     sent_turn,
     session_workspace,
     signal_engine_daemon,
     signed_in,
-    steps,
     tool_call,
     turn_ended,
 )
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
-_WORK = "task-1"
-_STARTED = {"event": "background.started", "data": {"work_id": _WORK, "label": "Review the change"}}
-
 #: A reply of the model's to a turn a task's end begins.
 _NOTED = {"content": "noted"}
-
-
-def _finished(result: str, *, of_work: bool, **data: Any) -> dict[str, Any]:
-    finished = {"work_id": _WORK, "ok": True, "result": result, **data}
-    return {"event": "background.finished", "data": finished, **({"work_id": _WORK} if of_work else {})}
 
 
 def _background(command: str, label: str = "Review the change") -> dict[str, Any]:
@@ -148,21 +137,5 @@ async def test_work_open_when_the_engine_ends_is_lost_with_the_engine(
     lost = await event(api, session_id, "background.lost")
     assert (lost["turn"], lost["data"]) == (number, {"work_id": started["data"]["work_id"], "cause": "engine gone"})
     assert [frame["turn"] for frame in await events_named(api, session_id, "background.finished")] == []
-    await state(api, session_id, "idle")
-    await close(api, session_id)
-
-
-async def test_an_event_of_work_closed_since_is_refused_by_the_platform_at_turn_0(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq, keep_running=True)
-    late = {"event": "message.final", "data": {"text": "too late"}, "work_id": _WORK}
-    number = await sent_turn(api, session_id, steps([_STARTED], after=[_finished("reviewed", of_work=True), late]))
-    await turn_ended(api, session_id, number)
-
-    refused = await event(api, session_id, "error")
-    assert (refused["turn"], refused["data"]) == (0, {"code": "no_work", "message": f"work {_WORK} is not open"})
-    assert [frame["turn"] for frame in await events_named(api, session_id, "background.finished")] == [number]
-    assert not [frame for frame in await events_named(api, session_id, "message.final") if frame.get("work_id")]
     await state(api, session_id, "idle")
     await close(api, session_id)

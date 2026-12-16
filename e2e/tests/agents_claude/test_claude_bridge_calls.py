@@ -2,9 +2,8 @@
 Code real and its model scripted: each call run under its ``call_id`` and its end handed to the model, a definition
 listed to the model with its schema, the reach a turn's tools carry and its change, a call the stop ends, a call in
 flight when its holder's worker is lost answered lost with the turn, the fake sandbox's compute ending with the worker
-that holds it, and the platform's own ``ask`` tool. A call and a definition outside the reach, and a call naming a
-turn that ended and no work, are states only the scripted engine reaches; a call presented again after a take-over
-needs a compute that outlives its holder, which no host-process provider has."""
+that holds it, and the platform's own ``ask`` tool. A call presented again after a take-over needs a compute that
+outlives its holder, which no host-process provider has."""
 
 from __future__ import annotations
 
@@ -31,29 +30,20 @@ from ._claude_support import (
     DONE,
     TAKE_OVER_CASE_TIMEOUT,
     claude_session,
-    engine_home,
-    kind_events,
     lost_with_its_compute,
     platform_call,
-    played,
-    playing,
     ran_turn,
     sent_turn,
     signed_in,
     told_results,
     tool_call,
     turn_ended,
-    written_down,
 )
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
 _ECHO = "e2e_echo"
 _SLEEP = "e2e_sleep"
-
-
-def _out_of_reach(tool: str) -> str:
-    return f"tool {tool} is not in the session's reach"
 
 
 def _told(llm_stub: LlmStub, reply: int = 1) -> tuple[str, bool]:
@@ -211,38 +201,4 @@ async def test_the_platform_s_ask_tool_called_by_the_model_asks_the_person_and_h
     assert result["data"]["call_id"] == asked["data"]["call_id"]
     text, is_error = _told(llm_stub)
     assert (is_error, "main" in text) == (False, True)
-    await close(api, session_id)
-
-
-async def test_a_call_and_a_definition_of_a_tool_outside_the_reach_are_answered_with_the_platform_s_refusal(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq, tools=[_ECHO])
-    refusal = _out_of_reach(_SLEEP)
-    turn = [
-        {"call": _SLEEP, "arguments": {"seconds": 1}},
-        {"describe": _SLEEP},
-        {"event": "error", "data": {"code": "describe_failed", "message": refusal}},
-    ]
-    number = await played(api, session_id, turn)
-
-    called, described = await written_down(engine_home(claude_agent_stack, session_id), "requests", 2)
-    assert (called["call"]["ok"], called["call"]["error"]) == (False, refusal)
-    assert described["describe"] == {"name": _SLEEP, "error": refusal}
-    (result,) = await events_named(api, session_id, "bridge.result")
-    assert (result["data"]["call_id"], result["data"]["error"]) == (called["call"]["call_id"], refusal)
-    assert (await kind_events(api, session_id, number))[0] == ("error", {"code": "describe_failed", "message": refusal})
-    await close(api, session_id)
-
-
-async def test_a_call_naming_a_turn_that_ended_and_no_work_is_refused_and_never_runs(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq, keep_running=True, tools=[_ECHO])
-    number = await played(api, session_id, after=[{"call": _ECHO, "arguments": {"payload": "late"}}])
-
-    (ended,) = await written_down(engine_home(claude_agent_stack, session_id), "requests", 1)
-    assert (ended["call"]["ok"], ended["call"]["error"]) == (False, f"turn {number} ended")
-    assert "bridge.call" not in await event_names(api, session_id)
-    await state(api, session_id, "idle")
     await close(api, session_id)

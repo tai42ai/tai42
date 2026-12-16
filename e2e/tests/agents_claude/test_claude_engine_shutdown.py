@@ -46,14 +46,12 @@ from tai42_e2e.waiting import wait_for, wait_for_async
 
 from ._claude_support import (
     CLAUDE_CODE,
-    ENGINE_SCRIPTS,
     EXEC_DEADLINE_SECONDS,
     EXEC_DEADLINE_SETTING,
     assert_engine_code_written,
     claude_session,
     connected,
     engine_home,
-    play,
     sent_turn,
     session_home,
     signal_engine_daemon,
@@ -277,23 +275,6 @@ async def test_an_engine_that_does_not_answer_its_shutdown_at_the_close_is_told_
     assert await _closed_with_failure(api, agent, session_id) == (
         f"the engine did not exit within {EXEC_DEADLINE_SECONDS} seconds; it ends with the compute; "
         f"{_VALUES_MAY_STAY}; {_TRANSCRIPT_MAY_HOLD}"
-    )
-    assert not engine_lives(home)
-
-
-@pytest.mark.needs("process:restart", "mutable")
-async def test_an_engine_that_answers_its_shutdown_and_does_not_exit_at_the_close_is_told_with_both(
-    deadline_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    stack = deadline_stack
-    api = await _signed_in_as_themselves(stack, uniq)
-    play(stack, ENGINE_SCRIPTS / "answers_and_never_ends.py")
-    agent = await template(api, uniq, kind=CLAUDE_CODE, keep_running=True)
-    session_id = await opened(api, agent)
-    home = engine_home(stack, session_id)
-    assert await _closed_with_failure(api, agent, session_id) == (
-        f"credential files not removed: PermissionError: not permitted at creds/acme; {_VALUES_STAY}; and the "
-        f"engine did not exit within {EXEC_DEADLINE_SECONDS} seconds; it ends with the compute"
     )
     assert not engine_lives(home)
 

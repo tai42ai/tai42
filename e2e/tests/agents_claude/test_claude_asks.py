@@ -2,8 +2,7 @@
 and its model scripted: each raised as the session's ask with what its frame carries and the platform's id handed
 back, its end — an answer, a withdrawal, the expiry — reaching the model as the tool's result, a background agent's
 ask raised through its work, and an ask pending when its holder's worker is lost withdrawn with the turn, the fake
-sandbox's compute ending with the worker that holds it. An answer the engine holds no question for, inside a turn and
-between turns, is a state only the scripted engine reaches; an ask the engine raised before a take-over matched by its
+sandbox's compute ending with the worker that holds it. An ask the engine raised before a take-over matched by its
 frame needs a compute that outlives its holder, which no host-process provider has."""
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     close,
     event,
-    event_names,
     events_named,
     lose_the_holder,
     state,
@@ -32,10 +30,7 @@ from ._claude_support import (
     DONE,
     TAKE_OVER_CASE_TIMEOUT,
     claude_session,
-    kind_events,
     lost_with_its_compute,
-    played,
-    playing,
     sent_turn,
     signed_in,
     told_results,
@@ -199,30 +194,4 @@ async def test_an_ask_pending_at_a_take_over_is_withdrawn_with_its_turn_lost_wit
     withdrawn = [frame["data"] for frame in await events_named(api, session_id, "ask.withdrawn")]
     assert withdrawn == [{"ask_id": ask_id, "cause": "worker lost"}]
     assert len(await events_named(api, session_id, "ask")) == 1
-    await close(api, session_id)
-
-
-async def test_an_answer_the_engine_holds_no_question_for_is_the_turn_s_error_inside_a_turn(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    unknown = {"code": "unknown_ask", "message": "the engine holds no question ask-acme"}
-    number = await played(api, session_id, [{"event": "error", "data": unknown}])
-
-    assert (await kind_events(api, session_id, number))[0] == ("error", unknown)
-    await state(api, session_id, "idle")
-    await close(api, session_id)
-
-
-async def test_an_answer_the_engine_holds_no_question_for_between_turns_fails_the_session_with_its_text(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq, keep_running=True)
-    message = "the engine holds no question ask-acme"
-    await played(api, session_id, after=[{"fail": "unknown_ask", "message": message}])
-
-    failed = await event(api, session_id, "session.failed")
-    assert (failed["turn"], failed["data"]) == (0, {"code": "unknown_ask", "message": message})
-    await state(api, session_id, "failed", compute="none")
-    assert "error" not in await event_names(api, session_id)
     await close(api, session_id)

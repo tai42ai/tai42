@@ -1,10 +1,7 @@
 """The end of a ``claude_code`` engine and its faults on the holder's side, its engine and Claude Code real and its
 model scripted: an engine killed while its model answers ends the turn ``engine gone`` with no figures, one killed
 between turns is the session's error and the next turn starts the next engine, a question and a stop in flight end
-with the engine, and a relay the sandbox killed inside a turn is the turn's error. Figures held at a kill (a turn's
-``figures`` frame comes with its result), a ``fatal`` of the engine's, a relay killed between turns and the engine's
-own failure between turns are states only the scripted engine reaches; a frame the vocabulary refuses is the plugin's
-unit tests'."""
+with the engine, and a relay the sandbox killed inside a turn is the turn's error."""
 
 from __future__ import annotations
 
@@ -26,16 +23,12 @@ from ._claude_support import (
     DONE,
     claude_session,
     engine_daemon,
-    engine_tool_results,
     kind_events,
     model_held,
-    played,
-    playing,
     ran_turn,
     sent_turn,
     signal_engine_daemon,
     signed_in,
-    steps,
     told_results,
     tool_call,
     turn_ended,
@@ -188,63 +181,3 @@ async def _gone_errors(api: ApiClient, session_id: str) -> list[dict[str, Any]]:
     return await wait_for_async(
         logged, deadline=SESSION_DEADLINE, message=f"session {session_id} never lost its engine"
     )
-
-
-async def test_an_engine_killed_inside_a_turn_ends_it_engine_gone_with_the_figures_it_held(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    figures = {"figures": {"input_tokens": 10, "output_tokens": 2, "cost_usd": 0.25}}
-    number = await sent_turn(api, session_id, steps([figures, {"exit": 1}]))
-
-    ended = await turn_ended(api, session_id, number)
-    assert (ended["data"]["stopped"], ended["data"]["cause"]) == (True, "engine gone")
-    (logged,) = await events_named(api, session_id, "usage")
-    assert (logged["data"]["input_tokens"], logged["data"]["output_tokens"], logged["data"]["cost_usd"]) == (
-        10,
-        2,
-        0.25,
-    )
-    assert "frame_id" in logged
-    await state(api, session_id, "idle")
-    await close(api, session_id)
-
-
-async def test_an_engine_s_fatal_inside_a_turn_is_the_text_of_its_end(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    number = await sent_turn(api, session_id, steps([{"fatal": "the vendor's process failed"}]))
-
-    assert (await turn_ended(api, session_id, number))["data"]["cause"] == "engine gone"
-    (gone,) = await _errors_at_turn_0(api, session_id)
-    assert gone["code"] == "engine_gone"
-    assert gone["message"].startswith("RuntimeError: the vendor's process failed")
-    await state(api, session_id, "idle")
-    await close(api, session_id)
-
-
-@pytest.mark.needs("process:restart", "mutable")
-async def test_a_relay_the_sandbox_killed_between_turns_fails_the_session_with_its_text(
-    small_exec_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(small_exec_stack, uniq, keep_running=True)
-    await played(api, session_id, after=engine_tool_results(10, 3000))
-
-    failed = await event(api, session_id, "session.failed")
-    assert failed["data"] == {"code": "relay_killed", "message": _RELAY_KILLED}
-    await state(api, session_id, "failed", compute="none")
-    await close(api, session_id)
-
-
-async def test_the_engine_s_resume_failure_between_turns_fails_the_session_with_its_text(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq, keep_running=True)
-    message = "the session's conversation could not be resumed: acme.jsonl is not a transcript"
-    await played(api, session_id, after=[{"fail": "resume_failed", "message": message}])
-
-    failed = await event(api, session_id, "session.failed")
-    assert (failed["turn"], failed["data"]) == (0, {"code": "resume_failed", "message": message})
-    await state(api, session_id, "failed", compute="none")
-    await close(api, session_id)

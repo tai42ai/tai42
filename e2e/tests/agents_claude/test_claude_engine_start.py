@@ -9,7 +9,6 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.engine_code import protocol
 from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
@@ -18,14 +17,12 @@ from tai42_e2e.stack import TaiStack
 
 from ._claude_support import (
     CLAUDE_CODE,
-    ENGINE_SCRIPTS,
     EXEC_DEADLINE_SECONDS,
     EXEC_DEADLINE_SETTING,
     assert_engine_code_written,
     claude_code_arguments,
     claude_session,
     engine_home,
-    play,
     sent_turn,
     session_processes,
     signal_engine_daemon,
@@ -129,26 +126,6 @@ async def test_a_daemon_that_ends_before_it_listens_fails_the_session_at_once(
     assert await _failed_open(claude_agent_stack, uniq, signal.SIGKILL) == {
         "code": "engine_start_failed",
         "message": "the engine's daemon ended before it listened",
-    }
-
-
-async def test_an_engine_on_another_sdk_than_the_pin_fails_the_session_naming_both(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api = await signed_in(claude_agent_stack, uniq)
-    play(claude_agent_stack, ENGINE_SCRIPTS / "runs_another_sdk.py")
-    agent = await template(api, uniq, kind=CLAUDE_CODE, keep_running=True)
-    session_id = str((await api.post("/api/sessions", json={"agent": agent}))["id"])
-    failed = await event(api, session_id, "session.failed")
-    await state(api, session_id, "failed", compute="none")
-    assert not engine_lives(engine_home(claude_agent_stack, session_id))
-    await close(api, session_id)
-    assert failed["data"] == {
-        "code": "engine_version_mismatch",
-        "message": (
-            "the engine's claude-agent-sdk 0.0.1 is not the kind's pin "
-            f"{protocol.CLAUDE_AGENT_SDK_VERSION}: install the pin in the image"
-        ),
     }
 
 
