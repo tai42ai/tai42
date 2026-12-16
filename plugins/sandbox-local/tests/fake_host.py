@@ -9,9 +9,9 @@ kills the process group of every command entered into its holder's session once 
 A ``SIGTERM`` to ``unshare`` kills its holder; ``unshare`` is sent one when the thread that started
 it ends, and ends at once where the process that wrote the tools did not start it: a kept holder
 outlives no test run, though it outlives the worker in the product.
-``python3 -m venv`` makes a ``python3`` that runs a script and a ``pip`` that installs a package as a
-command of its name, and ``npm`` does the same under its prefix; the package ``broken`` fails its
-install, and ``hanging`` never ends it.
+``python3 -m venv`` makes a ``python3`` whose ``-m pip install``, past its destination options, installs
+each package as a command of its name beside it, and ``npm`` does the same under its prefix; the package
+``broken`` fails its install, and ``hanging`` never ends it.
 ``python3 -c`` only records its run.
 ``pasta`` and both restores record what they were given; each fails where its ``*-fails`` file
 stands in the tools' directory. That the real tools make, enter and confine the namespaces is shown
@@ -171,22 +171,31 @@ if sys.argv[1:4] != ["-m", "venv", "--system-site-packages"] or len(sys.argv) !=
     sys.exit(2)
 venv = Path(sys.argv[4])
 (venv / "bin").mkdir(parents=True)
-(venv / "bin" / "pip").write_text(HEAD + INSTALL)
-(venv / "bin" / "pip").chmod(0o755)
-(venv / "bin" / "python3").write_text('#!/bin/sh\\n[ "$1" = -s ] && shift\\nexec "$@"\\n')
+(venv / "bin" / "python3").write_text(HEAD + PIP + INSTALL)
 (venv / "bin" / "python3").chmod(0o755)
 """
 
-# ``<tool> install [-g --prefix <prefix>] <package>...``: each package a command of its name, in ``bin``
-# under the prefix, or beside the tool.
+# A virtual environment's ``python3 -m pip install --no-user --prefix <that environment> --target "" <package>...``,
+# run as the installer below's ``<tool> install <package>...``.
+_PIP = """
+import sys
+venv = str(Path(sys.argv[0]).parent.parent)
+if sys.argv[1:9] != ["-m", "pip", "install", "--no-user", "--prefix", venv, "--target", ""]:
+    print(f"python3: not a pip install: {sys.argv[1:]}", file=sys.stderr)
+    sys.exit(2)
+sys.argv[1:9] = ["install"]
+"""
+
+# ``<tool> install [-g --prefix <prefix> --bin-links] <package>...``: each package a command of its name, in
+# ``bin`` under the prefix, or beside the tool.
 _INSTALL = """
 import os, sys, time
 from pathlib import Path
 arguments = sys.argv[2:]
 directory = Path(sys.argv[0]).parent
-if arguments[:2] == ["-g", "--prefix"]:
+if arguments[:2] == ["-g", "--prefix"] and arguments[3:4] == ["--bin-links"]:
     directory = Path(arguments[2]) / "bin"
-    arguments = arguments[3:]
+    arguments = arguments[4:]
 directory.mkdir(parents=True, exist_ok=True)
 for package in arguments:
     if package == "broken":
@@ -295,7 +304,7 @@ def install_fake_tools(directory: Path) -> FakeHost:
         head = f"#!{sys.executable} -S\nfrom pathlib import Path\n"
         head += f"BIN = Path({str(directory)!r})\nHOLDER = {str(_HOLDER)!r}\nSTARTER = {os.getpid()}\n"
         if name == "python3":
-            head += f"HEAD = {head!r}\nINSTALL = {_INSTALL!r}\n"
+            head += f"HEAD = {head!r}\nPIP = {_PIP!r}\nINSTALL = {_INSTALL!r}\n"
         tool.write_text(head + body)
         tool.chmod(0o755)
     return FakeHost(bin=directory)

@@ -136,7 +136,11 @@ A definition naming an `image` is that image as it is. One naming a `base_image`
 built once on the engine, on the `tai-sbx-egress` network under the filter, as root, into the
 image `tai-env:<the definition's digest>`: `apt-get update` and `apt-get install` for the `apt`
 packages, the `pip` packages in `/opt/tai-env/venv`, the `npm` packages under `/opt/tai-env/node`,
-then the base image's own user again. The base image carries `python3` with its `venv` module
+then the base image's own user again. The installs run under root's own `pip` and `npm`
+configuration in the base image (its files and `ENV`), so its package index, proxy and certificates
+reach them; the packages land under `/opt/tai-env` whatever its `user`, `prefix`, `target` or
+`bin-links` say, while a `root` or `python` it sets moves them as it moves every other install
+there. The base image carries `python3` with its `venv` module
 where the definition names `pip` packages, `npm` where it names `npm` packages, and `apt-get`
 where it names `apt` packages. The tag present is the cache's hit; a failed build raises with its
 last output lines.

@@ -211,11 +211,9 @@ async def test_a_command_that_fails_fails_the_prepare_with_its_stderr_and_nothin
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:
     environment = _environment(local_root)
-    commands = environment / "venv" / "bin"
-    failure = (
-        f"^the prepare's command {commands / 'python3'} -s {commands / 'pip'} install broken exited 1: "
-        "ERROR: no matching distribution found for broken$"
-    )
+    venv = environment / "venv"
+    install = f"env PYTHONNOUSERSITE=1 {venv / 'bin' / 'python3'} -m pip install --no-user --prefix {venv} --target "
+    failure = f"^the prepare's command {install} broken exited 1: ERROR: no matching distribution found for broken$"
     with pytest.raises(SandboxError, match=failure):
         await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert not environment.exists()
@@ -231,7 +229,7 @@ async def test_a_preparation_that_cannot_be_ended_after_a_failed_command_is_note
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(provider, "end_compute", _kept_by_the_host)
-    with pytest.raises(SandboxError, match="install broken exited 1: ") as raised:
+    with pytest.raises(SandboxError, match=" broken exited 1: ") as raised:
         await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert raised.value.__notes__ == ["the host kept it"]
     assert not _environment(local_root).exists()
@@ -244,7 +242,7 @@ async def test_a_tree_that_cannot_be_removed_after_a_failed_prepare_is_noted_on_
 ) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(HostEnvironments, "remove", _kept_by_the_host)
-        with pytest.raises(SandboxError, match="install broken exited 1: ") as raised:
+        with pytest.raises(SandboxError, match=" broken exited 1: ") as raised:
             await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert raised.value.__notes__ == ["the host kept it"]
     assert _environment(local_root).is_dir()

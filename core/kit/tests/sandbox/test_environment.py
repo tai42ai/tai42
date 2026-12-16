@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -15,7 +16,19 @@ from tai42_kit.sandbox.environment import materialisation_commands, path_entries
 
 _MOUNT = "/opt/env"
 
-_INSTALL = ["/opt/env/venv/bin/python3", "-s", "/opt/env/venv/bin/pip", "install"]
+_INSTALL = [
+    "env",
+    "PYTHONNOUSERSITE=1",
+    "/opt/env/venv/bin/python3",
+    "-m",
+    "pip",
+    "install",
+    "--no-user",
+    "--prefix",
+    "/opt/env/venv",
+    "--target",
+    "",
+]
 
 _VENV = ["python3", "-m", "venv", "--system-site-packages", "/opt/env/venv"]
 
@@ -101,15 +114,42 @@ def test_what_the_preparing_user_s_own_site_holds_is_installed_all_the_same(
         zipfile.ZipFile(made[name]).extractall(user_site)
 
     offline = {"PIP_CONFIG_FILE": os.devnull, "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": str(wheels)}
-    for program, *arguments in materialisation_commands(_definition(pip=["alpha"]), str(mount)):
-        _run([_SYSTEM_PYTHON if program == "python3" else program, *arguments], HOME=preparer, **offline)
+    _prepare(mount, HOME=preparer, **offline)
 
     _run(["python3", "-c", "import alpha, beta"], *map(Path, path_entries(str(mount))), HOME=session)
 
 
+@pytest.mark.parametrize("destination", ["user = true", "target = {elsewhere}", "prefix = {elsewhere}"])
+def test_the_preparing_user_s_pip_configuration_fetches_the_packages_and_moves_them_nowhere(
+    tmp_path: Path, destination: str
+) -> None:
+    wheels, mount, elsewhere = tmp_path / "wheels", tmp_path / "mount", tmp_path / "elsewhere"
+    wheels.mkdir()
+    _wheel(wheels, "alpha", "beta")
+    _wheel(wheels, "beta")
+    preparer, session = tmp_path / "preparer", str(tmp_path / "session")
+    configuration = preparer / ".config" / "pip" / "pip.conf"
+    configuration.parent.mkdir(parents=True)
+    configuration.write_text(
+        f"[global]\nno-index = true\nfind-links = {wheels}\n[install]\n{destination.format(elsewhere=elsewhere)}\n"
+    )
+
+    _prepare(mount, HOME=str(preparer))
+
+    _run(["python3", "-c", "import alpha, beta"], *map(Path, path_entries(str(mount))), HOME=session)
+    assert not elsewhere.exists()
+    assert not (preparer / ".local").exists()
+
+
+def _prepare(mount: Path, **env: str) -> None:
+    """Run the commands that install ``alpha`` under ``mount`` in ``env`` alone, ``python3`` the system's."""
+    for program, *arguments in materialisation_commands(_definition(pip=["alpha"]), str(mount)):
+        _run([_SYSTEM_PYTHON if program == "python3" else shutil.which(program) or program, *arguments], **env)
+
+
 def test_npm_packages_are_installed_globally_under_their_prefix() -> None:
     assert materialisation_commands(_definition(npm=["gamma@1.0.0", "@scope/delta"]), _MOUNT) == [
-        ["npm", "install", "-g", "--prefix", "/opt/env/node", "gamma@1.0.0", "@scope/delta"],
+        ["npm", "install", "-g", "--prefix", "/opt/env/node", "--bin-links", "gamma@1.0.0", "@scope/delta"],
     ]
 
 
@@ -118,7 +158,7 @@ def test_both_package_lists_are_built_side_by_side() -> None:
     assert materialisation_commands(_definition(pip=["alpha"], npm=["gamma"]), _MOUNT) == [
         *pip[:-1],
         [*_INSTALL, "alpha"],
-        ["npm", "install", "-g", "--prefix", "/opt/env/node", "gamma"],
+        ["npm", "install", "-g", "--prefix", "/opt/env/node", "--bin-links", "gamma"],
     ]
 
 

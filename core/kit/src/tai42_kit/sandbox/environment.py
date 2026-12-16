@@ -38,14 +38,19 @@ def materialisation_commands(definition: PreparedEnvironment, mount: str) -> lis
     commands: list[list[str]] = []
     if packages.pip:
         commands.append(["python3", "-m", "venv", "--system-site-packages", _venv(mount)])
-        # Before the install, so ``pip`` resolves the packages against those a session imports. ``-s`` leaves out
-        # the user site of whoever runs the commands: a session has another home, so it imports nothing from there.
+        # Before the install, so ``pip`` resolves the packages against those a session imports.
         commands.append(["python3", "-c", _BASE_PTH, _venv(mount)])
-        python, pip = (posixpath.join(_venv(mount), "bin", name) for name in ("python3", "pip"))
-        commands.append([python, "-s", pip, "install", *packages.pip])
+        # The install runs under the ``pip`` configuration of whoever runs the commands, so its index, proxy and
+        # certificates reach it; the options override that configuration's ``user``, ``prefix`` and ``target``, so
+        # the packages land in the virtual environment whatever it names. ``PYTHONNOUSERSITE`` leaves that user's
+        # site out of ``pip`` and of every Python ``pip`` starts: a session has another home.
+        python = posixpath.join(_venv(mount), "bin", "python3")
+        options = ["--no-user", "--prefix", _venv(mount), "--target", ""]
+        commands.append(["env", "PYTHONNOUSERSITE=1", python, "-m", "pip", "install", *options, *packages.pip])
     if packages.npm:
-        # Without ``-g`` npm makes no ``bin`` directory under the prefix.
-        commands.append(["npm", "install", "-g", "--prefix", _npm_prefix(mount), *packages.npm])
+        # Without ``-g`` npm makes no ``bin`` directory under the prefix; ``--prefix`` and ``--bin-links`` override
+        # the ``npm`` configuration of whoever runs the commands.
+        commands.append(["npm", "install", "-g", "--prefix", _npm_prefix(mount), "--bin-links", *packages.npm])
     if commands:
         _check_path_carries(mount)
     return commands

@@ -111,8 +111,9 @@ def test_the_dockerfile_installs_every_package_list_as_root_then_runs_as_the_bas
         '"curl"]',
         'RUN ["python3", "-m", "venv", "--system-site-packages", "/opt/tai-env/venv"]',
         f'RUN ["python3", "-c", {json.dumps(script)}, "/opt/tai-env/venv"]',
-        'RUN ["/opt/tai-env/venv/bin/python3", "-s", "/opt/tai-env/venv/bin/pip", "install", "six"]',
-        'RUN ["npm", "install", "-g", "--prefix", "/opt/tai-env/node", "left-pad"]',
+        'RUN ["env", "PYTHONNOUSERSITE=1", "/opt/tai-env/venv/bin/python3", "-m", "pip", "install", "--no-user", '
+        '"--prefix", "/opt/tai-env/venv", "--target", "", "six"]',
+        'RUN ["npm", "install", "-g", "--prefix", "/opt/tai-env/node", "--bin-links", "left-pad"]',
         "USER app",
     ]
 
@@ -132,7 +133,7 @@ def test_each_of_the_kit_s_commands_is_one_line_that_gives_its_arguments_back() 
 def test_a_package_name_is_one_argument_of_its_step_whatever_it_holds() -> None:
     dockerfile = environment_dockerfile(_definition(pip=('six" && touch /x',)), "")
     [install] = [line for line in dockerfile.splitlines() if '"install"' in line]
-    assert install.endswith(', "install", "six\\" && touch /x"]')
+    assert install.endswith(', "--target", "", "six\\" && touch /x"]')
 
 
 def test_the_build_context_holds_the_dockerfile_alone() -> None:

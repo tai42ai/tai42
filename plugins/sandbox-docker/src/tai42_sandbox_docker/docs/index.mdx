@@ -147,7 +147,11 @@ that names a `base_image` and packages is built once per definition on the engin
 Dockerfile the provider writes: `FROM` the base image, every install as root — `apt-get update`
 then `apt-get install -y --no-install-recommends` for the `apt` packages, the `pip` packages in a
 virtual environment under `/opt/tai-env/venv`, the `npm` packages under `/opt/tai-env/node` — and
-then the base image's own user again. A base image whose definition names `pip` packages must
+then the base image's own user again. The installs run under root's own `pip` and `npm`
+configuration in the base image, its files and `ENV` among it, so the base image's package index,
+proxy and certificates reach them; the packages land under `/opt/tai-env` whatever its `user`,
+`prefix`, `target` or `bin-links` say, while a `root` or `python` it sets moves these installs as
+it moves every other install there. A base image whose definition names `pip` packages must
 carry `python3` with its `venv` module, one that names `npm` packages must carry `npm`, and one
 that names `apt` packages must carry `apt-get`. The build runs on the `tai-sbx-egress` network,
 under the filter and the egress allow-list as a session there is, and only once the filter is
