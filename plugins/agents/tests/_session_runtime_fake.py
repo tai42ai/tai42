@@ -146,6 +146,7 @@ class FakeSessionSandbox(SessionSandbox):
     does, and is counted in ``home_reads`` rather than kept in ``execs``.
     """
 
+    root = "/workspace"
     home: str | None = SESSION_HOME
 
     def __init__(self, *, scrub_transcript: bool = False, files: Mapping[str, bytes] | None = None) -> None:
@@ -156,10 +157,6 @@ class FakeSessionSandbox(SessionSandbox):
         self.files: dict[str, bytes] = dict(files or {})
         self.home_reads = 0
         self._policy = SandboxPolicy(egress="egress", isolation="none", scrub_transcript=scrub_transcript, durable=True)
-
-    @property
-    def workspace_path(self) -> str:
-        return "/workspace"
 
     @property
     def policy(self) -> SandboxPolicy:
