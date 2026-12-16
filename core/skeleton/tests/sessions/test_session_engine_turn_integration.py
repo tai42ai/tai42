@@ -155,14 +155,7 @@ async def test_an_engine_event_after_an_answered_turn_s_end_opens_once_its_comma
     session_id = await world.opened(keep_running=True)
     replies.session_id = session_id
     reached, released = asyncio.Event(), asyncio.Event()
-    finish_answered = turns.finish_answered
-
-    async def held_finish(*args: Any, **kwargs: Any) -> None:
-        reached.set()
-        await park_until(released)
-        await finish_answered(*args, **kwargs)
-
-    monkeypatch.setattr(turns, "finish_answered", held_finish)
+    monkeypatch.setattr(turns, "finish_answered", call_held_between(reached, released, turns.finish_answered))
     with state_context(SESSIONS_DOOR):
         await deliver_input(
             session_id, SessionInput(text="hi"), reply_to={"route": "line", "address": "alice", "message_id": "m-1"}
@@ -186,17 +179,9 @@ async def test_an_engine_event_after_an_answered_turn_s_end_opens_once_its_comma
 
 
 def _end_write_held(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
-    """Hold the first turn end write until the second event is set; the first is set as it is reached."""
+    """Every turn end write held until the second event is set; the first is set as one is reached."""
     reached, released = asyncio.Event(), asyncio.Event()
-    write_turn_end = turns.write_turn_end
-
-    async def held_end(*args: Any, **kwargs: Any) -> None:
-        if not reached.is_set():
-            reached.set()
-            await park_until(released)
-        await write_turn_end(*args, **kwargs)
-
-    monkeypatch.setattr(turns, "write_turn_end", held_end)
+    monkeypatch.setattr(turns, "write_turn_end", call_held_between(reached, released, turns.write_turn_end))
     return reached, released
 
 
@@ -289,14 +274,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
     source = world.runtime
     forking = asyncio.Event()
     fork_released = asyncio.Event()
-    fork = world.kind.fork
-
-    async def held_fork(*args: object) -> None:
-        forking.set()
-        await park_until(fork_released)
-        await fork(*args)  # type: ignore[arg-type]
-
-    world.kind.fork = held_fork  # type: ignore[method-assign]
+    world.kind.fork = call_held_between(forking, fork_released, world.kind.fork)  # type: ignore[method-assign]
     await fork_session(session_id)
     await asyncio.wait_for(forking.wait(), timeout=WAIT_TIMEOUT_S)
     calls = {asyncio.create_task(source.open_turn(ENGINE_ORIGIN, "fe1")) for _ in range(2)}
