@@ -17,7 +17,7 @@ from claude_agent_sdk import Message, ResultMessage, UserMessage
 from .delivery import Delivery
 from .figures import Figures
 from .message_table import is_echo
-from .protocol import EngineTurnFrame
+from .protocol import EngineEvent, EngineTurnFrame
 from .turns_ledger import TurnsLedger
 
 _UNATTRIBUTED: Final = "unattributed"
@@ -31,8 +31,8 @@ class ReadResult:
     figures: Figures
 
 
-#: A message as it is held: a result with its figures, any other as it came.
-Held = Message | ReadResult
+#: What is held of a turn: a message as it came, a result with its figures, or the error its messages ended with.
+Held = Message | ReadResult | EngineEvent
 
 
 @dataclass(kw_only=True, slots=True)
@@ -46,7 +46,7 @@ class HeldTurn:
     #: The unopened turns on the ledger when it began.
     standing: tuple[str, ...]
     messages: list[Held] = field(default_factory=list["Held"])
-    #: Whether its result was read.
+    #: Whether its result was read, or its messages ended with an error.
     has_ended: bool = False
     #: The ``seq`` of its ``engine_turn``, once sent.
     seq: int | None = None
@@ -100,6 +100,20 @@ class EngineTurns:
         """Drop a message of the refused turn, which its result ends."""
         if isinstance(message, ReadResult):
             self._refused_runs = False
+
+    def fail(self, error: EngineEvent) -> bool:
+        """End the held turn in flight by the error its messages ended with; ``False`` where none is in flight."""
+        if not self._held or self._held[-1].has_ended:
+            return False
+        turn = self._held[-1]
+        turn.messages.append(error)
+        turn.has_ended = True
+        self.ask_next()
+        return True
+
+    def release_subprocess(self) -> None:
+        """Take the refused turn that still runs as ended: its Claude Code is let go, so no result of it comes."""
+        self._refused_runs = False
 
     # --- How a held turn leaves -------------------------------------------------------------
 

@@ -9,7 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Hashable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -92,6 +102,10 @@ class BackgroundWork(Protocol):
         """Take a task's message, and return its events; ``turn_in_flight`` is ``None`` between turns."""
         ...
 
+    def open_works(self) -> Collection[str]:
+        """The ids of the open works."""
+        ...
+
     def open_work_of(self, task_id: str | None) -> Binding | None:
         """The nearest open work from the task up, ``None`` where there is none."""
         ...
@@ -126,7 +140,8 @@ class TurnDrive:
     """The turns of one engine life, over each subprocess it connects.
 
     ``run_turn``, ``run_engine_turn``, ``interrupt`` and ``read_messages`` each run for as long as what they
-    do lasts, so each call is a task of its own; what one raises is the engine's end.
+    do lasts, so each call is a task of its own; what one raises is the engine's end, but for the error
+    ``fail_turn`` ends a turn by.
     """
 
     def __init__(
@@ -289,12 +304,13 @@ class TurnDrive:
     def release_subprocess(self) -> None:
         """Let the client go, to be disconnected.
 
-        Its word of its state ends with it, so the engine reads as idle; what it was asked and has not answered is
-        asked no more.
+        Its word of its state ends with it, so the engine reads as idle, and so does a refused turn it still runs.
+        What it was asked and has not answered is asked no more.
         """
         self._client = None
         self._unread = None
         self._is_idle = True
+        self._engine_turns.release_subprocess()
         for request in self._requests:
             request.cancel()
 
@@ -303,30 +319,35 @@ class TurnDrive:
 
         One whose frame was taken and whose run has not begun it yet is open too.
         """
-        await self._end_open_turn(None)
+        async with self._one_at_a_time:
+            await self._end_open_turn(None)
 
     async def fail_turn(self, message: str) -> bool:
-        """End the open turn by the error its client's messages ended with, and let the client go.
+        """End the turn in flight by the error its client's messages ended with, and let the client go.
+
+        That is the open turn, as ``end_cut_turn`` has it, else the one held for its number, which ends under it.
 
         Returns:
-            Whether a turn was open, as ``end_cut_turn`` has it.
+            Whether there was one.
         """
-        self.release_subprocess()
-        return await self._end_open_turn(error_event(ErrorCode.ENGINE_RESULT_ERROR, self._with_log_tail(message)))
+        error = error_event(ErrorCode.ENGINE_RESULT_ERROR, self._with_log_tail(message))
+        # An act that waits for the lock already may ask the client, so it is let go behind that act.
+        async with self._one_at_a_time:
+            self.release_subprocess()
+            return await self._end_open_turn(error) or self._engine_turns.fail(error)
 
     async def _end_open_turn(self, because: EngineEvent | None) -> bool:
-        async with self._one_at_a_time:
-            if self._unbegun is not None:
-                await self._begin(self._unbegun)
-            turn = self._turn
-            if turn is None:
-                return False
-            if because is not None:
-                self._send_event(because, turn.number)
-            if turn.sending is not None:
-                turn.sending.cancel()
-            self._end_turn(None)
-            return True
+        if self._unbegun is not None:
+            await self._begin(self._unbegun)
+        turn = self._turn
+        if turn is None:
+            return False
+        if because is not None:
+            self._send_event(because, turn.number)
+        if turn.sending is not None:
+            turn.sending.cancel()
+        self._end_turn(None)
+        return True
 
     def report_error(self, code: ErrorCode, message: str) -> None:
         """Write an error of the engine's on the turn that runs, or first on the next one where none does."""
@@ -600,6 +621,9 @@ class TurnDrive:
         if isinstance(item, ReadResult):
             await self._write_result(item)
             return
+        if isinstance(item, EngineEvent):
+            self._write_failure(item)
+            return
         work = self._work.open_work_of(self._lineage.task_of(item)) if owner_of(item) is not Owner.TURN else None
         if (
             self._turn is not None
@@ -639,6 +663,21 @@ class TurnDrive:
             self._count_result(turn, read)
             if is_end:
                 self._end_turn(origin_kind(read.message.origin))
+
+    def _write_failure(self, error: EngineEvent) -> None:
+        """Write the error a held turn ended with, which ends it, or leaves the platform turn that took it running.
+
+        Raises:
+            RuntimeError: the held turn left work open; its Claude Code is gone, and only the engine's end tells of
+                the work's loss.
+        """
+        turn = self._running()
+        self._send_event(error, turn.number)
+        turn.in_flight = False
+        if turn.is_engines:
+            self._end_turn(None)
+        if self._work.open_works():
+            raise RuntimeError("Claude Code was let go with background work open")
 
     def _count_result(self, turn: _Turn, read: ReadResult) -> None:
         turn.in_flight = False
