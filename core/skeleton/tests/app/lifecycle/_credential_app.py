@@ -20,7 +20,6 @@ from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ConnectionRecord, ConnectionState, ConnectorRef
 from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
@@ -33,7 +32,9 @@ from ..._fakes.bus import FakeBus
 from ...config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ...connectors.credential_path import CredentialPath
 
-BUDGET = 1.5  # every probe budget these tests run with (boot, targeted and reload)
+# Every probe budget these tests run with (boot, targeted and reload): far above a loopback listing's round trip on
+# a loaded host, so only a listing that hangs reaches it.
+BUDGET = 15.0
 DOORS = ["reload_config", "profile_apply"]
 OTHER_CONNECTION_ID = "44444444-4444-4444-8444-444444444444"
 
@@ -132,14 +133,6 @@ class AppHarness:
             live_surface_checks=FakeLiveSurfaceChecks(),
         )
         await service.apply_replace_env({}, save_previous=_previous)
-
-
-def roomy_budgets(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lift every probe budget once a test has proved it is kept, so a later listing that should bind is not
-    cut by a loaded host."""
-    monkeypatch.setenv("TAI_MCP_MCP_PROBE_TIMEOUT", "15")
-    monkeypatch.setenv("TAI_MCP_MCP_RELOAD_PROBE_TIMEOUT", "15")
-    reset_all_settings()
 
 
 def bound(title: str) -> bool:
