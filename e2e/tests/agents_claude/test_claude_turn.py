@@ -21,10 +21,12 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 from ._claude_support import (
+    DONE,
     asked_blocks,
     asked_texts,
     claude_session,
     kind_events,
+    ran_turn,
     sent_turn,
     session_home,
     session_workspace,
@@ -36,9 +38,6 @@ pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_cod
 
 #: The platform tool the sets' templates reach.
 _TOOL = "e2e_echo"
-
-#: A reply of the model's that ends its turn.
-_DONE = {"content": "done"}
 
 
 def _read(path: str) -> dict[str, Any]:
@@ -52,23 +51,11 @@ def _life_and_seq(frame_id: str) -> tuple[str, int]:
     return life, int(seq)
 
 
-async def _turn(
-    stack: TaiStack, uniq: Callable[[str], str], text: str = "hello", **fields: Any
-) -> tuple[Any, str, int]:
-    """A person's session of a template of ``fields`` that ran one turn of ``text`` to its end: the person's client,
-    the session's id and the turn's number."""
-    api = await signed_in(stack, uniq)
-    session_id = await claude_session(api, uniq, **fields)
-    number = await sent_turn(api, session_id, text)
-    await turn_ended(api, session_id, number)
-    return api, session_id, number
-
-
 async def test_a_text_turn_logs_its_final_and_ends_with_the_model_s_figures_in_one_usage(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     llm_stub.script([{"content": "Hello", "usage": {"input_tokens": 3, "output_tokens": 5}}])
-    api, session_id, number = await _turn(claude_agent_stack, uniq, "say hello", tools=[_TOOL])
+    api, session_id, number = await ran_turn(claude_agent_stack, uniq, "say hello", tools=[_TOOL])
 
     (asked,) = llm_stub.message_turns
     assert "say hello" in asked_texts(asked)
@@ -86,8 +73,8 @@ async def test_a_text_turn_logs_its_final_and_ends_with_the_model_s_figures_in_o
 async def test_claude_code_reads_no_instructions_file_of_the_host(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    llm_stub.script([_DONE])
-    api, session_id, _ = await _turn(claude_agent_stack, uniq)
+    llm_stub.script([DONE])
+    api, session_id, _ = await ran_turn(claude_agent_stack, uniq)
 
     (asked,) = llm_stub.message_turns
     # Claude Code hands the model each instructions file it read as "Contents of <path> (<whose>)".
@@ -100,8 +87,8 @@ async def test_claude_code_reads_no_instructions_file_of_the_host(
 async def test_each_event_carries_its_frame_s_id_in_the_order_the_engine_sent_them(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    llm_stub.script([_DONE])
-    api, session_id, number = await _turn(claude_agent_stack, uniq)
+    llm_stub.script([DONE])
+    api, session_id, number = await ran_turn(claude_agent_stack, uniq)
 
     framed = [
         _life_and_seq(str(frame["frame_id"]))
@@ -117,7 +104,7 @@ async def test_each_event_carries_its_frame_s_id_in_the_order_the_engine_sent_th
 async def test_a_document_and_an_image_reach_the_model_as_the_image_and_the_inbox_path_of_the_document(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    llm_stub.script([_DONE])
+    llm_stub.script([DONE])
     api = await signed_in(claude_agent_stack, uniq)
     session_id = await claude_session(api, uniq)
     png = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"\x00" * 64
@@ -172,7 +159,7 @@ async def test_a_structured_reply_is_logged_on_its_final_and_the_output_format_r
     schema = {"type": "object", "properties": {"status": {"type": "string"}}, "required": ["status"]}
     llm_stub.script([{"tool_call": {"name": "StructuredOutput", "arguments": {"status": "green"}}}])
     output_format = {"type": "json_schema", "schema": schema}
-    api, session_id, number = await _turn(claude_agent_stack, uniq, kind_settings={"output_format": output_format})
+    api, session_id, number = await ran_turn(claude_agent_stack, uniq, kind_settings={"output_format": output_format})
 
     final = {"text": json.dumps({"status": "green"}, separators=(",", ":")), "structured": {"status": "green"}}
     assert ("message.final", final) in await kind_events(api, session_id, number)
@@ -201,7 +188,7 @@ async def test_a_turn_ended_at_its_bound_logs_the_bound_then_its_usage(
     subtype: str,
 ) -> None:
     llm_stub.script(replies)
-    api, session_id, number = await _turn(claude_agent_stack, uniq, kind_settings=bound)
+    api, session_id, number = await ran_turn(claude_agent_stack, uniq, kind_settings=bound)
 
     *_, error, (name, _) = await kind_events(api, session_id, number)
     assert error == ("error", {"code": "turn_bound", "message": f"the turn ended at its bound: {subtype}"})
@@ -213,10 +200,10 @@ async def test_a_turn_ended_at_its_bound_logs_the_bound_then_its_usage(
 async def test_the_template_s_agents_and_permission_mode_reach_claude_code_with_the_turn(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], permission_mode: str
 ) -> None:
-    llm_stub.script([_DONE])
+    llm_stub.script([DONE])
     agents = {"reviewer": {"description": "Reviews a change", "prompt": "Review the change."}}
     settings = {"agents": agents, "permission_mode": permission_mode}
-    api, session_id, _ = await _turn(claude_agent_stack, uniq, kind_settings=settings)
+    api, session_id, _ = await ran_turn(claude_agent_stack, uniq, kind_settings=settings)
 
     (asked,) = llm_stub.message_turns
     assert "- reviewer: Reviews a change (Tools: All tools)" in "\n".join(asked_texts(asked, "system"))
@@ -229,9 +216,9 @@ async def test_the_template_s_agents_and_permission_mode_reach_claude_code_with_
 async def test_a_slash_command_of_the_template_reaches_claude_code_as_the_person_wrote_it(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    llm_stub.script([_DONE])
+    llm_stub.script([DONE])
     commands = {"deploy": "Deploy the change to $ARGUMENTS."}
-    await _turn(claude_agent_stack, uniq, "/deploy staging", kind_settings={"slash_commands": commands})
+    await ran_turn(claude_agent_stack, uniq, "/deploy staging", kind_settings={"slash_commands": commands})
 
     (asked,) = llm_stub.message_turns
     texts = asked_texts(asked)
@@ -242,7 +229,7 @@ async def test_a_slash_command_of_the_template_reaches_claude_code_as_the_person
 async def test_claude_code_s_own_command_runs_as_the_person_wrote_it_with_no_model_call(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    api, session_id, number = await _turn(claude_agent_stack, uniq, "/clear")
+    api, session_id, number = await ran_turn(claude_agent_stack, uniq, "/clear")
 
     assert llm_stub.message_turns == []
     assert await kind_events(api, session_id, number) == [
@@ -257,7 +244,7 @@ async def test_the_connect_s_report_of_a_failed_server_is_logged_in_its_turn_whi
 ) -> None:
     llm_stub.script([{"content": "done without it"}])
     servers = {"notes": {"type": "http", "url": "https://notes.acme.test/mcp"}}
-    api, session_id, number = await _turn(claude_agent_stack, uniq, kind_settings={"mcp_servers": servers})
+    api, session_id, number = await ran_turn(claude_agent_stack, uniq, kind_settings={"mcp_servers": servers})
 
     logged = await kind_events(api, session_id, number)
     assert logged[:2] == [
@@ -273,7 +260,7 @@ async def test_a_resume_claude_code_refuses_is_logged_with_its_text_and_the_turn
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     llm_stub.script([{"content": "first"}, {"content": "second"}])
-    api, session_id, _ = await _turn(claude_agent_stack, uniq)
+    api, session_id, _ = await ran_turn(claude_agent_stack, uniq)
     (transcript,) = (session_home(claude_agent_stack, session_id) / ".claude" / "projects").glob("*/*.jsonl")
     transcript.unlink()
     number = await sent_turn(api, session_id, "again")
@@ -295,7 +282,7 @@ async def test_a_model_service_refusal_is_logged_with_its_text_and_the_turn_ends
 ) -> None:
     refusal = {"status": 403, "type": "permission_error", "message": "the key may not do this"}
     llm_stub.script([{"refusal": refusal}])
-    api, session_id, number = await _turn(claude_agent_stack, uniq)
+    api, session_id, number = await ran_turn(claude_agent_stack, uniq)
 
     assert len(llm_stub.message_turns) == 1
     told = "Failed to authenticate. API Error: 403 the key may not do this"
@@ -314,7 +301,7 @@ async def test_a_turn_past_its_deadline_is_stopped_and_logged_with_the_deadline_
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     with deployment_settings(claude_agent_stack, {"TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS": "3"}):
-        llm_stub.script([_DONE])
+        llm_stub.script([DONE])
         llm_stub.hold()
         api = await signed_in(claude_agent_stack, uniq)
         session_id = await claude_session(api, uniq)

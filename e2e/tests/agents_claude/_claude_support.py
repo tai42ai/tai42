@@ -14,39 +14,29 @@ import json
 import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from tai42_contract.agent_kinds import KIND_EVENT_NAMES
 
 from tai42_e2e.connections import start_connect
+from tai42_e2e.engine_code import bridge_names, protocol
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import SESSION_DEADLINE, events, events_named, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
 from tai42_e2e_fixtures.scripted_engine.case_slot import case_slot, put_case
-from tai42_e2e_fixtures.scripted_engine.wire import protocol
 from tai42_e2e_fixtures.scripted_engine.written_down import written_down as scripted_written_down
 
 #: The kind's name, and its sign-in connector's id.
 CLAUDE_CODE = "claude_code"
-
-#: The scripts the sets' engines play.
-ENGINE_SCRIPTS = Path(__file__).with_name("engine_scripts")
-
-#: The script that plays in each turn the steps its input names; its docstring says which.
-PLAYS_EACH_INPUT = ENGINE_SCRIPTS / "plays_each_input.py"
 
 #: The deadline of every command the kind runs in a session, where a case waits it out.
 EXEC_DEADLINE_SECONDS = 5
 
 #: The setting that bounds every command the kind runs in a session.
 EXEC_DEADLINE_SETTING = "TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS"
-
-
-def play(stack: TaiStack, case_script: Path) -> None:
-    """Have every engine ``stack`` starts from now on play ``case_script``."""
-    put_case(case_slot(Path(stack.resources.storage_root)), case_script)
 
 
 _GATEWAY = "https://gateway.acme.test/models"
@@ -125,16 +115,57 @@ async def claude_session(api: ApiClient, uniq: Callable[[str], str], **fields: A
     return await opened(api, await template(api, uniq, kind=CLAUDE_CODE, **fields))
 
 
-async def playing(stack: TaiStack, uniq: Callable[[str], str], **fields: Any) -> tuple[ApiClient, str]:
-    """A person signed in, and an opened session of theirs whose engine plays each input; ``fields`` its template's."""
+async def ran_turn(
+    stack: TaiStack, uniq: Callable[[str], str], text: str = "hello", **fields: Any
+) -> tuple[ApiClient, str, int]:
+    """A person's session of a template of ``fields`` that ran one turn of ``text`` to its end: the person's client,
+    the session's id and the turn's number."""
     api = await signed_in(stack, uniq)
-    play(stack, PLAYS_EACH_INPUT)
-    return api, await claude_session(api, uniq, **fields)
+    session_id = await claude_session(api, uniq, **fields)
+    number = await sent_turn(api, session_id, text)
+    await turn_ended(api, session_id, number)
+    return api, session_id, number
 
 
-def steps(turn: Sequence[dict[str, Any]] = (), after: Sequence[dict[str, Any]] = ()) -> str:
-    """The input text that has ``plays_each_input.py`` play ``turn`` in the input's turn and ``after`` past its end."""
-    return json.dumps({"turn": list(turn), "after": list(after)})
+#: A reply of the model's that ends its turn.
+DONE: Final = {"content": "done"}
+
+#: The template's settings under which Claude Code runs any command without asking.
+BASH_ALLOWED: Final = {"settings": {"permissions": {"allow": ["Bash"]}}}
+
+
+def tool_call(name: str, **arguments: Any) -> dict[str, Any]:
+    """The model's reply that has Claude Code call its tool ``name`` with ``arguments``."""
+    return {"tool_call": {"name": name, "arguments": arguments}}
+
+
+def platform_call(tool: str, **arguments: Any) -> dict[str, Any]:
+    """The model's reply that has Claude Code call the platform's tool ``tool`` with ``arguments``."""
+    return tool_call(f"{bridge_names.BRIDGE_TOOL_PREFIX}{tool}", **arguments)
+
+
+def told_results(request: dict[str, Any]) -> list[tuple[str, bool]]:
+    """The text and whether it is an error of each tool result the model is told in ``request``'s last message."""
+    told: list[tuple[str, bool]] = []
+    for block in asked_blocks({"messages": request["messages"][-1:]}):
+        if block["type"] == "tool_result":
+            content = block["content"]
+            text = (
+                content
+                if isinstance(content, str)
+                else "\n".join(part["text"] for part in content if part["type"] == "text")
+            )
+            told.append((text, bool(block.get("is_error"))))
+    return told
+
+
+async def model_held(llm_stub: LlmStub, count: int = 1) -> None:
+    """Wait until ``count`` of the model's replies are held."""
+
+    async def held() -> bool:
+        return llm_stub.held_replies == count
+
+    await wait_for_async(held, deadline=SESSION_DEADLINE, message=f"the model never held {count} replies")
 
 
 async def sent_turn(api: ApiClient, session_id: str, text: str, **body: Any) -> int:
@@ -156,24 +187,16 @@ async def turn_ended(
     return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never ended turn {turn}")
 
 
-def engine_tool_results(count: int, size: int) -> list[dict[str, Any]]:
-    """The steps of ``count`` results of the engine's own tool calls, each ``size`` characters long."""
-    return [
-        {
-            "event": "tool.result",
-            "data": {"call_id": f"toolu_{n}", "name": "Read", "ok": True, "result": str(n) * size, "error": None},
-        }
-        for n in range(count)
-    ]
+async def turn_started(
+    api: ApiClient, session_id: str, turn: int, *, deadline: float = SESSION_DEADLINE
+) -> dict[str, Any]:
+    """The ``turn.started`` of turn ``turn``, once the log holds it."""
 
+    async def logged() -> dict[str, Any] | None:
+        started = [frame for frame in await events_named(api, session_id, "turn.started") if frame["turn"] == turn]
+        return started[0] if started else None
 
-async def played(
-    api: ApiClient, session_id: str, turn: Sequence[dict[str, Any]] = (), after: Sequence[dict[str, Any]] = ()
-) -> int:
-    """Run an input's turn whose engine plays ``turn``, then ``after``, to its ``turn.ended``; the turn's number."""
-    number = await sent_turn(api, session_id, steps(turn, after))
-    await turn_ended(api, session_id, number)
-    return number
+    return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never started turn {turn}")
 
 
 async def kind_events(api: ApiClient, session_id: str, turn: int) -> list[tuple[str, dict[str, Any]]]:
@@ -251,7 +274,7 @@ def signal_engine_daemon(stack: TaiStack, session_id: str, signal_number: int) -
     """Send ``signal_number`` to the session's engine daemon as soon as it runs: before it listens, where its start
     is under way."""
     daemon = wait_for(
-        lambda: _engine_daemon(stack, session_id),
+        lambda: engine_daemon(stack, session_id),
         deadline=SESSION_DEADLINE,
         interval=_DAEMON_POLL_SECONDS,
         message=f"session {session_id} never ran its engine's daemon",
@@ -259,7 +282,7 @@ def signal_engine_daemon(stack: TaiStack, session_id: str, signal_number: int) -
     os.kill(daemon, signal_number)
 
 
-def _engine_daemon(stack: TaiStack, session_id: str) -> int | None:
+def engine_daemon(stack: TaiStack, session_id: str) -> int | None:
     """The pid of the session's engine daemon, the one engine process that leads its own group inside a session it
     does not lead; ``None`` while none runs."""
     for pid, arguments in session_processes(stack, session_id):
@@ -274,6 +297,60 @@ def _engine_daemon(stack: TaiStack, session_id: str) -> int | None:
     return None
 
 
+def assert_engine_code_written(home: Path) -> None:
+    """Assert the engine's ``home`` holds the engine's modules as the installed package ships them."""
+    shipped = Path(protocol.__file__).parent
+    assert {module.name: module.read_bytes() for module in (home / "engine").glob("*.py")} == {
+        module.name: module.read_bytes() for module in shipped.glob("*.py")
+    }
+
+
+# --- The scripted engine, for the cases no act on the real engine reaches -------------------------
+
+#: The scripts the sets' engines play.
+ENGINE_SCRIPTS = Path(__file__).with_name("engine_scripts")
+
+#: The script that plays in each turn the steps its input names; its docstring says which.
+PLAYS_EACH_INPUT = ENGINE_SCRIPTS / "plays_each_input.py"
+
+
+def play(stack: TaiStack, case_script: Path) -> None:
+    """Have every engine ``stack`` starts from now on play ``case_script``."""
+    put_case(case_slot(Path(stack.resources.storage_root)), case_script)
+
+
+async def playing(stack: TaiStack, uniq: Callable[[str], str], **fields: Any) -> tuple[ApiClient, str]:
+    """A person signed in, and an opened session of theirs whose engine plays each input; ``fields`` its template's."""
+    api = await signed_in(stack, uniq)
+    play(stack, PLAYS_EACH_INPUT)
+    return api, await claude_session(api, uniq, **fields)
+
+
+def steps(turn: Sequence[dict[str, Any]] = (), after: Sequence[dict[str, Any]] = ()) -> str:
+    """The input text that has ``plays_each_input.py`` play ``turn`` in the input's turn and ``after`` past its end."""
+    return json.dumps({"turn": list(turn), "after": list(after)})
+
+
+def engine_tool_results(count: int, size: int) -> list[dict[str, Any]]:
+    """The steps of ``count`` results of the engine's own tool calls, each ``size`` characters long."""
+    return [
+        {
+            "event": "tool.result",
+            "data": {"call_id": f"toolu_{n}", "name": "Read", "ok": True, "result": str(n) * size, "error": None},
+        }
+        for n in range(count)
+    ]
+
+
+async def played(
+    api: ApiClient, session_id: str, turn: Sequence[dict[str, Any]] = (), after: Sequence[dict[str, Any]] = ()
+) -> int:
+    """Run an input's turn whose engine plays ``turn``, then ``after``, to its ``turn.ended``; the turn's number."""
+    number = await sent_turn(api, session_id, steps(turn, after))
+    await turn_ended(api, session_id, number)
+    return number
+
+
 async def written_down(home: Path, record: str, count: int) -> list[dict[str, Any]]:
     """The lines of ``record`` a script wrote on the engine's ``home``, in order, once ``count`` are written."""
     return await scripted_written_down(home, record, count, deadline=SESSION_DEADLINE)
@@ -283,11 +360,3 @@ async def starts(home: Path, count: int) -> list[dict[str, Any]]:
     """The ``engine_id``, ``options`` and ``remote_control`` of each start of ``stays_up.py`` on the engine's
     ``home``, in order, once ``count`` are written; each has placed its credential file by then."""
     return await written_down(home, "starts", count)
-
-
-def assert_engine_code_written(home: Path) -> None:
-    """Assert the engine's ``home`` holds the engine's modules as the installed package ships them."""
-    shipped = Path(protocol.__file__).parent
-    assert {module.name: module.read_bytes() for module in (home / "engine").glob("*.py")} == {
-        module.name: module.read_bytes() for module in shipped.glob("*.py")
-    }

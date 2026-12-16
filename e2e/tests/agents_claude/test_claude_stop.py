@@ -1,6 +1,6 @@
-"""A stop of a ``claude_code`` turn on the holder's side: the stop's ``interrupt`` reaching the engine and the turn
-ended stopped at the engine's ``turn_done``, with the result read under it or with none, a prompt queued behind it
-running as the next turn, a question the turn asked withdrawn, and a turn of the engine's own stopped as a platform
+"""A stop of a ``claude_code`` turn on the holder's side, its engine and Claude Code real and its model scripted: the
+stop's ``interrupt`` reaching Claude Code while its model answers and the turn ended stopped, a prompt queued behind
+it running as the next turn, a question the turn asked withdrawn, and a turn of the engine's own stopped as a platform
 turn is."""
 
 from __future__ import annotations
@@ -9,72 +9,86 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close, event, state
 from tai42_e2e.stack import TaiStack
 
-from ._claude_support import engine_home, kind_events, playing, sent_turn, steps, turn_ended, written_down
+from ._claude_support import (
+    BASH_ALLOWED,
+    DONE,
+    asked_texts,
+    claude_session,
+    kind_events,
+    model_held,
+    sent_turn,
+    signed_in,
+    tool_call,
+    turn_ended,
+    turn_started,
+)
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
-_STOPPED = {"text": "stopped", "structured": None}
 _NO_FIGURES = {"input_tokens": None, "output_tokens": None, "cost_usd": None}
 
 
-async def test_a_stopped_turn_reaches_the_engine_and_ends_stopped_at_its_turn_done(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+async def test_a_turn_stopped_while_its_model_answers_ends_stopped_with_no_final(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    turn = [{"interrupted": True}, {"event": "message.final", "data": {"text": "stopped"}}]
-    number = await sent_turn(api, session_id, steps(turn))
-    await event(api, session_id, "turn.started")
+    llm_stub.script([DONE])
+    llm_stub.hold()
+    api = await signed_in(claude_agent_stack, uniq)
+    session_id = await claude_session(api, uniq)
+    number = await sent_turn(api, session_id, "hello")
+    await model_held(llm_stub)
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": number}
 
     ended = await turn_ended(api, session_id, number)
+    llm_stub.release()
     assert ended["data"]["stopped"] is True
     assert "cause" not in ended["data"]
-    assert await kind_events(api, session_id, number) == [("message.final", _STOPPED), ("usage", _NO_FIGURES)]
-    await state(api, session_id, "idle")
-    await close(api, session_id)
-
-
-async def test_a_stopped_turn_the_engine_ends_with_no_result_ends_with_its_figures_unknown_and_no_final(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    number = await sent_turn(api, session_id, steps([{"interrupted": True}]))
-    await event(api, session_id, "turn.started")
-    assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": number}
-
-    assert (await turn_ended(api, session_id, number))["data"]["stopped"] is True
-    assert await kind_events(api, session_id, number) == [("usage", _NO_FIGURES)]
+    logged = await kind_events(api, session_id, number)
+    assert "message.final" not in [name for name, _ in logged]
+    assert logged[-1] == ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
     await state(api, session_id, "idle")
     await close(api, session_id)
 
 
 async def test_a_prompt_queued_behind_a_stopped_turn_runs_as_the_next_turn(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    first = await sent_turn(api, session_id, steps([{"interrupted": True}]))
-    await event(api, session_id, "turn.started")
+    llm_stub.script([DONE, DONE])
+    llm_stub.hold()
+    api = await signed_in(claude_agent_stack, uniq)
+    session_id = await claude_session(api, uniq)
+    first = await sent_turn(api, session_id, "first")
+    await model_held(llm_stub)
     queued = await api.post(f"/api/sessions/{session_id}/input", json={"text": "queued"})
     assert queued["turn"] is None
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": first}
 
     assert (await turn_ended(api, session_id, first))["data"]["stopped"] is True
+    llm_stub.release()
     assert (await turn_ended(api, session_id, first + 1))["data"]["stopped"] is False
-    stopped, ran = await written_down(engine_home(claude_agent_stack, session_id), "turns", 2)
-    assert (stopped["frame"]["turn"], ran["frame"]["turn"]) == (first, first + 1)
-    assert ran["frame"]["input"]["text"] == "queued"
+    stopped, ran = llm_stub.message_turns
+    assert "first" in asked_texts(stopped)
+    assert "queued" in asked_texts(ran)[-1]
     await close(api, session_id)
 
 
-async def test_a_stop_while_the_turn_asks_withdraws_the_question_and_hands_the_engine_its_withdrawal(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+async def test_a_stop_while_the_turn_asks_withdraws_the_question(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq)
-    asked = {"ask": "Which region?", "answer_format": "text"}
-    number = await sent_turn(api, session_id, steps([asked, {"interrupted": True}]))
+    region = {
+        "question": "Which region?",
+        "header": "Region",
+        "options": [{"label": "eu", "description": "Europe"}, {"label": "us", "description": "America"}],
+        "multiSelect": False,
+    }
+    llm_stub.script([tool_call("AskUserQuestion", questions=[region]), DONE])
+    api = await signed_in(claude_agent_stack, uniq)
+    session_id = await claude_session(api, uniq)
+    number = await sent_turn(api, session_id, "ask me")
     ask_id = (await event(api, session_id, "ask"))["data"]["ask_id"]
     await state(api, session_id, "waiting")
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": number}
@@ -82,23 +96,49 @@ async def test_a_stop_while_the_turn_asks_withdraws_the_question_and_hands_the_e
     assert (await turn_ended(api, session_id, number))["data"]["stopped"] is True
     withdrawn = await event(api, session_id, "ask.withdrawn")
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "stopped"}
-    (ended,) = await written_down(engine_home(claude_agent_stack, session_id), "requests", 1)
-    assert (ended["end"]["outcome"], ended["end"]["cause"]) == ("withdrawn", "stopped")
+    await state(api, session_id, "idle")
     await close(api, session_id)
 
 
 async def test_a_turn_of_the_engine_s_own_is_stopped_as_a_platform_turn_is(
-    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
-    api, session_id = await playing(claude_agent_stack, uniq, keep_running=True)
-    own = {"engine_turn": "channel", "turn": [{"interrupted": True}]}
-    number = await sent_turn(api, session_id, steps(after=[own]))
+    background = tool_call("Bash", command="sleep 8", run_in_background=True, description="Wait")
+    llm_stub.script([background, DONE, DONE])
+    api = await signed_in(claude_agent_stack, uniq)
+    session_id = await claude_session(api, uniq, keep_running=True, kind_settings=BASH_ALLOWED)
+    number = await sent_turn(api, session_id, "wait in the background")
     await turn_ended(api, session_id, number)
-    (opened,) = await written_down(engine_home(claude_agent_stack, session_id), "engine-turns", 1)
-    engine_turn = opened["turn"]
-    assert engine_turn == number + 1
-    assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": engine_turn}
+    # The model of the turn the task's end begins is held past the stop.
+    llm_stub.hold()
 
-    assert (await turn_ended(api, session_id, engine_turn))["data"]["stopped"] is True
+    own = number + 1
+    started = await turn_started(api, session_id, own)
+    assert started["data"]["origin"]["source"] == "engine"
+    await model_held(llm_stub)
+    assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": own}
+
+    assert (await turn_ended(api, session_id, own))["data"]["stopped"] is True
+    llm_stub.release()
     await state(api, session_id, "idle")
+    await close(api, session_id)
+
+
+async def test_a_turn_stopped_at_once_after_its_input_ends_stopped_with_no_final(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    # The stop reaches the engine while Claude Code connects or holds the prompt queued, or once it asks its model.
+    llm_stub.script([DONE, DONE])
+    llm_stub.hold()
+    api = await signed_in(claude_agent_stack, uniq)
+    session_id = await claude_session(api, uniq)
+    number = await sent_turn(api, session_id, "hello")
+    assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": number}
+
+    ended = await turn_ended(api, session_id, number)
+    llm_stub.release()
+    assert ended["data"]["stopped"] is True
+    assert "message.final" not in [name for name, _ in await kind_events(api, session_id, number)]
+    await state(api, session_id, "idle")
+    assert (await turn_ended(api, session_id, await sent_turn(api, session_id, "again")))["data"]["stopped"] is False
     await close(api, session_id)
