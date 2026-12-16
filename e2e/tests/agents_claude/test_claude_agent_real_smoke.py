@@ -453,6 +453,7 @@ async def test_a_stop_right_after_an_input_ends_that_turn_once_and_the_next_turn
     logged = await events(api, session_id)
     ends = _of_turn(logged, "turn.ended", stopped)
     assert [end["data"]["stopped"] for end in ends] == [True]
+    assert _of_turn(logged, "error", stopped) == []
     (usage,) = _of_turn(logged, "usage", stopped)
     cancelled = all(figure is None for figure in usage["data"].values())
     record_property("stop", "cancelled before the engine took it" if cancelled else "ended at its aborted result")
