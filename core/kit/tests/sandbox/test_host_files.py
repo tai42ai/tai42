@@ -487,16 +487,30 @@ async def test_a_directory_that_cannot_be_read_is_the_base_error_naming_it(tmp_p
         await pack_host_directory(str(tmp_path / "gone"))
 
 
-async def test_a_link_member_the_host_cannot_make_fails_the_put(tmp_path: Path) -> None:
-    (tmp_path / "ro").mkdir(mode=0o555)
+async def test_a_link_member_the_host_cannot_make_fails_the_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "closed").mkdir()
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        member = tarfile.TarInfo("./ro/new")
+        member = tarfile.TarInfo("./closed/new")
         member.type, member.linkname = tarfile.SYMTYPE, "target"
         archive.addfile(member)
+    make_link = os.symlink
+    refused: list[str] = []
+
+    # The host's refusal of the link, given whatever user the test runs as: root writes past a mode of 0o555.
+    def refuse_at_the_link(target: str, path: str, target_is_directory: bool = False) -> None:
+        if os.fspath(path) == str(tmp_path / "closed" / "new"):
+            refused.append(os.fspath(path))
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+        make_link(target, path, target_is_directory)
+
+    monkeypatch.setattr(os, "symlink", refuse_at_the_link)
     with pytest.raises(SandboxError, match=r"sandbox put_file\(directory=True\) failed for"):
         await _unpack_where_the_host_is_the_session(tmp_path, str(tmp_path), buffer.getvalue())
-    assert os.listdir(tmp_path / "ro") == []
+    assert refused
+    assert os.listdir(tmp_path / "closed") == []
 
 
 @pytest.mark.parametrize("step", ["chmod", "utime"])
