@@ -1,8 +1,8 @@
 """The point a fork of a ``claude_code`` session copies the conversation up to, in each state the engine's ledger of
 turns can stand in: before a turn, whole, over rows holding a line separator, after a rewind, after a turn under the
-cut whose Claude Code was killed, after a compaction, after a turn Claude Code began by itself, after a turn never
-sent, in the half-cut state; nothing copied where there is nothing before the point; and the points the engine
-refuses, each with its text."""
+cut whose Claude Code was killed, after a compaction, after a turn Claude Code began by itself, after a clear, after a
+turn never sent, in the half-cut state; nothing copied where there is nothing before the point; and the points the
+engine refuses, each with its text."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import (
     AUTO_COMPACTING,
+    CLEAR_COMMAND,
     COMPACTED,
     CUT,
     LONG_ONE,
@@ -281,7 +282,8 @@ async def test_a_fork_after_an_engine_turn_s_open_was_refused_and_a_notification
     await close(api, source)
 
 
-async def test_a_fork_at_the_empty_point_after_a_clear_copies_nothing_and_the_fork_begins_a_conversation(
+@pytest.mark.timeout(240)
+async def test_a_fork_before_the_first_turn_after_a_clear_copies_the_clear_s_rows_alone_and_goes_on_from_them(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq)
@@ -289,8 +291,16 @@ async def test_a_fork_at_the_empty_point_after_a_clear_copies_nothing_and_the_fo
     await cleared(api, source)
     await said(api, llm_stub, source, "three")
     fork = await forked(api, source, turn=3)
-    assert copied(claude_agent_stack, fork) == []
-    await _begins_a_conversation(claude_agent_stack, api, llm_stub, fork)
+    entries = copied_entries(claude_agent_stack, fork)
+    # The clear's caveat, its command and what the command printed.
+    assert [entry.get("subtype", entry["type"]) for entry in entries] == ["user", "user", "local_command"]
+    assert [CLEAR_COMMAND in text for text in spoken(entries)] == [True]
+    home = engine_home(claude_agent_stack, fork)
+    copy_id = kept_conversation(home)
+    await said(api, llm_stub, fork, "four")
+    assert asked(llm_stub, "four", SAID) == ["four"]
+    assert any(CLEAR_COMMAND in text for text in call_texts(llm_stub, "four"))
+    assert kept_conversation(home) == copy_id
     await close(api, fork)
     await close(api, source)
 

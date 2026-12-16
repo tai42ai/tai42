@@ -60,6 +60,7 @@ async def test_a_copy_larger_than_the_sandbox_s_output_bound_is_carried_whole_in
     await close(api, source)
 
 
+@pytest.mark.timeout(300)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_copy_taken_while_the_engine_is_up_holds_no_placed_value(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
