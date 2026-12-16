@@ -24,10 +24,11 @@ NO_POINT = (
     "turn 2 has no point in the engine's conversation: the conversation was cleared since, or Claude Code showed the "
     "kind no message of it; name another turn"
 )
-OFF_THE_CHAIN = (
+BY_A_COMPACTION = (
     "turn 2 has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only its "
     "summary and the last messages before it; name another turn"
 )
+BY_A_CUT = "turn 2 has no point in the conversation Claude Code resumes: a rewind dropped it; name another turn"
 NO_MESSAGE = "the transcript holds no message of turn 2"
 NO_CHECKPOINT = "No file checkpoint found for this message."
 
@@ -220,8 +221,8 @@ def cut_to_nothing(home: RewindHome) -> bool:
 REFUSALS = [
     (running, ENGINE_IN_TURN),
     (without_an_entry, NO_MESSAGE),
-    (behind_a_compaction, OFF_THE_CHAIN),
-    (cut_to_nothing, OFF_THE_CHAIN),
+    (behind_a_compaction, BY_A_COMPACTION),
+    (cut_to_nothing, BY_A_CUT),
 ]
 
 

@@ -18,10 +18,12 @@ NO_LINE = (
     "kind no message of it; name another turn"
 )
 NO_ENTRY = "the transcript holds no message of turn 3"
-OFF_THE_CHAIN = (
+BY_A_COMPACTION = (
     "turn 3 has no point in the conversation Claude Code resumes: it is before a compaction, which keeps only its "
     "summary and the last messages before it; name another turn"
 )
+BY_A_CUT = "turn 3 has no point in the conversation Claude Code resumes: a rewind dropped it; name another turn"
+CUT_TURN = "22222222-2222-4222-8222-222222222222"
 
 
 @pytest.fixture
@@ -117,7 +119,7 @@ def test_a_point_before_a_compaction_it_did_not_keep_is_refused(
         script.record(reply, explicit=True)
     else:
         script.user("four")
-    assert refusal_of(workspace, script) == OFF_THE_CHAIN
+    assert refusal_of(workspace, script) == BY_A_COMPACTION
 
 
 def test_at_the_acts_record_with_a_null_leaf_every_point_that_is_an_entry_is_refused(
@@ -127,7 +129,56 @@ def test_at_the_acts_record_with_a_null_leaf_every_point_that_is_an_entry_is_ref
     script.assistant("reply")
     script.user("three", uuid=MESSAGE)
     script.record(None, explicit=True, rewound=True)
-    assert refusal_of(workspace, script) == OFF_THE_CHAIN
+    assert refusal_of(workspace, script) == BY_A_COMPACTION
+
+
+@pytest.mark.parametrize("logical_parent", [None, "a message never stored"], ids=["null", "no row"])
+def test_a_point_before_a_boundary_whose_logical_parent_is_no_row_is_refused_as_a_compactions(
+    workspace: Path, script: ScriptedTranscript, logical_parent: str | None
+) -> None:
+    script.user("one")
+    script.assistant("reply")
+    script.user("three", uuid=MESSAGE)
+    script.assistant("reply to three")
+    script.compaction("what was said", logical_parent=logical_parent)
+    script.user("four")
+    assert refusal_of(workspace, script) == BY_A_COMPACTION
+
+
+def half_cut(script: ScriptedTranscript, *, boundary_before: bool = False) -> str:
+    """Turns 1 to 3, and the record of a rewind to before turn 2 with turn 3's line left standing.
+
+    Returns where the conversation stood before turn 2.
+    """
+    script.user("one")
+    if boundary_before:
+        script.compaction("what was said")
+    point = script.assistant("reply")
+    script.user("two", uuid=CUT_TURN)
+    script.assistant("reply to two")
+    script.user("three", uuid=MESSAGE)
+    script.assistant("reply to three")
+    script.record(point, explicit=True, rewound=True, cutUuid=CUT_TURN)
+    return point
+
+
+@pytest.mark.parametrize("boundary_before", [False, True], ids=["no boundary", "a boundary before the cut"])
+def test_in_the_half_cut_state_a_turn_after_the_cuts_own_is_refused_as_a_cuts(
+    workspace: Path, script: ScriptedTranscript, boundary_before: bool
+) -> None:
+    point = half_cut(script, boundary_before=boundary_before)
+    assert refusal_of(workspace, script) == BY_A_CUT
+    assert point_of(workspace, script, CUT_TURN) == TurnPoint(CUT_TURN, CUT_TURN, point)
+
+
+def test_a_turn_a_cut_dropped_is_refused_as_a_cuts_after_a_compaction_under_the_cut(
+    workspace: Path, script: ScriptedTranscript
+) -> None:
+    script.last = half_cut(script)
+    script.user("the engine's own")
+    script.compaction("what was said")
+    script.user("after it")
+    assert refusal_of(workspace, script) == BY_A_CUT
 
 
 def test_a_turn_with_no_line_is_refused(workspace: Path, script: ScriptedTranscript) -> None:

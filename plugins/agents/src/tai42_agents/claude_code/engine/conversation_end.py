@@ -2,7 +2,7 @@
 
 Both are read from the transcript alone, as Claude Code reads them when it loads the conversation: the end is
 the file's last stored row, or the point the last record marked ``explicit`` names where no stored row follows
-that record. A rewind cuts the conversation by appending such a record.
+that record. A rewind cuts the conversation by appending such a record, which names the first entry it drops.
 """
 
 from __future__ import annotations
@@ -53,6 +53,24 @@ def read_conversation_chain(transcript: Transcript, end: ConversationEnd) -> fro
     if end.entry is None:
         return frozenset()
     return frozenset(entry["uuid"] for entry in walk_back(_linked_after_compaction(transcript), end.entry))
+
+
+def read_cut_rows(transcript: Transcript) -> frozenset[str]:
+    """The uuids of the rows the cuts in ``transcript`` dropped.
+
+    A cut drops the rows of the file from the entry its record names as the first dropped up to the record.
+    A record that names no entry before it dropped nothing.
+    """
+    dropped: set[str] = set()
+    at_entry: dict[str, int] = {}
+    for at, entry in enumerate(transcript.entries):
+        match entry:
+            case {"type": "last-prompt", "cutUuid": str(first_dropped)} if first_dropped in at_entry:
+                rows = transcript.entries[at_entry[first_dropped] : at]
+                dropped.update(row["uuid"] for row in rows if isinstance(row.get("uuid"), str))
+            case {"uuid": str(uuid)}:
+                at_entry[uuid] = at
+    return frozenset(dropped)
 
 
 def append_cut_record(transcript_file: Path, *, conversation_id: str, point: str | None, cut_entry: str) -> None:

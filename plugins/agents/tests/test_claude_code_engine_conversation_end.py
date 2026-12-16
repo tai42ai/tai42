@@ -14,6 +14,7 @@ from tai42_agents.claude_code.engine.conversation_end import (
     append_cut_record,
     read_conversation_chain,
     read_conversation_end,
+    read_cut_rows,
 )
 
 from ._claude_conversation_home import ConversationHome
@@ -251,6 +252,27 @@ def test_the_rows_a_compaction_kept_are_on_the_chain_from_an_end_the_list_names(
     assert chain_of(home) >= {kept[0], summary}
     assert kept[1] not in chain_of(home)
     assert dropped not in chain_of(home)
+
+
+# --- What a cut dropped ---------------------------------------------------------------------
+
+
+def test_a_cut_dropped_the_rows_from_the_entry_its_record_names_up_to_the_record(home: ConversationHome) -> None:
+    point = home.script.user("one")
+    dropped = [home.script.user("two"), home.script.assistant("reply"), home.script.user("three")]
+    home.script.record(point, explicit=True, rewound=True, cutUuid=dropped[0])
+    home.script.last = point
+    under_it = home.script.user("instead")
+    home.script.record(point, explicit=True, rewound=True, cutUuid=under_it)
+    assert read_cut_rows(home.conversation.transcript()) == {*dropped, under_it}
+
+
+@pytest.mark.parametrize("named", [{}, {"cutUuid": "no-row-has-it"}, {"cutUuid": "after-it"}])
+def test_a_record_that_names_no_entry_before_it_dropped_nothing(home: ConversationHome, named: dict[str, str]) -> None:
+    point = home.script.user("one")
+    home.script.record(point, explicit=True, rewound=True, **named)
+    home.script.user("two", uuid="after-it")
+    assert read_cut_rows(home.conversation.transcript()) == frozenset()
 
 
 # --- The record of a cut --------------------------------------------------------------------

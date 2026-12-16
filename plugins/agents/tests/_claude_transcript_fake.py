@@ -37,10 +37,12 @@ class ScriptedTranscript:
         """The prompt Claude Code took in while a turn ran."""
         return self.attachment("queued_command", prompt=prompt, source_uuid=source_uuid)
 
-    def compaction(self, summary: str, *, kept: Sequence[str] = ()) -> str:
+    def compaction(self, summary: str, *, kept: Sequence[str] = (), logical_parent: str | None = None) -> str:
         """The boundary, a root of its own, and the summary that stands for what came before.
 
         ``kept`` are the rows before the boundary the compaction keeps, which the summary's rows go on from.
+        ``logical_parent`` is the message the boundary names as the one before it, which Claude Code may never
+        have stored.
         """
         summary_uuid = str(uuid4())
         self.last = None
@@ -49,7 +51,7 @@ class ScriptedTranscript:
             preserved = {"anchorUuid": summary_uuid, "uuids": list(kept)}
             metadata |= {"preservedSegment": {"headUuid": kept[0], "anchorUuid": summary_uuid, "tailUuid": kept[-1]}}
             metadata |= {"preservedMessages": preserved | {"allUuids": list(kept)}}
-        self.entry("system", subtype="compact_boundary", compactMetadata=metadata)
+        self.entry("system", subtype="compact_boundary", logicalParentUuid=logical_parent, compactMetadata=metadata)
         message = {"role": "user", "content": summary}
         return self.entry("user", uuid=summary_uuid, isCompactSummary=True, message=message)
 

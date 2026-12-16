@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .conversation_end import read_conversation_chain, read_conversation_end
+from .conversation_end import read_conversation_chain, read_conversation_end, read_cut_rows
 from .transcript import Transcript
 
 
@@ -36,7 +36,7 @@ def find_turn_point(turn: int, first_message: str | None, transcript: Transcript
 
     Raises:
         NoTurnPointError: The turn has no line or no entry, or its point is off the chain of the conversation
-            a resume loads.
+            a resume loads: dropped by a cut, or left behind by a compaction.
     """
     if first_message is None:
         raise NoTurnPointError(
@@ -48,6 +48,11 @@ def find_turn_point(turn: int, first_message: str | None, transcript: Transcript
         raise NoTurnPointError(f"the transcript holds no message of turn {turn}")
     point = transcript.point_before(entry)
     if point is not None and point not in read_conversation_chain(transcript, read_conversation_end(transcript)):
+        if point in read_cut_rows(transcript):
+            raise NoTurnPointError(
+                f"turn {turn} has no point in the conversation Claude Code resumes: a rewind dropped it; "
+                "name another turn"
+            )
         raise NoTurnPointError(
             f"turn {turn} has no point in the conversation Claude Code resumes: it is before a compaction, which "
             "keeps only its summary and the last messages before it; name another turn"
