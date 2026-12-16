@@ -31,10 +31,12 @@ from ._claude_conversation import (
     SAID,
     SESSION_START_HOOK,
     SESSION_START_SAID,
+    SILENT_HOOK_AUTO_COMPACTING,
     SUMMARY_TEXT,
     WRITES,
     asked,
     auto_compacted,
+    auto_compacted_after_a_silent_hook,
     call_texts,
     cleared,
     compacted,
@@ -232,6 +234,19 @@ async def test_a_rewind_to_before_a_turn_behind_a_compaction_is_refused_with_its
     await compacted(api, llm_stub, session_id)
     await said(api, llm_stub, session_id, "three")
     home = engine_home(claude_agent_stack, session_id)
+    before = ledger(home)
+    assert await rewind_refused(api, session_id, 2) == COMPACTED.format(2)
+    assert (ledger(home), recorded_rewind(home)) == (before, None)
+    await close(api, session_id)
+
+
+async def test_a_rewind_to_before_a_turn_behind_an_automatic_compaction_after_a_silent_hook_is_refused_with_its_text(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, session_id = await conversing(stack, uniq, kind_settings=SILENT_HOOK_AUTO_COMPACTING)
+    await auto_compacted_after_a_silent_hook(stack, api, llm_stub, session_id)
+    home = engine_home(stack, session_id)
     before = ledger(home)
     assert await rewind_refused(api, session_id, 2) == COMPACTED.format(2)
     assert (ledger(home), recorded_rewind(home)) == (before, None)

@@ -30,9 +30,11 @@ from ._claude_conversation import (
     NO_POINT,
     SAID,
     SESSION_START_HOOK,
+    SILENT_HOOK_AUTO_COMPACTING,
     SUMMARY_TEXT,
     asked,
     auto_compacted,
+    auto_compacted_after_a_silent_hook,
     backgrounded,
     call_texts,
     cleared,
@@ -100,7 +102,7 @@ async def test_a_fork_before_a_turn_copies_up_to_the_entry_before_its_message(
     await said(api, llm_stub, source, "one", "two")
     fork = await forked(api, source, turn=turn)
     entries = copied_entries(claude_agent_stack, fork)
-    assert (any(hook_entry(entry) for entry in entries[:1]), spoken(entries)) == (hooked, expected)
+    assert (any(hook_entry(entry, "SessionStart") for entry in entries[:1]), spoken(entries)) == (hooked, expected)
     kept = kept_entries(engine_home(claude_agent_stack, source))
     (point,) = [entry["parentUuid"] for entry in kept if spoken([entry]) == [before]]
     assert [entry["forkedFrom"]["messageUuid"] for entry in entries[-1:]] == ([point] if hooked else [])
@@ -372,6 +374,16 @@ async def test_a_fork_before_a_turn_behind_a_compaction_is_refused_with_its_text
 ) -> None:
     api, source = await conversing(claude_agent_stack, uniq)
     await _compacted_by_command(claude_agent_stack, api, llm_stub, source)
+    assert await fork_refused(api, source, 2) == COMPACTED.format(2)
+    await close(api, source)
+
+
+async def test_a_fork_before_a_turn_behind_an_automatic_compaction_after_a_silent_hook_is_refused_with_its_text(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, source = await conversing(stack, uniq, kind_settings=SILENT_HOOK_AUTO_COMPACTING)
+    await auto_compacted_after_a_silent_hook(stack, api, llm_stub, source)
     assert await fork_refused(api, source, 2) == COMPACTED.format(2)
     await close(api, source)
 

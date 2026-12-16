@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import signal
 from collections.abc import Callable, Collection
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -23,6 +24,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 
 from ._claude_support import (
+    BASH_ALLOWED,
     claude_session,
     content_texts,
     engine_home,
@@ -42,9 +44,14 @@ CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
 WRITES: Final = {"permission_mode": "acceptEdits"}
 
 
+def _hook(event_name: str, command: str) -> dict[str, Any]:
+    """The Claude Code settings under which it runs ``command`` at each ``event_name``."""
+    return {"hooks": {event_name: [{"hooks": [{"type": "command", "command": command}]}]}}
+
+
 def session_start_hook(command: str) -> dict[str, Any]:
     """A template's settings under which each Claude Code the engine connects runs ``command`` first."""
-    return {"settings": {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}}
+    return {"settings": _hook("SessionStart", command)}
 
 
 #: The line a ``SESSION_START_HOOK`` says.
@@ -72,6 +79,18 @@ SUMMARY: Final = f"<summary>{SUMMARY_TEXT}</summary>"
 
 #: A template's settings under which Claude Code compacts by itself once a reply reports a context near its window.
 AUTO_COMPACTING: Final = {"settings": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}
+
+#: The workspace file that holds the moment each silent hook ran, a line for each.
+_HOOK_RUNS: Final = "hook-runs.txt"
+
+#: ``AUTO_COMPACTING`` with the shell run unasked and a ``PostToolUse`` hook that prints nothing.
+SILENT_HOOK_AUTO_COMPACTING: Final = {
+    "settings": {
+        **AUTO_COMPACTING["settings"],
+        **BASH_ALLOWED["settings"],
+        **_hook("PostToolUse", f"date -u +%FT%T.%3NZ >> {_HOOK_RUNS}"),
+    }
+}
 
 #: The context a reply reports to have Claude Code compact by itself: past the window's threshold.
 REPORTED_CONTEXT: Final = {"input_tokens": 170000, "output_tokens": 10}
@@ -217,14 +236,44 @@ async def auto_compacted(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, ses
     llm_stub.script([reply("one"), {**reply("two"), "usage": REPORTED_CONTEXT}, {"content": SUMMARY}, reply("three")])
     for text in (LONG_ONE, LONG_TWO, "three"):
         await ran_to_end(api, session_id, text)
-    triggers = [boundary["compactMetadata"]["trigger"] for boundary in _boundaries(stack, session_id)]
-    assert triggers == ["auto"], (
-        f"the compactions' triggers were {triggers}, not one compaction Claude Code began itself"
+    _automatic_boundary(kept_entries(engine_home(stack, session_id)))
+
+
+async def auto_compacted_after_a_silent_hook(
+    stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str
+) -> None:
+    """Run the turns of ``zero``, ``one`` and ``two``, whose tool call reports ``REPORTED_CONTEXT``, so that Claude Code
+    compacts by itself inside that turn, after the ``PostToolUse`` hook that printed nothing. The turn of ``one`` lies
+    before the messages the compaction keeps. The session's template is ``SILENT_HOOK_AUTO_COMPACTING``."""
+    silent = {**tool_call("Bash", command="true", description="nothing"), "usage": REPORTED_CONTEXT}
+    llm_stub.script([reply("zero"), reply("one"), silent, {"content": SUMMARY}, reply("two")])
+    for text in ("zero", "one", "two"):
+        await ran_to_end(api, session_id, text)
+    entries = kept_entries(engine_home(stack, session_id))
+    boundary = _automatic_boundary(entries)
+
+    ran = (session_workspace(stack, session_id) / _HOOK_RUNS).read_text(encoding="utf-8").splitlines()
+    assert len(ran) == 1, f"the hook of {session_id} ran at {ran}, not once"
+    assert datetime.fromisoformat(ran[0]) < datetime.fromisoformat(boundary["timestamp"]), (
+        f"the hook of {session_id} ran at {ran[0]}, the compaction at {boundary['timestamp']}"
+    )
+    said_by_hook = [entry for entry in entries if hook_entry(entry, "PostToolUse")]
+    assert said_by_hook == [], f"the hook of {session_id} said something: {said_by_hook}"
+    kept = {boundary["uuid"], *boundary["compactMetadata"].get("preservedMessages", {}).get("uuids", [])}
+    first_kept = next(at for at, entry in enumerate(entries) if entry.get("uuid") in kept)
+    assert "one" in spoken(entries[:first_kept]), (
+        f"the compaction of {session_id} keeps the turn of one: {boundary['compactMetadata']}"
     )
 
 
-def _boundaries(stack: TaiStack, session_id: str) -> list[dict[str, Any]]:
-    return [entry for entry in kept_entries(engine_home(stack, session_id)) if "compactMetadata" in entry]
+def _automatic_boundary(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """The boundary of the one compaction ``entries`` hold, which Claude Code began itself."""
+    boundaries = [entry for entry in entries if "compactMetadata" in entry]
+    triggers = [boundary["compactMetadata"]["trigger"] for boundary in boundaries]
+    assert triggers == ["auto"], (
+        f"the compactions' triggers were {triggers}, not one compaction Claude Code began itself"
+    )
+    return boundaries[0]
 
 
 async def ran_to_end(api: ApiClient, session_id: str, text: str) -> None:
@@ -346,10 +395,10 @@ def spoken(found: list[dict[str, Any]]) -> list[str]:
     ]
 
 
-def hook_entry(entry: dict[str, Any]) -> bool:
-    """Whether ``entry`` is what Claude Code kept of a ``SessionStart`` hook that ran and said something."""
+def hook_entry(entry: dict[str, Any], event_name: str) -> bool:
+    """Whether ``entry`` is what Claude Code kept of an ``event_name`` hook that ran and said something."""
     attachment = entry.get("attachment") or {}
-    return entry.get("type") == "attachment" and str(attachment.get("hookName", "")).startswith("SessionStart:")
+    return entry.get("type") == "attachment" and str(attachment.get("hookName", "")).startswith(f"{event_name}:")
 
 
 def conversation(home: Path) -> list[str]:
