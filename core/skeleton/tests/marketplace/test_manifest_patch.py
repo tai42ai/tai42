@@ -23,7 +23,7 @@ from tai42_skeleton.marketplace.manifest_patch import (
     update_provides,
 )
 
-from ._specs import connector_item, make_spec
+from ._specs import connector_item, make_spec, skill_item
 
 
 def _item(kind: str, name: str, module: str) -> dict:
@@ -508,6 +508,58 @@ def test_revert_refuses_to_overwrite_a_slot_another_edit_set() -> None:
     manifest["backend_module"] = "operator_replacement"
     with pytest.raises(ManifestCollisionError, match="operator_replacement"):
         revert_provides(manifest, undo)
+
+
+# -- skill entry ---------------------------------------------------------------
+
+
+def _skill_spec(version: str = "1.0.0", *, description: str = "Take notes") -> PluginSpec:
+    return make_spec(version=version, provides=[skill_item(description=description)])
+
+
+def test_apply_skill_appends_its_name_the_installed_version_and_its_description() -> None:
+    manifest: dict = {}
+    apply_provides(manifest, _skill_spec("1.2.0"))
+    assert manifest == {"skills": [{"name": "notes", "version": "1.2.0", "description": "Take notes"}]}
+    assert Manifest.model_validate(manifest).skills[0].version == "1.2.0"
+
+
+def test_skill_collides_on_a_hand_written_entry_of_the_same_name() -> None:
+    manifest: dict = {"skills": [{"name": "notes", "version": "0.1", "description": "mine"}]}
+    assert collisions(manifest, _skill_spec()) == ["skills entry named 'notes' already exists"]
+    with pytest.raises(ManifestCollisionError, match="skills entry named 'notes' already exists"):
+        apply_provides(manifest, _skill_spec())
+    assert manifest == {"skills": [{"name": "notes", "version": "0.1", "description": "mine"}]}
+
+
+def test_skill_collides_on_an_installed_entry_of_the_same_name() -> None:
+    manifest: dict = {}
+    apply_provides(manifest, _skill_spec("1.0.0"))
+    assert collisions(manifest, _skill_spec("2.0.0")) == ["skills entry named 'notes' already exists"]
+
+
+def test_remove_skill_drops_its_entry_by_name_and_is_convergent() -> None:
+    other = {"name": "other", "version": "3.0", "description": "kept"}
+    manifest: dict = {"skills": [{"name": "notes", "version": "0.9", "description": "edited"}, other]}
+    assert remove_provides(manifest, _skill_spec()) is True
+    assert manifest == {"skills": [other]}
+    assert remove_provides(manifest, _skill_spec()) is False
+
+
+def test_update_swaps_the_skill_entry_to_the_new_version_and_its_revert_puts_the_old_back() -> None:
+    old_entry = {"name": "notes", "version": "1.0.0", "description": "Take notes"}
+    manifest: dict = {"skills": [old_entry]}
+    undo = update_provides(manifest, _skill_spec("1.0.0"), _skill_spec("2.0.0", description="Take better notes"))
+    assert manifest == {"skills": [{"name": "notes", "version": "2.0.0", "description": "Take better notes"}]}
+    revert_provides(manifest, undo)
+    assert manifest == {"skills": [old_entry]}
+
+
+def test_revert_of_a_skill_install_drops_its_entry_and_the_field_it_created() -> None:
+    manifest: dict = {}
+    undo = apply_provides(manifest, _skill_spec())
+    revert_provides(manifest, undo)
+    assert manifest == {}
 
 
 # -- env-selected config: documented no-op across all three ------------------

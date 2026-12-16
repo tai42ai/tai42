@@ -30,6 +30,11 @@ def mcp_server_item(name: str = "srv", command: str = "srv-mcp") -> dict[str, An
     return {"kind": "mcp-server", "name": name, "mcp": {"command": command}, "description": "A stdio MCP server"}
 
 
+def skill_item(name: str = "notes", path: str = "skills/notes", description: str = "Take notes") -> dict[str, Any]:
+    """A ``skill``-kind provides item whose folder is ``path`` under the plugin's import package."""
+    return {"kind": "skill", "name": name, "skill": {"path": path}, "description": description}
+
+
 def install_row(spec: PluginSpec, *, version: str | None = None, sha256: str | None = None) -> InstallRecord:
     """The install-store row a pypi install of ``spec`` at ``version`` (default: its own) records."""
     return InstallRecord(

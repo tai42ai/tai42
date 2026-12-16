@@ -63,7 +63,7 @@ def shipped_connector_ids(spec: PluginSpec) -> list[str]:
 
 
 def env_manifest_pointer(spec: PluginSpec) -> str:
-    """The manifest field(s) the spec's DATA items bind into (``mcp``), joined.
+    """The manifest field(s) the spec's DATA items bind into (``mcp`` or ``skills``), joined.
 
     The pointer named in a combined-op orphan report. A spec never mixes mcp-server with
     other kinds, so this is a single field in practice; ``manifest`` when the spec has no
