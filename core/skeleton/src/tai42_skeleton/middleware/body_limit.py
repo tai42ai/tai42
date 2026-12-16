@@ -39,7 +39,6 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from tai42_skeleton.access_control.path_canon import strip_root_path
 from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, route_registry
 from tai42_skeleton.settings.body_limit import body_limit_settings
 
@@ -77,19 +76,19 @@ def _project_body_cap(meta: RouteMetadata) -> _RouteBodyCap | None:
 _body_limit_route_matchers_obj: RouteMatcherTable[_RouteBodyCap] = RouteMatcherTable(_project_body_cap, route_registry)
 
 
-def _body_cap_for(path: str, method: str) -> _RouteBodyCap | None:
+def _body_cap_for(scope: Scope) -> _RouteBodyCap | None:
     """The declared per-route body cap covering this request, or ``None`` when no route declares one.
 
     ``None`` means the app-wide cap applies — the caller falls through to
     ``body_limit_settings().max_body_bytes``.
     """
-    matcher = _body_limit_route_matchers_obj.matcher_for(method, path)
+    matcher = _body_limit_route_matchers_obj.matcher_for(scope)
     return matcher.payload if matcher is not None else None
 
 
 def _body_bound_of(scope: Scope) -> tuple[int, str]:
     """The body bound covering this request and the 413 text past it: the route's declared one, else the app's."""
-    route_cap = _body_cap_for(strip_root_path(scope["path"], scope.get("root_path", "")), scope["method"].upper())
+    route_cap = _body_cap_for(scope)
     if route_cap is None:
         cap = body_limit_settings().max_body_bytes
         return cap, f"request body exceeds TAI_BODY_LIMIT_MAX_BODY_BYTES ({cap} bytes)"
@@ -123,10 +122,7 @@ class BodyLimitMiddleware:
             return
 
         # A route that declares its own bound (a per-kind media upload route) caps at THAT
-        # bound; every other route caps at the app-wide default — never a global raise. The
-        # route is looked up on the root_path-stripped path — the same canonical path the
-        # router and access control match on — so a deployment that carries the mount prefix
-        # in ``scope["path"]`` and one whose proxy strips it resolve the same declared bound.
+        # bound; every other route caps at the app-wide default — never a global raise.
         cap, refusal = _body_bound_of(scope)
 
         # Up-front reject: a declared Content-Length already over the cap is

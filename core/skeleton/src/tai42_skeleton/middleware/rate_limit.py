@@ -65,7 +65,6 @@ from tai42_kit.utils.client_address import (
     warn_if_proxy_trust_undeclared,
 )
 
-from tai42_skeleton.access_control.path_canon import strip_root_path
 from tai42_skeleton.app.route_registry import (
     GenerationView,
     RouteMatcher,
@@ -242,13 +241,13 @@ _family_budgets_view: GenerationView[dict[str, RateLimitBudget | None]] = Genera
 _route_matchers_obj: RouteMatcherTable[_RouteLimitSpec] = RouteMatcherTable(_project_family, route_registry)
 
 
-def _matcher_for(path: str, method: str) -> RouteMatcher[_RouteLimitSpec] | None:
+def _matcher_for(scope: Scope) -> RouteMatcher[_RouteLimitSpec] | None:
     """The most specific registered route covering this request, or ``None`` when none matches.
 
     ``None`` when the registered surface holds none (an unrouted path, or one served by a
     mounted app the registry does not describe — neither is a declared public route).
     """
-    return _route_matchers_obj.matcher_for(method, path)
+    return _route_matchers_obj.matcher_for(scope)
 
 
 def _reset_route_matchers_cache() -> None:
@@ -305,11 +304,7 @@ async def _refusal(scope: Scope) -> JSONResponse | None:
     # are unthrottled — never a boot refusal.
     if not settings.redis.redis_url:
         return None
-    # Look the route up on the root_path-stripped path — the same canonical path the
-    # router (Starlette's ``get_route_path``) and access control (``strip_root_path``)
-    # match on — so a deployment that carries the mount prefix in ``scope["path"]``
-    # and one whose proxy strips it resolve the same registered route.
-    matcher = _matcher_for(strip_root_path(scope["path"], scope.get("root_path", "")), scope["method"].upper())
+    matcher = _matcher_for(scope)
     # An authed route is gated by its credential; an unrecognised path declares no
     # public route. Neither is this limiter's business.
     if matcher is None or matcher.payload.authed:

@@ -25,7 +25,7 @@ from urllib.parse import unquote
 from starlette.routing import Match, Route
 from starlette.types import Scope
 
-from tai42_skeleton.access_control.path_canon import strip_root_path
+from tai42_skeleton.app.route_path import route_match_path
 from tai42_skeleton.app.route_registry import route_registry
 
 
@@ -38,16 +38,14 @@ class RawPathRoute(Route):
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         """Match ``scope`` against the raw request path, decoding the matched parameters once."""
-        raw_path = scope.get("raw_path")
-        if scope["type"] != "http" or raw_path is None:
+        if scope["type"] != "http" or scope.get("raw_path") is None:
             # No raw target to reason about (a non-HTTP scope, or an ASGI server that
             # omits raw_path): fall back to the once-decoded match, which is correct for
             # every parameter that carries no encoded slash.
             return super().matches(scope)
 
-        try:
-            route_path = _raw_route_path(raw_path, scope.get("root_path", ""))
-        except UnicodeDecodeError:
+        route_path = route_match_path(scope, raw_path_matched=True)
+        if route_path is None:
             # A raw target outside ASCII is not a well-formed request path; it matches no
             # raw-path door (access control refuses it as malformed on the same ground).
             return Match.NONE, {}
@@ -64,14 +62,6 @@ class RawPathRoute(Route):
         if self.methods and scope["method"] not in self.methods:
             return Match.PARTIAL, child_scope
         return Match.FULL, child_scope
-
-
-def _raw_route_path(raw_path: bytes, root_path: str) -> str:
-    """Return the raw request path as a router-matchable string, with any mounted ``root_path`` stripped.
-
-    Stripped by the same rule access control applies (:func:`strip_root_path`), so both match one form.
-    """
-    return strip_root_path(raw_path.decode("ascii"), root_path)
 
 
 class SpaFallbackRoute(Route):
@@ -91,9 +81,7 @@ class SpaFallbackRoute(Route):
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
         """Never match a control-plane path; delegate to the ordinary match otherwise."""
         if scope["type"] == "http":
-            # ``strip_root_path`` removes a mounted ``root_path`` exactly as Starlette's own
-            # route matching does, so the segment check reads the router-relative path.
-            route_path = strip_root_path(scope["path"], scope.get("root_path", ""))
-            if route_registry.under_control_plane(route_path):
+            route_path = route_match_path(scope, raw_path_matched=False)
+            if route_path is not None and route_registry.under_control_plane(route_path):
                 return Match.NONE, {}
         return super().matches(scope)

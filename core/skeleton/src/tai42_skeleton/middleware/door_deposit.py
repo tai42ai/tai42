@@ -18,7 +18,6 @@ from __future__ import annotations
 from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_contract.states import StateContext
 
-from tai42_skeleton.access_control.path_canon import strip_root_path
 from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, route_registry
 from tai42_skeleton.states.context import state_context
@@ -30,12 +29,6 @@ def _project_door(meta: RouteMetadata) -> str:
 
 # The compiled route→door table of the committed route generation.
 _door_route_matchers: RouteMatcherTable[str] = RouteMatcherTable(_project_door, route_registry)
-
-
-def door_for_request(path: str, method: str) -> str | None:
-    """The door of the served route covering this request, or ``None`` when no served route covers it."""
-    matcher = _door_route_matchers.matcher_for(method, path)
-    return matcher.payload if matcher is not None else None
 
 
 # The scope key the request's matched door is carried under, ``None`` included.
@@ -50,12 +43,8 @@ def route_door(scope: Scope) -> str | None:
     """
     if ROUTE_DOOR_SCOPE_KEY in scope:
         return scope[ROUTE_DOOR_SCOPE_KEY]
-    method = scope.get("method")
-    door = (
-        None
-        if method is None
-        else door_for_request(strip_root_path(scope["path"], scope.get("root_path", "")), method.upper())
-    )
+    matcher = _door_route_matchers.matcher_for(scope)
+    door = matcher.payload if matcher is not None else None
     scope[ROUTE_DOOR_SCOPE_KEY] = door
     return door
 
