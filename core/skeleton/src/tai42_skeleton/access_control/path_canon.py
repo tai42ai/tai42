@@ -1,9 +1,7 @@
 """The request path's forms — as sent, as decoded, and canonical — each read in one place.
 
 A route or middleware that matches a path itself reads the sent or decoded form here,
-with a mounted ``root_path`` stripped as an ordinary route strips it. Access control
-decides on the canonical form alone, which differs from the decoded form an ordinary
-route matches wherever a segment carries an encoded slash.
+with a mounted ``root_path`` stripped as an ordinary route strips it.
 
 Every access-control path check — the ``/api``/``/mcp`` exclusion, the reserved-set
 membership test, and the route-table match — runs on the ONE canonical form, so two
