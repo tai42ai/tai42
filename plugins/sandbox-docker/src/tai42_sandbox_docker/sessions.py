@@ -6,8 +6,8 @@ the directory listing, against ONE engine container.
 Every ``timeout_seconds`` is enforced HOST-SIDE (an ``asyncio`` deadline around the
 attach/drain), never by trusting the engine: on expiry the exec's command is killed
 and a :class:`SandboxExecTimeoutError` is raised carrying the partial-output LENGTHS
-only. Every exec runs under the wrapper of :mod:`~tai42_sandbox_docker.exec_control`,
-which runs the command in a process group of its own and records it, so a sibling exec can
+only. Every exec runs under the provider's exec wrapper, which runs the command in a
+process group of its own and records it, so a sibling exec can
 kill that group. The engine is asked to run every exec under the container's own environment;
 what else a command runs under is the kit's, through the exec's own channels.
 """

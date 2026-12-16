@@ -6,8 +6,7 @@ The plugin registers its provider through ``tai42_app`` at import time; binding 
 stub here (at collection, before any test imports the plugin) captures that
 registration so tests can assert on it. No test in this suite needs a live Docker
 engine — the spec→payload mapping, the timeout→kill path and the reap/destroy volume
-behaviour all run against the fakes below. The live-engine conformance leg is gated
-behind the ``docker`` marker (see ``test_conformance``).
+behaviour all run against the fakes below.
 """
 
 from __future__ import annotations
@@ -373,7 +372,7 @@ class FakeContainer:
         # Symbolic links: a link's path to its own target text, relative to the link's directory or absolute.
         self.links: dict[str, str] = {}
         self.exec_frames: list[tuple[int, bytes]] = [(1, b"")]
-        # Output every exec's attachment already holds when it opens (see ``FakeAttachment.received``).
+        # Output every exec's attachment already holds when it opens.
         self.received: list[SandboxStreamChunk] = []
         self.exec_exit_code = 0
         self.exec_raises = False
@@ -485,7 +484,7 @@ class FakeContainer:
             self.kill_requested.set()
             if self.kill_round_trip:
                 await asyncio.sleep(self.kill_round_trip)
-            # The kill acts once its attach starts it (see attach_exec).
+            # The kill acts once its attach starts it.
             frames, exit_code = [], 0
         elif (marked := self._run_marker_command(cmd_list[4:])) is not None:
             frames, exit_code = marked

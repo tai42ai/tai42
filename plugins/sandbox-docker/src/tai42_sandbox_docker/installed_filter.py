@@ -89,7 +89,7 @@ class FilterWriter:
     internal_cidrs: Sequence[str]
 
     async def run(self, script: str) -> str:
-        """Run ``script`` in a helper container on the engine; see :func:`run_helper`."""
+        """Run ``script`` in a helper container on the engine."""
         return await run_helper(self.docker, self.engine, self.image, script)
 
 

@@ -1,7 +1,7 @@
 """The directory checks have teeth: each FAILS loudly against a provider that breaks exactly the
 directory property it certifies.
 
-These drive the checks of :mod:`tai42_kit.sandbox.conformance_directories` against deliberately
+These drive the kit's directory checks against deliberately
 non-conformant fakes: one that lists nothing, lists a link to a directory as a directory or miscounts a
 file's bytes, answers a listing of nothing or of a file otherwise than refused by its class; one whose
 directory get carries nothing, loses the modes or a hard link or names its members otherwise than from

@@ -44,8 +44,8 @@ class ResourceRegistry:
     under a double-checked per-key lock and cached for the registry's lifetime.
     A factory that finishes after :meth:`close_all` has run closes the freshly
     opened resource and fails the get loudly rather than leaking an unmanaged
-    resource past shutdown. On a loop its end has marked closing
-    (:mod:`tai42_kit.loop_closing`) a get raises ``RuntimeError`` before it
+    resource past shutdown. On a loop its end has marked closing, a get raises
+    ``RuntimeError`` before it
     serves or opens anything. :meth:`close_all` closes every cached resource,
     collecting failures into an ``ExceptionGroup`` so none is dropped silently.
     """
@@ -119,8 +119,8 @@ class LoopRegistryMap[R: ResourceRegistry]:
     when the next use builds a fresh one; a retired epoch's registry stays open,
     for old-epoch work on that loop still using it, until the retire closes it on
     its loop (:func:`close_retired_registries`) or the loop's release closes it
-    (:func:`_release_registries`). On a loop its end has marked closing
-    (:mod:`tai42_kit.loop_closing`) :meth:`current` refuses with ``RuntimeError``
+    (:func:`_release_registries`). On a loop its end has marked closing,
+    :meth:`current` refuses with ``RuntimeError``
     rather than build a registry nothing would release; on a loop that lives on,
     the next use after a release builds afresh. A map made ``across_epochs``
     holds one registry per loop through every epoch: no retire closes it, only
@@ -195,7 +195,7 @@ async def _release_registries() -> None:
     """Close every epoch's registry of every loop-bound registry map on the running loop.
 
     The running loop's end, and an application's shutdown on a loop that lives on, call it
-    (through :func:`~tai42_kit.loop_bound.release_loop_bound_resources`). The epochs' registries
+    through the release of the loop-bound resources. The epochs' registries
     close before the registries kept across epochs, so a resource built on one of those closes
     first. Every registry is tried even after a failure; the failures are raised together as one
     ``ExceptionGroup``.

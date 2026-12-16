@@ -5,7 +5,7 @@ implements the primitives ``_stat``, ``_exec``, ``_exec_start``, ``_put_file`` a
 the directory transfers answer the loud refusal of a verb the provider lacks until it implements them, and
 ``check_verb`` gives that refusal before any path of the verb is read. The session's identity and lifecycle — the
 ledger id, ``info``, ``touch``, ``destroy`` —, its environment, and the bounds, the path resolution and the
-containment of every verb are the kit session's (:mod:`~tai42_kit.sandbox.kit_session`), which builds the runtime
+containment of every verb are the kit session's, which builds the runtime
 session and delegates each runtime act to it; no consumer receives a runtime session. Every path a files primitive
 receives is absolute and resolved by the kit, every symbolic link on it followed.
 """

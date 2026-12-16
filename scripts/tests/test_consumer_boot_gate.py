@@ -1,8 +1,8 @@
-"""Unit tests for scripts/consumer_boot_gate.py — the behavioural consumer boot
-gate. Hermetic: the pure decision, parsing and manifest helpers are tested
-directly, and the bump verdict against a throwaway git repo built under
-``tmp_path``. No venv, no live boot, no real infra, tag or PyPI is touched — the
-end-to-end boot is exercised out of band, not from this suite."""
+"""Unit tests of the behavioural consumer boot gate. Hermetic: the pure decision,
+parsing and manifest helpers are tested directly, and the bump verdict against a
+throwaway git repo built under ``tmp_path``. No venv, no live boot, no real infra,
+tag or PyPI is touched — the end-to-end boot is exercised out of band, not from
+this suite."""
 
 from __future__ import annotations
 

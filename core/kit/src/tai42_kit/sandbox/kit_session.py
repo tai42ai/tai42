@@ -1,10 +1,9 @@
 """The kit session — the ledger-backed handle every consumer receives, on every provider.
 
 It owns every verb on a session and holds, for every provider, the exec output bound, the
-put-file bound, the environment an exec runs under (:mod:`~tai42_kit.sandbox.exec_channels`), the
-resolution of every file verb's ``path`` and of a relative ``cwd`` through the runtime's answers of
-what is at each path (:mod:`~tai42_kit.sandbox.path_walk`), their containment in the workspace, a
-directory put's every member among them (:mod:`~tai42_kit.sandbox.tar_members`) — the platform's
+put-file bound, the environment an exec runs under, the resolution of every file verb's ``path``
+and of a relative ``cwd`` through the runtime's answers of what is at each path, their containment
+in the workspace, a directory put's every member among them — the platform's
 marker in no listing and no directory get, and a put or a get at its path refused —, what each file
 verb does with what is at its path and the transfer timeout; it delegates each runtime act, at the
 resolved path, to the provider's runtime session.

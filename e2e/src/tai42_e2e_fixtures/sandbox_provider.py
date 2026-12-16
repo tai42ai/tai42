@@ -15,30 +15,29 @@ stack share as they share the ledger:
 * every session's compute, persistent or ephemeral, is a compute directory
   ``.compute/<key>.<suffix>``, the suffix minted per compute, holding the kit's host-process
   compute record with the creating worker's process as the holder and the spec's ``engine_hosts`` and
-  ``way_hosts`` as its provider fields, and the session's facts
-  (:mod:`~tai42_kit.sandbox.host_session_facts`), its home and its environment's image among their
+  ``way_hosts`` as its provider fields, and the session's facts, its home and its environment's
+  image among their
   fields, from which any worker builds the runtime session, and its ``private`` directory, where the
   kit writes the session's base-env file; an ephemeral session's workspace is a fresh directory made
   inside it and its home ``home`` inside it, both dying with the compute;
-* a prepared environment is a directory of its own (:mod:`~tai42_e2e_fixtures.sandbox_environments`);
+* a prepared environment is a directory of its own;
   a new home is made empty.
 
 A host process mounts nothing, so the home is a directory of the host, which the kit gives every
 exec as its ``HOME``. A host process is uncapped and unconfined, so the capabilities offer no cap
 and no isolation. Each tier is offered as a rule list, never enforced: the record of every session's
-compute holds the list the kit's reach in force gives its tier (:mod:`~tai42_e2e_fixtures.sandbox_network`),
-rewritten at every apply of a new reach, and a probe run in the session walks it
-(:mod:`~tai42_e2e_fixtures.sandbox_probe`); its process stays on the host network.
+compute holds the list the kit's reach in force gives its tier, rewritten at every apply of a new
+reach, and a probe run in the session walks it; its process stays on the host network.
 
 An image's name may order a prepare, a create or a session's sleep to be refused or to fail, a
 create to be held until the test releases it, or a session's read of one file to be held open, for a
-time or until the test releases it, a read whose compute ended meanwhile failing (``sandbox_switches``).
+time or until the test releases it, a read whose compute ended meanwhile failing.
 
 REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton binds the
 operator-resolved policy onto the instance), so a manifest activates it by naming this module in
 the scalar ``sandbox_module`` slot.
 
-SECURITY INVARIANTS (mirroring the real host provider): a subprocess is spawned with a CLEAN env,
+SECURITY INVARIANTS: a subprocess is spawned with a CLEAN env,
 the compute's own (a fixed ``PATH`` base, never the host ``os.environ``); the session's env reaches
 an exec through the kit's channels alone; every kill goes through the kit's :class:`HostProcess`,
 which signals a group only while its own anchor holds it.

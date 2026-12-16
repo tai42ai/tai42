@@ -1,8 +1,8 @@
 """The exec attachment against a fake engine on a real socket, over mTLS, plain TCP and a unix socket.
 
-Each test runs on asyncio and on uvloop (see ``conftest``). The engine peer is a blocking
-socket in a thread (see ``engine_peer``), so it keeps writing the command's output after the
-attachment ended the command's stdin, as the daemon does.
+Each test runs on asyncio and on uvloop. The engine peer is a blocking socket in a thread, so it
+keeps writing the command's output after the attachment ended the command's stdin, as the daemon
+does.
 """
 
 from __future__ import annotations

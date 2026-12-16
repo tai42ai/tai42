@@ -1,7 +1,7 @@
 """The bound, containment and marker checks have teeth: each FAILS loudly against a provider that
 breaks exactly the property it certifies.
 
-These drive the checks of :mod:`tai42_kit.sandbox.conformance_bounds` against deliberately
+These drive the kit's bound, containment and marker checks against deliberately
 non-conformant fakes: one that runs past the exec output bound or miscounts the bytes it dropped,
 answers a file a refused transfer never put, alters a stored file, lists nothing, gets a directory
 with no file, takes a tar entry landing at the marker, writes the marker while refusing the entry,

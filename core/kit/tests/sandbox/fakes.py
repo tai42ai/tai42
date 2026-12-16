@@ -724,7 +724,7 @@ class FakeSandbox(ManagedSandbox):
     chokepoint's isolation and label resolution.
 
     It offers every facet but the egress allow-list, the resource caps where ``reject_caps`` is off;
-    a session reaches what its rule list (:mod:`.fake_network`) accepts, written at its create and
+    a session reaches what its rule list accepts, written at its create and
     rewritten at each apply of a reach. A session's compute is its entry in ``objects``, by the id its ref names,
     and its runtime session its entry in ``sessions``; a persistent key's disks are its workspace
     file map and its home map, both kept across a sleep and a reap until ``_remove_disks``; an

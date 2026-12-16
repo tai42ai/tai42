@@ -1,7 +1,7 @@
 """Where the Docker engine listens: the one reading of ``SANDBOX_DOCKER_HOST``.
 
 The provider dials the engine through two clients: aiodocker for every REST call, and
-its own exec attachment (:mod:`~tai42_sandbox_docker.attach`) for the hijacked stream of
+its own exec attachment for the hijacked stream of
 an exec. Both read the configured host through :func:`resolve_engine_endpoint` and take
 their TLS from the provider's settings alone, never from the environment, so they always
 reach the same engine the same way: the REST client dials every endpoint kind through the
