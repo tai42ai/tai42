@@ -509,6 +509,73 @@ def test_non_mcp_spec_requires_contract():
         PluginSpec(**kwargs)
 
 
+def _skill_kwargs(**overrides: Any) -> dict[str, Any]:
+    return _spec_kwargs(
+        provides=[
+            {
+                "kind": "skill",
+                "name": "release_notes",
+                "skill": {"path": "skills/release_notes"},
+                "description": "Writes release notes from a change list.",
+            }
+        ],
+        **overrides,
+    )
+
+
+def test_an_all_skill_spec_with_its_package_and_contract_is_a_package_delivery():
+    from tai42_contract.plugins import PluginSpec
+
+    spec = PluginSpec(**_skill_kwargs())
+
+    assert spec.package == "tai42-toolbox"
+    assert spec.delivery == "package"
+
+
+def test_a_skill_spec_without_its_package_is_refused():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginSpec
+
+    kwargs = _skill_kwargs()
+    del kwargs["package"]
+    with pytest.raises(ValidationError, match="a plugin with code items or a skill item must name its package"):
+        PluginSpec(**kwargs)
+
+
+def test_a_code_spec_without_its_package_is_refused_with_the_skill_naming_text():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginSpec
+
+    kwargs = _spec_kwargs()
+    del kwargs["package"]
+    with pytest.raises(ValidationError, match="a plugin with code items or a skill item must name its package"):
+        PluginSpec(**kwargs)
+
+
+def test_an_all_skill_spec_without_a_contract_is_refused():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginSpec
+
+    kwargs = _skill_kwargs()
+    del kwargs["contract"]
+    with pytest.raises(ValidationError, match="'contract' is required unless every provided item is kind 'mcp-server'"):
+        PluginSpec(**kwargs)
+
+
+def test_a_skill_item_shares_no_spec_with_an_mcp_server_item():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginSpec
+
+    kwargs = _skill_kwargs()
+    kwargs["provides"] = [*kwargs["provides"], _mcp_item()]
+    with pytest.raises(ValidationError, match="may not share a spec with other kinds; also found \\['skill'\\]"):
+        PluginSpec(**kwargs)
+
+
 def test_connector_only_spec_without_package_is_descriptor(connector_block: Callable[..., dict[str, Any]]):
     from tai42_contract.plugins import PluginSpec
 

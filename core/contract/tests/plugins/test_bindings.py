@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 
-def test_kind_enum_has_the_sixteen_kinds():
+def test_kind_enum_has_the_seventeen_kinds():
     from tai42_contract.plugins import PluginItemKind
 
     assert {k.value for k in PluginItemKind} == {
@@ -26,6 +26,7 @@ def test_kind_enum_has_the_sixteen_kinds():
         "middleware",
         "mcp-server",
         "sandbox",
+        "skill",
     }
 
 
@@ -52,13 +53,13 @@ def test_data_payload_iff_data_mode():
     # The payload axis and the data modes are one fact: a binding carries
     # ``data`` exactly when its mode is one of the declarative-block modes.
     for kind, binding in KIND_MANIFEST_BINDINGS.items():
-        assert (binding.payload == "data") == (binding.mode == "mcp_entry"), kind
+        assert (binding.payload == "data") == (binding.mode in ("mcp_entry", "skill_entry")), kind
 
 
 def test_data_kinds_are_the_data_payload_bindings():
     from tai42_contract.plugins import KIND_MANIFEST_BINDINGS, PluginItemKind, data_kinds
 
-    assert data_kinds() == {PluginItemKind.MCP_SERVER}
+    assert data_kinds() == {PluginItemKind.MCP_SERVER, PluginItemKind.SKILL}
     assert data_kinds() == {kind for kind, binding in KIND_MANIFEST_BINDINGS.items() if binding.payload == "data"}
 
 
@@ -67,6 +68,17 @@ def test_data_block_by_kind_keys_are_exactly_the_data_kinds():
 
     assert set(DATA_BLOCK_BY_KIND) == data_kinds()
     assert DATA_BLOCK_BY_KIND[PluginItemKind.MCP_SERVER] == "mcp"
+    assert DATA_BLOCK_BY_KIND[PluginItemKind.SKILL] == "skill"
+
+
+def test_a_skill_item_is_an_infrastructure_data_item_of_the_skills_section():
+    from tai42_contract.plugins import KIND_MANIFEST_BINDINGS, KIND_MARKS, KindMark, ManifestBinding, PluginItemKind
+
+    assert PluginItemKind("skill") is PluginItemKind.SKILL
+    assert KIND_MANIFEST_BINDINGS[PluginItemKind.SKILL] == ManifestBinding(
+        field="skills", mode="skill_entry", payload="data"
+    )
+    assert KIND_MARKS[PluginItemKind.SKILL] is KindMark.INFRASTRUCTURE
 
 
 def test_bindings_cover_every_kind_exactly():
@@ -112,7 +124,7 @@ def test_binding_mode_matches_manifest_field_cardinality():
     # This guards the binding table against a mode/field cardinality mismatch
     # that would make an installer append to a scalar or overwrite a list.
     scalar_modes = {"scalar_module"}
-    list_modes = {"config_row", "module_list", "package_list", "mcp_entry"}
+    list_modes = {"config_row", "module_list", "package_list", "mcp_entry", "skill_entry"}
     for kind, binding in KIND_MANIFEST_BINDINGS.items():
         if binding.field is None:
             continue
@@ -143,6 +155,8 @@ def test_binding_payload_must_match_mode():
         ManifestBinding(field="mcp", mode="mcp_entry", payload="module")
     with pytest.raises(ValueError, match="payload must be 'data'"):
         ManifestBinding(field="tools", mode="config_row", payload="data")
+    with pytest.raises(ValueError, match="payload must be 'data'"):
+        ManifestBinding(field="skills", mode="skill_entry", payload="module")
 
 
 def test_every_kind_carries_one_mark():

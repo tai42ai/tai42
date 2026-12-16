@@ -16,8 +16,9 @@ contract itself has no YAML dependency.
 kind wires into a :class:`~tai42_contract.manifest.Manifest`: which manifest
 field an installer patches and with what shape (a config row, a module-list
 entry, a single-module slot, a package-name entry, an ``mcp`` transport entry,
-or no manifest field at all for the env-selected ``config`` kind). An item of a
-capability kind may ship a connector or use one another item ships.
+a ``skills`` entry, or no manifest field at all for the env-selected ``config``
+kind). An item of a capability kind may ship a connector or use one another item
+ships.
 
 Version strings are validated as PEP 440 (an anchored regex of the spec's
 canonical pattern) and ``contract`` as a PEP 440 specifier set — shape-level
@@ -49,7 +50,7 @@ from tai42_contract.plugins.bindings import (
 # ``*`` export; the explicit-alias re-export keeps them importable from this package.
 from tai42_contract.plugins.field_validation import LISTING_SLUG_RE as LISTING_SLUG_RE
 from tai42_contract.plugins.field_validation import TAG_RE as TAG_RE
-from tai42_contract.plugins.item import ItemSetting, PluginItem
+from tai42_contract.plugins.item import ItemSetting, PluginItem, SkillBlock
 
 # ``ROUTE_BASE_SEGMENT_RE`` is part of the plugins attribute surface (the marketplace
 # route mount reuses the base-segment rule) though not in the ``*`` export; the
@@ -74,6 +75,7 @@ __all__ = [
     "RouteDecl",
     "RouteMethod",
     "RoutesDecl",
+    "SkillBlock",
     "connector_cardinality",
     "data_kinds",
     "mark_table",

@@ -40,6 +40,7 @@ _VALID_KINDS = {
     "router",
     "middleware",
     "mcp-server",
+    "skill",
 }
 
 

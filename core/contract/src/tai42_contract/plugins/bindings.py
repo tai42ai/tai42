@@ -37,6 +37,10 @@ class PluginItemKind(StrEnum):
     MIDDLEWARE = "middleware"
     MCP_SERVER = "mcp-server"
     SANDBOX = "sandbox"
+    SKILL = "skill"
+
+
+_DATA_MODES = frozenset({"mcp_entry", "skill_entry"})
 
 
 class ManifestBinding(BaseModel):
@@ -57,18 +61,22 @@ class ManifestBinding(BaseModel):
       the Studio dist, to a package list (``studio_plugins``).
     - ``mcp_entry`` — append one ``{title: item.name, config: item.mcp}`` object
       to the manifest ``mcp`` list; uninstall removes the entry by title.
+    - ``skill_entry`` — append one ``{name, version, description}`` object to the
+      manifest ``skills`` list; uninstall removes the entry by name.
     - ``env_selected`` — no manifest field: the kind is selected through the
       environment (a ``config`` provider is named by ``TAI_CONFIG_MODE`` and
       imported by the config seam), so ``field`` is ``None``.
 
-    The data mode (``mcp_entry``) carries ``payload == "data"``; every other mode
-    carries ``payload == "module"``.
+    The data modes (``mcp_entry``, ``skill_entry``) carry ``payload == "data"``;
+    every other mode carries ``payload == "module"``.
     """
 
     model_config = ConfigDict(frozen=True)
 
     field: str | None
-    mode: Literal["config_row", "module_list", "scalar_module", "package_list", "mcp_entry", "env_selected"]
+    mode: Literal[
+        "config_row", "module_list", "scalar_module", "package_list", "mcp_entry", "skill_entry", "env_selected"
+    ]
     payload: Literal["module", "data"]
 
     @model_validator(mode="after")
@@ -79,8 +87,8 @@ class ManifestBinding(BaseModel):
 
     @model_validator(mode="after")
     def _payload_matches_mode(self) -> ManifestBinding:
-        if (self.mode == "mcp_entry") != (self.payload == "data"):
-            raise ValueError("payload must be 'data' exactly when mode is 'mcp_entry'")
+        if (self.mode in _DATA_MODES) != (self.payload == "data"):
+            raise ValueError(f"payload must be 'data' exactly when mode is one of {sorted(_DATA_MODES)}")
         return self
 
 
@@ -106,6 +114,7 @@ KIND_MANIFEST_BINDINGS: Mapping[PluginItemKind, ManifestBinding] = MappingProxyT
         PluginItemKind.MIDDLEWARE: ManifestBinding(field="middlewares_modules", mode="module_list", payload="module"),
         PluginItemKind.MCP_SERVER: ManifestBinding(field="mcp", mode="mcp_entry", payload="data"),
         PluginItemKind.SANDBOX: ManifestBinding(field="sandbox_module", mode="scalar_module", payload="module"),
+        PluginItemKind.SKILL: ManifestBinding(field="skills", mode="skill_entry", payload="data"),
     }
 )
 
@@ -147,6 +156,7 @@ KIND_MARKS: Mapping[PluginItemKind, KindMark] = mark_table(
         PluginItemKind.MIDDLEWARE: KindMark.INFRASTRUCTURE,
         PluginItemKind.MCP_SERVER: KindMark.CAPABILITY,
         PluginItemKind.SANDBOX: KindMark.INFRASTRUCTURE,
+        PluginItemKind.SKILL: KindMark.INFRASTRUCTURE,
     }
 )
 
@@ -156,6 +166,7 @@ KIND_MARKS: Mapping[PluginItemKind, KindMark] = mark_table(
 DATA_BLOCK_BY_KIND: Mapping[PluginItemKind, str] = MappingProxyType(
     {
         PluginItemKind.MCP_SERVER: "mcp",
+        PluginItemKind.SKILL: "skill",
     }
 )
 

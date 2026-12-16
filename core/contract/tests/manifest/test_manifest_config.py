@@ -14,6 +14,7 @@ from tai42_contract.manifest import (
     ApiToolsConfig,
     Manifest,
     MCPConfig,
+    SkillEntry,
     TaiMCPConfig,
     ToolsConfig,
     normalize_extension_combo,
@@ -319,9 +320,31 @@ def test_manifest_studio_plugins_survive_model_dump():
         "webhook_verifier_modules",
         "channel_modules",
         "studio_plugins",
+        "skills",
     ],
 )
 def test_manifest_modules_reject_explicit_null(field: str):
     kwargs: dict[str, Any] = {field: None}
     with pytest.raises(ValueError, match="valid list"):
         Manifest(**kwargs)
+
+
+def test_manifest_skills_default_to_none_installed():
+    assert Manifest().skills == []
+
+
+def test_manifest_skills_round_trip_through_model_dump():
+    entry = {"name": "release_notes", "version": "1.2.0", "description": "Writes release notes from a change list."}
+
+    manifest = Manifest.model_validate({"skills": [entry]})
+
+    assert manifest.skills == [SkillEntry(**entry)]
+    assert manifest.model_dump()["skills"] == [entry]
+    assert Manifest.model_validate(manifest.model_dump()) == manifest
+
+
+def test_a_skills_entry_refuses_an_unknown_key():
+    with pytest.raises(ValidationError, match="extra"):
+        Manifest.model_validate(
+            {"skills": [{"name": "release_notes", "version": "1.2.0", "description": "d", "path": "skills/x"}]}
+        )

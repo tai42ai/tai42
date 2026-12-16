@@ -1,8 +1,8 @@
 """Reusable manifest scalar-field shape validators shared by the item and spec models.
 
-The regex constants for a listing's slug/package/tag/name/module/license/icon/migrations
+The regex constants for a listing's slug/package/tag/name/module/license/icon/package-directory
 and required-feature shapes, the display-name cap, and the pure control-char / one-line /
-tag checks that guard them. A cohesive set of field-shape rules, not a dumping ground.
+tag / package-directory checks that guard them. A cohesive set of field-shape rules, not a dumping ground.
 """
 
 from __future__ import annotations
@@ -41,14 +41,15 @@ LICENSE_RE = re.compile(r"^[A-Za-z0-9.+-]+$")
 # alternative icon form is an ``https://`` URL, matched separately.
 ICON_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 
-# A packaged migrations directory: a package-relative POSIX path whose segments
-# are filename-safe characters joined by single forward slashes — no leading
-# ``/`` (absolute), no trailing slash, no backslash or drive, and (checked in
-# the validator) no ``..`` segment. The contract validates only this shape;
-# whether the directory exists in the installed package is a runner-discovery
-# concern (``importlib.resources``), never a contract concern — ``PluginSpec``
-# is also hydrated from stored DB rows and can touch no filesystem.
-MIGRATIONS_DIR_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+# A directory of the plugin's package (a spec's ``migrations``, a skill item's
+# ``path``): a package-relative POSIX path whose segments are filename-safe
+# characters joined by single forward slashes — no leading ``/`` (absolute), no
+# trailing slash, no backslash or drive, and (checked by
+# :func:`check_package_dir`) no ``..`` segment. The contract validates only this
+# shape; whether the directory exists in the installed package is the
+# installed side's concern — ``PluginSpec`` is also hydrated from stored DB rows
+# and can touch no filesystem.
+PACKAGE_DIR_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
 
 # A required platform feature's kind name: lowercase snake_case. Whether the name is a
 # feature the running platform knows is decided where the platform's features live (the
@@ -91,4 +92,16 @@ def check_tags(value: list[str]) -> list[str]:
     for tag in value:
         if not TAG_RE.fullmatch(tag):
             raise ValueError(f"tag {tag!r} must match {TAG_RE.pattern}")
+    return value
+
+
+def check_package_dir(value: str, *, field: str) -> str:
+    """Return ``value`` if it is a package-relative directory path, else raise ``ValueError`` naming ``field``."""
+    if not PACKAGE_DIR_RE.fullmatch(value):
+        raise ValueError(
+            f"{field} {value!r} must be a package-relative POSIX directory path "
+            "(no leading '/', no trailing '/', no drive, no backslash)"
+        )
+    if ".." in value.split("/"):
+        raise ValueError(f"{field} {value!r} must not contain a '..' segment")
     return value

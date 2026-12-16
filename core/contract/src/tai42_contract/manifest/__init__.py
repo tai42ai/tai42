@@ -356,6 +356,16 @@ class ApiToolsConfig(ExtensionsConfigMixin):
         return self
 
 
+class SkillEntry(BaseModel):
+    """One installed skill as the manifest lists it: the item's name, the installed spec's version, its description."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    version: str
+    description: str
+
+
 class Manifest(BaseModel):
     """The whole application manifest: tool/agent/MCP blocks, module lists, and derived maps."""
 
@@ -395,6 +405,10 @@ class Manifest(BaseModel):
     # ``model_dump`` so it appears in ``live_manifest`` output and rides the deep copy
     # the reload seam re-registers from.
     connectors: list[InstalledConnector] = Field(default_factory=list[InstalledConnector])
+
+    # The installed skills, written by the installer alone. A NORMAL serialized field
+    # (no exclude): it must survive ``model_dump`` so it appears in ``live_manifest`` output.
+    skills: list[SkillEntry] = Field(default_factory=list[SkillEntry])
 
     # Modules imported at app load whose import side-effect registers webhook
     # verifiers via ``tai42_app.webhook_verifiers.register(...)`` — the dedicated
@@ -520,6 +534,7 @@ __all__ = [
     "MCPConfig",
     "MCPTransport",
     "Manifest",
+    "SkillEntry",
     "TaiMCPConfig",
     "ToolsConfig",
     "normalize_extension_combo",

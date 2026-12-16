@@ -211,6 +211,136 @@ def test_item_tags_reject_newlines():
             PluginItem(kind=PluginItemKind.TOOL, name="x", module="a.b", description="d", tags=[bad])
 
 
+def _skill_item(**overrides: Any) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "kind": "skill",
+        "name": "release_notes",
+        "skill": {"path": "skills/release_notes"},
+        "description": "Writes release notes from a change list.",
+    }
+    item.update(overrides)
+    return item
+
+
+def test_a_skill_item_takes_its_skill_block_and_no_module():
+    from tai42_contract.plugins import PluginItem, PluginItemKind, SkillBlock
+
+    item = PluginItem(**_skill_item())
+
+    assert item.kind is PluginItemKind.SKILL
+    assert item.module is None
+    assert item.skill == SkillBlock(path="skills/release_notes")
+
+
+def test_a_skill_item_with_a_module_is_refused():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError, match="kind 'skill' must not set 'module'"):
+        PluginItem(**_skill_item(module="pkg.mod"))
+
+
+def test_a_skill_item_without_its_skill_block_is_refused():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    item = _skill_item()
+    del item["skill"]
+    with pytest.raises(ValidationError, match="kind 'skill' requires 'skill'"):
+        PluginItem(**item)
+
+
+def test_a_skill_item_with_an_mcp_block_is_refused():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError, match="kind 'skill' must not set 'mcp'"):
+        PluginItem(**_skill_item(mcp={"url": "https://mcp.example.com"}))
+
+
+def test_a_module_item_with_a_skill_block_is_refused():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem, PluginItemKind
+
+    with pytest.raises(ValidationError, match="kind 'tool' must not set 'skill'"):
+        PluginItem(
+            kind=PluginItemKind.TOOL,
+            name="x",
+            module="a.b",
+            skill={"path": "skills/x"},  # pyright: ignore[reportArgumentType]
+            description="d",
+        )
+
+
+def test_an_mcp_server_item_with_a_skill_block_is_refused():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError, match="kind 'mcp-server' must not set 'skill'"):
+        PluginItem(**_mcp_item(skill={"path": "skills/x"}))
+
+
+def test_a_skill_item_carries_no_connector(connector_block: Callable[..., dict[str, Any]]):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError, match="plugin item release_notes: kind 'skill' carries no connector"):
+        PluginItem(**_skill_item(connector=connector_block()))
+    with pytest.raises(ValidationError, match="plugin item release_notes: kind 'skill' carries no connector"):
+        PluginItem(**_skill_item(uses_connector="acme"))
+
+
+@pytest.mark.parametrize("path", ["skills", "skills/release_notes", "data/skills.d/notes"])
+def test_a_skill_path_is_a_package_relative_directory(path: str):
+    from tai42_contract.plugins import PluginItem
+
+    item = PluginItem(**_skill_item(skill={"path": path}))
+
+    assert item.skill is not None
+    assert item.skill.path == path
+
+
+@pytest.mark.parametrize("path", ["/abs/skills", "skills/", "skills\\notes", "c:/skills", ""])
+def test_a_skill_path_that_is_no_package_relative_directory_is_refused(path: str):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    expected = (
+        f"skill path {path!r} must be a package-relative POSIX directory path "
+        "(no leading '/', no trailing '/', no drive, no backslash)"
+    )
+    with pytest.raises(ValidationError) as caught:
+        PluginItem(**_skill_item(skill={"path": path}))
+    assert expected in str(caught.value)
+
+
+@pytest.mark.parametrize("path", ["../skills", "skills/../secret"])
+def test_a_skill_path_with_a_parent_segment_is_refused(path: str):
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError) as caught:
+        PluginItem(**_skill_item(skill={"path": path}))
+    assert f"skill path {path!r} must not contain a '..' segment" in str(caught.value)
+
+
+def test_a_skill_block_refuses_an_unknown_key():
+    from pydantic import ValidationError
+
+    from tai42_contract.plugins import PluginItem
+
+    with pytest.raises(ValidationError, match="extra"):
+        PluginItem(**_skill_item(skill={"path": "skills/x", "entry": "SKILL.md"}))
+
+
 def test_mcp_server_item_takes_mcp_and_no_module():
     from tai42_contract.manifest import MCPConfig
     from tai42_contract.plugins import PluginItem, PluginItemKind

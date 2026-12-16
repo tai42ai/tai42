@@ -9,7 +9,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from tai42_contract.connectors.providers import SLUG_RE, ConnectorDescriptor, connector_ways_refusal
 from tai42_contract.manifest import MCPConfig
 from tai42_contract.plugins.bindings import DATA_BLOCK_BY_KIND, KIND_MARKS, KindMark, PluginItemKind
-from tai42_contract.plugins.field_validation import ITEM_NAME_RE, MODULE_RE, TAG_RE, check_one_line, check_tags
+from tai42_contract.plugins.field_validation import (
+    ITEM_NAME_RE,
+    MODULE_RE,
+    TAG_RE,
+    check_one_line,
+    check_package_dir,
+    check_tags,
+)
 from tai42_contract.plugins.routes import RoutesDecl
 
 
@@ -28,6 +35,22 @@ class ItemSetting(BaseModel):
     stands_for: Literal["deployment"] | None = None
 
 
+class SkillBlock(BaseModel):
+    """A ``skill`` item's block: ``path``, the skill's folder relative to the plugin's import package.
+
+    The contract validates the path's shape alone; the folder's files are the installed side's.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str
+
+    @field_validator("path")
+    @classmethod
+    def _check_path(cls, value: str) -> str:
+        return check_package_dir(value, field="skill path")
+
+
 class PluginItem(BaseModel):
     """One installable item in a plugin's ``provides`` index.
 
@@ -38,7 +61,8 @@ class PluginItem(BaseModel):
     The item shape is table-driven on ``KIND_MANIFEST_BINDINGS`` (a model
     validator enforces it, loud both ways): a data-payload kind carries exactly
     the declarative block :data:`DATA_BLOCK_BY_KIND` names for it — ``mcp``
-    transport config for ``mcp-server`` — and no ``module``; every module-payload
+    transport config for ``mcp-server``, the :class:`SkillBlock` for ``skill`` —
+    and no ``module``; every module-payload
     kind carries ``module`` and no data block. An ``mcp-server`` item that ships a
     connector serves its connector's sub-services and carries no ``mcp`` block.
 
@@ -67,6 +91,7 @@ class PluginItem(BaseModel):
     name: str
     module: str | None = None
     mcp: MCPConfig | None = None
+    skill: SkillBlock | None = None
     connector: ConnectorDescriptor | None = None
     uses_connector: str | None = None
     signin_fallback_setting: str | None = Field(default=None, min_length=1)
@@ -131,13 +156,20 @@ class PluginItem(BaseModel):
 
     def _check_data_item_shape(self, expected_block: str) -> None:
         # A data-payload kind carries exactly the block :data:`DATA_BLOCK_BY_KIND`
-        # names for it and no ``module`` (nor any other data block). An mcp-server
-        # item that ships a connector serves its connector's sub-services instead.
+        # names for it and no ``module`` (nor any other data block).
         if self.module is not None:
             raise ValueError(f"kind {self.kind.value!r} must not set 'module'")
         for block in DATA_BLOCK_BY_KIND.values():
             if block != expected_block and getattr(self, block) is not None:
                 raise ValueError(f"kind {self.kind.value!r} must not set {block!r}")
+        if self.kind is PluginItemKind.MCP_SERVER:
+            self._check_mcp_server_block()
+        elif getattr(self, expected_block) is None:
+            raise ValueError(f"kind {self.kind.value!r} requires {expected_block!r}")
+
+    def _check_mcp_server_block(self) -> None:
+        # An mcp-server item that ships a connector with sub-services serves them
+        # instead of an ``mcp`` block; any other names a reachable transport.
         serves_connector = self.connector is not None and bool(self.connector.sub_services)
         if serves_connector:
             if self.mcp is not None:
@@ -146,13 +178,12 @@ class PluginItem(BaseModel):
                     "not set 'mcp'"
                 )
             return
-        if getattr(self, expected_block) is None:
-            raise ValueError(f"kind {self.kind.value!r} requires {expected_block!r}")
+        if self.mcp is None:
+            raise ValueError(f"kind {self.kind.value!r} requires 'mcp'")
         # A static mcp-server spec must name a reachable transport: MCPConfig permits
         # zero-transport only for runtime entries built empty then mutated, so require it
         # loudly at the plugin boundary; its own validator guarantees at MOST one of
         # url/uds/command, this adds the at-least-one requirement.
-        assert self.mcp is not None  # noqa: S101 type-narrowing invariant guaranteed above
         if self.mcp.url is None and self.mcp.uds is None and self.mcp.command is None:
             raise ValueError(f"kind {self.kind.value!r} 'mcp' must declare a transport (url/uds/command)")
 
