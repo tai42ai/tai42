@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from pydantic import JsonValue
-from tai42_contract.agent_kinds import ResolvedInput, UnseenLine
 from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.app import instance
@@ -99,20 +98,18 @@ async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -
     return TurnShaping(written, opened=opened)
 
 
-async def hand_route_turn(turn: RunningTurn, opened: OpenedRouteTurn | None, resolved: ResolvedInput) -> ResolvedInput:
-    """Have the route hand the turn its message and the unseen lines; ``resolved`` with those lines.
+async def hand_route_turn(turn: RunningTurn, opened: OpenedRouteTurn | None) -> None:
+    """Have the route hand the turn its message and the unseen lines, their files already placed.
 
     A handing that fails may stand written with no kind run on it: it is taken back before the failure goes on.
     """
     if opened is None:
-        return resolved
+        return
     try:
         await opened.hand()
     except Exception:
         await take_back_route_turn(turn)
         raise
-    lines = [UnseenLine(role=line.role, content=line.content) for line in opened.input.unseen]
-    return resolved.model_copy(update={"unseen": lines})
 
 
 def _turn_value(finals: list[LoggedEvent]) -> JsonValue:

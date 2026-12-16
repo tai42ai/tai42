@@ -71,6 +71,7 @@ async def _schedule_turn(
                 # already-written outcome (a channel terminal, or an API marker to deliver) stands.
                 return await _settled_record(intake)
             whole_text = overlap.turn_text(route, batch, text)
+            whole_attachments = overlap.turn_attachments(route, batch, attachments)
             try:
                 if route.overlap.running == "cancel" and overlap.is_message_turn(intake):
                     async with overlap.cancel_watch(route, batch):
@@ -83,7 +84,7 @@ async def _schedule_turn(
                             params=params,
                             form=form,
                             form_tag=form_tag,
-                            attachments=attachments,
+                            attachments=whole_attachments,
                             location=location,
                         )
                     # Persist OUTSIDE the cancel watch (the context has exited): the outcome write
@@ -104,7 +105,7 @@ async def _schedule_turn(
                     params=params,
                     form=form,
                     form_tag=form_tag,
-                    attachments=attachments,
+                    attachments=whole_attachments,
                     location=location,
                 )
             except TurnSupersededError as exc:

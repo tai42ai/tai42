@@ -657,7 +657,7 @@ async def test_a_turn_whose_holder_is_lost_before_its_kind_runs_ends_worker_lost
     placing = asyncio.Event()
     released = asyncio.Event()
 
-    async def placed_past_the_loss(held: Any, number: int, body: SessionInput) -> ResolvedInput:
+    async def placed_past_the_loss(held: Any, number: int, body: ShapedInput) -> ResolvedInput:
         placing.set()
         await park_until(released)
         raise LookupError("the lost holder's files were never placed")
@@ -690,11 +690,10 @@ async def test_a_turn_whose_holder_is_lost_after_its_handing_and_before_its_kind
     released = asyncio.Event()
     hand = turns.hand_route_turn
 
-    async def handed_past_the_loss(*args: Any) -> ResolvedInput:
-        resolved = await hand(*args)
+    async def handed_past_the_loss(*args: Any) -> None:
+        await hand(*args)
         handed.set()
         await park_until(released)
-        return resolved
 
     monkeypatch.setattr(turns, "hand_route_turn", handed_past_the_loss)
     world.route_turns.binding = _HELD

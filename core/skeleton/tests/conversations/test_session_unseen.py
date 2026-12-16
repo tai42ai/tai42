@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import Person, PersonAddress, channel_door
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus, TurnTarget
@@ -395,6 +396,60 @@ async def test_a_line_is_what_the_participant_saw_and_never_the_error_detail(thr
         ("op2", "assistant", "line op2"),
     ]
     assert all("internal detail" not in line.content for line in lines)
+
+
+# Stored media ids, each the 43 characters the platform mints, and the served references a message carries them by.
+_PHOTO_ID, _DOC_ID = (f"{name}{'a' * (43 - len(name))}" for name in ("photo", "doc"))
+_PHOTO = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{_PHOTO_ID}")
+_DOC = MediaItem(kind=MediaKind.DOCUMENT, url=f"{MEDIA_ROUTE_PREFIX}{_DOC_ID}", filename="report.pdf")
+
+
+def _lines(unseen: unseen_module.ThreadUnseen) -> list[tuple[str, str, str, tuple[str, ...]]]:
+    return [(line.record_id, line.role, line.content, line.attachments) for line in unseen.memory_lines()]
+
+
+async def test_a_missed_message_s_files_are_its_line_s_attachments_by_their_media_ids(thread):
+    await _seed(_started("c0", T), _before_kind("c1", T + 1, inbound_attachments=[_PHOTO, _DOC]))
+
+    assert _lines(await _read()) == [
+        ("c1", "user", "text c1", (_PHOTO_ID, _DOC_ID)),
+        ("c1", "assistant", "answer c1", ()),
+    ]
+
+
+async def test_an_attachment_the_platform_does_not_serve_is_left_out_of_its_line_logged(thread, caplog):
+    elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+    await _seed(_started("c0", T), _client("c1", T + 1, target=None, inbound_attachments=[elsewhere, _DOC]))
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        lines = _lines(await _read())
+
+    assert lines == [("c1", "user", "text c1", (_DOC_ID,))]
+    assert "an attachment of record c1 is no medium the platform serves" in caplog.text
+
+
+async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from_the_same_records(thread):
+    await _seed(
+        _before_kind("c1", T + 1, inbound_attachments=[_DOC]),
+        _operator("op2", T + 2),
+        _client("c3", T + 3, target=None, inbound_text="[photo]", inbound_attachments=[_PHOTO]),
+    )
+    session = await _read()
+    own = await _store().get_record(OWN)
+    assert own is not None
+
+    tool = await unseen_module.read_unseen(
+        "line", THREAD, target=("tool", "echo"), skip=frozenset({OWN}), after=(own.created_at, own.message_id)
+    )
+
+    assert tool.lines_block() == [line.block() for line in session.memory_lines()]
+    assert tool.lines_block() == [
+        {"role": "user", "content": "text c1", "attachments": [_DOC_ID]},
+        {"role": "assistant", "content": "answer c1", "attachments": []},
+        {"role": "assistant", "content": "line op2", "attachments": []},
+        {"role": "user", "content": "[photo]", "attachments": [_PHOTO_ID]},
+    ]
+    assert _ids(tool) == ["c1", "op2", "c3"]
 
 
 # -- below the stop: what the stop's own read left waiting ----------------------------------

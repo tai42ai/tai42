@@ -91,8 +91,8 @@ def turn_payload(
     ``message``/``sender`` and carries its structured ``event``; the person and
     the optional structured fields ride only when present. Under ``deliver="all"``
     (a message turn only) the payload gains ``messages`` — the batch in order — and,
-    when non-empty, ``superseded``; ``message`` is then the turn's whole text and the
-    lead's own top-level ``form``/``attachments``/``location`` stay the lead's.
+    when non-empty, ``superseded``; ``message`` and ``attachments`` are then the turn's whole
+    text and files, in order, and the lead's own top-level ``form``/``location`` stay the lead's.
     """
     payload: dict[str, object] = {
         "message": text,

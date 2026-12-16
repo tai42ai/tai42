@@ -69,9 +69,37 @@ class RecordQueryMixin(RecordStoreBase):
         (a follower an earlier decision merged or superseded, or one whose turn completed) is not
         returned. A member whose row is gone or unparseable is logged and skipped by the shared loader.
         """
+        return [
+            record
+            async for record in self._followers(route_name, thread_id, created_at)
+            if record is not None
+            and record.delivery_status is DeliveryStatus.ACCEPTED
+            and record.inbound_kind == kind
+            and record.origin == origin
+        ]
+
+    async def merged_into(self, lead: ConversationRecord) -> list[ConversationRecord]:
+        """The followers the overlap decision merged into ``lead``'s turn, in acceptance order.
+
+        Read from the members after ``lead`` under :meth:`accepted_after`'s bound, which bounded the gather that merged
+        them: each names ``lead`` as its successor.
+        """
+        return [
+            record
+            async for record in self._followers(lead.route_name, lead.thread_id, lead.created_at)
+            if record is not None and record.successor_id == lead.message_id
+        ]
+
+    async def _followers(
+        self, route_name: str, thread_id: str, created_at: float
+    ) -> AsyncIterator[ConversationRecord | None]:
+        """The thread's members accepted strictly after ``created_at``, oldest first, send records left out.
+
+        At most ``thread_queue_depth`` members, an unreadable one (``None``) counted: the index is read in batches of
+        that depth until that many were read or the index ends.
+        """
         thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
         depth = self.settings.thread_queue_depth
-        records: list[ConversationRecord] = []
         counted = 0
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             async for position in walk_members(r, thread_key, descending=False, window=depth, after=created_at):
@@ -79,16 +107,9 @@ class RecordQueryMixin(RecordStoreBase):
                 if record is not None and record.origin == "send":
                     continue
                 counted += 1
-                if (
-                    record is not None
-                    and record.delivery_status is DeliveryStatus.ACCEPTED
-                    and record.inbound_kind == kind
-                    and record.origin == origin
-                ):
-                    records.append(record)
+                yield record
                 if counted == depth:
                     break
-        return records
 
     async def latest_thread_record(
         self, route_name: str, thread_id: str, *, skip_sends: bool

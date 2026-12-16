@@ -165,6 +165,7 @@ async def test_turn_block_on_the_event_door(conversations_env, monkeypatch):
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert kwargs["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"amount": 5}}
     assert result.thread_id == thread_id
@@ -714,6 +715,7 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(conversat
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert received["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"n": 1}}
     assert received["message"] is None

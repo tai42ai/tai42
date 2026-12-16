@@ -18,7 +18,7 @@ from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions.media_ingest import bind_media_to_input
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions.session_views import caller
-from tai42_skeleton.sessions.kind_registry import installed_kind
+from tai42_skeleton.sessions.kind_registry import kind_reads_images
 
 
 def _unknown(media_id: str) -> BadRequestError:
@@ -44,9 +44,7 @@ async def bind_input_media(
         return
     principal = caller()
     metas = [await _usable(media_id, principal, route_delivered=route_delivered) for media_id in media_ids]
-    installed = installed_kind(record.kind)
-    reads_images = installed is not None and installed.kind.capabilities.images
-    if not reads_images and any(meta.kind is MediaKind.IMAGE for meta in metas):
+    if not kind_reads_images(record.kind) and any(meta.kind is MediaKind.IMAGE for meta in metas):
         raise BadRequestError(f"kind {record.kind} accepts no images")
     for meta in metas:
         if meta.pending:

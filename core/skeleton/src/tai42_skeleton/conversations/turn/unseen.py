@@ -15,6 +15,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from tai42_contract.interactions import served_media_id
+
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryRole, TargetAction, TurnTarget
@@ -114,11 +116,32 @@ def _classify_for_session(record: ConversationRecord, *, target: TurnTarget, ski
 
 @dataclass(frozen=True)
 class MemoryLine:
-    """One thread line ``target`` is owed, with the record and role it stands for."""
+    """One thread line ``target`` is owed, with the record and role it stands for and its files by their media ids."""
 
     record_id: str
     role: MemoryRole
     content: str
+    attachments: tuple[str, ...] = ()
+
+    def block(self) -> dict[str, object]:
+        """The line as a ``turn.lines`` entry: ``{role, content, attachments}``."""
+        return {"role": self.role, "content": self.content, "attachments": list(self.attachments)}
+
+
+def _line_media(record: ConversationRecord) -> tuple[str, ...]:
+    """The media ids of a participant's message; an attachment the platform does not serve is left out, logged."""
+    media_ids: list[str] = []
+    for item in record.inbound_attachments or []:
+        media_id = served_media_id(item.url)
+        if media_id is None:
+            logger.warning(
+                "conversations: an attachment of record %s is no medium the platform serves; its line is handed "
+                "without it",
+                record.message_id,
+            )
+            continue
+        media_ids.append(media_id)
+    return tuple(media_ids)
 
 
 @dataclass(frozen=True)
@@ -148,7 +171,7 @@ class ThreadUnseen:
     def memory_lines(self) -> list[MemoryLine]:
         """The thread lines ``target`` neither produced nor received, oldest first.
 
-        For each record, a ``user`` line for a participant's text whose turn did not start or resume
+        For each record, a ``user`` line for a participant's text, with its files, whose turn did not start or resume
         ``target`` (a merged or superseded record takes its successor's action and target), then an
         ``assistant`` line for every line the participant read, except a taken finished outcome of
         ``target``, which is its own output. A failed turn that started or resumed ``target``
@@ -173,7 +196,7 @@ class ThreadUnseen:
                 and not received
                 and record.message_id not in self.reread
             ):
-                lines.append(MemoryLine(record.message_id, "user", record.inbound_text))
+                lines.append(MemoryLine(record.message_id, "user", record.inbound_text, _line_media(record)))
             answer = record.caller_view()["answer"]
             produced = own and action == "taken" and record.answer_status == "answered"
             if isinstance(answer, str) and answer and not produced:
@@ -187,6 +210,10 @@ class ThreadUnseen:
         participant read); the record's internal ``error`` detail never enters the block.
         """
         return {"truncated": self.truncated, "entries": [_entry(record) for record in self.records]}
+
+    def lines_block(self) -> list[dict[str, object]]:
+        """The ``turn.lines`` block: the owed lines (:meth:`memory_lines`), each ``{role, content, attachments}``."""
+        return [line.block() for line in self.memory_lines()]
 
 
 def _entry(record: ConversationRecord) -> dict[str, object]:

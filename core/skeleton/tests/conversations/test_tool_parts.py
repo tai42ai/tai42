@@ -87,6 +87,7 @@ async def test_tool_payload_builder_always_carries_the_thread_id(conversations_e
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
 
 
@@ -353,6 +354,7 @@ async def test_tool_payload_carries_params_when_passed(conversations_env, monkey
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert kwargs == {**_BASELINE_CHANNEL_PAYLOAD, "params": {"token": "abc-123"}}
 
@@ -391,6 +393,7 @@ async def test_tool_payload_omits_params_when_none_or_empty(conversations_env, m
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert kwargs == _BASELINE_CHANNEL_PAYLOAD
     assert "params" not in kwargs
@@ -508,6 +511,7 @@ async def test_turn_block_on_the_channel_door(conversations_env, monkeypatch):
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert "event" not in kwargs
 
@@ -541,6 +545,7 @@ async def test_turn_block_on_the_api_door(conversations_env, monkeypatch):
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert "event" not in kwargs
 

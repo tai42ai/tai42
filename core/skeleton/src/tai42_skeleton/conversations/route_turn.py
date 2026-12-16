@@ -32,7 +32,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppend
 from tai42_skeleton.conversations.outcome_settle import settle_replied_turn_writes
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
-from tai42_skeleton.conversations.turn.overlap import Batch
+from tai42_skeleton.conversations.turn.overlap import delivered_batch, turn_attachments
 from tai42_skeleton.conversations.turn.payload import turn_payload
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.routing import _multichannel_context
@@ -168,23 +168,25 @@ async def _start_program_input(
 ) -> ShapedInput | None:
     """The input the route's start program builds over the turn's payload; ``None`` where it builds none.
 
-    The payload is a tool target's, its ``params`` read from the route's record of the message. A failure, or an input
-    the session does not take, raises :class:`StartProgramError`.
+    The payload is a tool target's, its ``params`` read from the route's record of the message and the messages the
+    turn gathered read back from the thread. A failure, or an input the session does not take, raises
+    :class:`StartProgramError`.
     """
     window = await read_turn_reply_window(door_channel(record.door), record.our_identity, record.client_address)
     parked = parked_entries_for_jq(await list_parked_for(scope.context))
+    batch = await delivered_batch(route, record)
     payload = turn_payload(
         route,
         opening.body.text or "",
         record.client_address,
         record.thread_id,
         record=record,
-        batch=Batch(lead=record, members=[record]),
+        batch=batch,
         person=scope.person,
         params=record.inbound_params,
         form=record.inbound_form,
         form_tag=record.inbound_form_tag,
-        attachments=record.inbound_attachments,
+        attachments=turn_attachments(route, batch, record.inbound_attachments),
         location=record.inbound_location,
         reply_window=window,
         unseen=unseen,
@@ -222,7 +224,10 @@ class RouteTurns:
         shaped = ShapedInput(
             text=opening.body.text,
             attachments=opening.body.attachments,
-            unseen=[ShapedLine(role=line.role, content=line.content) for line in unseen.memory_lines()],
+            unseen=[
+                ShapedLine(role=line.role, content=line.content, attachments=list(line.attachments))
+                for line in unseen.memory_lines()
+            ],
         )
         config = await cache.get_conversations_manager().target_configs.get(route.target_kind, route.target_name)
         state_binding = config.state_binding if config is not None else None

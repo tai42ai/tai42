@@ -87,7 +87,7 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, st
     monkeypatch.setattr(input_seam, "reached_session", reached)
     monkeypatch.setattr(input_seam, "ended_detail", lambda record, now: None)
     monkeypatch.setattr(media_binding, "caller", lambda: "alice")
-    monkeypatch.setattr(media_binding, "installed_kind", lambda name: None)
+    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
         media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )

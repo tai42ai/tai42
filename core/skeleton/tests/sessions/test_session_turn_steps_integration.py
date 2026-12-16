@@ -25,6 +25,7 @@ from tai42_skeleton.operations.sessions import close_session, open_session, rewi
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.running_holders import held_here
+from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 from .conftest import SESSIONS_DOOR, SentReplies, SessionWorld, bridge_call_ended, holding_the_bridge_call
 
@@ -66,7 +67,7 @@ async def test_an_environment_the_kind_cannot_give_fails_the_open_under_its_code
 async def test_an_inbox_that_cannot_be_written_ends_the_turn_with_its_error(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def media_gone(held: Any, turn: int, body: SessionInput) -> ResolvedInput:
+    async def media_gone(held: Any, turn: int, body: ShapedInput) -> ResolvedInput:
         raise LookupError("stored media not found")
 
     monkeypatch.setattr(turns, "resolve_attachments", media_gone)

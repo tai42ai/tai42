@@ -25,6 +25,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from tai42_contract.conversations import ConversationRoute, TurnSupersededError, conversation_door_kind
+from tai42_contract.interactions import MediaItem
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -106,6 +107,20 @@ async def resolve_batch(route: ConversationRoute, intake: ConversationRecord) ->
             members.append(follower)
         # A follower already off ``accepted`` (a race with its own turn or an earlier decision)
         # returns 0/-1 and is skipped: it is not this batch's to carry.
+    superseded = await _gather_superseded(store, lead, {member.message_id for member in members})
+    return Batch(lead=lead, members=members, superseded=superseded)
+
+
+async def delivered_batch(route: ConversationRoute, lead: ConversationRecord) -> Batch:
+    """The batch ``lead``'s delivered turn carries, read back from the thread where the turn runs past its delivery.
+
+    Under ``deliver="all"`` a message turn's members are ``lead`` and the followers merged into it, and its superseded
+    records those whose successor is a member, as :func:`resolve_batch` resolved them; otherwise the lead alone.
+    """
+    if route.overlap.deliver != "all" or not is_message_turn(lead):
+        return Batch(lead=lead, members=[lead])
+    store = cache.get_conversations_manager().records
+    members = [lead, *await store.merged_into(lead)]
     superseded = await _gather_superseded(store, lead, {member.message_id for member in members})
     return Batch(lead=lead, members=members, superseded=superseded)
 
@@ -211,6 +226,20 @@ def turn_text(route: ConversationRoute, batch: Batch, lead_text: str) -> str:
         return lead_text
     texts = [r.inbound_text for r in batch.superseded] + [r.inbound_text for r in batch.members]
     return "\n\n".join(text for text in texts if text.strip())
+
+
+def turn_attachments(
+    route: ConversationRoute, batch: Batch, lead_attachments: list[MediaItem] | None
+) -> list[MediaItem] | None:
+    """The files this turn runs on, as :func:`turn_text` gathers its text.
+
+    Under ``deliver="one"`` they are the lead's own. Under ``deliver="all"`` they are the superseded records' files then
+    the batch's, in acceptance order; ``None`` where none carried a file.
+    """
+    if route.overlap.deliver != "all":
+        return lead_attachments
+    files = [item for r in [*batch.superseded, *batch.members] for item in r.inbound_attachments or []]
+    return files or None
 
 
 # -- the cancel marker + watcher ---------------------------------------------

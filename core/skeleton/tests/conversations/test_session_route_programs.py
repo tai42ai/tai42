@@ -16,12 +16,13 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, OverlapPolicy
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.states import StateInjection
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
+from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
@@ -34,6 +35,7 @@ from .test_session_route_turn import (
     THREAD,
     T,
     _binding,
+    _client,
     _Configs,
     _delivered,
     _opening,
@@ -260,6 +262,54 @@ async def test_the_message_s_own_media_named_by_its_served_reference_need_no_adm
     opened = await opened_route_turn(replace(opening, body=opening.body.model_copy(update={"attachments": [X1]})))
 
     assert opened.input == ShapedInput(text="hi", attachments=[X1])
+
+
+async def test_a_text_then_a_photo_gathered_into_one_turn_are_both_in_the_program_s_payload_in_order(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    start = (
+        '{text: "\\(.message): \\(.messages | map(.id) | join(","))", '
+        "attachments: (.attachments | map(.url)), unseen: .turn.lines}"
+    )
+    route = _program_route(target_kind, start).model_copy(update={"overlap": OverlapPolicy(deliver="all")})
+    _wired(monkeypatch, route)
+    photo = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{X1}")
+    merged = _client("m2", T + 1, target=None).model_copy(
+        update={
+            "inbound_text": "[photo]",
+            "inbound_attachments": [photo],
+            "delivery_status": DeliveryStatus.MERGED,
+            "successor_id": "m1",
+        }
+    )
+    await _seed(_delivered("m1", T), merged)
+    opening = _opening("m1", "one")
+
+    opened = await opened_route_turn(replace(opening, body=opening.body.model_copy(update={"attachments": [X1]})))
+
+    assert opened.input == ShapedInput(text="one: m1,m2", attachments=[X1])
+
+
+async def test_a_missed_line_s_files_reach_the_program_in_turn_lines_and_the_default_input_by_media_id(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    photo = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{X1}")
+    await _seed(_started("m0", T), _client("m1", T + 1, status="error", target=None, inbound_attachments=[photo]))
+    await _seed(_delivered("m2", T + 2))
+    line = ShapedLine(role="user", content="text m1", attachments=[X1])
+
+    _wired(monkeypatch, _session_route(target_kind))
+    default = await opened_route_turn(_opening("m2", "hi"))
+    _wired(
+        monkeypatch,
+        _program_route(target_kind, '{text: .message, unseen: (.turn.lines | map(select(.role == "user")))}'),
+    )
+    built = await opened_route_turn(_opening("m2", "hi"))
+
+    assert default.input.unseen[0] == line
+    assert built.input == ShapedInput(text="hi", unseen=[line])
 
 
 async def test_a_reply_its_program_made_silence_is_no_reply_the_settle_reads(

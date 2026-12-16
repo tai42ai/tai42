@@ -50,7 +50,7 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         return metas[media_id]
 
     monkeypatch.setattr(media_binding, "caller", lambda: "alice")
-    monkeypatch.setattr(media_binding, "installed_kind", lambda name: None)
+    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
         media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )

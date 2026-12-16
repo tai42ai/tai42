@@ -28,7 +28,6 @@ from tai42_contract.agent_kinds import (
     kind_event_refusal,
 )
 from tai42_contract.monitoring import TokenUsage
-from tai42_contract.sessions import SessionInput
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 
 from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
@@ -153,10 +152,8 @@ async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping)
         await _end_failed_before_kind(holder, turn, shaping.failure)
         return None
     try:
-        shaped = shaping.input
-        written = SessionInput(text=shaped.text, attachments=shaped.attachments)
-        resolved = await resolve_attachments(held, turn.number, written)
-        resolved = await hand_route_turn(turn, shaping.opened, resolved)
+        resolved = await resolve_attachments(held, turn.number, shaping.input)
+        await hand_route_turn(turn, shaping.opened)
     except Exception as exc:
         await _end_failed_before_kind(holder, turn, exc)
         return None

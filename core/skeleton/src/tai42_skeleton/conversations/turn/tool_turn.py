@@ -234,9 +234,10 @@ async def _run_tool_turn(
     deliberately or not at all. The caller-set opaque ``form_tag`` that rode back with that submission rides the
     payload under a ``form_tag`` key beside ``form``, present under the SAME rule — ONLY when the
     submission carried one. Structured inbound ``attachments`` (the participant's media, as JSON ``MediaItem``
-    objects) and a ``location`` (a JSON ``LocationElement``) ride the payload under those stable
-    keys under the SAME rule — present ONLY when the inbound carried them, so a media-/location-
-    unaware route sees a byte-identical payload and still reads the whole turn as ``message``.
+    objects, every gathered message's in order under ``deliver="all"``) and a ``location`` (a JSON
+    ``LocationElement``) ride the payload under those stable keys under the SAME rule — present ONLY when the
+    inbound carried them, so a media-/location-unaware route sees a byte-identical payload and still reads the
+    whole turn as ``message``.
     Every tool turn's payload carries a generic ``turn`` block (:func:`_turn_block`);
     an EVENT turn additionally carries ``event`` and nulls ``message``/``sender``.
     A reply that is ``None`` or blank is a deliberate silent outcome; a mapping fault, a

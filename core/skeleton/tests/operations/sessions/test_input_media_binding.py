@@ -46,7 +46,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(media_binding, "bind_media_to_input", bind)
     monkeypatch.setattr(media_binding, "caller", lambda: "alice")
     kind = SimpleNamespace(capabilities=SimpleNamespace(images=False))
-    monkeypatch.setattr(media_binding, "installed_kind", lambda name: SimpleNamespace(kind=kind))
+    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: kind.capabilities.images)
     state["kind"] = kind
     return state
 

@@ -84,6 +84,7 @@ async def test_tool_target_delivers_its_string_reply(conversations_env, monkeypa
                     },
                     "reply_window": {"state": "none", "closes_at": None},
                     "unseen": {"truncated": False, "entries": []},
+                    "lines": [],
                 },
             },
             "offload_sync": True,
