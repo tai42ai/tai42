@@ -102,6 +102,18 @@ def waits_for(path: Path) -> str:
     return f"until [ -e {path} ]; do sleep 0.1; done"
 
 
+async def notified(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> int:
+    """Run a turn of ``one`` that starts a background task, then the turn Claude Code begins of its own at the task's
+    end, which answers ``noted``; the number that turn opened as. The session's template runs the shell unasked and
+    keeps its engine running."""
+    go = session_workspace(stack, session_id) / "go"
+    llm_stub.script([run_in_background(waits_for(go)), reply("one"), {"content": "noted"}])
+    await turn_ended(api, session_id, await sent_turn(api, session_id, "one"))
+    go.touch()
+    opened = await event(api, session_id, "turn.ended", count=2)
+    return int(opened["turn"])
+
+
 async def folded(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session_id: str) -> int:
     """Run a turn of ``one`` that starts a background task; at the task's end Claude Code begins a turn of its own,
     whose first model call is held while the turn of ``two`` is sent, and whose tool call ends once Claude Code queued

@@ -37,6 +37,7 @@ from ._claude_conversation import (
     kept_conversation,
     ledger,
     lines_below,
+    notified,
     recorded_rewind,
     rewind_refused,
     rewound,
@@ -228,4 +229,17 @@ async def test_a_rewind_to_before_a_prompt_folded_into_a_turn_of_claude_code_s_o
     await said(api, llm_stub, session_id, "three", "four")
     assert asked(llm_stub, "three", SAID) == ["one", "reply to one", "three"]
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]
+    await close(api, session_id)
+
+
+async def test_a_rewind_to_before_a_task_notification_s_turn_is_refused_with_the_no_point_text(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, session_id = await conversing(stack, uniq, kind_settings=BASH_ALLOWED, keep_running=True)
+    number = await notified(stack, api, llm_stub, session_id)
+    home = engine_home(stack, session_id)
+    before = ledger(home)
+    assert await rewind_refused(api, session_id, number) == NO_POINT.format(number)
+    assert (ledger(home), recorded_rewind(home)) == (before, None)
     await close(api, session_id)

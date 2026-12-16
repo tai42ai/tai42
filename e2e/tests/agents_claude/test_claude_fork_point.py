@@ -36,6 +36,7 @@ from ._claude_conversation import (
     forked,
     hook_entry,
     kept_conversation,
+    notified,
     reply,
     rewound,
     run_in_background,
@@ -204,6 +205,16 @@ async def test_a_fork_before_a_turn_never_sent_is_refused_with_the_no_point_text
     api, source = await conversing(claude_agent_stack, uniq)
     await sent_nothing(claude_agent_stack, api, source)
     assert await fork_refused(api, source, 1) == NO_POINT.format(1)
+    await close(api, source)
+
+
+async def test_a_fork_before_a_task_notification_s_turn_is_refused_with_the_no_point_text(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api, source = await conversing(stack, uniq, kind_settings=BASH_ALLOWED, keep_running=True)
+    number = await notified(stack, api, llm_stub, source)
+    assert await fork_refused(api, source, number) == NO_POINT.format(number)
     await close(api, source)
 
 
