@@ -31,6 +31,7 @@ from ._engine_life import (
     a_first_turn,
     a_held_turn_left,
     a_life,
+    answers_the_held_turn,
     credentials,
     has_read,
     runs_turn,
@@ -86,13 +87,7 @@ async def test_the_end_of_an_earlier_claude_codes_task_is_no_works_beside_a_held
     async with a_life() as (life, holder):
         await a_first_turn(life, holder)
         life.claude.play(frames.text_delta("by itself"), end_with_no_run(), frames.result())
-        seq = (await holder.next(EngineTurnFrame)).seq
-        if is_refused:
-            holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
-        else:
-            holder.send(TurnOpenedFrame(seq=seq, turn=2))
-            await holder.next(TurnDoneFrame, 2)
-        await runs_turn(life, holder, 2 if is_refused else 3)
+        await answers_the_held_turn(life, holder, is_refused=is_refused)
         assert work_events(holder) == []
         assert "a task an earlier Claude Code left running is over: done" in caplog.messages
 
@@ -109,13 +104,7 @@ async def test_an_agents_words_of_no_known_run_beside_a_held_turn_are_no_part_of
             frames.text_delta("an unknown agent speaks", parent_tool_use_id="t-unknown"),
             frames.result(),
         )
-        seq = (await holder.next(EngineTurnFrame)).seq
-        if is_refused:
-            holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
-        else:
-            holder.send(TurnOpenedFrame(seq=seq, turn=2))
-            await holder.next(TurnDoneFrame, 2)
-        await runs_turn(life, holder, 2 if is_refused else 3)
+        await answers_the_held_turn(life, holder, is_refused=is_refused)
         told = [event for event in holder.events() if event[2] == "an unknown agent speaks"]
         logged = any(
             message.startswith("an agent of no open work wrote between turns") and "an unknown agent speaks" in message
@@ -125,6 +114,20 @@ async def test_an_agents_words_of_no_known_run_beside_a_held_turn_are_no_part_of
             assert (told, logged) == ([], True)
         else:
             assert (told, logged) == ([(2, "message.delta", "an unknown agent speaks")], False)
+
+
+@pytest.mark.parametrize("is_refused", [False, True])
+@asynchronous
+async def test_a_held_turns_own_words_are_told_on_it_or_dropped_with_it(
+    is_refused: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.claude.play(frames.text_delta("the held turn's own words"), frames.result())
+        await answers_the_held_turn(life, holder, is_refused=is_refused)
+        told = [event for event in holder.events() if event[2] == "the held turn's own words"]
+        logged = [message for message in caplog.messages if "the held turn's own words" in message]
+        assert (told, logged) == ([] if is_refused else [(2, "message.delta", "the held turn's own words")], [])
 
 
 # --- A task of a held turn ------------------------------------------------------------------
@@ -163,6 +166,23 @@ async def given_new_credentials(life: Life, holder: Holder) -> None:
     holder.send(credentials("c-2", model="two"))
     await holder.taken("c-2")
     await life.acted()
+
+
+@pytest.mark.parametrize("is_refused", [False, True])
+@asynchronous
+async def test_a_task_of_a_turn_backgrounded_beside_a_held_turn_is_told_on_its_work(is_refused: bool) -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn_frame(1))
+        uuid = await life.next_message()
+        life.claude.play(*background_command(is_backgrounded=False), frames.result(uuid))
+        await holder.next(TurnDoneFrame)
+        life.claude.play(
+            frames.text_delta("by itself"),
+            frames.task_updated("k", run_id="r", patch={"is_backgrounded": True}),
+            frames.result(),
+        )
+        await answers_the_held_turn(life, holder, is_refused=is_refused)
+        assert work_events(holder) == [(1, "background.started", "r")]
 
 
 @pytest.mark.parametrize("is_crossed", [False, True])

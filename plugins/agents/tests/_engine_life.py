@@ -30,6 +30,7 @@ from tai42_agents.claude_code.engine.protocol import (
     StartFrame,
     TakenFrame,
     TurnDoneFrame,
+    TurnOpenedFrame,
     UpFrame,
 )
 
@@ -253,6 +254,17 @@ async def a_held_turn_left(life: Life, holder: Holder, *left: frames.Frame) -> i
     """Have a turn of Claude Code's own that ended held, ``left`` written in it: the ``seq`` it asks by."""
     await has_read(life, *left, frames.result())
     return (await holder.next(EngineTurnFrame)).seq
+
+
+async def answers_the_held_turn(life: Life, holder: Holder, *, is_refused: bool) -> None:
+    """Refuse the turn Claude Code began by itself after turn 1, or open it as turn 2; then run the next turn."""
+    seq = (await holder.next(EngineTurnFrame)).seq
+    if is_refused:
+        holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
+    else:
+        holder.send(TurnOpenedFrame(seq=seq, turn=2))
+        await holder.next(TurnDoneFrame, 2)
+    await runs_turn(life, holder, 2 if is_refused else 3)
 
 
 def stopped(life: Life) -> list[str]:
