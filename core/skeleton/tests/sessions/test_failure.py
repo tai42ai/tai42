@@ -13,11 +13,15 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import compute
 from tai42_skeleton.sessions.actor import failure as failure_module
 from tai42_skeleton.sessions.actor import held as held_module
+from tai42_skeleton.sessions.actor.engine import start_engine
+from tai42_skeleton.sessions.actor.engine_step import needing_engine
 from tai42_skeleton.sessions.actor.failure import (
     command_done,
     execute_fail,
@@ -33,7 +37,7 @@ from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, WorkerStopp
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.queue import Command
 
-from .conftest import fenced_writes_fail, held_session
+from .conftest import ended_hold, fenced_writes_fail, held_session
 
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -128,6 +132,7 @@ class _Session:
             return SimpleNamespace(open_work={})
 
         async def pending_fail(session_id: str, write: Any = None) -> Command | None:
+            await asyncio.sleep(0)
             return session.queue.pending(set() if write is None else write.done_ids)
 
         class _Sandboxes:
@@ -170,7 +175,7 @@ def _executed(row_id: int, code: str, message: str, *ending: str) -> list[str]:
 
 async def test_a_failure_on_a_hold_that_ended_is_refused_before_any_write(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _Session(monkeypatch)
-    held = held_session(Hold("t-1", ended=True))
+    held = held_session(ended_hold())
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
         await fail_session(held, "start_failed", "x")
     assert session.acts == []
@@ -313,11 +318,11 @@ async def test_a_kind_s_failure_on_a_hold_that_ended_is_refused_and_writes_nothi
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session(monkeypatch)
-    held = held_session(Hold("t-1", ended=True))
+    held = held_session(ended_hold())
     holder = Holder(held)
     with pytest.raises(HoldEndedError):
         await holder.fail_from_kind("start_failed", "x")
-    assert not holder._wake.is_set()
+    assert not holder.held.hold.wake.is_set()
     assert session.acts == []
     assert session.pending() == []
 
@@ -335,22 +340,28 @@ async def test_a_kind_s_failure_is_a_fail_command_written_through_the_fence_that
         "write committed",
     ]
     assert session.pending() == [{"code": "start_failed", "message": "x"}]
-    assert holder._wake.is_set()
+    assert holder.held.hold.wake.is_set()
     assert held.compute_to_end is False
 
 
-async def test_a_kind_s_failure_whose_write_raises_propagates_and_wakes_nothing(
+async def test_a_kind_s_failure_whose_write_fails_ends_the_hold_on_that_failure_before_the_kind_meets_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session(monkeypatch)
     gone = ConnectionError("database connection reset")
     fenced_writes_fail(monkeypatch, gone)
     holder = Holder(held_session(Hold("t-1")))
-    with pytest.raises(ConnectionError) as raised:
-        await holder.fail_from_kind("start_failed", "x")
-    assert raised.value is gone
-    assert not holder._wake.is_set()
+    met: list[tuple[ConnectionError, bool, BaseException | None]] = []
+    try:
+        await holder.runtime.fail("engine_protocol", "a malformed length line")
+    except ConnectionError as raised:
+        met.append((raised, holder.held.hold.ended, holder.held.hold.failure))
+    assert met == [(gone, True, gone)]
+    assert holder.held.hold.wake.is_set()
     assert session.pending() == []
+    with pytest.raises(HoldEnded) as refused:
+        await holder.runtime.fail("engine_protocol", "again")
+    assert isinstance(refused.value.__cause__, HoldEndedError)
 
 
 async def test_two_kind_s_failures_are_two_fail_commands_in_their_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -370,7 +381,7 @@ def test_a_holder_told_its_worker_stops_wakes_and_does_not_release() -> None:
     assert holder._may_release() is True
     holder.stop()
     assert held.hold.stop_told is True
-    assert holder._wake.is_set()
+    assert holder.held.hold.wake.is_set()
     assert holder._may_release() is False
     with pytest.raises(WorkerStoppedError, match=r"^the worker holding session s-1 stops$"):
         held.read_stop()
@@ -416,12 +427,18 @@ async def test_a_kind_s_failure_written_after_a_call_s_exit_is_left_pending_by_i
     session = _Session(monkeypatch)
     holder = Holder(held_session(Hold("t-1")))
     listeners: list[asyncio.Task[None]] = []
+    exited = asyncio.Event()
+
+    async def fail_once_exited() -> None:
+        await wait_reached(exited, "the start step's exit")
+        await holder.fail_from_kind("engine_lost", "x")
 
     async def start() -> None:
-        listeners.append(asyncio.create_task(holder.fail_from_kind("engine_lost", "x")))
+        listeners.append(asyncio.create_task(fail_once_exited()))
 
     held = holder.held
     assert await kind_step(held, nothing_more, start(), fails_under(held, "start_failed", nothing_more)) is True
+    exited.set()
     await asyncio.gather(*listeners)
     assert session.pending() == [{"code": "engine_lost", "message": "x"}]
     assert not [act for act in session.acts if act.startswith("append")]
@@ -561,11 +578,86 @@ async def test_a_kind_call_that_returns_is_read_as_not_ended_and_writes_nothing(
     assert session.acts == []
 
 
+async def test_an_engine_that_ends_once_the_kind_s_start_returned_is_its_end_between_turns_written_at_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session(monkeypatch)
+    refused: list[str] = []
+    reports: list[asyncio.Task[None]] = []
+
+    async def report(rt: SessionRuntime) -> None:
+        try:
+            await rt.engine_gone("the engine ended")
+        except (HoldEnded, RuntimeRefused) as exc:
+            refused.append(str(exc))
+
+    async def start(rt: SessionRuntime) -> None:
+        reports.append(asyncio.create_task(report(rt)))
+
+    held = held_session(Hold("t-1"), kind=SimpleNamespace(start=start))
+    holder = Holder(held)
+    assert await start_engine(held, holder.runtime, nothing_more) is True
+    await asyncio.gather(*reports)
+    assert refused == []
+    assert held.engine_up is False
+    assert held.engine_found_gone is True
+    assert session.acts == [
+        "write opened",
+        "append error {'code': 'engine_gone', 'message': 'the engine ended'}",
+        "write committed",
+    ]
+
+
+async def test_a_report_once_start_returned_inside_a_step_ends_the_step_in_its_write_and_the_start_answers_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session(monkeypatch)
+    opened = held_module.fenced_write
+
+    @asynccontextmanager
+    async def round_trip_write(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[Any]:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        async with opened(token, fence_ids) as write:
+            yield write
+
+    monkeypatch.setattr(held_module, "fenced_write", round_trip_write)
+    refused: list[str] = []
+    reports: list[asyncio.Task[None]] = []
+
+    async def report(rt: SessionRuntime) -> None:
+        try:
+            await rt.engine_gone("the engine ended")
+        except (HoldEnded, RuntimeRefused) as exc:
+            refused.append(str(exc))
+
+    async def start(rt: SessionRuntime) -> None:
+        reports.append(asyncio.create_task(report(rt)))
+
+    async def ending(write: Any) -> None:
+        session.acts.append("step ended")
+
+    held = held_session(Hold("t-1"), kind=SimpleNamespace(start=start))
+    holder = Holder(held)
+    async with needing_engine(held, ending) as step:
+        assert await start_engine(held, holder.runtime, step.ending(ending)) is False
+    await asyncio.gather(*reports)
+    assert refused == []
+    assert held.engine_up is False
+    assert step.taken_at_engine_end is True
+    assert session.acts == [
+        "write opened",
+        "append error {'code': 'engine_gone', 'message': 'the engine ended'}",
+        "step ended",
+        "write committed",
+    ]
+
+
 async def test_a_kind_call_on_a_hold_that_ended_is_refused_before_the_call_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _Session(monkeypatch)
-    held = held_session(Hold("t-1", ended=True))
+    held = held_session(ended_hold())
     ran: list[str] = []
 
     async def start() -> None:
@@ -575,6 +667,57 @@ async def test_a_kind_call_on_a_hold_that_ended_is_refused_before_the_call_runs(
     with pytest.raises(HoldEndedError):
         await kind_step(held, nothing_more, member, fails_under(held, "start_failed", nothing_more))
     assert inspect.getcoroutinestate(member) == inspect.CORO_CLOSED
+    assert ran == []
+    assert session.acts == []
+
+
+async def test_a_kind_step_at_a_reported_engine_end_on_a_hold_that_ended_is_refused_and_closes_the_member_unrun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session(monkeypatch)
+    held = held_session(ended_hold())
+    ran: list[str] = []
+
+    async def start() -> None:
+        ran.append("start")
+
+    member = start()
+    async with needing_engine(held, nothing_more) as step:
+        held.engine_found_gone = True
+        with pytest.raises(HoldEndedError):
+            await kind_step(held, nothing_more, member, fails_under(held, "start_failed", nothing_more))
+    assert inspect.getcoroutinestate(member) == inspect.CORO_CLOSED
+    assert step.taken is False
+    assert ran == []
+    assert session.acts == []
+
+
+async def test_a_kind_step_cancelled_behind_a_write_in_flight_at_a_reported_engine_end_closes_the_member_unrun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session(monkeypatch)
+    held = held_session(Hold("t-1"))
+    ran: list[str] = []
+
+    async def start() -> None:
+        ran.append("start")
+
+    member = start()
+    async with needing_engine(held, nothing_more) as step:
+        held.engine_found_gone = True
+        await held.hold._writes.acquire()
+        stepping = asyncio.create_task(
+            kind_step(held, nothing_more, member, fails_under(held, "start_failed", nothing_more))
+        )
+        await asyncio.sleep(0)
+        assert not stepping.done()
+        stepping.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stepping
+        held.hold._writes.release()
+    assert not held.hold._writes.locked()
+    assert inspect.getcoroutinestate(member) == inspect.CORO_CLOSED
+    assert step.taken is False
     assert ran == []
     assert session.acts == []
 
@@ -612,13 +755,13 @@ async def test_a_kind_call_whose_raise_is_a_refusal_leaves_the_command_unapplied
     session = _Session(monkeypatch)
     held = held_session(Hold("t-1"))
     done = command_done(_COMMAND, "t-1")
-    async with kind_call(held, done, refuses_as(held, _COMMAND, "rewind_refused")) as call:
+    async with kind_call(held, done, refuses_as(held, "rewind_refused", done)) as call:
         raise RuntimeError("no such point")
     assert call.ended is True
     assert session.acts == [
         "write opened",
-        "take 7",
         "append error {'code': 'rewind_refused', 'message': 'no such point'}",
+        "take 7",
         "done 7",
         "write committed",
     ]
@@ -632,7 +775,7 @@ async def test_a_kind_call_that_fails_and_then_raises_a_refusal_writes_no_refusa
     held = held_session(Hold("t-1"))
     holder = Holder(held)
     done = command_done(_COMMAND, "t-1")
-    async with kind_call(held, done, refuses_as(held, _COMMAND, "rewind_refused")) as call:
+    async with kind_call(held, done, refuses_as(held, "rewind_refused", done)) as call:
         await holder.fail_from_kind("engine_state_lost", "x")
         raise RuntimeError("after its failure")
     assert call.ended is True

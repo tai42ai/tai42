@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import re
 import shutil
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -78,14 +79,13 @@ async def test_write_file_creates_parent_dirs(tmp_path):
     assert (tmp_path / "nested" / "deep" / "a.txt").read_text() == "x"
 
 
-async def test_write_file_no_create_dirs_missing_parent_raises(tmp_path, monkeypatch):
+async def test_write_file_no_create_dirs_missing_parent_is_refused(tmp_path, monkeypatch):
     driver = _driver(tmp_path, create_dirs=False)
     passes = _passes_counted(monkeypatch, driver)
 
-    with pytest.raises(FileNotFoundError) as exc:
+    with pytest.raises(ValueError, match=f"^{re.escape(_MISSING_PARENT.format('nested/a.txt'))}$"):
         await _within_seconds(driver.write_file("nested/a.txt", "x"))
 
-    assert str(exc.value) == _MISSING_PARENT.format("nested/a.txt")
     assert len(passes) == 1
     assert list(tmp_path.iterdir()) == []
 
@@ -261,6 +261,17 @@ async def test_delete_file_keeps_non_empty_parent(tmp_path):
     # "a/b" empties and is pruned, but "a" still holds a sibling and stays.
     assert not (tmp_path / "a" / "b").exists()
     assert (tmp_path / "a" / "keep.txt").read_text() == "y"
+
+
+async def test_delete_file_of_a_store_making_no_directories_keeps_the_operator_s_directory(tmp_path):
+    driver = _driver(tmp_path, create_dirs=False)
+    (tmp_path / "a").mkdir()
+    await driver.write_file("a/x.txt", "x")
+    await driver.delete_file("a/x.txt")
+    # The directory the operator made outlives its last file, and the next write under it lands.
+    assert (tmp_path / "a").is_dir()
+    await driver.write_file("a/y.txt", "y")
+    assert (tmp_path / "a" / "y.txt").read_text() == "y"
 
 
 async def test_upload_over_empty_leftover_directory_succeeds(tmp_path):
@@ -1018,10 +1029,9 @@ async def test_a_write_whose_parent_is_pruned_before_its_rename_without_create_d
     (tmp_path / "r" / "d").mkdir(parents=True)
     renames = _change_tree_at_first_rename(monkeypatch, lambda _partial, target: target.parent.rmdir())
 
-    with pytest.raises(FileNotFoundError) as exc:
+    with pytest.raises(ValueError, match=f"^{re.escape(_MISSING_PARENT.format('r/d/b.bin'))}$"):
         await _driver(tmp_path, create_dirs=False).write_bytes("r/d/b.bin", b"new")
 
-    assert str(exc.value) == _MISSING_PARENT.format("r/d/b.bin")
     assert len(renames) == 1
     assert _partial_files(tmp_path) == []
 
@@ -1157,7 +1167,7 @@ async def test_two_writes_colliding_in_the_id_space_without_create_dirs_end_land
             if isinstance(result, driver_module.StoragePathConflictError):
                 if result.conflicts == [ids[1 - n]] and other_landed:
                     continue
-            elif isinstance(result, FileNotFoundError) and str(result) == _MISSING_PARENT.format(ids[1]):
+            elif isinstance(result, ValueError) and str(result) == _MISSING_PARENT.format(ids[1]):
                 continue
             ends.append(repr(results))
 

@@ -16,8 +16,7 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import Acknowledged, EngineState, SessionRuntime
+from tai42_contract.agent_kinds import Acknowledged, EngineState, HoldEnded, RuntimeRefused, SessionRuntime
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
@@ -27,9 +26,9 @@ from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.sessions import queue as queue_module
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import endings as endings_module
+from tai42_skeleton.sessions.actor import engine_turns as engine_turns_module
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
-from tai42_skeleton.sessions.actor import opening as opening_module
 from tai42_skeleton.sessions.actor import turns as turns_module
 from tai42_skeleton.sessions.actor import workers as workers_module
 from tai42_skeleton.sessions.actor.held import HoldEndedError
@@ -196,7 +195,7 @@ async def test_an_engine_turn_whose_fenced_write_holds_the_row_as_the_release_ru
     assert refused.data == {"code": "engine_turn_refused", "message": "engine ended before the turn opened"}
     await world.released(session_id)
     (write,) = writing
-    with pytest.raises(ToolError, match=r"^engine ended before the turn opened$"):
+    with pytest.raises(RuntimeRefused, match=r"^engine ended before the turn opened$"):
         await write
     assert released[0] is False
     assert await commands_taken_by(session_id, "engine_turn") == tokens
@@ -457,21 +456,20 @@ async def test_a_take_over_that_finds_the_session_removed_at_its_open_turn_s_com
         return "idle"
 
     world.kind.attach = attach  # type: ignore[method-assign]
-    read = opening_module.pending_commands
+    read = engine_turns_module.pending_commands
     reads: list[str] = []
 
     async def removed_at_the_open_turn_s_command_read(read_id: str) -> list[Any]:
-        """The take-over's second read of the queue is its read of the open turn's command, after its last reread."""
+        """The take-over's read of the engine turns' queue is its hold's read of the open turn's command."""
         reads.append(read_id)
-        if len(reads) == 2:
-            await _removed_by_another_holder(read_id)
+        await _removed_by_another_holder(read_id)
         return await read(read_id)
 
-    monkeypatch.setattr(opening_module, "pending_commands", removed_at_the_open_turn_s_command_read)
+    monkeypatch.setattr(engine_turns_module, "pending_commands", removed_at_the_open_turn_s_command_read)
     holder = await hold_and_serve(session_id)
     assert holder is not None
     failure = await hold_ended(holder.task)
-    assert len(reads) == 2
+    assert len(reads) == 1
     assert failure is None
     assert holder_failures(caplog, session_id) == []
     assert lease_lost_lines(caplog) == [
@@ -599,7 +597,7 @@ async def test_a_failure_after_this_holder_released_its_lease_is_raised_with_no_
         ended = await run_lease_ending_write(holder, ends_lease)
         if ended and not holders:
             holders.append(holder)
-            holder.stop_on(late)
+            holder.held.end_hold_on(late)
         return ended
 
     monkeypatch.setattr(Holder, "run_lease_ending_write", failing_once_the_lease_ended)
@@ -711,8 +709,9 @@ async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_
         if written == "engine_turn"
         else world.runtime.fail(**LISTENER_LOST)
     )
-    with pytest.raises(HoldEndedError, match=rf"^the hold on session {session_id} has ended$"):
+    with pytest.raises(HoldEnded, match=rf"^the hold on session {session_id} has ended$") as refused:
         await writing
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     assert await hold_ended(task) is None
     assert outcomes[:1] == [True]
     assert await commands_taken_by(session_id, written) == []
@@ -1091,8 +1090,9 @@ async def test_a_hold_whose_lease_was_taken_writes_one_line_though_its_open_engi
     caplog.set_level(logging.WARNING)
     await taken_by_another_worker(session_id)
     assert await hold_ended(task) is None
-    with pytest.raises(HoldEndedError):
+    with pytest.raises(HoldEnded) as refused:
         await turn.end()
+    assert isinstance(refused.value.__cause__, HoldEndedError)
     lines = tai42_log_lines(caplog)
     assert lines == [(logging.WARNING, f"session {session_id}: the lease is no longer this holder's; it stops")]
 
@@ -1108,7 +1108,7 @@ async def test_a_hold_stopped_while_its_drain_reads_the_queue_executes_no_furthe
     async def stopped_during_the_read(read_id: str) -> list[Any]:
         commands = await read(read_id)
         if any(command.kind == "input" for command in commands):
-            holder.stop_on(stopping)
+            holder.held.end_hold_on(stopping)
         return commands
 
     monkeypatch.setattr(holder_module, "pending_commands", stopped_during_the_read)
@@ -1685,7 +1685,7 @@ async def test_a_hold_cancelled_in_its_drain_after_it_ended_on_its_failure_logs_
     caplog.set_level(logging.WARNING)
     holder.poke()
     await asyncio.wait_for(reading.wait(), WAIT_TIMEOUT_S)
-    holder.stop_on(stopping)
+    holder.held.end_hold_on(stopping)
     await stop_holders()
     assert task.cancelled()
     (logged,) = cancelled_while_ending(caplog, session_id)

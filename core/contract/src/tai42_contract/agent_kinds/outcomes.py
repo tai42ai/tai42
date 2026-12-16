@@ -9,7 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from tai42_contract.interactions.models.response import AskAnswer
 
 #: Why a pending ask was withdrawn.
-WithdrawCause = Literal["stopped", "closed", "expired", "failed", "worker lost", "work ended", "cancelled"]
+WithdrawCause = Literal[
+    "stopped", "closed", "expired", "failed", "worker lost", "work ended", "cancelled", "engine gone"
+]
 
 
 class AskAnswered(BaseModel):

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.sandbox import SandboxPutFileBoundError
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.operations.limits import PersonNotFoundError, effective_limits
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle, wake_compute
@@ -132,7 +133,7 @@ async def _open_forked(source: Holder, forked: Holder, turn: int | None) -> None
         await held.reread()
     if held.record.built_version is None:
         await _copy_workspace(source.held, held)
-    await build_workspace(forked, failure_code="fork_failed", previous_version=source.held.record.built_version)
+    await build_workspace(forked, failure_code="fork_failed", built_from=source.held.record)
 
 
 async def execute_fork(source: Holder, command: Command) -> None:
@@ -146,7 +147,7 @@ async def execute_fork(source: Holder, command: Command) -> None:
         source.held.partner_ids = ()
         forked.held.held_under = None
     # From the fork's end the new session's hold is its own: released as any, its lease lapsing on its own. A fork
-    # that raised leaves its view on the source's ended hold.
+    # that raised, or whose source's hold ended after its last write, leaves its view on the source's ended hold.
     await forked.held.take_a_hold_of_its_own()
     serve(forked)
 
@@ -169,9 +170,10 @@ async def _run_fork(source: Holder, forked: Holder, command: Command, turn: int 
     fork = held.kind.fork(forked.runtime, source.held.sandbox, turn)
     if not await kind_step(held, done, fork, fails_under(held, "fork_failed", done)):
         return
-    reach = await open_reach(held)
-    if reach is None:
-        await fail_session(held, "fork_failed", f"session {held.session_id}'s own identity cannot be bound", done)
+    try:
+        reach = await open_reach(held)
+    except IdentityBindError as unbound:
+        await fail_session(held, "fork_failed", str(unbound), done)
         return
     if held.record.keep_running and not await start_engine(held, forked.runtime, done):
         return

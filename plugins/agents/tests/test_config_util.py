@@ -1,8 +1,8 @@
 """Unit tests for the LangGraph run-config builders.
 
 Exercises ``init_langgraph_config`` against the recording ``tai42_app`` bound in
-``conftest.py``: thread-id defaulting, the kit monitoring callback handler appended only
-for a run's lineage (with the ``create_agent`` grouping nodes and the reference chain
+``conftest.py``: thread-id defaulting, the kit's usage handler appended to every run and its
+monitoring callback handler only for a run's lineage (with the ``create_agent`` grouping nodes and the reference chain
 payloads, bound to that lineage), and preservation of an existing config's
 ``configurable`` and ``callbacks``. No live monitoring backend is involved.
 
@@ -25,6 +25,7 @@ from opentelemetry import context as otel_context
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import MONITORING_PARENT_SPAN_ID_KEY, MONITORING_TRACE_ID_KEY, TraceContext
 from tai42_kit.llm import MonitoringCallbackHandler
+from tai42_kit.llm.model_call_usage import DispatchUsageCallbackHandler
 from tai42_kit.settings import reset_all_settings
 
 from tai42_agents._internal.config_util import (
@@ -47,17 +48,18 @@ def _handler(config: dict[str, Any]) -> MonitoringCallbackHandler:
     return handler
 
 
-def test_a_context_binds_one_handler_to_it() -> None:
+def test_a_context_binds_one_monitoring_handler_to_it() -> None:
     config = init_langgraph_config(None, CONTEXT)
-    assert len(config["callbacks"]) == 1
+    assert [type(cb) for cb in config["callbacks"]] == [DispatchUsageCallbackHandler, MonitoringCallbackHandler]
     assert _handler(config).trace_context == CONTEXT
     assert isinstance(config["configurable"]["thread_id"], str)
 
 
-def test_no_context_binds_no_handler() -> None:
+def test_no_context_binds_the_usage_handler_alone() -> None:
     existing_cb = BaseCallbackHandler()
     config = init_langgraph_config({"callbacks": [existing_cb]}, None)
-    assert config["callbacks"] == [existing_cb]
+    assert [type(cb) for cb in config["callbacks"]] == [BaseCallbackHandler, DispatchUsageCallbackHandler]
+    assert config["callbacks"][0] is existing_cb
 
 
 def test_the_handler_declares_the_create_agent_grouping_nodes_and_references() -> None:
@@ -90,9 +92,9 @@ def test_existing_config_is_preserved_and_extended() -> None:
     assert result is not existing
     # The caller's configurable keys are carried over.
     assert result["configurable"] == existing["configurable"]
-    # Existing callbacks kept; the monitoring handler appended after them.
+    # Existing callbacks kept; the kit's two handlers appended after them.
     assert result["callbacks"][0] is existing_cb
-    assert len(result["callbacks"]) == 2
+    assert len(result["callbacks"]) == 3
     assert _handler(result).trace_context == CONTEXT
 
 
@@ -179,11 +181,11 @@ def test_same_input_yields_independent_thread_ids_and_callbacks() -> None:
     # Each call gets its own fresh, distinct thread id.
     assert first["configurable"]["thread_id"] != second["configurable"]["thread_id"]
     # Callbacks are not accumulated across calls: each result carries exactly
-    # the caller's callbacks plus one monitoring handler.
+    # the caller's callbacks plus the kit's two handlers.
     assert first["callbacks"][0] == "existing-cb"
-    assert len(first["callbacks"]) == 2
+    assert len(first["callbacks"]) == 3
     assert second["callbacks"][0] == "existing-cb"
-    assert len(second["callbacks"]) == 2
+    assert len(second["callbacks"]) == 3
     # The shared input is untouched by either call.
     assert shared == {"configurable": {}, "callbacks": ["existing-cb"]}
 

@@ -26,6 +26,7 @@ def _record(**over: Any) -> SessionRecord:
         "agent": "assistant",
         "agent_version": 1,
         "built_version": 1,
+        "started_builds": [],
         "kind": "neutral",
         "state": "idle",
         "keep_running": False,

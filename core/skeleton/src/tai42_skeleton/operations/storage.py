@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any
 from urllib.parse import quote
 
@@ -274,7 +274,9 @@ async def upload_resource(
     everyone that a deployment-wide configuration names (``file <id> cannot be edited — held by:``).
     An id under the platform's reserved prefix is a ``400`` (``key <id> is under the platform's
     reserved prefix <prefix>``), writing nothing. The write runs under the owner's standing read; a
-    create claims the record before its object and leaves none when the object write fails.
+    create claims the record before its object and leaves none when the object write fails. A
+    record's key the provider refuses is a ``500``, the object removed, nothing stored, the refusal
+    in the log.
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
@@ -288,10 +290,14 @@ async def upload_resource(
         raise BadRequestError("'content_base64' must be a base64 string")
 
     require_storage_provider()
-    write = _upload_write(instance.app.storage.resource_manager, resource_id, content_text, content_base64)
+    manager = instance.app.storage.resource_manager
+    write = _upload_write(manager, resource_id, content_text, content_base64)
     try:
         await broadcast_after_change(
-            EvictTemplate(op="evict_template", path=resource_id), lambda: write_stored_file(resource_id, write)
+            EvictTemplate(op="evict_template", path=resource_id),
+            lambda: write_stored_file(
+                resource_id, write, lambda: manager.delete_object(resource_id, standing=nullcontext())
+            ),
         )
     except StoragePathConflictError as exc:
         # An id cannot be both a file and a directory that still holds objects; the

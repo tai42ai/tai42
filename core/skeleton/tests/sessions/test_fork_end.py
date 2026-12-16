@@ -11,7 +11,7 @@ import pytest
 
 from tai42_skeleton.sessions.actor import forking as forking_module
 from tai42_skeleton.sessions.actor import held as held_module
-from tai42_skeleton.sessions.actor.held import HeldSession, Hold
+from tai42_skeleton.sessions.actor.held import HeldSession, Hold, HoldEndedError
 from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.queue import Command
 
@@ -57,3 +57,29 @@ async def test_a_fork_s_end_serves_its_session_once_the_view_s_write_in_flight_u
     await forking_module.execute_fork(source, command)
     await asyncio.gather(*writing)
     assert order == ["enter ('src', 'frk')", "exit ('src', 'frk')", "served frk on its own hold: True"]
+
+
+async def test_a_fork_whose_source_s_hold_ended_after_its_last_write_leaves_its_view_on_that_ended_hold_unserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = Holder(held_session(Hold("t-1"), session_id="src"))
+    forks: list[Holder] = []
+    served: list[Holder] = []
+
+    async def take_forked(holder: Holder, forked_id: str) -> HeldSession:
+        return held_session(holder.held.hold, session_id=forked_id, held_under=holder.held.session_id)
+
+    async def run_fork(source: Holder, forked: Holder, command: Command, turn: int | None) -> None:
+        forks.append(forked)
+        source.held.end_hold_on(RuntimeError("the source's renewal failed"))
+
+    monkeypatch.setattr(forking_module, "_take_forked", take_forked)
+    monkeypatch.setattr(forking_module, "_run_fork", run_fork)
+    monkeypatch.setattr(forking_module, "serve", served.append)
+    command = Command(1, "src", "fork", {"session": "frk"}, datetime.now(UTC), None, None)
+
+    with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
+        await forking_module.execute_fork(source, command)
+    assert served == []
+    assert forks[0].held.hold is source.held.hold
+    assert forks[0].runtime.hold_ended is True

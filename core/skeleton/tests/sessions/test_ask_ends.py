@@ -14,7 +14,7 @@ from typing import Any, cast
 
 import pytest
 from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn
+from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskWithdrawn, WithdrawCause
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 
@@ -95,13 +95,13 @@ class _Held:
 _EXPIRY = datetime(2031, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
-def _withdraw(*, taken: bool) -> Command:
+def _withdraw(*, taken: bool, cause: str = "work ended") -> Command:
     now = datetime.now(UTC)
     return Command(
         id=7,
         session_id="s1",
         kind="withdraw",
-        payload={"ask_id": "a1", "cause": "work ended", "expiry_at": _EXPIRY.isoformat()},
+        payload={"ask_id": "a1", "cause": cause, "expiry_at": _EXPIRY.isoformat()},
         written_at=now,
         taken_at=now if taken else None,
         taken_by="lost-hold" if taken else None,
@@ -121,18 +121,19 @@ def closes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     return made
 
 
+@pytest.mark.parametrize("cause", ["work ended", "engine gone"])
 async def test_a_withdraw_hands_the_waiting_call_its_withdrawal_then_closes_the_ask(
-    closes: list[tuple[Any, ...]],
+    closes: list[tuple[Any, ...]], cause: WithdrawCause
 ) -> None:
     held = _Held(acts=closes)
     waiter: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     held.ask_waiters["a1"] = waiter
 
-    await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=False))
+    await execute_withdraw(cast(Any, SimpleNamespace(held=held)), _withdraw(taken=False, cause=cause))
 
-    assert waiter.result() == AskWithdrawn(cause="work ended")
+    assert waiter.result() == AskWithdrawn(cause=cause)
     assert held.ask_waiters == {}
-    assert closes == [("take", 7, "hold-1"), ("close", "a1", "work ended", _EXPIRY), ("done", 7)]
+    assert closes == [("take", 7, "hold-1"), ("close", "a1", cause, _EXPIRY), ("done", 7)]
 
 
 async def test_a_withdraw_a_lost_hold_took_is_closed_again_with_no_waiter_to_hand(

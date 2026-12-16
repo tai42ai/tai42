@@ -8,10 +8,11 @@ executed, or raises where the holder's task ends first: the command lost with it
 the engine the event came from: none brought up or down, no compute woken since its write, the session neither ended
 nor failed, its compute still ``running`` at the ledger; the turn's credentials are resolved and placed as before every
 turn, and the turn is bound as the session's own identity under the ``engine`` door; a kind's ``fail`` pending in the
-write that would start the turn is executed there instead, the command left unapplied. A command whose frame the log
-holds on a ``turn.started`` at its execution — the event presented again while its first call waited — is done with
-nothing written, its call raising ``turn <n> ended``; every other refusal leaves the command unapplied with its
-``error`` at turn ``0``.
+write that would start the turn is executed there instead, the command left unapplied, and the kind's report of its
+engine's end during the step leaves it unapplied in the report's write. A command whose frame the log holds on a
+``turn.started`` at its execution — the event presented again while its first call waited — is done with nothing
+written, its call raising ``turn <n> ended``; every other refusal leaves the command unapplied with its ``error`` at
+turn ``0``.
 """
 
 from __future__ import annotations
@@ -21,22 +22,25 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from fastmcp.exceptions import ToolError
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, kind_event_refusal
 
+from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
+from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
+from tai42_skeleton.sessions.actor.engine_step import EngineStep, needing_engine
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
+    command_done,
     command_unapplied,
     execute_pending_fail,
     failed_code,
     failed_refusal,
-    leave_unapplied,
     write_error,
 )
 from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
-from tai42_skeleton.sessions.actor.turn_binds import session_identity
+from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, session_identity
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
     end_turn,
@@ -55,9 +59,6 @@ from tai42_skeleton.sessions.writes import SessionWrite
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
 
-#: The cause of a refusal whose engine is not the one the event came from.
-_ENGINE_GONE = "engine ended before the turn opened"
-
 
 @dataclass
 class EngineTurnCall:
@@ -69,6 +70,11 @@ class EngineTurnCall:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _origin_kind_unnamed(command: Command) -> bool:
+    """Whether the engine turn ``command`` opens names no origin kind on its ``turn.started``."""
+    return command.payload["origin"]["kind"] is None
 
 
 async def _logged_turn(holder: Holder, frame_id: str) -> tuple[int, bool] | None:
@@ -93,13 +99,12 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
         number, ended = logged
         running = held.turn
         if ended or running is None or running.number != number:
-            raise ToolError(f"turn {number} ended")
+            raise ActRefusedError(f"turn {number} ended")
         return number
     if held.turn is not None:
-        raise ToolError("a turn is running")
-    if await session_identity(held.record) is None:
-        identity_of = held.record.key or held.record.owner
-        raise ToolError(f"the engine door's identity cannot be bound: {identity_of} carries no live grants")
+        raise ActRefusedError("a turn is running")
+    with refused_where_unbound():
+        await bound_session_identity(held.record)
     call = EngineTurnCall(engine_epoch=held.engine_epoch, answer=asyncio.get_running_loop().create_future())
     command_id: int | None = None
     try:
@@ -112,7 +117,7 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
             command_id = written
         holder.poke()
         if not await holder.until_done_or_lost(call.answer):
-            raise ToolError(f"engine turn {frame_id} was lost with its worker")
+            raise LeftToNextHolderError(f"engine turn {frame_id} was lost with its worker")
         return call.answer.result()
     finally:
         if command_id is not None:
@@ -120,7 +125,10 @@ async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) 
 
 
 async def _refusal(holder: Holder, command: Command, call: EngineTurnCall | None) -> str | None:
-    """Why the engine turn is not applied at its execution, or ``None`` where it opens."""
+    """Why the engine turn is not applied at its execution, or ``None`` where it opens.
+
+    The engine's fact is read last, after every read that awaits.
+    """
     held = holder.held
     record = await held.reread()
     since = await newest_event(held.session_id, "turn.started")
@@ -130,18 +138,15 @@ async def _refusal(holder: Holder, command: Command, call: EngineTurnCall | None
         return ended_detail(record, _now())
     if record.state == "failed":
         return failed_refusal(await failed_code(held))
-    gone = call is None or call.engine_epoch != held.engine_epoch or not held.engine_up
-    if gone or await compute_state(record.sandbox_session_id) != "running":
-        return _ENGINE_GONE
+    if await compute_state(record.sandbox_session_id) != "running":
+        return ENGINE_ENDED_BEFORE_TURN
+    if call is None or call.engine_epoch != held.engine_epoch or not held.engine_up:
+        return ENGINE_ENDED_BEFORE_TURN
     return None
 
 
 def _refused(holder: Holder, command: Command, message: str) -> Ending:
     return command_unapplied(command, holder.held.token, "engine_turn_refused", message)
-
-
-async def _not_applied(holder: Holder, command: Command, message: str) -> None:
-    await leave_unapplied(holder.held, command, "engine_turn_refused", message)
 
 
 def _session_failed(write: SessionWrite) -> str:
@@ -163,43 +168,51 @@ def _answer(call: EngineTurnCall | None, number: int | None, refusal: str | None
     if call is None or call.answer.done():
         return
     if refusal is not None:
-        call.answer.set_exception(ToolError(refusal))
+        call.answer.set_exception(ActRefusedError(refusal))
     elif number is not None:
         call.answer.set_result(number)
 
 
 async def execute_engine_turn(holder: Holder, command: Command) -> None:
-    """Open the engine's turn under the engine it came from, or leave the command unapplied with its refusal."""
-    held = holder.held
+    """Open the engine's turn under the engine it came from, or leave the command unapplied with its refusal.
+
+    The whole execution up to the turn's start is the step needing the engine: the kind's report of its engine's end
+    anywhere in it leaves the command unapplied, ``engine ended before the turn opened``.
+    """
     call = holder.engine_turn_calls.get(command.id)
+    async with needing_engine(holder.held, _refused(holder, command, ENGINE_ENDED_BEFORE_TURN)) as step:
+        number, refusal = await _step_to_engine_turn(holder, command, call, step)
+    _answer(call, number, ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else refusal)
+
+
+async def _step_to_engine_turn(
+    holder: Holder, command: Command, call: EngineTurnCall | None, step: EngineStep
+) -> tuple[int | None, str | None]:
+    """The engine turn's step: its turn's number, or the refusal it ended on."""
+    held = holder.held
     logged = await _logged_turn(holder, str(command.payload["frame_id"]))
     if logged is not None:
-        async with held.fenced() as write:
-            await write.take(command.id, held.token)
-            await write.done(command.id)
-        _answer(call, None, f"turn {logged[0]} ended")
-        return
+        await step.end(held, command_done(command, held.token))
+        return None, f"turn {logged[0]} ended"
     refusal = await _refusal(holder, command, call)
+    identity = None
+    if refusal is None:
+        try:
+            identity = await bound_session_identity(held.record)
+        except IdentityBindError as unbound:
+            refusal = str(unbound)
     if refusal is not None:
-        await _not_applied(holder, command, refusal)
-        _answer(call, None, refusal)
-        return
-    identity = await session_identity(held.record)
-    if identity is None:
-        refusal = f"the engine door's identity cannot be bound: {held.record.key or held.record.owner}"
-        await _not_applied(holder, command, refusal)
-        _answer(call, None, refusal)
-        return
-    refusal = await credentials_for_turn(holder, command, identity, _refused_by_failure(holder, command))
+        await step.end(held, _refused(holder, command, refusal))
+        return None, refusal
+    refusal = await credentials_for_turn(
+        holder, command, identity, step, step.ending(_refused_by_failure(holder, command))
+    )
     if refusal is not None:
-        _answer(call, None, refusal)
-        return
+        return None, refusal
     try:
-        number = await _start_engine_turn(holder, command, identity)
+        return await _start_engine_turn(holder, command, identity, step), None
     except _NotStartedError as refused:
-        _answer(call, None, refused.message)
-        return
-    _answer(call, number, None)
+        return None, refused.message
 
 
 class _NotStartedError(Exception):
@@ -210,17 +223,22 @@ class _NotStartedError(Exception):
         self.message = message
 
 
-async def _start_engine_turn(holder: Holder, command: Command, identity: object) -> int:
-    """Take the command in the write of its ``turn.started``; ended or failed by then, leave it unapplied."""
+async def _start_engine_turn(holder: Holder, command: Command, identity: object, step: EngineStep) -> int:
+    """Take the command in the write of its ``turn.started``; ended or failed by then, leave it unapplied.
+
+    A step the kind's report of its engine's end ended has left it unapplied already.
+    """
     held = holder.held
     reach = await compute_tool_reach(held.template.tools, identity)
     held.read_stop()
     async with held.fenced() as write:
         record = await held.reread(write)
         refusal = ended_detail(record, await write.now())
-        if refusal is not None:
-            await _refused(holder, command, refusal)(write)
-        elif await execute_pending_fail(held, write, _refused_by_failure(holder, command)):
+        if step.taken:
+            refusal = ENGINE_ENDED_BEFORE_TURN
+        elif refusal is not None:
+            await step.ending(_refused(holder, command, refusal))(write)
+        elif await execute_pending_fail(held, write, step.ending(_refused_by_failure(holder, command))):
             refusal = _session_failed(write)
         else:
             number = await next_turn_number(write, held.session_id)
@@ -234,7 +252,9 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object)
                 run_id=turn_run_id(held.session_id, number),
                 started_at=_now(),
                 address=origin_address(record),
+                origin_kind_unnamed=_origin_kind_unnamed(command),
             )
+            step.started(turn)
             await open_turn_row(write, held.session_id, turn)
             await write.take(command.id, held.token)
             await write.append(
@@ -255,7 +275,7 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object)
 
 
 async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None:
-    """Hold the engine turn a lost holder left open, before the kind reattaches: its take-up call reads it."""
+    """Hold the engine turn a lost holder left open, before the compute is read: a take-up from ``attach`` reads it."""
     held = holder.held
     identity = await session_identity(held.record)
     taken = [command for command in await _engine_commands(holder) if command.payload.get("frame_id") == frame_id]
@@ -271,6 +291,7 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
         run_id=turn_run_id(held.session_id, number),
         started_at=_now(),
         address=origin_address(held.record),
+        origin_kind_unnamed=_origin_kind_unnamed(taken[0]),
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
@@ -296,11 +317,17 @@ async def emit_for_engine_turn(holder: Holder, turn: int, event: KindEvent) -> N
         running.usage = usage
 
 
-async def end_engine_turn(holder: Holder, turn: int) -> None:
-    """End the engine turn's events: the holder writes its one ``turn.ended``; a turn already ended takes nothing."""
+async def end_engine_turn(holder: Holder, turn: int, origin_kind: str | None) -> None:
+    """End the engine turn's events: the holder writes its one ``turn.ended``; a turn already ended takes nothing.
+
+    ``origin_kind`` is written on the ``turn.ended`` of a turn whose ``turn.started`` named no kind, and read into
+    nothing for one whose open named it.
+    """
     running = holder.held.turn
     if running is None or running.number != turn or running.input_id is not None:
         return
+    if running.origin_kind_unnamed:
+        running.ended_origin_kind = origin_kind
     await end_turn(holder, running, usage=running.usage, failed=False)
 
 

@@ -78,7 +78,7 @@ async def test_an_account_bound_input_whose_owner_cannot_be_bound_fails_its_turn
     logged = await events(account, session_id)
     (unbound,) = [frame for frame in logged if frame["event"] == "error" and frame["data"]["code"] == "owner_unbound"]
     (ending,) = [frame for frame in logged if frame["event"] == "session.failed"]
-    message = f"the owner {owner_id} of session {session_id} cannot be bound"
+    message = "the api:sessions door's identity cannot be bound: its principal is disabled"
     assert (unbound["turn"], unbound["data"]) == (0, {"code": "owner_unbound", "message": message})
     assert ending["data"] == {"code": "input_failed", "message": message}
     names = [(frame["event"], frame["turn"]) for frame in logged]

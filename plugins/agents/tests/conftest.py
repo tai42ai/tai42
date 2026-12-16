@@ -41,7 +41,8 @@ import functools
 import mimetypes
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
@@ -58,6 +59,9 @@ from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import InMemoryOtelReader
 
 from ._sandbox_fake import FakeSandbox, make_fake_sandbox, permissive_sandbox_policy
+
+if TYPE_CHECKING:
+    from ._engine_home import EngineHome
 
 
 class RecordingAgents:
@@ -584,3 +588,14 @@ def park_redis(monkeypatch: pytest.MonkeyPatch) -> Any:
     redis = aioredis.FakeRedis(decode_responses=True)
     bind_park_index(monkeypatch, redis)
     return redis
+
+
+@pytest.fixture
+def daemon_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[EngineHome]:
+    from ._engine_home import EngineHome
+
+    # A socket's path is bounded by the kernel: the tests name it from the home, as the engine does.
+    monkeypatch.chdir(tmp_path)
+    home = EngineHome(tmp_path)
+    yield home
+    home.end()

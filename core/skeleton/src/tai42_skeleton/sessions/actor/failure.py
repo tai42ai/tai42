@@ -16,8 +16,8 @@ ended. A step reads a kind call outside a turn through the kind-call door, whose
 ``fail`` pending at the exit, whoever of the kind's wrote it, is executed there and, on a session that has not ended,
 writes its failure with the step's ending and ends the step whatever the kind does after; a raise with no failure
 written there is read as the caller says, the kind's failure read so writing nothing on a session that has ended; a
-return with none pending goes on. The exit reads the worker's stop first: a stop told by then ends the hold there,
-writing nothing more.
+return with none pending goes on, unless the kind reported its engine's end in the step needing the engine, ended there.
+The exit reads the worker's stop first: a stop told by then ends the hold there, writing nothing more.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
-from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError
+from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.log import newest_event
 from tai42_skeleton.sessions.queue import Command, pending_fail
@@ -183,11 +183,16 @@ def fails_under(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
     return reading
 
 
-def refuses_as(held: HeldSession, command: Command, code: str) -> RaiseReading:
-    """A kind call's raise read as the kind's refusal: ``command`` left unapplied with its ``error`` under ``code``."""
+def refuses_as(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
+    """A kind call's raise read as the kind's refusal: its ``error`` under ``code`` at turn ``0``, and ``ending``.
+
+    One fenced write; the ``error`` is written even where ``ending`` writes nothing, its step taken already.
+    """
 
     async def reading(exc: Exception) -> bool:
-        await leave_unapplied(held, command, code, _raise_text(exc))
+        async with held.fenced() as write:
+            await write.append(held.session_id, 0, "error", {"code": code, "message": _raise_text(exc)})
+            await ending(write)
         return True
 
     return reading
@@ -204,15 +209,15 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
     raise propagates: the step ends where the reading wrote the session's failure or the kind's refusal; on a session
     that has ended the kind's failure is nothing (an ended session fails no more, wanting no engine and starting no
     turn), so the raise is logged here and the step goes on to meet the ended state at its next read, as it does after a
-    ``fail`` executed there. A return with none pending goes on.
+    ``fail`` executed there. A return with none pending goes on, unless the kind reported its engine's end during the
+    call or before it in the step: the step needing the engine ends there, as a pending ``fail`` executes there, read
+    behind the writes in flight.
     """
     held.require_hold()
     call = KindCall()
     raised: Exception | None = None
     try:
         yield call
-    except HoldEndedError:
-        raise
     except Exception as exc:
         raised = exc
     if held.hold.stop_told and raised is not None:
@@ -233,6 +238,21 @@ async def kind_call(held: HeldSession, ending: Ending, on_raise: RaiseReading) -
             logger.warning(
                 "session %s: the kind raised on a session that has ended; nothing written: %r", held.session_id, raised
             )
+    if await _step_ended(held):
+        call.ended = True
+
+
+async def _step_ended(held: HeldSession) -> bool:
+    """Whether the step needing the engine has ended, however its command was taken.
+
+    Read behind the writes in flight where the kind reported its engine's end, the report's own among them.
+    """
+    step = held.engine_step
+    if step is None:
+        return False
+    if not step.taken and held.engine_found_gone:
+        await held.after_writes_in_flight()
+    return step.taken
 
 
 async def kind_step(
@@ -240,14 +260,17 @@ async def kind_step(
 ) -> bool:
     """Run the kind's ``member`` outside a turn through the kind-call door; ``False`` where the step ended there.
 
-    Refused, the member closed unrun, once the hold has ended.
+    Refused, the member closed unrun, once the hold has ended; the member closed unrun, the step ended, once the step
+    needing the engine has ended or the kind reported its engine's end before it in the step, read behind the writes in
+    flight. Every exit closes the member where it did not run.
     """
     try:
+        if await _step_ended(held):
+            return False
         async with kind_call(held, ending, on_raise) as call:
             await member
-    except HoldEndedError:
+    finally:
         member.close()
-        raise
     return not call.ended
 
 

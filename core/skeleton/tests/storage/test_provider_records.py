@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 from tai42_contract.storage import Storage
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
-from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.ownership import StoredFileOwnership, StoredFileRecordHomeRefusalError
 from tai42_skeleton.storage.provider_records import (
     STORED_FILE_RECORDS_PREFIX,
     ProviderStoredFileOwnership,
@@ -52,6 +53,47 @@ async def _claimed(store: ProviderStoredFileOwnership, *keys: str) -> None:
 )
 def test_a_key_is_reserved_when_it_is_the_prefix_s_directory_or_under_it(key: str, reserved: bool) -> None:
     assert is_reserved_key(key) is reserved
+
+
+_NO_DIRECTORY = "a parent is missing and the store does not create directories"
+
+
+def _refusal(held: str, key: str) -> str:
+    return (
+        f"the stored files' records are kept in the storage provider under {STORED_FILE_RECORDS_PREFIX!r} "
+        f"(no skeleton database is configured), and the provider refuses to hold {held}: No directory for {key}: "
+        f"{_NO_DIRECTORY}"
+    )
+
+
+async def test_a_claim_whose_record_the_provider_refuses_raises_the_home_s_refusal_naming_the_record_s_key(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "false")
+    reset_all_settings()
+    (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/")).mkdir()
+    store = ProviderStoredFileOwnership()
+    key = f"{STORED_FILE_RECORDS_PREFIX}notes/a.txt"
+
+    with pytest.raises(StoredFileRecordHomeRefusalError) as refused:
+        await _claimed(store, "notes/a.txt")
+
+    assert str(refused.value) == _refusal(f"the record of 'notes/a.txt' at {key!r}", key)
+    assert isinstance(refused.value.__cause__, ValueError)
+    assert await store.get("notes/a.txt") is None
+
+
+async def test_a_home_proof_the_provider_refuses_raises_the_home_s_refusal(
+    provider: Storage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("STORAGE_LOCAL_CREATE_DIRS", "false")
+    reset_all_settings()
+    key = f"{STORED_FILE_RECORDS_PREFIX}{STORED_FILE_RECORDS_PREFIX.rstrip('/')}"
+
+    with pytest.raises(StoredFileRecordHomeRefusalError) as refused:
+        await ProviderStoredFileOwnership().prove_home()
+
+    assert str(refused.value) == _refusal("a record there", key)
 
 
 async def test_a_record_is_one_object_under_the_prefix_holding_the_whole_record(provider: Storage) -> None:

@@ -3,9 +3,10 @@
 A real wheel, built from the ``fixtures/refused_kinds`` source tree, is laid into the current
 plugin layer build of every stack here. A kind naming its connections setting among its credential
 settings, one naming as its sign-in a connector its item does not ship, one naming a sign-in
-fall-back setting and no sign-in connector, and one whose item ships a connector it does not name
+fall-back setting and no sign-in connector, its item declaring none, one naming a sign-in
+fall-back setting its item does not declare, and one whose item ships a connector it does not name
 as its sign-in fail their registration: the import of the item's module, so the boot aborts naming
-the module and the reason.
+the module and every reason.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ _UNSHIPPED_KIND = "e2e-unshipped-kind"
 _UNSHIPPED_KIND_MODULE = "tai_e2e_refusedkinds.unshipped_kind"
 _UNNAMED_KIND = "e2e-unnamed-kind"
 _UNNAMED_KIND_MODULE = "tai_e2e_refusedkinds.unnamed_kind"
+_UNDECLARED_KIND = "e2e-undeclared-kind"
+_UNDECLARED_KIND_MODULE = "tai_e2e_refusedkinds.undeclared_kind"
 
 
 @pytest.fixture(scope="module")
@@ -77,13 +80,29 @@ async def test_a_kind_naming_a_connector_its_item_does_not_ship_aborts_the_boot(
 
 
 @pytest.mark.needs("no-stack", "process", "files", "setting:TAI_PLUGINS_DIR", "setting:agent-kind:e2e-unsigned-kind")
-async def test_a_kind_naming_a_fallback_setting_and_no_signin_connector_aborts_the_boot(
+async def test_a_kind_naming_a_fallback_setting_and_no_signin_connector_aborts_the_boot_naming_both_refusals(
     fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
 ) -> None:
-    refusal = f"agent kind {_UNSIGNED_KIND}: signin_fallback_setting E2E_UNSIGNED_FALLBACK names no signin_connector"
+    refusals = (
+        f"agent kind {_UNSIGNED_KIND}: signin_fallback_setting E2E_UNSIGNED_FALLBACK names no signin_connector; "
+        f"agent kind {_UNSIGNED_KIND}: signin_fallback_setting E2E_UNSIGNED_FALLBACK is not declared by its item"
+    )
     with pytest.raises(RuntimeError) as aborted:
         fresh_stack(_refused_kind_stack(laid_plugin, _UNSIGNED_KIND_MODULE))
     assert _UNSIGNED_KIND_MODULE in str(aborted.value)
+    assert refusals in str(aborted.value)
+
+
+@pytest.mark.needs("no-stack", "process", "files", "setting:TAI_PLUGINS_DIR", "setting:agent-kind:e2e-undeclared-kind")
+async def test_a_kind_naming_a_fallback_setting_its_item_does_not_declare_aborts_the_boot(
+    fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
+) -> None:
+    refusal = (
+        f"agent kind {_UNDECLARED_KIND}: signin_fallback_setting E2E_UNDECLARED_FALLBACK is not declared by its item"
+    )
+    with pytest.raises(RuntimeError) as aborted:
+        fresh_stack(_refused_kind_stack(laid_plugin, _UNDECLARED_KIND_MODULE))
+    assert _UNDECLARED_KIND_MODULE in str(aborted.value)
     assert refusal in str(aborted.value)
 
 

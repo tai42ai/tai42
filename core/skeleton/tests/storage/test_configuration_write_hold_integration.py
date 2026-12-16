@@ -401,7 +401,10 @@ async def _owner_edits(resource_id: str) -> None:
     async def write() -> None:
         return None
 
-    await write_stored_file(resource_id, write)
+    async def remove() -> None:
+        return None
+
+    await write_stored_file(resource_id, write, remove)
 
 
 @pytest.mark.parametrize("kind", ["principal", "role"])

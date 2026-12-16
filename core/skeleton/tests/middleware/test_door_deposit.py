@@ -11,11 +11,15 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-from starlette.types import Receive, Scope, Send
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, Response
+from starlette.routing import Router
+from starlette.types import Message, Receive, Scope, Send
 from tai42_contract.states import StateContext, StateSubject
 from tests._route_door import TEST_ROUTES_DOOR
 from tests._route_generations import ProbeRoute, commit_generation, record_route
 
+from tai42_skeleton.app.raw_path_route import RawPathRoute
 from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.serving_core import MCP_DOOR, record_streamable_http_surface
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -23,7 +27,6 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.middleware.door_deposit import (
     ROUTE_DOOR_SCOPE_KEY,
     DoorDepositMiddleware,
-    door_for_request,
     route_door,
 )
 from tai42_skeleton.states.api_context import api_state_context, entered_door
@@ -62,10 +65,10 @@ async def _deposited(path: str, method: str = "GET") -> StateContext | None:
 
 
 def test_the_door_table_names_each_route_door() -> None:
-    assert door_for_request("/api/presets", "GET") == "api:presets"
-    assert door_for_request("/health", "GET") == "health"
-    assert door_for_request("/api/conversations/r1/messages", "POST") == "api:conversations-messages"
-    assert door_for_request("/no-route-here", "DELETE") is None
+    assert route_door(_scope("/api/presets", "GET")) == "api:presets"
+    assert route_door(_scope("/health", "GET")) == "health"
+    assert route_door(_scope("/api/conversations/r1/messages", "POST")) == "api:conversations-messages"
+    assert route_door(_scope("/no-route-here", "DELETE")) is None
 
 
 async def test_a_request_deposits_its_route_door_with_no_subject_or_thread(principal: str) -> None:
@@ -103,33 +106,33 @@ async def test_a_tool_operation_deposits_again_under_the_same_door_with_the_body
 @pytest.mark.usefixtures("route_registry_restored")
 def test_a_route_the_committed_generation_no_longer_serves_names_no_door() -> None:
     record_route(route_registry, ProbeRoute("/door-probe"))
-    assert door_for_request("/door-probe", "GET") == TEST_ROUTES_DOOR.name
+    assert route_door(_scope("/door-probe", "GET")) == TEST_ROUTES_DOOR.name
 
     commit_generation(route_registry)
 
     assert any(meta.path == "/door-probe" for meta in route_registry.routes())
-    assert door_for_request("/door-probe", "GET") is None
+    assert route_door(_scope("/door-probe", "GET")) is None
 
 
 @pytest.mark.usefixtures("route_registry_restored")
 def test_a_mounted_surface_of_the_committed_generation_names_its_door() -> None:
     record_streamable_http_surface("/mcp-probe", stateless=False)
-    assert door_for_request("/mcp-probe", "POST") == MCP_DOOR.name
+    assert route_door(_scope("/mcp-probe", "POST")) == MCP_DOOR.name
 
     commit_generation(route_registry)
 
-    assert door_for_request("/mcp-probe", "POST") is None
+    assert route_door(_scope("/mcp-probe", "POST")) is None
 
 
 @pytest.mark.usefixtures("route_registry_restored")
 def test_the_studio_catch_all_names_its_door_where_it_is_served_and_none_where_it_is_not() -> None:
     import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
 
-    assert door_for_request("/some/studio/page", "GET") == "studio"
+    assert route_door(_scope("/some/studio/page", "GET")) == "studio"
 
     commit_generation(route_registry)
 
-    assert door_for_request("/some/studio/page", "GET") is None
+    assert route_door(_scope("/some/studio/page", "GET")) is None
 
 
 @pytest.mark.usefixtures("streamable_http_mounted")
@@ -137,7 +140,7 @@ def test_the_studio_catch_all_names_its_door_where_it_is_served_and_none_where_i
 def test_an_unrouted_control_plane_get_names_no_door_as_the_router_serves_it_no_shell(path: str) -> None:
     import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
 
-    assert door_for_request(path, "GET") is None
+    assert route_door(_scope(path, "GET")) is None
 
 
 def test_the_scope_read_strips_the_root_path_and_names_no_door_without_a_method() -> None:
@@ -163,3 +166,36 @@ def test_a_scope_with_no_method_carries_no_door() -> None:
     assert route_door(scope) is None
     assert ROUTE_DOOR_SCOPE_KEY in scope
     assert scope[ROUTE_DOOR_SCOPE_KEY] is None
+
+
+def _raw_record_target(template: str) -> str:
+    """A concrete raw target for a record-door template, its ``{key}`` a slashed key sent as ``%2F``."""
+    target = template.replace("{key}", "bridge:r:p%2Fext")
+    for name in ("name", "target_kind", "target_name", "kind", "program"):
+        target = target.replace(f"{{{name}}}", name)
+    return target
+
+
+async def test_every_raw_path_door_serves_an_encoded_slash_key_under_its_door(principal: str) -> None:
+    raw_doors = [meta for meta in route_registry.live_routes() if meta.raw_path_matched]
+    assert len(raw_doors) == 9
+
+    async def deposited_door(_request: Request) -> Response:
+        context = current_state_context()
+        return PlainTextResponse("" if context is None else context.door)
+
+    for meta in raw_doors:
+        app = DoorDepositMiddleware(
+            Router([RawPathRoute(meta.path, endpoint=deposited_door, methods=list(meta.methods))])
+        )
+        raw = _raw_record_target(meta.path)
+        [method] = meta.methods
+        scope = {**_scope(raw.replace("%2F", "/"), method), "raw_path": raw.encode("ascii")}
+        sent: list[Message] = []
+
+        async def send(message: Message, sent: list[Message] = sent) -> None:
+            sent.append(message)
+
+        await app(scope, _receive, send)
+        body = b"".join(message.get("body", b"") for message in sent if message["type"] == "http.response.body")
+        assert (meta.path, method, body.decode()) == (meta.path, method, meta.door)

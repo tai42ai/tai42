@@ -1,4 +1,4 @@
-"""A session's build sources read through the one check as its owner: the template and each file its folders pin."""
+"""A session's build sources read through the one check as its own identity: the template and each file it pins."""
 
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ from typing import Any, cast
 import pytest
 from tai42_contract.sessions import AgentTemplate, AgentTemplateOwnership, StoredFolder
 
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.sessions import template_reach
-from tai42_skeleton.sessions.actor import build_sources
+from tai42_skeleton.sessions.actor import turn_binds
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError
 from tai42_skeleton.storage.ownership import StoredFileOwnership
@@ -22,6 +23,7 @@ from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_st
 from .conftest import held_session
 
 OWNER = "p-owner"
+KEY = "k-session"
 
 
 class _Templates:
@@ -49,14 +51,30 @@ def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
 
 @pytest.fixture
 def bound(monkeypatch: pytest.MonkeyPatch) -> dict[str, CallerIdentity]:
-    """The identities the owner rebuilds to, by owner; an owner not among them cannot be bound."""
-    identities = {OWNER: caller_identity(OWNER)}
+    """The identities the engine door's bind rebuilds, by key; a key not among them is refused, as a disabled one is."""
+    identities = {OWNER: caller_identity(OWNER), KEY: caller_identity(KEY, owner=OWNER)}
 
-    async def rebuilt(owner: str) -> CallerIdentity | None:
-        return identities.get(owner)
+    async def rebuilt(key: str, *, door: str) -> CallerIdentity:
+        if key not in identities:
+            raise IdentityBindError(door=door, cause="its principal is disabled")
+        return identities[key]
 
-    monkeypatch.setattr(build_sources, "rebuild_execution_identity", rebuilt)
+    monkeypatch.setattr(turn_binds, "rebuild_door_identity", rebuilt)
     return identities
+
+
+@pytest.fixture
+def binds(bound: dict[str, CallerIdentity], monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Each bind the build's read asked, as the key and the door."""
+    asked: list[tuple[str, str]] = []
+    rebuild = turn_binds.rebuild_door_identity
+
+    async def recorded(key: str, *, door: str) -> CallerIdentity:
+        asked.append((key, door))
+        return await rebuild(key, door=door)
+
+    monkeypatch.setattr(turn_binds, "rebuild_door_identity", recorded)
+    return asked
 
 
 def _template(*skill_files: str, kind_folder_files: tuple[str, ...] = ()) -> AgentTemplate:
@@ -75,8 +93,8 @@ def _template(*skill_files: str, kind_folder_files: tuple[str, ...] = ()) -> Age
     )
 
 
-def _held(owner: str = OWNER) -> Any:
-    return held_session(cast(Any, None), session_id="s-1", record=SimpleNamespace(owner=owner))
+def _held(owner: str = OWNER, key: str | None = None) -> Any:
+    return held_session(cast(Any, None), session_id="s-1", record=SimpleNamespace(owner=owner, key=key))
 
 
 async def test_the_owner_s_enabled_template_and_each_file_its_folders_pin_build(
@@ -211,7 +229,41 @@ async def test_a_pinned_file_gone_since_the_save_refuses_the_build(
     )
 
 
-async def test_an_owner_that_cannot_be_bound_refuses_the_build(
+async def test_a_session_with_no_key_reads_its_sources_as_its_owner_bound_at_the_engine_door(
+    templates: _Templates, binds: list[tuple[str, str]]
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+
+    await check_build_sources(_held(), _template())
+
+    assert binds == [(OWNER, "engine")]
+
+
+async def test_a_session_with_a_key_reads_its_sources_as_its_key_bound_at_the_engine_door(
+    templates: _Templates, binds: list[tuple[str, str]]
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+
+    await check_build_sources(_held(key=KEY), _template())
+
+    assert binds == [(KEY, "engine")]
+
+
+async def test_a_session_s_key_that_cannot_be_bound_refuses_the_build_with_the_engine_door_s_text(
+    templates: _Templates, bound: dict[str, CallerIdentity]
+) -> None:
+    templates.records["assistant"] = AgentTemplateOwnership(owner=OWNER)
+
+    with pytest.raises(StepFailedError) as refused:
+        await check_build_sources(_held(key="k-disabled"), _template())
+
+    assert (refused.value.code, refused.value.message) == (
+        "build_refused",
+        "the engine door's identity cannot be bound: its principal is disabled",
+    )
+
+
+async def test_an_owner_that_cannot_be_bound_refuses_the_build_with_the_engine_door_s_text(
     templates: _Templates, files: MemoryStoredFileOwnership, bound: dict[str, CallerIdentity]
 ) -> None:
     with pytest.raises(StepFailedError) as refused:
@@ -219,5 +271,5 @@ async def test_an_owner_that_cannot_be_bound_refuses_the_build(
 
     assert (refused.value.code, refused.value.message) == (
         "build_refused",
-        "the owner p-ended of session s-1 cannot be bound",
+        "the engine door's identity cannot be bound: its principal is disabled",
     )

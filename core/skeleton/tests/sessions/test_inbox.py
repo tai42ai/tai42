@@ -12,11 +12,11 @@ from tai42_skeleton.interactions.served_media import ServedMediaRecord
 from tai42_skeleton.sessions.actor import inbox
 
 _MEDIA = {
-    media_id: ServedMediaRecord(mime=mime, data=data, kind=MediaKind.IMAGE, filename=filename, expires_in=60)
-    for media_id, mime, data, filename in (
-        ("m1", "image/jpeg", b"first", "image.jpg"),
-        ("m2", "image/jpeg", b"second", "image.jpg"),
-        ("m3", "image/png", b"third", None),
+    media_id: ServedMediaRecord(mime=mime, data=data, kind=kind, filename=filename, expires_in=60)
+    for media_id, mime, kind, data, filename in (
+        ("m1", "image/jpeg", MediaKind.IMAGE, b"first", "image.jpg"),
+        ("m2", "image/jpeg", MediaKind.IMAGE, b"second", "image.jpg"),
+        ("m3", "application/pdf", MediaKind.DOCUMENT, b"third", None),
     )
 }
 
@@ -44,4 +44,15 @@ async def test_two_attachments_of_one_name_are_two_files_each_with_its_own_bytes
     paths = [attachment.path for attachment in resolved.attachments]
     assert paths == [".inbox/3/image.jpg", ".inbox/3/image-2.jpg", ".inbox/3/m3"]
     assert [sandbox.files[path] for path in paths] == [b"first", b"second", b"third"]
-    assert [attachment.media_type for attachment in resolved.attachments] == ["image/jpeg", "image/jpeg", "image/png"]
+    assert [attachment.media_type for attachment in resolved.attachments] == [
+        "image/jpeg",
+        "image/jpeg",
+        "application/pdf",
+    ]
+
+
+async def test_the_input_carries_its_turn_and_each_attachment_its_platform_media_kind() -> None:
+    held = SimpleNamespace(session_id="s1", sandbox=_Sandbox())
+    resolved = await inbox.resolve_attachments(held, 3, SessionInput(text="look", attachments=["m1", "m3"]))  # type: ignore[arg-type]
+    assert resolved.turn == 3
+    assert [attachment.kind for attachment in resolved.attachments] == [MediaKind.IMAGE, MediaKind.DOCUMENT]

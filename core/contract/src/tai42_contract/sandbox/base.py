@@ -107,6 +107,15 @@ class SessionSandbox(ABC):
 
     @property
     @abstractmethod
+    def workspace_path(self) -> str:
+        """The provider's ABSOLUTE root path for THIS session's workspace.
+
+        Also carried on :class:`SandboxSessionInfo`. Anchors the workspace-relative
+        resolution of ``cwd`` / ``path`` (see the module path contract).
+        """
+
+    @property
+    @abstractmethod
     def policy(self) -> SandboxPolicy:
         """The policy the session runs under, read-only: the one place a consumer reads its flags."""
 
@@ -190,15 +199,6 @@ class SandboxSession(SessionSandbox):
     @abstractmethod
     def id(self) -> str:
         """This session's ledger id, minted by the platform."""
-
-    @property
-    @abstractmethod
-    def workspace_path(self) -> str:
-        """The provider's ABSOLUTE root path for THIS session's workspace.
-
-        Also carried on :class:`SandboxSessionInfo`. Anchors the workspace-relative
-        resolution of ``cwd`` / ``path`` (see the module path contract).
-        """
 
     @abstractmethod
     async def info(self) -> SandboxSessionInfo:

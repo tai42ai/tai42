@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxError
@@ -31,10 +32,12 @@ from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.store import read_record
+from tai42_skeleton.sessions.writes import SessionWrite
 
 from .conftest import (
     DESTROY_FAILURE,
     LISTENER_LOST,
+    OWN_KEY_UNBOUND,
     SessionWorld,
     hold_ended,
     holder_failures,
@@ -42,6 +45,7 @@ from .conftest import (
     listener_released,
     listener_written,
     next_holder_executes_the_fail,
+    own_key_unbound,
     raised_after_failure,
     taken_by_the_next_holder,
     the_first_append_of_fails,
@@ -73,7 +77,7 @@ async def test_a_fork_opens_the_new_session_with_the_workspace_and_ends_in_one_w
     assert await world.state(forked) == "idle"
     assert world.sandbox.workspace_files(forked)["AGENTS.md"] == b"be brief"
     assert "fork None from egress" in world.kind.calls
-    assert "build 1 after 1" in world.kind.calls
+    assert "build 1 after [1]" in world.kind.calls
     assert await _commands_done(source)
     record = await read_record(forked)
     assert record is not None
@@ -114,6 +118,20 @@ async def test_a_failing_kind_fork_fails_the_new_session_with_the_source_error_u
     assert "session.forked" not in names
     assert "session.opened" not in await world.event_names(forked)
     assert await _commands_done(source)
+
+
+async def test_a_fork_whose_own_identity_cannot_be_bound_refuses_its_build_on_both_logs_with_the_engine_door_s_text(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await world.opened_with_a_turn()
+    own_key_unbound(monkeypatch)
+    forked = str((await fork_session(source))["id"])
+    (failed,) = await world.until_event(forked, "session.failed")
+    (error,) = await world.until_event(source, "error")
+    assert failed.data == {"code": "build_refused", "message": OWN_KEY_UNBOUND}
+    assert error.data == failed.data
+    assert "session.opened" not in await world.event_names(forked)
+    assert "session.forked" not in await world.event_names(source)
 
 
 async def test_a_keep_running_fork_whose_start_raises_fails_both_logs_under_start_failed(world: SessionWorld) -> None:
@@ -256,7 +274,7 @@ async def test_a_source_hold_stopped_while_its_fork_opens_writes_nothing_more_an
     await world.until_kind_called("fork None from egress")
     holder, task = _HOLDERS[source]
     stopping = RuntimeError("listener down")
-    holder.stop_on(stopping)
+    holder.held.end_hold_on(stopping)
     held_until = await lease_until(source)
     world.kind.hold_fork.set()
     assert await hold_ended(task) is stopping
@@ -291,7 +309,7 @@ async def test_a_fork_whose_source_stopped_during_its_fork_call_starts_no_engine
     await world.until_kind_called("fork None from egress")
     holder, task = _HOLDERS[source]
     stopping = RuntimeError("listener down")
-    holder.stop_on(stopping)
+    holder.held.end_hold_on(stopping)
     world.kind.start_fails = ("start_failed", "engine exited")
     world.kind.hold_fork.set()
     assert await hold_ended(task) is stopping
@@ -398,7 +416,7 @@ async def test_a_fork_opened_session_s_hold_outlives_its_source_s_once_the_fork_
     assert held_here(forked) is forked_holder
     holder, task = _HOLDERS[source]
     stopping = RuntimeError("listener down")
-    holder.stop_on(stopping)
+    holder.held.end_hold_on(stopping)
     assert await hold_ended(task) is stopping
     await world.send(forked, "after the source stopped")
     await world.until_event(forked, "turn.ended")
@@ -411,7 +429,7 @@ def _listener_released_after_the_fork_call(world: SessionWorld, monkeypatch: pyt
     world.kind.hold_listener.clear()
     open_reach = forking_module.open_reach
 
-    async def open_reach_once_written(held: HeldSession) -> list[str] | None:
+    async def open_reach_once_written(held: HeldSession) -> list[str]:
         await listener_released(world)
         return await open_reach(held)
 
@@ -463,6 +481,38 @@ async def test_a_kind_s_failure_written_on_the_new_session_where_the_fork_then_r
     await _left_for_the_next_holder(world, source, forked)
 
 
+def _the_kind_s_fail_write_fails_once(monkeypatch: pytest.MonkeyPatch, code: str) -> ConnectionError:
+    """Have the first write of the kind's ``fail`` under ``code`` raise a connection reset, every other command
+    writing: the failure it raises."""
+    write_command = SessionWrite.write_command
+    gone = ConnectionError("database connection reset")
+    failed: list[str] = []
+
+    async def failing_once(self: SessionWrite, session_id: str, kind: str, payload: dict[str, Any]) -> int:
+        if kind == "fail" and payload.get("code") == code and not failed:
+            failed.append(code)
+            raise gone
+        return await write_command(self, session_id, kind, payload)
+
+    monkeypatch.setattr(SessionWrite, "write_command", failing_once)
+    return gone
+
+
+async def test_a_kind_s_failure_whose_write_fails_in_the_fork_call_ends_the_source_s_hold_on_that_failure(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = await world.opened()
+    world.kind.fork_fails_from_a_listener = LISTENER_LOST
+    world.kind.listener_runs_before_the_call_returns = True
+    world.kind.fork_fails = ("engine_auth", "x")
+    gone = _the_kind_s_fail_write_fails_once(monkeypatch, "engine_auth")
+    forked = str((await fork_session(source))["id"])
+    await world.until_holder_failed(caplog, source)
+    assert holder_failures(caplog, source) == [gone]
+    world.kind.fork_fails = None
+    await _left_for_the_next_holder(world, source, forked)
+
+
 async def _a_fail_in_the_fork_call(world: SessionWorld) -> tuple[str, str]:
     """A fork whose kind wrote its failure on the new session and holds its fork call; the source's and new ids."""
     source = await world.opened()
@@ -480,7 +530,7 @@ async def test_a_kind_s_failure_written_in_the_fork_call_whose_source_stopped_is
     source, forked = await _a_fail_in_the_fork_call(world)
     holder, task = _HOLDERS[source]
     stopping = RuntimeError("listener down")
-    holder.stop_on(stopping)
+    holder.held.end_hold_on(stopping)
     world.kind.hold_fork.set()
     assert await hold_ended(task) is stopping
     await _left_for_the_next_holder(world, source, forked)
@@ -505,7 +555,7 @@ async def test_a_kind_s_failure_written_on_the_new_session_after_its_fork_call_s
     open_reach = forking_module.open_reach
     held_reach: list[str] = []
 
-    async def open_reach_held_once(held: HeldSession) -> list[str] | None:
+    async def open_reach_held_once(held: HeldSession) -> list[str]:
         if not held_reach:
             held_reach.append(held.session_id)
             reaching.set()

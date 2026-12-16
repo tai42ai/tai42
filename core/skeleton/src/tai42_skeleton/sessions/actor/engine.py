@@ -3,24 +3,26 @@
 On a session that has not ended, a start or a placement that raises fails the session, ``start_failed``
 or ``placement_failed``, with the step's ending; one the kind fails on its own terms is its ``rt.fail``,
 written through the holder with the same ending. While the engine stays up between turns, the credentials
-are resolved and placed again before the first connection's token expires.
+are resolved and placed again before the first connection's token expires. The kind's ``start`` and ``shutdown`` are
+marked in flight on the held session while they run.
 """
 
 from __future__ import annotations
 
-import json
 import os
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import SecretStr
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import ConnectionEntry, ConnectionsSetting, SessionRuntime
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 from tai42_kit.settings.base import present_env_value
 
-from tai42_skeleton.authz.execution import execution_identity_scope, rebuild_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors.runtime.refresh import SAFETY_MARGIN_SECONDS
 from tai42_skeleton.connectors.runtime.resolver import (
     resolve_shared_connection,
@@ -36,6 +38,8 @@ from tai42_skeleton.sessions.actor.failure import (
     write_error,
 )
 from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity
+from tai42_skeleton.sessions.connection_entries import connection_entries_of
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.signin_order import SigninFallback, SigninFallbackRefusedError, signin_credential
 
@@ -59,22 +63,32 @@ def engine_down_between_turns(held: HeldSession) -> bool:
 
 
 async def start_engine(held: HeldSession, runtime: SessionRuntime, ending: Ending) -> bool:
-    """Bring the engine up where it is down; ``False`` where its start failed and the session is ``failed``."""
+    """Bring the engine up where it is down.
+
+    ``False`` where the step ended at the start's entry, the start not run, the step needing the engine taken at the
+    kind's report before it; or at the start's exit: its failure, or the step needing the engine taken at the kind's
+    report.
+    """
     if held.engine_up:
         return True
-    if not await kind_step(held, ending, held.kind.start(runtime), fails_under(held, "start_failed", ending)):
-        return False
+    return await kind_step(held, ending, _start(held, runtime), fails_under(held, "start_failed", ending))
+
+
+async def _start(held: HeldSession, runtime: SessionRuntime) -> None:
+    """The kind's ``start``; the engine is up, with no call in flight, from its return on."""
+    with held.engine_call_in_flight("start"):
+        await held.kind.start(runtime)
     held.engine_up = True
-    return True
 
 
-async def resolve_credentials(held: HeldSession, identity: Any) -> None:
+async def resolve_credentials(held: HeldSession, identity: CallerIdentity) -> None:
     """Resolve the kind's credentials fresh for the session's owner into ``held.credentials``.
 
     The credential settings' values; the sign-in credential ``signin_credential`` reaches, or its
-    refusal; and each shared connection the kind's ``connections_setting`` lists, resolved as
-    ``identity`` under the connection's id. A connection the resolver refuses, or a fall-back value
-    the order refuses, is ``CredentialUnresolvedError`` with the refusal's text.
+    refusal; and each entry the kind's ``connections_setting`` lists, its shared connection resolved as
+    ``identity`` under the connection's id and the entries kept in ``held.connection_entries``. A
+    value the entries' schema refuses, a connection the resolver refuses, or a fall-back value the
+    order refuses, is ``CredentialUnresolvedError`` with the refusal's text.
     """
     try:
         await _resolve_into(held, identity)
@@ -82,7 +96,7 @@ async def resolve_credentials(held: HeldSession, identity: Any) -> None:
         raise CredentialUnresolvedError(str(exc)) from exc
 
 
-async def _resolve_into(held: HeldSession, identity: Any) -> None:
+async def _resolve_into(held: HeldSession, identity: CallerIdentity) -> None:
     kind = held.kind
     credentials: dict[str, Any] = {}
     record: list[dict[str, Any]] = []
@@ -102,17 +116,16 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
         else:
             credentials[kind.signin_connector] = signin
             record.append(connection_used_record(signin))
+    entries: Sequence[ConnectionEntry] = ()
     if kind.connections_setting is not None:
-        if identity is None:
-            raise CredentialUnresolvedError(
-                f"session {held.session_id}'s identity cannot be bound to resolve its connections"
-            )
+        entries = _listed_entries(kind.connections_setting)
         with execution_identity_scope(identity):
-            for connection_id in _listed_connections(kind.connections_setting):
-                shared = await resolve_shared_connection(kind.connections_setting, connection_id)
-                credentials[connection_id] = shared
+            for entry in entries:
+                shared = await resolve_shared_connection(kind.connections_setting.name, entry.connection_id)
+                credentials[entry.connection_id] = shared
                 record.append(connection_used_record(shared))
     held.credentials = credentials
+    held.connection_entries = entries
     held.credential_record = record
     expiries = [
         value.expires_at for value in credentials.values() if isinstance(value, ResolvedConnection) and value.expires_at
@@ -121,18 +134,15 @@ async def _resolve_into(held: HeldSession, identity: Any) -> None:
     held.credentials_due = min(expiries) - margin if expiries else None
 
 
-def _listed_connections(setting: str) -> list[str]:
-    """The connection ids the setting's value lists; unset lists none, and a value that is no list is refused."""
-    value = present_env_value(os.environ, setting)
+def _listed_entries(declaration: ConnectionsSetting) -> Sequence[ConnectionEntry]:
+    """The entries the setting's value lists; unset lists none, and a value its schema refuses is refused."""
+    value = present_env_value(os.environ, declaration.name)
     if value is None:
-        return []
+        return ()
     try:
-        listed = json.loads(value)
-    except json.JSONDecodeError as exc:
-        raise CredentialUnresolvedError(f"{setting} is not a list of connection ids: {exc}") from exc
-    if not isinstance(listed, list) or not all(isinstance(item, str) and item for item in listed):
-        raise CredentialUnresolvedError(f"{setting} is not a list of connection ids")
-    return listed
+        return connection_entries_of(declaration, value)
+    except ValueError as exc:
+        raise CredentialUnresolvedError(str(exc)) from exc
 
 
 async def refresh_credentials(held: HeldSession, runtime: SessionRuntime) -> None:
@@ -142,10 +152,10 @@ async def refresh_credentials(held: HeldSession, runtime: SessionRuntime) -> Non
     with what it has; a placement that fails is the one rule's failure, ending nothing more.
     """
     try:
-        await resolve_credentials(held, await rebuild_execution_identity(held.record.key or held.record.owner))
-    except CredentialUnresolvedError as exc:
+        await resolve_credentials(held, await bound_session_identity(held.record))
+    except (IdentityBindError, CredentialUnresolvedError) as refusal:
         held.credentials_due = None
-        await write_error(held, 0, CREDENTIAL_UNRESOLVED, str(exc))
+        await write_error(held, 0, CREDENTIAL_UNRESOLVED, str(refusal))
         return
     await place_credentials(held, runtime, nothing_more)
 
@@ -161,11 +171,12 @@ async def shutdown_engine(held: HeldSession, runtime: SessionRuntime) -> str | N
     held.require_hold()
     if held.sandbox is None:
         return None
-    try:
-        result = await held.kind.shutdown(runtime)
-        failure = result.failure
-    except Exception as exc:
-        failure = str(exc) or type(exc).__name__
+    with held.engine_call_in_flight("shutdown"):
+        try:
+            result = await held.kind.shutdown(runtime)
+            failure = result.failure
+        except Exception as exc:
+            failure = str(exc) or type(exc).__name__
     held.engine_up = False
     return failure
 

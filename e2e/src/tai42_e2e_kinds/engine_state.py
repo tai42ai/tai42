@@ -5,7 +5,8 @@ and has not run to its end, and the turn's own ask it still waits on stay with i
 presents them again to the next holder's kind. The scripted engine keeps that state in the workspace, ends its own
 worker at the point its script names — once per session —, and writes what each ``attach`` was handed, and where its
 script says each start, placement, fork and shutdown of its engine and each ask end it read, where the files door
-reads it.
+reads it. Whether the engine is up — started and neither shut down nor ended since — is kept there too, so an ``attach``
+answers the state its script names only for an engine that runs.
 It counts the calls of each step its script fails there too, so the count goes on across workers.
 """
 
@@ -35,6 +36,9 @@ STEP_CALLS_FILE = ".step-calls.json"
 
 #: The workspace file holding what the newest ``attach`` was handed.
 ATTACHED_FILE = ".attached.json"
+
+#: The workspace file holding whether the engine is up: ``up`` or ``down``.
+ENGINE_UP_FILE = ".engine-up"
 
 #: Where a script ends the engine's worker: after the frame of that event was written, after ``open_turn``
 #: wrote its turn's ``turn.started`` (``turn.started``), after it wrote its ``engine_turn`` command and
@@ -133,6 +137,18 @@ async def record_attach(sandbox: SessionSandbox, acknowledged: Acknowledged) -> 
     await sandbox.put_file(ATTACHED_FILE, acknowledged.model_dump_json().encode())
 
 
+async def mark_engine_up(sandbox: SessionSandbox, up: bool) -> None:
+    await sandbox.put_file(ENGINE_UP_FILE, b"up" if up else b"down")
+
+
+async def engine_is_up(sandbox: SessionSandbox) -> bool:
+    """Whether the engine is up; an engine never started is not."""
+    try:
+        return await sandbox.get_file(ENGINE_UP_FILE) == b"up"
+    except SandboxFileNotFoundError:
+        return False
+
+
 async def record_engine_act(sandbox: SessionSandbox, act: EngineAct) -> None:
     """Append ``act`` to the engine's acts in the workspace."""
     try:
@@ -175,6 +191,7 @@ async def lose_worker(sandbox: SessionSandbox, state: SessionEngineState) -> NoR
 __all__ = [
     "ATTACHED_FILE",
     "ENGINE_ACTS_FILE",
+    "ENGINE_UP_FILE",
     "STATE_FILE",
     "STEP_CALLS_FILE",
     "AskBesideCall",
@@ -186,7 +203,9 @@ __all__ = [
     "SessionEngineState",
     "StepCalls",
     "count_step_call",
+    "engine_is_up",
     "lose_worker",
+    "mark_engine_up",
     "read_engine_state",
     "record_attach",
     "record_engine_act",

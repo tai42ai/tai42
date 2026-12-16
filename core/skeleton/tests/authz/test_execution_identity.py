@@ -25,6 +25,7 @@ from tai42_skeleton.authz.execution import (
     bind_execution_identity,
     bind_internal_identity,
     build_execution_identity,
+    rebuild_door_identity,
     rebuild_execution_identity,
 )
 from tai42_skeleton.authz.execution_identity import get_execution_identity
@@ -529,3 +530,27 @@ def test_the_internal_bind_binds_the_internal_principal_under_either_gate(
         assert get_execution_identity() is None
 
     asyncio.run(run())
+
+
+# -- a door's rebuild: the bind's one text, its cause the defect's ------------
+
+
+def test_a_door_s_rebuild_of_a_disabled_key_names_the_key_s_defect(ac_env, bound_app) -> None:
+    ac_env.add_policy("k-fire", scopes=["hooks"], policy_data={"disabled": True, KEY_FINGERPRINT_CLAIM: "fp-k-fire"})
+    with pytest.raises(IdentityBindError) as refused:
+        asyncio.run(rebuild_door_identity("k-fire", door="engine"))
+    assert str(refused.value) == "the engine door's identity cannot be bound: its key is disabled"
+
+
+def test_a_door_s_rebuild_of_a_disabled_account_names_it_a_principal(ac_env, bound_app) -> None:
+    ac_env.add_policy("usr-alice", scopes=["hooks"], policy_data={"disabled": True})
+    with pytest.raises(IdentityBindError) as refused:
+        asyncio.run(rebuild_door_identity("usr-alice", door="engine"))
+    assert str(refused.value) == "the engine door's identity cannot be bound: its principal is disabled"
+
+
+def test_a_door_s_rebuild_of_a_live_key_is_the_identity_the_rebuild_gives(ac_env, bound_app) -> None:
+    ac_env.add_policy("k-fire", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-fire"})
+    identity = asyncio.run(rebuild_door_identity("k-fire", door="engine"))
+    assert identity == asyncio.run(rebuild_execution_identity("k-fire"))
+    assert identity.key_fingerprint == "fp-k-fire"

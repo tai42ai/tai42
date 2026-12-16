@@ -5,10 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from tai42_contract.agent_kinds import (
     Acknowledged,
     AskOutcome,
+    ConnectionEntries,
+    ConnectionEntry,
+    ConnectionsSetting,
     EngineState,
     KindCapabilities,
     KindEvent,
@@ -31,6 +34,26 @@ class NeutralSettings(BaseModel):
     depth: int = 1
 
 
+class LabelledEntry(ConnectionEntry):
+    """A kind's entry: the connection's id and a label of the kind's own."""
+
+    label: str
+
+
+class LabelledEntries(ConnectionEntries, frozen=True):
+    """A kind's entries, each label named once."""
+
+    root: list[LabelledEntry]
+
+    @model_validator(mode="after")
+    def _labels_named_once(self) -> LabelledEntries:
+        labels = [entry.label for entry in self.root]
+        for label in labels:
+            if labels.count(label) > 1:
+                raise ValueError(f"label {label} is named twice")
+        return self
+
+
 class NeutralKind:
     """A kind whose engine the tests never run."""
 
@@ -44,7 +67,7 @@ class NeutralKind:
         name: str = "neutral",
         *,
         skills_path: str = ".skills",
-        connections_setting: str | None = None,
+        connections_setting: ConnectionsSetting | None = None,
         signin_connector: str | None = None,
         signin_fallback_setting: str | None = None,
     ) -> None:
@@ -61,7 +84,7 @@ class NeutralKind:
     def environment(self, template: AgentTemplate) -> PreparedEnvironment:
         return PreparedEnvironment(image="neutral:1", home_path="/home/neutral")
 
-    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
+    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
         return None
 
     async def start(self, rt: SessionRuntime) -> None:
@@ -93,7 +116,9 @@ class NeutralKind:
         return ShutdownResult()
 
 
-def kind_item(name: str = "neutral", *, connector: dict[str, Any] | None = None) -> PluginItem:
+def kind_item(
+    name: str = "neutral", *, connector: dict[str, Any] | None = None, signin_fallback_setting: str | None = None
+) -> PluginItem:
     """The ``agent-kind`` item a neutral kind is registered with."""
     return PluginItem.model_validate(
         {
@@ -102,6 +127,7 @@ def kind_item(name: str = "neutral", *, connector: dict[str, Any] | None = None)
             "module": "tests.operations.sessions._kinds",
             "description": f"The {name} kind.",
             **({"connector": connector} if connector is not None else {}),
+            **({"signin_fallback_setting": signin_fallback_setting} if signin_fallback_setting is not None else {}),
         }
     )
 

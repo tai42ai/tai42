@@ -38,10 +38,9 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
-from tai42_skeleton.sessions.actor.held import HoldEndedError, TurnBind
-from tai42_skeleton.sessions.actor.turn_binds import TurnUnboundError
+from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
+from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.settings import tool_search_settings
-from tai42_skeleton.sessions.writes import LeaseLostError
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts
 from tai42_skeleton.tools.door_run import nested_in_open_run
 
@@ -56,6 +55,11 @@ CallEnd = Literal["stopped", "lost"]
 
 #: Where a call's task is: before its dispatch, in it, or writing the call's end.
 CallStage = Literal["before dispatch", "dispatching", "ending"]
+
+
+def _out_of_reach(tool: str) -> str:
+    """The refusal of an act of the bridge naming ``tool``, which the session's reach does not hold."""
+    return f"tool {tool} is not in the session's reach"
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,7 +233,7 @@ class SessionBridge:
             call = self._presented(call_id, tool, arguments)
         try:
             return await asyncio.shield(call.task)
-        except (LeaseLostError, HoldEndedError):
+        except LeftToNextHolderError:
             # The hold could not write the call's record: a refused ``bridge.call`` leaves nothing in the log and the
             # kind runs the call at its next holder; a refused end is written ``lost`` by the next holder's take-over.
             return lost_result(call_id)
@@ -304,10 +308,10 @@ class SessionBridge:
         tool = made.name
         try:
             bind = await acting.bind()
-        except TurnUnboundError as exc:
+        except ActRefusedError as exc:
             return BridgeCallResult(ok=False, error=str(exc))
         if tool not in bind.reach:
-            return BridgeCallResult(ok=False, error=f"tool {tool} is not in the session's reach")
+            return BridgeCallResult(ok=False, error=_out_of_reach(tool))
         context = StateContext(door=bind.door, candidates=None, thread=acting.session_id, run=acting.run_id)
         try:
             with (
@@ -336,11 +340,11 @@ class SessionBridge:
         return [BridgeTool(name=name, description=_one_line(tool)) for name, tool in await self._reach()]
 
     async def describe(self, name: str) -> BridgeToolDefinition:
-        """One tool of the turn's reach with its schema."""
+        """One tool of the turn's reach with its schema; a tool outside it is refused."""
         for found, tool in await self._reach():
             if found == name:
                 return BridgeToolDefinition(name=name, description=_one_line(tool), schema=dict(tool.parameters))
-        raise LookupError(f"tool {name} is not in the session's reach")
+        raise ActRefusedError(_out_of_reach(name))
 
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         """The reach's tools ranked by a match of ``query`` over their names and descriptions."""

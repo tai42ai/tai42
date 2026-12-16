@@ -5,15 +5,18 @@ engine turn wait for the running turn's end and run in the order they were writt
 stop, an answer, a withdraw, an expire and a close are executed when read, a failed close left to the next hold. Before
 every command but the open and the expire the deadline is read, and a passed one has the holder write and execute the
 ``expire`` first, the command then read again: one that expire ended is not run. The holder releases when the queue is
-empty, no work is open, no bridge call runs and the engine is not up under it, and ends its hold when the session is
-removed; between its acts it ends the compute of a failure this hold wrote, once, its disks kept, and brings the engine
-down where it is up, no turn runs and nothing wants it, and while the engine stays up between turns it resolves and
-places the credentials again before a token expires. Each pass of the drain makes one act at most. A fence that changes
-no row stops it at once, dropping the exec handle and writing nothing more but one line to its own log, and so does a
-failure met once the lease is no longer this holder's, the lease read once as the hold ends; the worker's stop, read
-where the holder reads the queue — the drain's head, each kind call's exit, the write that would start a turn —, ends
-the hold the same way; a renewal, a listener, a bridge call's task, a turn whose run or end fails, or a failure of the
-drain itself otherwise ends the hold with that failure. A hold that has ended begins no act on its compute, and its
+empty, no work is open, no bridge call runs, the engine is not up under it and no report of its end awaits the one
+rule, and ends its hold when the session is removed; between its acts it ends the compute of a failure this hold wrote,
+once, its disks kept, decides the engine after the kind reported its end, and brings the engine down where it is up, no
+turn runs and nothing wants it, and while the engine stays up between turns it resolves and places the credentials
+again before a token expires. Each pass of the drain makes one act at most. A fence that changes
+no row stops it at once, writing nothing more but one line to its own log, and so does a failure met once the lease is
+no longer this holder's, the lease read once as the hold ends; the worker's stop, read where the holder reads the queue
+— the drain's head, each kind call's exit, the write that would start a turn —, ends the hold the same way. A failure
+of any fenced write of the hold — the drain's, a renewal's, a bridge call's, a kind's runtime act's, a fork view's —
+ends the hold with that failure at the write; a listener, a turn whose run or end fails, or a failure of the drain
+itself otherwise ends it with that failure. Either way the drain is woken, and the exec handle is dropped at the hold's
+end. A hold that has ended begins no act on its compute, and its
 writes are acts through it (``HeldSession.acting``); its lease, renewed by no later act, lapses and the next holder
 finishes from the log and the queue what this one left. A session a fork of this one is opening is held as a part of
 this hold until the fork ends. An input route of this worker is told at once where the drain acts on other work: its
@@ -34,7 +37,7 @@ from typing import Any
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
 
 from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.sessions.actor import ask_ends, endings, engine_turns, forking, moves, opening, turns
+from tai42_skeleton.sessions.actor import ask_ends, endings, engine_gone, engine_turns, forking, moves, opening, turns
 from tai42_skeleton.sessions.actor.address_replies import finish_answered
 from tai42_skeleton.sessions.actor.asks import AskSite, CallAsker, raise_session_ask
 from tai42_skeleton.sessions.actor.bridge import end_calls_with_the_hold
@@ -45,9 +48,10 @@ from tai42_skeleton.sessions.actor.engine import (
     refresh_credentials,
 )
 from tai42_skeleton.sessions.actor.failure import execute_fail, nothing_more
-from tai42_skeleton.sessions.actor.held import HeldSession, HoldEndedError, WorkerStoppedError
+from tai42_skeleton.sessions.actor.held import HeldSession, WorkerStoppedError
 from tai42_skeleton.sessions.actor.runtime import HolderRuntime
 from tai42_skeleton.sessions.actor.started_turns import answer_queued_behind, answer_started
+from tai42_skeleton.sessions.actor.turn_stop import stop_due_at_engine_end, stop_turn_at_engine_end
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten
 from tai42_skeleton.sessions.queue import Command, pending_command, pending_commands, release_hold
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -89,9 +93,7 @@ class Holder:
         self.held = held
         self._continued = continued
         self.runtime = HolderRuntime(held, self)
-        self._wake = asyncio.Event()
         self._releasing: asyncio.Future[None] | None = None
-        self._failure: BaseException | None = None
         self._ended_own_lease = False
         self._task: asyncio.Task[None] | None = None
         self._own_task_started = asyncio.Event()
@@ -135,7 +137,7 @@ class Holder:
     def stop(self) -> None:
         """Tell the holder its worker stops: it ends its hold between its acts, its lease left to lapse."""
         self.held.hold.stop_told = True
-        self._wake.set()
+        self.held.hold.wake.set()
 
     # -- the hold -------------------------------------------------------
 
@@ -157,7 +159,7 @@ class Holder:
                     await opening.take_over(self)
                 await self._drain()
             except Exception as exc:
-                self.stop_on(exc)
+                self.held.end_hold_on(exc)
             finally:
                 await self._end_hold(renewal, listener)
         except asyncio.CancelledError:
@@ -165,8 +167,8 @@ class Holder:
             raise
         if self._log_stop():
             return
-        if self._failure is not None:
-            raise self._failure
+        if self.held.hold.failure is not None:
+            raise self.held.hold.failure
 
     async def _end_hold(self, renewal: asyncio.Task[None], listener: asyncio.Task[None]) -> None:
         """End the hold: its tasks, turn and bridge calls told to end, its failure read against the lease, then awaited.
@@ -178,7 +180,7 @@ class Holder:
         through ``child_ended``; the turn's run records its own (``fail_turn``), and a failure its task ends on other
         than its cancel is the hold's.
         """
-        self.held.hold.ended = True
+        self.held.hold.end()
         turn = self.held.turn
         turn_task = turn.task if turn is not None else None
         tasks: list[asyncio.Future[Any]] = [renewal, listener] if turn_task is None else [renewal, listener, turn_task]
@@ -199,7 +201,9 @@ class Holder:
             if turn_task is not None and turn_task.done() and not turn_task.cancelled():
                 failure = turn_task.exception()
                 if failure is not None:
-                    self.stop_on(failure)
+                    self.held.end_hold_on(failure)
+            if self.held.hold.failure is not None:
+                drop_exec_handle(self.held)
 
     async def _read_failure_against_the_lease(self) -> None:
         """Make the hold's failure the lost lease's stop where the lease is no longer this holder's, its cause kept.
@@ -207,24 +211,25 @@ class Holder:
         Read once, for a failure that is no stop where this holder did not end its lease itself. A read that fails is a
         later failure: the hold's failure stands.
         """
-        failure = self._failure
+        failure = self.held.hold.failure
         if failure is None or _is_stop(failure) or self._ended_own_lease:
             return
         try:
             lost = await self.held.lease_is_lost()
         except Exception as exc:
-            self.stop_on(exc)
+            self.held.end_hold_on(exc)
             return
         if lost:
             stop = LeaseLostError(self.held.session_id)
             stop.__cause__ = failure
-            self._failure = stop
+            self.held.hold.failure = stop
 
     def _log_stop(self) -> bool:
         """Write the one line of a stop that is no failure — the lease lost, the worker's stop read; ``True`` if one."""
-        if not _is_stop(self._failure):
+        failure = self.held.hold.failure
+        if not _is_stop(failure):
             return False
-        if isinstance(self._failure, LeaseLostError):
+        if isinstance(failure, LeaseLostError):
             logger.warning("session %s: the lease is no longer this holder's; it stops", self.held.session_id)
         else:
             logger.info("session %s: its worker stops; the hold ends and its lease lapses", self.held.session_id)
@@ -232,37 +237,12 @@ class Holder:
 
     def _log_failure_under_cancel(self) -> None:
         """Log the hold's failure that a cancel taking the task keeps ``run`` from reporting."""
-        if self._failure is None or self._log_stop():
+        failure = self.held.hold.failure
+        if failure is None or self._log_stop():
             return
         logger.error(
-            "session %s: its holder was cancelled while ending on its failure",
-            self.held.session_id,
-            exc_info=self._failure,
+            "session %s: its holder was cancelled while ending on its failure", self.held.session_id, exc_info=failure
         )
-
-    def stop_on(self, failure: BaseException) -> None:
-        """End the hold on ``failure``: the exec handle dropped, the drain stops before its next act; ``run`` reports.
-
-        The first failure is the hold's: a lost lease and the worker's stop are each reported as one log line, any other
-        is raised unless the hold's end reads the lease as no longer this holder's. A later, different one is logged
-        beside it. A write the ended hold refused (``HoldEndedError``) is the stop's own consequence, not a failure, and
-        the repeat of the failure already kept (a turn's end records it, then the turn's run records it again) is that
-        failure: nothing is recorded or logged for either.
-        """
-        if isinstance(failure, HoldEndedError):
-            return
-        if self._failure is None:
-            self._failure = failure
-        elif failure is not self._failure:
-            logger.warning(
-                "session %s: the hold already ended on %r; a later failure: %r",
-                self.held.session_id,
-                self._failure,
-                failure,
-            )
-        drop_exec_handle(self.held)
-        self.held.hold.ended = True
-        self._wake.set()
 
     def child_ended(self, task: asyncio.Task[Any]) -> None:
         """The door every child task of the hold ends through: its renewal, its listener, its bridge calls.
@@ -271,7 +251,7 @@ class Holder:
         """
         failure = None if task.cancelled() else task.exception()
         if failure is not None:
-            self.stop_on(failure)
+            self.held.end_hold_on(failure)
         self.poke()
 
     async def _renew(self) -> None:
@@ -296,7 +276,7 @@ class Holder:
             entries = await read_stream(key, position or STREAM_START, sessions_settings().stream_block_seconds)
             if entries:
                 position = entries[-1][0]
-                self._wake.set()
+                self.held.hold.wake.set()
 
     async def holds(self) -> bool:
         """Whether this hold still serves the session, a release in progress waited out first."""
@@ -306,7 +286,7 @@ class Holder:
 
     def poke(self) -> None:
         """Wake the holder's drain: a turn ended, or a command was written by this worker."""
-        self._wake.set()
+        self.held.hold.wake.set()
 
     async def until_answered(self, command_id: int, started: asyncio.Future[int | None]) -> None:
         """Return once ``started`` is answered or this holder's task has ended: released or stopped before answering.
@@ -324,7 +304,7 @@ class Holder:
     async def _drain(self) -> None:
         while not self.held.hold.ended:
             self.held.read_stop()
-            self._wake.clear()
+            self.held.hold.wake.clear()
             commands = await pending_commands(self.held.session_id)
             # Another task may have stopped the hold while the queue was read.
             if self.held.hold.ended:
@@ -339,17 +319,22 @@ class Holder:
             if self._may_release() and await self._release():
                 return
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=self._wait_seconds())
+                await asyncio.wait_for(self.held.hold.wake.wait(), timeout=self._wait_seconds())
             except TimeoutError:
                 continue
 
     def _next_act(self, commands: list[Command]) -> tuple[int | None, Coroutine[Any, Any, object]] | None:
         """The drain's one next act, on a command or with ``None`` on work of its own; ``None`` where none is due.
 
-        Once no turn runs the kind's first ``fail`` comes first: a fact about the engine the other commands run under.
-        Then, before any other command, what nothing wants up is ended: the compute of a failure this hold wrote, once,
-        its disks kept; else the one rule's between-turn act, so no command runs on a compute or an engine going down.
+        A running turn the kind reported its engine's end during is stopped first, as a stop is, while its events have
+        not ended. Once no turn runs the kind's first ``fail`` comes first: a fact about the engine the other commands
+        run under. Then, before any other command, what nothing wants up is ended: the compute of a failure this hold
+        wrote, once, its disks kept; else the one rule's act on an engine found gone, or its between-turn act, so no
+        command runs on a compute or an engine going down.
         """
+        turn = self.held.turn
+        if turn is not None and stop_due_at_engine_end(turn) and self._turn_running():
+            return None, stop_turn_at_engine_end(self, turn)
         answered = self._answered(commands)
         if answered is not None:
             return answered.id, finish_answered(self, answered.id)
@@ -358,6 +343,9 @@ class Holder:
             return failing[0].id, self._execute(failing[0])
         if self.held.compute_to_end:
             return None, self._end_failed_compute()
+        if self.held.engine_found_gone and not self._turn_running():
+            turn_due = any(command.kind == "input" for command in commands)
+            return None, engine_gone.decide_engine_found_gone(self, turn_due=turn_due)
         if self._engine_unwanted():
             return None, endings.shutdown_engine_between_turns(self, nothing_more)
         command = self._next(commands)
@@ -442,6 +430,7 @@ class Holder:
             not self.held.hold.stop_told
             and not self._turn_running()
             and not self.held.bridge_calls
+            and not self.held.engine_found_gone
             and not (self.held.engine_up and engine_wanted_between_turns(self.held))
         )
 
@@ -516,9 +505,9 @@ class Holder:
         """Write one event of an engine-originated turn."""
         await engine_turns.emit_for_engine_turn(self, turn, event)
 
-    async def end_engine_turn(self, turn: int) -> None:
-        """End an engine-originated turn's events."""
-        await engine_turns.end_engine_turn(self, turn)
+    async def end_engine_turn(self, turn: int, origin_kind: str | None) -> None:
+        """End an engine-originated turn's events, ``origin_kind`` the event's kind the engine named by its end."""
+        await engine_turns.end_engine_turn(self, turn, origin_kind)
 
     async def open_engine_turn(self, origin: EngineOrigin, frame_id: str) -> int:
         """Open, or take up, an engine-originated turn."""
@@ -531,6 +520,11 @@ class Holder:
         """
         async with self.held.fenced() as write:
             await write.write_command(self.held.session_id, "fail", {"code": code, "message": message})
+        self.poke()
+
+    async def report_engine_gone(self, message: str) -> None:
+        """Take the kind's report that its engine ended and wake the drain for the one rule after it."""
+        await engine_gone.report_engine_gone(self.held, message)
         self.poke()
 
     async def raise_kind_ask(

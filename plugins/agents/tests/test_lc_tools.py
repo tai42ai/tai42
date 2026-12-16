@@ -323,8 +323,8 @@ def test_a_preset_nested_park_with_nothing_chained_is_refused_and_the_door_flows
 
     app = _NestedTools()
     adapted = asyncio.run(preset_structured_tool(_app(app), _preset()))
-    bound = DeliveryAddress(tool="conversation_deliver", context=None, thread_id="bridge:acme:alice")
-    token = set_park_completion(bound.tool, thread_id=bound.thread_id)
+    bound = DeliveryAddress(tool="conversation_deliver", context={"thread": "bridge:acme:alice"})
+    token = set_park_completion(bound.tool, bound.context)
     try:
         with pytest.raises(ToolException, match=r"^Tool 'my_preset' cannot be used inside this run"):
             asyncio.run(adapted.ainvoke({}))

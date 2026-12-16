@@ -1,4 +1,6 @@
-"""A running turn's end as its waiter reads it, and a held session's write and act doors once its hold has ended."""
+"""A running turn's end as its waiter reads it, a held session's write and act doors once its hold has ended, a
+fenced write that fails ending the hold on its failure, and a kind's call marked in flight for its block's span
+alone."""
 
 from __future__ import annotations
 
@@ -7,11 +9,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
+from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.held import Hold, HoldEndedError, RunningTurn
+from tai42_skeleton.sessions.writes import LeaseLostError
 
-from .conftest import held_session, running_turn
+from .conftest import ended_hold, held_session, running_turn
 
 
 def _engine_turn() -> RunningTurn:
@@ -82,7 +86,7 @@ async def test_a_held_session_whose_hold_ended_refuses_a_write_before_any_write(
 ) -> None:
     _, opened = _opened_writes(monkeypatch)
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
-        async with held_session(Hold("t-1", ended=True)).fenced():
+        async with held_session(ended_hold()).fenced():
             pass
     assert opened == []
 
@@ -98,13 +102,57 @@ async def test_a_held_session_whose_hold_goes_on_opens_its_write_fenced_by_its_l
     assert opened == [("t-1", ("s-1",))]
 
 
+def _writes_failing(monkeypatch: pytest.MonkeyPatch, failure: Exception, *, as_it_opens: bool) -> None:
+    """Have ``fenced_write`` raise ``failure`` as it opens, as the fence refuses, or as its transaction commits."""
+
+    @asynccontextmanager
+    async def fenced_write(token: str, fence_ids: tuple[str, ...]) -> AsyncIterator[object]:
+        if as_it_opens:
+            raise failure
+        yield object()
+        raise failure
+
+    monkeypatch.setattr(held_module, "fenced_write", fenced_write)
+
+
+@pytest.mark.parametrize(
+    ("failure", "as_it_opens"),
+    [(ConnectionError("database connection reset"), False), (LeaseLostError("s-1"), True)],
+    ids=["its-transaction-fails", "its-fence-changes-no-row"],
+)
+async def test_a_fenced_write_that_fails_ends_the_hold_on_that_failure_and_raises_it(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, as_it_opens: bool
+) -> None:
+    _writes_failing(monkeypatch, failure, as_it_opens=as_it_opens)
+    hold = Hold("t-1")
+    with pytest.raises(type(failure)) as raised:
+        async with held_session(hold).fenced():
+            pass
+    assert raised.value is failure
+    assert hold.ended
+    assert hold.failure is failure
+    assert hold.wake.is_set()
+
+
+async def test_a_fenced_write_an_ended_hold_refuses_keeps_no_failure_and_wakes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _opened_writes(monkeypatch)
+    hold = ended_hold()
+    with pytest.raises(HoldEndedError):
+        async with held_session(hold).fenced():
+            pass
+    assert hold.failure is None
+    assert not hold.wake.is_set()
+
+
 async def test_a_fork_opened_session_s_view_refuses_a_write_once_its_source_s_hold_ended(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, opened = _opened_writes(monkeypatch)
     source = held_session(Hold("t-1"), session_id="src")
     forked = held_session(source.hold, session_id="frk", held_under="src")
-    source.hold.ended = True
+    source.hold.end()
     with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
         async with forked.fenced():
             pass
@@ -119,7 +167,7 @@ async def test_a_fork_opened_session_s_own_hold_after_the_fork_is_not_ended_by_i
     forked = held_session(source.hold, session_id="frk", held_under="src")
     forked.held_under = None
     await forked.take_a_hold_of_its_own()
-    source.hold.ended = True
+    source.hold.end()
     async with forked.fenced() as opened_write:
         assert opened_write is write
     assert opened == [("t-1", ("frk",))]
@@ -193,8 +241,27 @@ async def test_a_fork_opened_view_s_write_waiting_across_the_fork_s_end_runs_und
     assert not source.hold._writes.locked()
 
 
+async def test_a_wait_behind_the_writes_in_flight_returns_after_the_write_begun_before_it_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order = _ordered_writes(monkeypatch)
+    held = held_session(Hold("t-1"))
+
+    async def write() -> None:
+        async with held.fenced():
+            await asyncio.sleep(0)
+
+    writing = asyncio.create_task(write())
+    await asyncio.sleep(0)
+    await held.after_writes_in_flight()
+    order.append("after the writes in flight")
+    await writing
+    assert order == ["enter ('s-1',)", "exit ('s-1',)", "after the writes in flight"]
+    assert not held.hold._writes.locked()
+
+
 async def test_an_act_an_ended_hold_refuses_is_never_in_flight_through_it() -> None:
-    hold = Hold("t-1", ended=True)
+    hold = ended_hold()
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
         async with held_session(hold).acting():
             pass
@@ -203,7 +270,7 @@ async def test_an_act_an_ended_hold_refuses_is_never_in_flight_through_it() -> N
 
 def test_a_held_session_whose_hold_ended_refuses_an_act() -> None:
     with pytest.raises(HoldEndedError, match=r"^the hold on session s-1 has ended$"):
-        held_session(Hold("t-1", ended=True)).require_hold()
+        held_session(ended_hold()).require_hold()
 
 
 def test_a_held_session_whose_hold_goes_on_allows_an_act() -> None:
@@ -213,6 +280,39 @@ def test_a_held_session_whose_hold_goes_on_allows_an_act() -> None:
 def test_a_fork_opened_session_s_view_refuses_an_act_once_its_source_s_hold_ended() -> None:
     source = held_session(Hold("t-1"), session_id="src")
     forked = held_session(source.hold, session_id="frk", held_under="src")
-    source.hold.ended = True
+    source.hold.end()
     with pytest.raises(HoldEndedError, match=r"^the hold on session frk has ended$"):
         forked.require_hold()
+
+
+def test_an_engine_call_whose_block_raises_is_in_flight_no_more_once_the_raise_leaves_it() -> None:
+    held = held_session(Hold("t-1"))
+    marked: list[str | None] = []
+
+    def start() -> None:
+        with held.engine_call_in_flight("start"):
+            marked.append(held.engine_call)
+            raise RuntimeError("the start raised")
+
+    with pytest.raises(RuntimeError, match=r"^the start raised$"):
+        start()
+    assert marked == ["start"]
+    assert held.engine_call is None
+
+
+async def test_an_engine_call_whose_block_is_cancelled_is_in_flight_no_more_once_the_cancellation_leaves_it() -> None:
+    held = held_session(Hold("t-1"))
+    inside = asyncio.Event()
+
+    async def attach() -> None:
+        with held.engine_call_in_flight("attach"):
+            inside.set()
+            await park_until(asyncio.Event())
+
+    task = asyncio.create_task(attach())
+    await wait_reached(inside, "the attach's block")
+    assert held.engine_call == "attach"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert held.engine_call is None

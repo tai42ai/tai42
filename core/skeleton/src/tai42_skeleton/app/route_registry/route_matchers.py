@@ -4,9 +4,9 @@ A middleware that must answer "which served route covers this request?" — the 
 limiter (charging the matched route's family budget), the body-size cap (honouring the
 matched route's declared bound) and the door deposit (the matched route's door) — compiles
 the committed route generation (the routes the epoch serves) into an ordered table of matchers
-and consults it per request. The compile, the specificity ordering and the control-plane exclusion
-are identical for each; only the per-route payload each cares about differs. That common machinery
-lives here once.
+and consults it per request. The compile, the specificity ordering, the path each route is matched
+on and the control-plane exclusion are identical for each; only the per-route payload each cares
+about differs. That common machinery lives here once.
 
 A :class:`RouteMatcher` carries the path matcher, the methods it answers (HEAD folded in wherever
 GET is), the path template, the static-prefix length that orders the table most-specific
@@ -25,7 +25,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from starlette.routing import compile_path
+from starlette.types import Scope
 
+from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_request_path
 from tai42_skeleton.app.route_registry.generation_view import GenerationView
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 
@@ -54,6 +56,8 @@ class RouteMatcher[T]:
     payload: T
     # Whether the route is held out of the control-plane path spaces, as its serving router holds it.
     control_plane_excluded: bool = False
+    # Whether its serving router matches it on the raw request path, so the table matches it there too.
+    raw_path_matched: bool = False
 
 
 def build_route_matchers[T](
@@ -85,6 +89,7 @@ def build_route_matchers[T](
                 static_prefix_length=len(meta.path) if parameter == -1 else parameter,
                 payload=payload,
                 control_plane_excluded=meta.control_plane_excluded,
+                raw_path_matched=meta.raw_path_matched,
             )
         )
     matchers.sort(key=lambda matcher: (matcher.static_prefix_length, len(matcher.template)), reverse=True)
@@ -101,13 +106,22 @@ class RouteMatcherTable[T]:
             registry, lambda routes: build_route_matchers(routes, project)
         )
 
-    def matcher_for(self, method: str, path: str) -> RouteMatcher[T] | None:
-        """The most specific served route covering this request, or ``None`` when none matches.
+    def matcher_for(self, scope: Scope) -> RouteMatcher[T] | None:
+        """The most specific served route covering the request ``scope``, or ``None`` when none matches.
 
-        A route held out of the control plane never covers a path under a control-plane prefix.
+        ``None`` for a scope with no method. Each route is matched on the path its serving router
+        matches it on; a route held out of the control plane never covers a path under a
+        control-plane prefix.
         """
+        method = scope.get("method")
+        if method is None:
+            return None
+        method = method.upper()
+        decoded_path = decoded_request_path(scope)
+        sent_path = sent_request_path(scope)
         for matcher in self._view.current():
-            if method not in matcher.methods or not matcher.pattern.fullmatch(path):
+            path = sent_path if matcher.raw_path_matched else decoded_path
+            if path is None or method not in matcher.methods or not matcher.pattern.fullmatch(path):
                 continue
             if self._registry.holds_out(path, control_plane_excluded=matcher.control_plane_excluded):
                 continue

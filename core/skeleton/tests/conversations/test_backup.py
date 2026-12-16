@@ -47,7 +47,7 @@ class _RefusingScan:
 
     refused = "revoked"
     error: Exception = IdentityAuthorityError(
-        "access denied: key 'revoked' has no policy", principal="revoked", defect="has no policy"
+        "access denied: key 'revoked' has no policy", principal="revoked", defect="has no policy", noun="key"
     )
 
     def __init__(self) -> None:

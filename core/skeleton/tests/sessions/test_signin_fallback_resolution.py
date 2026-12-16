@@ -22,6 +22,7 @@ from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_kit.sessions.credentials import CredentialUnresolvedError
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.sessions.actor import engine
 from tai42_skeleton.sessions.actor.engine import resolve_credentials
@@ -68,7 +69,7 @@ async def test_a_credential_of_the_connector_is_handed_under_the_setting_s_name(
     monkeypatch.setenv(_SETTING, value)
     held = _held()
 
-    await resolve_credentials(held, None)
+    await resolve_credentials(held, DEPLOYMENT_IDENTITY)
 
     handed = held.credentials[_SETTING]
     assert isinstance(handed, SecretStr)
@@ -96,7 +97,7 @@ async def test_a_value_that_is_no_credential_of_the_connector_refuses_naming_the
     held = _held()
 
     with pytest.raises(CredentialUnresolvedError) as refused:
-        await resolve_credentials(held, None)
+        await resolve_credentials(held, DEPLOYMENT_IDENTITY)
 
     assert str(refused.value) == refusal
     assert held.credentials == {}
@@ -113,7 +114,7 @@ async def test_a_kind_whose_sign_in_connector_is_not_installed_is_refused_by_the
         connector_registry.registrations_fresh(),
         pytest.raises(CredentialUnresolvedError) as refused,
     ):
-        await resolve_credentials(held, None)
+        await resolve_credentials(held, DEPLOYMENT_IDENTITY)
 
     assert str(refused.value) == f"connector {_CONNECTOR_ID} is not installed"
     assert held.credentials == {}

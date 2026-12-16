@@ -2,7 +2,9 @@
 
 The unbound runtime serves calls outside a turn; ``work(work_id)`` binds it to one open work and
 ``open_turn`` returns the runtime bound to an engine-originated turn. A bound runtime's acts are
-attributed to its turn; an act through one whose work or turn has ended is refused.
+attributed to its turn; an act through one whose work or turn has ended is refused. Every refusal raised at a call of
+a runtime or of its bridge is a :class:`~tai42_contract.agent_kinds.errors.HoldEnded` or a
+:class:`~tai42_contract.agent_kinds.errors.RuntimeRefused`, carrying the refusal's text.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from tai42_contract.agent_kinds.connection_entries import ConnectionEntry
 from tai42_contract.agent_kinds.events import KindEvent
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.interactions.models.formats import AnswerFormat
@@ -53,12 +56,15 @@ class BridgeCallResult(BaseModel):
 
 
 class EngineOrigin(BaseModel):
-    """An engine-originated turn's origin: ``kind`` is the vendor's own word for the event, opaque to the platform."""
+    """An engine-originated turn's origin: ``kind`` is the vendor's own word for the event, opaque to the platform.
+
+    ``kind`` is ``None`` where the engine has not named the event's kind by the frame that opens the turn.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     source: Literal["engine"] = "engine"
-    kind: str = Field(min_length=1)
+    kind: str | None = Field(min_length=1)
 
 
 class ToolBridge(Protocol):
@@ -95,7 +101,11 @@ class Asker(Protocol):
         on_expiry: AskExpiryAction,
         frame_id: str,
     ) -> str:
-        """Raise an ask and return its id; ``frame_id`` is the engine frame that asks."""
+        """Raise an ask and return its id; ``frame_id`` is the engine frame that asks.
+
+        A kind's ``answer_format`` is ``text``, ``confirm``, ``select`` or ``form``; ``external`` and ``free`` are never
+        a kind's.
+        """
         ...
 
 
@@ -129,8 +139,12 @@ class TurnRuntime(Asker, Protocol):
         """Write one of the turn's events to the log."""
         ...
 
-    async def end(self) -> None:
-        """End the turn's events, after its ``usage``."""
+    async def end(self, origin_kind: str | None = None) -> None:
+        """End the turn's events, after its ``usage``.
+
+        ``origin_kind`` is the event's kind the engine named by the turn's end, for a turn opened with
+        none; for a turn whose origin names its kind it is read into nothing.
+        """
         ...
 
 
@@ -164,7 +178,19 @@ class SessionRuntime(Asker, Protocol):
 
     @property
     def credentials(self) -> Mapping[str, SecretStr | ResolvedConnection]:
-        """The kind's credential settings' values and its sign-in credential, by setting name or connector id."""
+        """The kind's credential settings' values, its sign-in credential and its shared connections.
+
+        Each by setting name, connector id or connection id.
+        """
+        ...
+
+    @property
+    def connection_entries(self) -> Sequence[ConnectionEntry]:
+        """The entries of the kind's connections setting as validated at this turn's resolution, in the value's order.
+
+        Each is an instance of the kind's declared entry class and its ``connection_id`` a key of
+        ``credentials``; empty where the setting is unset, lists none, or the kind declares none.
+        """
         ...
 
     def work(self, work_id: str) -> WorkRuntime:
@@ -176,7 +202,31 @@ class SessionRuntime(Asker, Protocol):
         ...
 
     async def fail(self, code: str, message: str) -> None:
-        """Record a failure of the kind's outside a turn; the session enters ``failed``."""
+        """Record the kind's own failure outside a turn; the session enters ``failed``.
+
+        Never the end of an engine that was up, which is ``engine_gone``.
+        """
+        ...
+
+    async def engine_gone(self, message: str) -> None:
+        """Report that the engine up under this holder has ended, ``message`` the cause a person reads.
+
+        Called inside a turn or between turns; the compute is kept. A call during ``start`` is refused; one during
+        ``shutdown``, after the holder's shutdown, or a second report of one end changes nothing. A report during
+        ``attach`` makes its answer ``gone``.
+        """
+        ...
+
+    @property
+    def hold_ended(self) -> bool:
+        """Whether the hold this runtime's acts go through has ended.
+
+        From then every act through it is left to the next holder.
+        """
+        ...
+
+    async def wait_hold_end(self) -> None:
+        """Return once the hold this runtime's acts go through has ended, at once where it has."""
         ...
 
 

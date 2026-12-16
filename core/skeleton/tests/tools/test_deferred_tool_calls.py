@@ -257,7 +257,7 @@ async def test_a_key_the_builder_refuses_fails_the_call_with_the_continuation_do
     tools: _Tools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def _disabled(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
-        raise IdentityAuthorityError("access denied", principal=runs_as, defect="is disabled")
+        raise IdentityAuthorityError("access denied", principal=runs_as, defect="is disabled", noun="key")
 
     set_execution_gate(monkeypatch, enable=True)
     monkeypatch.setattr(execution_module, "build_execution_identity", _disabled)

@@ -1,7 +1,8 @@
 """``KindEvent`` — the kind's half of the session's closed event vocabulary.
 
-Every event but ``error`` reports an engine frame and carries its ``frame_id``, the engine's own id,
-opaque to the platform. An ``error`` carries one only where the failure came in a frame the engine sent.
+An event that reports an engine frame carries its ``frame_id``, the engine's own id, opaque to the
+platform. Two report none: an ``error`` of a failure that came from no frame, and a ``usage`` whose
+every figure is ``None``.
 """
 
 from __future__ import annotations
@@ -9,8 +10,6 @@ from __future__ import annotations
 from typing import Annotated, Any, Final, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
-
-_FRAMELESS_EVENTS: Final = frozenset({"error"})
 
 
 class _EventData(BaseModel):
@@ -73,11 +72,15 @@ class WorkFinished(_EventData):
 
 
 class TurnUsage(_EventData):
-    """A turn's (or a work's) figures as the engine reports them."""
+    """A turn's (or a work's) figures as the engine reports them; ``None`` where it reported no value."""
 
-    input_tokens: int = Field(ge=0)
-    output_tokens: int = Field(ge=0)
-    cost_usd: float = Field(ge=0)
+    input_tokens: int | None = Field(ge=0)
+    output_tokens: int | None = Field(ge=0)
+    cost_usd: float | None = Field(ge=0)
+
+    def reports_no_figure(self) -> bool:
+        """Whether every figure is ``None``."""
+        return self.input_tokens is None and self.output_tokens is None and self.cost_usd is None
 
 
 class FailureText(_EventData):
@@ -153,6 +156,12 @@ def _event_name(event_type: type[_KindEventBase]) -> str:
     return event_type.model_fields["event"].default
 
 
+def _reports_no_frame(event: _KindEventBase) -> bool:
+    if isinstance(event, ErrorEvent):
+        return True
+    return isinstance(event, UsageEvent) and event.data.reports_no_figure()
+
+
 #: One event a kind writes: a turn's iterator yields it, a bound runtime's ``emit`` takes it.
 KindEvent = Annotated[
     MessageDeltaEvent
@@ -177,13 +186,13 @@ def kind_event_refusal(kind: str, event: object) -> str | None:
     """The refusal of what ``kind`` emitted, or ``None`` for an event of the vocabulary that carries its frame.
 
     A value that is no ``KindEvent`` is a name outside the vocabulary; an event that reports a frame
-    and carries no ``frame_id`` is refused with its own text.
+    and carries no ``frame_id`` is refused with its own text, a ``usage`` with a figure among them.
     """
     if not isinstance(event, KIND_EVENT_TYPES):
         name = getattr(event, "event", type(event).__name__)
         return f"kind {kind} emitted {name}, which is not in the vocabulary"
     name = _event_name(type(event))
-    if event.frame_id is None and name not in _FRAMELESS_EVENTS:
+    if event.frame_id is None and not _reports_no_frame(event):
         return f"kind {kind} emitted {name} with no frame_id"
     return None
 

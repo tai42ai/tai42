@@ -1,34 +1,34 @@
-"""``ResolvedInput`` — what a kind's ``turn`` receives: the text, and the attachments as files in the turn's inbox."""
+"""``ResolvedInput`` — what a kind's ``turn`` receives: the turn's number and text, at its first run its files."""
 
 from __future__ import annotations
 
-from typing import Self
+from pydantic import BaseModel, ConfigDict, Field
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from tai42_contract.interactions.models.media import MediaKind
 
 
 class ResolvedAttachment(BaseModel):
-    """One attachment as a file under ``/workspace/.inbox/<turn>/`` and its media type."""
+    """One attachment: its file under ``/workspace/.inbox/<turn>/``, its media type, the platform's kind of it."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     path: str = Field(min_length=1)
     media_type: str = Field(min_length=1)
+    kind: MediaKind
 
 
 class ResolvedInput(BaseModel):
-    """An input's text and its attachments as files; at least one of the two is present."""
+    """An input's turn: its number and its text, with its attachments as files at the turn's first run.
+
+    A turn taken up after a lost holder (``attach`` reported ``mid_turn``) carries its text as recorded and no
+    attachment: its files were placed at its first run, and the kind sends a taken-up input nothing again.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    turn: int = Field(ge=1)
     text: str | None = None
     attachments: list[ResolvedAttachment] = Field(default_factory=list[ResolvedAttachment])
-
-    @model_validator(mode="after")
-    def _not_empty(self) -> Self:
-        if self.text is None and not self.attachments:
-            raise ValueError("a resolved input carries text or attachments")
-        return self
 
 
 __all__ = ["ResolvedAttachment", "ResolvedInput"]

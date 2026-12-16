@@ -30,6 +30,7 @@ REAL_E2E_CREDENTIALS.env
 
 # coverage / tool caches
 .coverage
+.coverage.*
 .cache/
 site/
 

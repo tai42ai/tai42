@@ -29,7 +29,7 @@ from tai42_contract.interactions import (
     MediaItem,
     SuspendedInteraction,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, in_virtual_time, poll_until
 
 from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError, ask
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -789,18 +789,21 @@ async def test_delivery_failure_after_recorded_answer_falls_through(wired, monke
     assert hooks.events == []
 
 
+@in_virtual_time
 async def test_hung_delivery_times_out_prunes_and_raises(wired, register_channel):
     # ``deliver`` is one sub-second send attempt bounded by the ask's whole
     # timeout budget; a deliver still running at that deadline is a hung plugin,
     # so the ask fails loudly instead of blocking forever on the send.
+    budget_s = 60.0
+
     class HungChannel(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-            await asyncio.sleep(60)
+            await asyncio.sleep(2 * budget_s)
             return self.outcome(delivery, [])
 
     register_channel("hung", HungChannel())
     with pytest.raises(ChannelDeliveryError, match=r"delivery timed out after .*interaction"):
-        await ask("q", channel="hung", timeout=0.05)
+        await ask("q", channel="hung", timeout=budget_s)
 
     # The persisted question was pruned: nothing open, nothing claimable.
     assert await wired.store.count_open(wired.fake) == 0

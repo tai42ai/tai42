@@ -387,8 +387,8 @@ def _make_stateful_scheduler(
 
         def get_jobs(self, with_times=False):
             if with_times:
-                return [(job, datetime(2030, 1, 1)) for job in store.values()]
-            return list(store.values())
+                return ((job, datetime(2030, 1, 1)) for job in list(store.values()))
+            return iter(list(store.values()))
 
         # ``id`` mirrors the rq-scheduler Scheduler.schedule(..., id=...) signature this fake stands in for.
         def schedule(self, *, scheduled_time, func, args, kwargs, interval, id, meta, **rest):  # noqa: A002

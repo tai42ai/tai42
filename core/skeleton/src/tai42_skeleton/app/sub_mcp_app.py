@@ -18,7 +18,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.plugins import PATH_SEGMENT_SLUG_RE
 from tai42_contract.sub_mcp import RouteConfig
 
-from tai42_skeleton.access_control.path_canon import sent_path_is_canonical, strip_root_path
+from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_path_is_canonical
 from tai42_skeleton.app.epoch import boot_stateless_http
 from tai42_skeleton.app.transport_stream import (
     SessionCallAdmissionMiddleware,
@@ -688,7 +688,7 @@ class SubMcpAppRouter:
 
         # 2. FIND THE SLUG in the path relative to this router's own mount (the mount's
         # ``root_path`` removed, whatever host prefix it carries): "/<slug>/<rest>".
-        route_path = strip_root_path(scope["path"], scope.get("root_path", ""))
+        route_path = decoded_request_path(scope)
         _, _, after_root = route_path.partition("/")
         slug, separator, rest = after_root.partition("/")
         if not slug:

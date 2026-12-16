@@ -43,6 +43,7 @@ class ForkedFrom(BaseModel):
 class SessionRecord(OwnedRecord):
     """One session's record; ``visibility`` is ``private`` and ``enabled`` ``true`` for its whole life.
 
+    ``started_builds`` holds the versions whose builds started since ``built_version`` was last set, oldest first.
     ``open_work`` maps each open work id to the number of the turn that started it.
     """
 
@@ -57,6 +58,7 @@ class SessionRecord(OwnedRecord):
     agent: str
     agent_version: int = Field(ge=1)
     built_version: int | None
+    started_builds: list[int]
     kind: str
     state: SessionState
     keep_running: bool

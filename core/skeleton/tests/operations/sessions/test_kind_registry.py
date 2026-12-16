@@ -8,6 +8,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tai42_contract.agent_kinds import ConnectionEntries, ConnectionsSetting
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
@@ -32,11 +33,12 @@ def test_a_kind_no_item_registers_is_not_installed() -> None:
 def test_a_signin_connector_its_item_ships_registers() -> None:
     kind = NeutralKind(
         "signing",
-        connections_setting="NEUTRAL_CONNECTIONS",
+        connections_setting=ConnectionsSetting(name="NEUTRAL_CONNECTIONS", entries=ConnectionEntries),
         signin_connector="neutral_signin",
         signin_fallback_setting="NEUTRAL_FALLBACK",
     )
-    kind_registry.register_agent_kind(kind, kind_item("signing", connector=SIGNIN_CONNECTOR))
+    item = kind_item("signing", connector=SIGNIN_CONNECTOR, signin_fallback_setting="NEUTRAL_FALLBACK")
+    kind_registry.register_agent_kind(kind, item)
     assert kind_registry.installed_kind("signing") is not None
 
 
@@ -52,7 +54,7 @@ def test_a_signin_connector_its_item_does_not_ship_fails_the_registration() -> N
 def test_a_setting_in_two_roles_fails_the_registration() -> None:
     kind = NeutralKind(
         "doubled",
-        connections_setting="NEUTRAL_SHARED",
+        connections_setting=ConnectionsSetting(name="NEUTRAL_SHARED", entries=ConnectionEntries),
         signin_connector="neutral_signin",
         signin_fallback_setting="NEUTRAL_SHARED",
     )
@@ -60,17 +62,46 @@ def test_a_setting_in_two_roles_fails_the_registration() -> None:
         ValueError,
         match=r"^agent kind doubled: NEUTRAL_SHARED is both its connections setting and its sign-in fall-back$",
     ):
-        kind_registry.register_agent_kind(kind, kind_item("doubled", connector=SIGNIN_CONNECTOR))
+        kind_registry.register_agent_kind(
+            kind, kind_item("doubled", connector=SIGNIN_CONNECTOR, signin_fallback_setting="NEUTRAL_SHARED")
+        )
     assert kind_registry.installed_kind("doubled") is None
 
 
-def test_a_fallback_setting_with_no_signin_connector_fails_the_registration() -> None:
+def test_a_fallback_setting_with_no_signin_connector_its_item_declaring_none_fails_naming_both() -> None:
     kind = NeutralKind("unsigned", signin_fallback_setting="NEUTRAL_FALLBACK")
     with pytest.raises(
-        ValueError, match=r"^agent kind unsigned: signin_fallback_setting NEUTRAL_FALLBACK names no signin_connector$"
+        ValueError,
+        match=(
+            r"^agent kind unsigned: signin_fallback_setting NEUTRAL_FALLBACK names no signin_connector; "
+            r"agent kind unsigned: signin_fallback_setting NEUTRAL_FALLBACK is not declared by its item$"
+        ),
     ):
         kind_registry.register_agent_kind(kind, kind_item("unsigned"))
     assert kind_registry.installed_kind("unsigned") is None
+
+
+def test_a_fallback_setting_its_item_does_not_declare_fails_the_registration() -> None:
+    kind = NeutralKind("signing", signin_connector="neutral_signin", signin_fallback_setting="NEUTRAL_FALLBACK")
+    with pytest.raises(
+        ValueError, match=r"^agent kind signing: signin_fallback_setting NEUTRAL_FALLBACK is not declared by its item$"
+    ):
+        kind_registry.register_agent_kind(kind, kind_item("signing", connector=SIGNIN_CONNECTOR))
+    assert kind_registry.installed_kind("signing") is None
+
+
+def test_a_fallback_setting_its_item_declares_and_the_kind_does_not_name_fails_the_registration() -> None:
+    kind = NeutralKind("signing", signin_connector="neutral_signin")
+    item = kind_item("signing", connector=SIGNIN_CONNECTOR, signin_fallback_setting="NEUTRAL_FALLBACK")
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"^agent kind signing: its item declares signin_fallback_setting NEUTRAL_FALLBACK, "
+            r"which the kind's signin_fallback_setting does not name$"
+        ),
+    ):
+        kind_registry.register_agent_kind(kind, item)
+    assert kind_registry.installed_kind("signing") is None
 
 
 def test_a_skills_path_outside_the_workspace_fails_the_registration() -> None:

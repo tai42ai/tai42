@@ -28,6 +28,7 @@ from tai42_skeleton.storage.ownership import (
     PostgresStoredFileOwnership,
     StoredFileOwnership,
     StoredFileOwnershipStore,
+    StoredFileRecordHomeRefusalError,
 )
 
 from .ownership_check import set_ownership_gate
@@ -113,6 +114,9 @@ class MemoryStoredFileOwnership:
                 return
             self._land(held)
 
+    async def prove_home(self) -> None:
+        """Nothing to prove: memory holds every record."""
+
     def _land(self, held: HeldMemoryRecords) -> None:
         for resource_id in held.removed:
             self.records.pop(resource_id, None)
@@ -140,7 +144,7 @@ class FailingClaimOrHoldLandings(MemoryStoredFileOwnership):
     """The records, whose ``claim_or_hold`` of the keys ``fails`` names fails to land after its block, landing nothing.
 
     ``claim`` names a key with no record, ``hold`` a key with one; every other ``claim_or_hold``,
-    and every hold, is the memory store's.
+    and every hold, is the memory store's. The landing raises :meth:`landing_error`.
     """
 
     LANDING_ERROR = "the records connection was lost at the claim's commit"
@@ -149,12 +153,29 @@ class FailingClaimOrHoldLandings(MemoryStoredFileOwnership):
         super().__init__()
         self._fails = fails
 
+    def landing_error(self) -> Exception:
+        """A lost connection: a landing whose outcome is unknown."""
+        return ConnectionError(self.LANDING_ERROR)
+
     @asynccontextmanager
     async def claim_or_hold(self, resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldMemoryRecords]:
         async with super().claim_or_hold(resource_id, ownership) as claim:
             yield claim
             if (resource_id in claim.records) == (self._fails == "hold"):
-                raise ConnectionError(self.LANDING_ERROR)
+                raise self.landing_error()
+
+
+class HomeRefusedClaimLandings(FailingClaimOrHoldLandings):
+    """The records, whose home refuses the landing of a claimed key's record, landing nothing."""
+
+    HOME_REFUSAL = "the records' home refuses the record's key"
+
+    def __init__(self) -> None:
+        super().__init__("claim")
+
+    def landing_error(self) -> Exception:
+        """The home's refusal: the store wrote nothing."""
+        return StoredFileRecordHomeRefusalError(self.HOME_REFUSAL)
 
 
 class StoredFilesStorage(RecordingStorage):
@@ -252,6 +273,9 @@ class FailingHolds:
         async with self._store.held(resource_ids) as held:
             yield held
         raise ConnectionError(self.EXIT_ERROR)
+
+    async def prove_home(self) -> None:
+        await self._store.prove_home()
 
 
 class HeldStoredFiles(MemoryStoredFileOwnership):

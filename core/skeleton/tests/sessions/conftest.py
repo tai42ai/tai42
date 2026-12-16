@@ -34,10 +34,10 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ManagedSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.time_testing import park_until, poll_until
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tests._process_app import bind_app_with_empty_manifest
 
-from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
@@ -54,7 +54,7 @@ from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 from tai42_skeleton.sessions import address_reply
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
-from tai42_skeleton.sessions.actor import turns
+from tai42_skeleton.sessions.actor import turn_binds, turns
 from tai42_skeleton.sessions.actor.bridge import BridgeEndWriter, BridgeEventWriter, CallEnd
 from tai42_skeleton.sessions.actor.held import HeldSession, Hold, RunningTurn
 from tai42_skeleton.sessions.actor.holder import Holder
@@ -353,6 +353,13 @@ def held_session(
     )
 
 
+def ended_hold() -> Hold:
+    """A hold of token ``t-1`` that has ended."""
+    hold = Hold("t-1")
+    hold.end()
+    return hold
+
+
 def holding_until(monkeypatch: pytest.MonkeyPatch, holder: Holder, ends: asyncio.Event) -> Holder:
     """``holder`` whose hold runs no store work: it renews and listens on nothing and drains until ``ends`` is set."""
 
@@ -378,9 +385,15 @@ async def turn_held_open(world: SessionWorld, text: str, **body: Any) -> tuple[s
 
 
 async def hold_ended(task: asyncio.Task[None]) -> BaseException | None:
-    """What a holder's task ended with, once it ended within ``WAIT_TIMEOUT_S``: its failure, or ``None``."""
-    await poll_until(task.done)
-    assert task.done()
+    """What a holder's task ended with, once it ended and its end was recorded within ``WAIT_TIMEOUT_S``: its
+    failure, or ``None``.
+
+    A task's done callbacks run in the order they were added, so the one added here runs after the end the worker
+    records on its own callback.
+    """
+    recorded = asyncio.Event()
+    task.add_done_callback(lambda _: recorded.set())
+    await wait_reached(recorded, "the holder's recorded end")
     return task.exception()
 
 
@@ -431,6 +444,22 @@ def resolved_connection(*, shared: bool, expires_at: datetime | None = None) -> 
         credential=ConnectionCredential(),
     )
 
+
+#: The bind's cause for a session whose own key is disabled.
+OWN_KEY_DISABLED = "its key is disabled"
+
+
+def own_key_unbound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The session's own identity refused at its bind, as a disabled key is: its door's bind text."""
+
+    async def refused(key: str, *, door: str) -> Any:
+        raise IdentityBindError(door=door, cause=OWN_KEY_DISABLED)
+
+    monkeypatch.setattr(turn_binds, "rebuild_door_identity", refused)
+
+
+#: The ``engine`` door's bind text of a session whose own key is disabled.
+OWN_KEY_UNBOUND = f"the engine door's identity cannot be bound: {OWN_KEY_DISABLED}"
 
 #: The kind's failure its listener writes outside a turn.
 LISTENER_LOST = {"code": "engine_lost", "message": "listener lost"}
@@ -993,6 +1022,7 @@ __all__ = [
     "commands_taken_and_done",
     "commands_taken_by",
     "deltas_published",
+    "ended_hold",
     "engine_turn_left_by_a_lost_holder",
     "fenced_writes_fail",
     "held_session",

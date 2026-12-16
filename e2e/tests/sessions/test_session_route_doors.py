@@ -3,7 +3,8 @@
 A route whose ``agent`` target names a template opens one session per address, owned by the principal of its key, the
 record's ``origin`` the route and the address; two first messages together open one. A route may name a session of
 its owner's instead. The session's turn answers the address through the route's answer delivery; a structured event
-is no input of a session; a thread delete closes the address's session.
+is no input of a session; a thread delete closes the address's session on an agent target, and on a session target
+forgets the thread and leaves the session open.
 """
 
 from __future__ import annotations
@@ -160,3 +161,27 @@ async def test_a_thread_delete_closes_the_address_s_session(
     await api.delete(f"/api/conversations/{route}/thread?{query}")
 
     await event(api, opened["id"], "session.closed")
+
+
+@pytest.mark.parametrize("force", ["false", "true"])
+async def test_a_thread_delete_on_a_session_target_forgets_the_thread_and_leaves_the_session_open(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], force: str
+) -> None:
+    key = person_key(ownership_stack, uniq)
+    api = key.api(ownership_stack.base_url())
+    agent = await template(api, uniq)
+    session = await api.post("/api/sessions", json={"agent": agent})
+    await state(api, session["id"], "idle")
+    route = uniq("route-delete-session").replace("_", "-")
+    await api_route(api, route, "session", session["id"], key.key_id)
+    sent = await route_message(api, route, uniq("end-user"), "hi", wait_seconds=0)
+    await event(api, session["id"], "turn.ended")
+
+    query = urlencode({"thread_id": sent["thread_id"], "force": force})
+    deleted = await api.delete(f"/api/conversations/{route}/thread?{query}")
+
+    assert deleted["removed"] >= 1
+    refused = await refusal_of(api, "GET", f"/api/conversations/{route}/messages/{sent['message_id']}")
+    assert refused == (404, f"conversation record not found: {sent['message_id']!r}")
+    await state(api, session["id"], "idle")
+    assert await events_named(api, session["id"], "session.closed") == []

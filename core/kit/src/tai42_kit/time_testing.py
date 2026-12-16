@@ -4,8 +4,9 @@ Its waits are for what it caused; the window is how long an event it must not se
 
 A wait for something the test caused polls up to one generous bound, ``WAIT_TIMEOUT_S``, so it fails only
 on a hang. A verdict on a duration the product keeps runs on a virtual clock, where the duration is exact
-whatever the host's speed. :func:`host_time_breaks` finds the waits that take no bound, the waits and verdicts
-bounded on the host clock by a number, and the waits that return silently at the one bound.
+whatever the host's speed. :func:`host_time_break_lines` finds in a file, and :func:`host_time_breaks` in a tree,
+the waits that take no bound, the waits and verdicts bounded on the host clock by a number, and the waits that
+return silently at the one bound.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import selectors
 import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -28,6 +29,7 @@ __all__ = [
     "VirtualClockEventLoop",
     "condition_holds_within_bound",
     "condition_holds_within_bound_blocking",
+    "host_time_break_lines",
     "host_time_breaks",
     "in_virtual_time",
     "park_until",
@@ -266,6 +268,11 @@ class _OneSpelling(ast.NodeTransformer):
             elif isinstance(node, ast.ImportFrom) and node.module in _READ_MODULES:
                 for alias in node.names:
                     self._members[alias.asname or alias.name] = (node.module, alias.name)
+
+    @property
+    def respells(self) -> bool:
+        """Whether some name of the file reads otherwise than it is spelled."""
+        return bool(self._members) or any(name != module for name, module in self._modules.items())
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
         if node.id in self._modules:
@@ -594,27 +601,28 @@ def _breaks(node: ast.stmt | ast.expr, elapsed_names: frozenset[str], reach: _Re
     return False
 
 
-def _host_time_break_lines(
-    node: ast.AST, elapsed_names: frozenset[str], *, on_virtual_clock: bool, reach: _Reach
-) -> Iterator[int]:
+def _break_lines_below(node: ast.AST, elapsed_names: frozenset[str], reach: _Reach) -> Iterator[int]:
+    """The lines of ``node`` and below it that break the host-time rule; a function on the virtual clock has none."""
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-        on_virtual_clock = on_virtual_clock or _runs_on_virtual_clock(node)
+        if _runs_on_virtual_clock(node):
+            return
         elapsed_names = elapsed_names | _elapsed_names(node)
         reach = _Reach(function=node.name)
-        if not on_virtual_clock:
-            yield from _deadline_lines(node)
-    elif not on_virtual_clock and isinstance(node, ast.stmt | ast.expr) and _breaks(node, elapsed_names, reach):
+        yield from _deadline_lines(node)
+    elif isinstance(node, ast.stmt | ast.expr) and _breaks(node, elapsed_names, reach):
         yield node.lineno
     bounded = reach.bounded or _is_bounding_call(node, ("wait_for",))
     in_timeout = reach.in_timeout or _opens_a_timeout_block(node)
-    awaited = [id(part) for part in _awaited_parts(node)] if reach.awaited or isinstance(node, ast.Await) else []
+    awaited = {id(part) for part in _awaited_parts(node)} if reach.awaited or isinstance(node, ast.Await) else set()
     for child in ast.iter_child_nodes(node):
-        child_reach = replace(reach, bounded=bounded, in_timeout=in_timeout, awaited=id(child) in awaited)
-        yield from _host_time_break_lines(child, elapsed_names, on_virtual_clock=on_virtual_clock, reach=child_reach)
+        child_reach = _Reach(
+            function=reach.function, bounded=bounded, in_timeout=in_timeout, awaited=id(child) in awaited
+        )
+        yield from _break_lines_below(child, elapsed_names, child_reach)
 
 
-def host_time_breaks(root: Path) -> list[str]:
-    """Every ``<path>:<line>`` under ``root`` that breaks the host-time rule.
+def host_time_break_lines(path: Path) -> list[int]:
+    """The lines of the Python file at ``path`` that break the host-time rule, in order.
 
     A break is a wait with no bound; a wait or a verdict bounded on the host clock by a number written out; or a wait
     that returns silently at the one bound (a ``.join`` given ``WAIT_TIMEOUT_S``; an ``asyncio.wait`` given a bound
@@ -648,11 +656,17 @@ def host_time_breaks(root: Path) -> list[str]:
     A site inside a function decorated ``in_virtual_time``, or inside one that calls ``run_on_virtual_clock``,
     runs on the virtual clock, where a bound is a verdict on product time, and is no site.
     """
-    sites: list[str] = []
-    for path in sorted(root.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        tree = _OneSpelling(tree).visit(tree)
-        relative = path.relative_to(root)
-        lines = _host_time_break_lines(tree, frozenset(), on_virtual_clock=False, reach=_Reach())
-        sites.extend(f"{relative}:{line}" for line in sorted(set(lines)))
-    return sites
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    spelling = _OneSpelling(tree)
+    if spelling.respells:
+        tree = spelling.visit(tree)
+    return sorted(set(_break_lines_below(tree, frozenset(), _Reach())))
+
+
+def host_time_breaks(root: Path) -> list[str]:
+    """Every ``<path>:<line>`` under ``root`` that breaks the host-time rule (:func:`host_time_break_lines`)."""
+    return [
+        f"{path.relative_to(root)}:{line}"
+        for path in sorted(root.rglob("*.py"))
+        for line in host_time_break_lines(path)
+    ]

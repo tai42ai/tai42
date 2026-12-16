@@ -1,7 +1,7 @@
 """The credentials a session's turn is handed, resolved fresh before each turn.
 
 * The fake kind: each credential setting under its name, and each shared connection its
-  ``connections_setting`` lists under the connection's id, the turn's row naming it ``shared``; a listed id
+  ``connections_setting``'s entries list under the connection's id, the turn's row naming it ``shared``; a listed id
   naming a connection that is not shared, or naming none, refuses the turn ``credential_unresolved`` with
   the resolver's text, the input unrun and the session as it was.
 * The kind with a sign-in connector, its credential in its one order: the owner's own connection under the
@@ -64,6 +64,11 @@ def _settings(stack: TaiStack, values: Mapping[str, str]) -> Iterator[None]:
         stack.restart_with_env(dict.fromkeys(values))
 
 
+def _entries(*connection_ids: str) -> str:
+    """The fake kind's connections setting's value listing ``connection_ids``."""
+    return json.dumps([{"connection_id": connection_id} for connection_id in connection_ids])
+
+
 async def _connected(api: ApiClient, *, shared: bool = False) -> str:
     """A ``form`` connection of the sign-in connector made by ``api``'s principal, shared with everyone where asked."""
     record = await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-sign-in-token"})
@@ -95,7 +100,7 @@ async def test_a_listed_shared_connection_is_handed_under_its_id_and_named_on_th
     shared = await _connected(root, shared=True)
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
-    values = {FAKE_KIND_SETTING: "e2e-fake-kind-key", FAKE_KIND_CONNECTIONS_SETTING: json.dumps([shared])}
+    values = {FAKE_KIND_SETTING: "e2e-fake-kind-key", FAKE_KIND_CONNECTIONS_SETTING: _entries(shared)}
     try:
         with _settings(sessions_stack, values):
             session_id, handed = await credentials_handed(api, agent)
@@ -112,7 +117,7 @@ async def test_a_listed_connection_that_is_not_shared_refuses_the_turn_with_the_
     api = person(sessions_stack, uniq)
     private = await _connected(api)
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
-    with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: json.dumps([private])}):
+    with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(private)}):
         session_id, refusal = await _refused(api, agent)
         assert refusal == f"setting {FAKE_KIND_CONNECTIONS_SETTING} names connection {private}, which is not shared"
         await close(api, session_id)
@@ -124,7 +129,7 @@ async def test_a_listed_id_naming_no_connection_refuses_the_turn_with_the_resolv
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, kind_settings=REPORT_CREDENTIALS)
     absent = uniq("absent-connection")
-    with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: json.dumps([absent])}):
+    with _settings(sessions_stack, {FAKE_KIND_CONNECTIONS_SETTING: _entries(absent)}):
         session_id, refusal = await _refused(api, agent)
         owner = (await api.get(f"/api/sessions/{session_id}"))["owner"]
         assert refusal == f"no connection for {absent}: {owner} has none and the deployment shares none"

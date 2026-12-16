@@ -61,6 +61,9 @@ from tai42_agents.claude_code.engine.protocol import (
     UpFrame,
 )
 
+from ._fetch_nothing import fetch_nothing
+from ._waits import DEADLINE_SECONDS
+
 BOUND = 262144
 
 # Each down frame beside the members its JSON holds, ``v`` and ``type`` apart.
@@ -293,10 +296,6 @@ def _store_nothing(path: str, data: bytes) -> None:
     raise AssertionError(f"spilled {len(data)} bytes to {path}")
 
 
-async def _fetch_nothing(path: str) -> bytes:
-    raise AssertionError(f"read {path}")
-
-
 def _down(data: bytes) -> DownFrame | None:
     async def read() -> DownFrame | None:
         return await read_down_frame(_stream(data))
@@ -304,9 +303,7 @@ def _down(data: bytes) -> DownFrame | None:
     return asyncio.run(read())
 
 
-def _up(
-    data: bytes, *, bound: int = BOUND, fetch: Callable[[str], Awaitable[bytes]] = _fetch_nothing
-) -> UpFrame | None:
+def _up(data: bytes, *, bound: int = BOUND, fetch: Callable[[str], Awaitable[bytes]] = fetch_nothing) -> UpFrame | None:
     async def read() -> UpFrame | None:
         return await read_up_frame(_stream(data), max_body_bytes=bound, fetch=fetch)
 
@@ -478,10 +475,10 @@ def test_an_up_length_over_the_bound_is_the_fault_before_any_body_is_read() -> N
     async def read() -> None:
         stream = asyncio.StreamReader()
         stream.feed_data(b"262145\n")
-        await read_up_frame(stream, max_body_bytes=BOUND, fetch=_fetch_nothing)
+        await read_up_frame(stream, max_body_bytes=BOUND, fetch=fetch_nothing)
 
     with pytest.raises(ProtocolFault) as fault:
-        asyncio.run(asyncio.wait_for(read(), timeout=5))
+        asyncio.run(asyncio.wait_for(read(), timeout=DEADLINE_SECONDS))
     assert str(fault.value) == "a frame's length over the bound of 262144 bytes: 262145"
     assert fault.value.read == b"262145\n"
 

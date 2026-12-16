@@ -22,7 +22,12 @@ class LocalStorageSettings(TaiBaseSettings):
         ),
     )
     create_dirs: bool = Field(
-        default=True, description="Whether missing parent directories are created when a file is written."
+        default=True,
+        description=(
+            "Whether missing parent directories are created when a file is written and removed when a delete "
+            "empties them. Off, the store makes and removes no directory a key needs: the operator makes every "
+            "such directory; the store's own directory of partial uploads stays its own."
+        ),
     )
 
 

@@ -22,7 +22,11 @@ from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations import templates as templates_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as storage_router
-from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_registration
+from tai42_skeleton.storage.ownership import (
+    StoredFileOwnership,
+    StoredFileRecordHomeRefusalError,
+    stored_file_registration,
+)
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 from tai42_skeleton.storage.stored_files import StoredFileRecordLandingError, StoredFileRecordsRemovalError
 
@@ -33,6 +37,7 @@ from .._fakes.owner_share import record_held_checks, record_key_checks, record_s
 from .._fakes.stored_file_ownership import (
     FailingClaimOrHoldLandings,
     HeldMemoryRecords,
+    HomeRefusedClaimLandings,
     MemoryStoredFileOwnership,
     install_stored_file_ownership,
 )
@@ -570,6 +575,19 @@ async def test_a_create_whose_record_fails_to_land_after_its_object_write_raises
     assert isinstance(caught.value.__cause__, ConnectionError)
     assert await _stored().list() == ["a.txt"]
     assert unlanded.records == {}
+
+
+@_WRITE_DOORS
+async def test_a_create_whose_record_the_home_refuses_removes_its_object_and_raises_the_refusal(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, door: Callable[..., Awaitable[Any]]
+) -> None:
+    refused = install_stored_file_ownership(monkeypatch, HomeRefusedClaimLandings())
+
+    with pytest.raises(StoredFileRecordHomeRefusalError, match=f"^{HomeRefusedClaimLandings.HOME_REFUSAL}$"):
+        await door("alice", "a.txt")
+
+    assert await _stored().list() == []
+    assert refused.records == {}
 
 
 class _SlowWrite:

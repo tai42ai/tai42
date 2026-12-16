@@ -23,13 +23,13 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.session_driving import (
-    FIRST_REPLICA,
     TAKE_OVER_DEADLINE,
     attach_acknowledged,
     close,
     engine_acts,
     event,
     event_names,
+    holding_process,
     input_reply,
     lose_the_holder,
     opened,
@@ -233,12 +233,13 @@ async def test_a_source_holder_stopped_by_its_fence_writes_nothing_more_on_the_f
     forked = (await holding.post(f"/api/sessions/{source}/fork", json={}))["id"]
     wait_for_held_call(tmp_path, "fork")
     # The source's holder stalls inside kind.fork past its lease; the other replica's walk runs the fork on.
-    stack.freeze(FIRST_REPLICA)
+    holder = holding_process(stack)
+    stack.freeze(holder)
     try:
         await event(other, forked, "session.opened", deadline=TAKE_OVER_DEADLINE)
         await event(other, source, "session.forked")
     finally:
-        stack.thaw(FIRST_REPLICA)
+        stack.thaw(holder)
     release_held_call(tmp_path)
 
     async def stalled_fork_ran() -> bool:

@@ -2,9 +2,10 @@
 
 An input runs only on a session that has not ended when its turn would start: the wake, the build,
 the engine's start and the credentials' placement it needs come first, each of them dropping the
-input where it fails, and the input is taken in the write of its ``turn.started``, where a kind's ``fail``
-pending then is executed instead and drops it. Every event the kind yields is checked against the
-vocabulary; a ``message.delta`` reaches the live stream alone.
+input where it fails, or ``engine gone`` in the write of the kind's report of its engine's end during them, and the
+input is taken in the write of its ``turn.started``, where a kind's ``fail`` pending then is executed instead and
+drops it. Every event the kind yields is checked against the vocabulary; a ``message.delta`` reaches the live stream
+alone.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sessions import SessionInput
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 
-from tai42_skeleton.authz.execution import rebuild_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
 from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor.address_replies import (
@@ -45,6 +46,8 @@ from tai42_skeleton.sessions.actor.bridge import (
 from tai42_skeleton.sessions.actor.compute import StepFailedError, wake_compute
 from tai42_skeleton.sessions.actor.engine import place_credentials, resolve_credentials
 from tai42_skeleton.sessions.actor.engine import start_engine as start_engine_rule
+from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
+from tai42_skeleton.sessions.actor.engine_step import EngineStep, needing_engine
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     command_done,
@@ -56,15 +59,20 @@ from tai42_skeleton.sessions.actor.failure import (
     nothing_more,
     write_error,
 )
-from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind
+from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnBind
 from tai42_skeleton.sessions.actor.inbox import resolve_attachments
 from tai42_skeleton.sessions.actor.started_turns import answer_started
 from tai42_skeleton.sessions.actor.turn_binds import turn_bind
-from tai42_skeleton.sessions.actor.turn_end import TurnEnd, reported_usage, write_turn_end
-from tai42_skeleton.sessions.actor.turn_stop import stop_turn
+from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, reported_usage, write_turn_end
+from tai42_skeleton.sessions.actor.turn_stop import (
+    ENGINE_GONE_CAUSE,
+    stop_due_at_engine_end,
+    stop_turn,
+    stopped_at_engine_end,
+)
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import has_ended, state_read
-from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input
+from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input, read_input_in
 from tai42_skeleton.sessions.log import LoggedEvent, bridge_result_of
 from tai42_skeleton.sessions.queue import Command
 from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
@@ -82,14 +90,15 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def dropping(holder: Holder, command: Command, row: InputRecord, cause: str) -> Ending:
-    """The ending that drops the input: taken in the same write as its ``input.dropped``.
+def dropping(holder: Holder, command: Command, cause: str) -> Ending:
+    """The ending that drops the input, read in the write: taken in the same write as its ``input.dropped``.
 
     The command is done in that write where the input answers to no address, else once its line is sent
     (:func:`~tai42_skeleton.sessions.actor.address_replies.finish_answered`).
     """
 
     async def ending(write: SessionWrite) -> None:
+        row = await read_input_in(write, command.payload["input_id"])
         await write.take(command.id, holder.held.token)
         await write.append(holder.held.session_id, 0, "input.dropped", {**row.echo(), "cause": cause})
         if row.reply_to is None:
@@ -98,92 +107,130 @@ def dropping(holder: Holder, command: Command, row: InputRecord, cause: str) -> 
     return ending
 
 
-async def _drop(holder: Holder, command: Command, row: InputRecord, cause: str) -> None:
-    async with holder.held.fenced() as write:
-        await dropping(holder, command, row, cause)(write)
-    answer_started(command.id, None)
-
-
 async def execute_input(holder: Holder, command: Command) -> None:
-    """Run the input's turn, or drop it where the session ended or a step before its turn fails."""
+    """Run the input's turn, or drop it where the session ended or a step before its turn fails.
+
+    The whole execution up to the turn's start is the step needing the engine.
+    """
     held = holder.held
-    row = await read_input(command.payload["input_id"])
+    async with needing_engine(held, dropping(holder, command, ENGINE_GONE_CAUSE)) as step:
+        row = await read_input(command.payload["input_id"])
+        turn = await _step_to_turn(holder, command, row, step)
+    if turn is None:
+        answer_started(command.id, None)
+        return
+    answer_started(command.id, turn.number)
+    try:
+        resolved = await resolve_attachments(
+            held, turn.number, SessionInput(text=row.text, attachments=row.attachments)
+        )
+    except Exception as exc:
+        await write_error(held, turn.number, "turn_failed", str(exc) or type(exc).__name__)
+        await end_turn(holder, turn, usage=None, failed=True)
+        return
+    await launch_turn(holder, turn, resolved)
+
+
+async def _step_to_turn(holder: Holder, command: Command, row: InputRecord, step: EngineStep) -> RunningTurn | None:
+    """The input's step: its identity, the wake, the build, the engine and the credentials; its turn, or ``None``."""
+    identity = await _input_identity(holder, command, row, step)
+    if identity is None:
+        return None
+    drop_failed = step.ending(dropping(holder, command, "failed"))
+    if not await ready_for_turn(holder, drop_failed):
+        return None
+    if await credentials_for_turn(holder, command, identity, step, drop_failed, done=row.reply_to is None) is not None:
+        return None
+    return await _start_turn(holder, command, row, identity, step)
+
+
+async def _input_identity(holder: Holder, command: Command, row: InputRecord, step: EngineStep) -> Any | None:
+    """The identity the input's turn runs under; ``None`` where the step ended at its reads.
+
+    It ends dropping the input where the session ended or the input's key is revoked; where the owner cannot be bound,
+    the command is left unapplied and the session fails, the failure written alone where the step ended already.
+    """
+    held = holder.held
     record = await held.reread()
     if has_ended(record, _now()):
-        await _drop(holder, command, row, "expired" if state_read(record, _now()) == "expired" else "closed")
-        return
+        cause = "expired" if state_read(record, _now()) == "expired" else "closed"
+        await step.end(held, dropping(holder, command, cause))
+        return None
     key_identity = None
     if row.key is not None:
         key_identity = await rebuild_execution_identity(row.key)
         if key_identity is None:
-            await _drop(holder, command, row, "key revoked")
-            return
-    identity = key_identity or await rebuild_execution_identity(record.owner)
+            await step.end(held, dropping(holder, command, "key revoked"))
+            return None
+    identity = key_identity
     if identity is None:
-        message = f"the owner {record.owner} of session {held.session_id} cannot be bound"
-        answers = row.reply_to is not None
-        async with held.fenced() as write:
-            await command_unapplied(command, held.token, "owner_unbound", message, done=not answers)(write)
-        ending = nothing_more if answers else command_done(command, held.token)
-        await fail_session(held, "input_failed", message, ending)
-        answer_started(command.id, None)
-        return
-    drop_failed = dropping(holder, command, row, "failed")
-    if not await ready_for_turn(holder, drop_failed):
-        answer_started(command.id, None)
-        return
-    if await credentials_for_turn(holder, command, identity, drop_failed, done=row.reply_to is None) is not None:
-        answer_started(command.id, None)
-        return
-    await _start_turn(holder, command, row, identity)
+        try:
+            identity = await rebuild_door_identity(record.owner, door=row.door)
+        except IdentityBindError as unbound:
+            message = str(unbound)
+            answers = row.reply_to is not None
+            finished_elsewhere = step.taken or answers
+            await step.end(held, command_unapplied(command, held.token, "owner_unbound", message, done=not answers))
+            ending = nothing_more if finished_elsewhere else command_done(command, held.token)
+            await fail_session(held, "input_failed", message, ending)
+            return None
+    if step.taken:
+        return None
+    return identity
 
 
 async def credentials_for_turn(
-    holder: Holder, command: Command, identity: Any, ending: Ending, *, done: bool = True
+    holder: Holder, command: Command, identity: Any, step: EngineStep, ending: Ending, *, done: bool = True
 ) -> str | None:
     """Resolve the kind's credentials fresh and have the kind place them; the refusal's text, or ``None``.
 
     A resolution that refuses leaves the command unapplied with its ``error {code: "credential_unresolved"}`` —
     done unless ``done`` is false — and the session as it is; a placement that fails on a session that has not
-    ended fails it with ``ending``.
+    ended fails it with ``ending``. Each is the ``step``'s ending; a step the kind's report of its engine's end ended
+    is refused as an engine that ended before the turn opened.
     """
     held = holder.held
     try:
         await resolve_credentials(held, identity)
     except CredentialUnresolvedError as exc:
-        async with held.fenced() as write:
-            await command_unapplied(command, held.token, CREDENTIAL_UNRESOLVED, str(exc), done=done)(write)
-        return str(exc)
+        await step.end(held, command_unapplied(command, held.token, CREDENTIAL_UNRESOLVED, str(exc), done=done))
+        return ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else str(exc)
     if not await place_credentials(held, holder.runtime, ending):
-        return failed_refusal(await failed_code(held))
+        return ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else failed_refusal(await failed_code(held))
     return None
 
 
 async def ready_for_turn(holder: Holder, ending: Ending) -> bool:
-    """Wake the compute and build where needed, then bring the engine up; ``False`` where a step failed."""
+    """Wake the compute and build where needed, then bring the engine up.
+
+    ``False`` where the step ended: a failure, or the step taken at the kind's report of its engine's end.
+    """
     held = holder.held
     try:
         await wake_compute(held, failure_code="wake_failed")
-        await build_workspace(holder, failure_code="wake_failed", previous_version=held.record.built_version)
+        await build_workspace(holder, failure_code="wake_failed", built_from=held.record)
     except StepFailedError as failure:
         await fail_session(held, failure.code, failure.message, ending)
         return False
     return await start_engine_rule(held, holder.runtime, ending)
 
 
-async def _start_turn(holder: Holder, command: Command, row: InputRecord, identity: Any) -> None:
+async def _start_turn(
+    holder: Holder, command: Command, row: InputRecord, identity: Any, step: EngineStep
+) -> RunningTurn | None:
+    """Take the input in the write of its ``turn.started``; ``None`` where the step ended before it."""
     held = holder.held
     reach = await compute_tool_reach(held.template.tools, identity)
     held.read_stop()
     async with held.fenced() as write:
+        if step.taken:
+            return None
         record = await held.reread(write)
         if has_ended(record, await write.now()):
-            await dropping(holder, command, row, "expired")(write)
-            answer_started(command.id, None)
-            return
-        if await execute_pending_fail(held, write, dropping(holder, command, row, "failed")):
-            answer_started(command.id, None)
-            return
+            await step.ending(dropping(holder, command, "expired"))(write)
+            return None
+        if await execute_pending_fail(held, write, step.ending(dropping(holder, command, "failed"))):
+            return None
         number = await next_turn_number(write, held.session_id)
         principal = identity.principal if identity.principal is not None else held.record.owner
         turn = RunningTurn(
@@ -197,6 +244,7 @@ async def _start_turn(holder: Holder, command: Command, row: InputRecord, identi
             started_at=_now(),
             address=input_address(row),
         )
+        step.started(turn)
         await open_turn_row(write, held.session_id, turn)
         await write.take(command.id, held.token)
         await write.set_input_turn(row.input_id, number)
@@ -206,18 +254,19 @@ async def _start_turn(holder: Holder, command: Command, row: InputRecord, identi
     await held.reread()
     held.turn_binds[number] = TurnBind(door=row.door, identity=identity, reach=reach)
     held.turn = turn
-    answer_started(command.id, number)
-    try:
-        resolved = await resolve_attachments(held, number, SessionInput(text=row.text, attachments=row.attachments))
-    except Exception as exc:
-        await write_error(holder.held, number, "turn_failed", str(exc) or type(exc).__name__)
-        await end_turn(holder, turn, usage=None, failed=True)
+    return turn
+
+
+async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput) -> None:
+    """Run the input's turn on the kind in the turn's own task.
+
+    A turn the kind reported its engine's end during before its launch is ended at once as the stop ends it, with its
+    usage as the log holds it, and ``kind.turn`` is never called.
+    """
+    if stop_due_at_engine_end(turn):
+        usage = await logged_usage(holder.held.session_id, turn.number)
+        await end_turn(holder, turn, usage=usage, failed=False)
         return
-    _launch_turn(holder, turn, resolved)
-
-
-def _launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput) -> None:
-    """Run the input's turn on the kind in the turn's own task."""
     turn.task = asyncio.create_task(_run_turn(holder, turn, holder.held.kind.turn(holder.runtime, resolved)))
 
 
@@ -285,7 +334,7 @@ async def _run_turn(holder: Holder, turn: RunningTurn, events: Any) -> None:
 def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
     """Record ``failure`` as the turn's and end the hold on it: the next holder finishes the turn from the log."""
     turn.failure = failure
-    holder.stop_on(failure)
+    holder.held.end_hold_on(failure)
 
 
 async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_id: str | None) -> TokenUsage | None:
@@ -332,37 +381,34 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
 
 
 def turn_ended_data(turn: RunningTurn, duration_ms: int) -> dict[str, Any]:
-    """The turn's ``turn.ended`` data: whether it was stopped, its cause where its stop names one, its length."""
+    """The turn's ``turn.ended`` data: whether stopped, its stop's cause, its length, its end's origin kind.
+
+    The cause is written where its stop names one, the origin kind where its open named none and its end names one.
+    """
     data: dict[str, Any] = {"stopped": turn.stopped, "duration_ms": duration_ms}
     if turn.ended_cause is not None:
         data["cause"] = turn.ended_cause
+    if turn.ended_origin_kind is not None:
+        data["origin"] = {"source": "engine", "kind": turn.ended_origin_kind}
     return data
 
 
 async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | None, failed: bool) -> None:
     """End the turn the holder runs (``write_turn_end``) and settle it, then wake the holder.
 
-    A turn that answers to an address has its command done once what it owes the address is sent
-    (``finish_answered``). The turn is settled whether its end succeeds or raises; what it raised fails the turn
-    (``fail_turn``) and is raised.
+    From here the turn's events have ended: no stop step runs on it. A turn that answers to an address has its command
+    done once what it owes the address is sent (``finish_answered``). The turn is settled whether its end succeeds or
+    raises; what it raised fails the turn (``fail_turn``) and is raised.
     """
     held = holder.held
+    turn.events_ended = True
     duration_ms = int((_now() - turn.started_at).total_seconds() * 1000)
+
+    def read_end() -> TurnEnd:
+        return _turn_end(held, turn, duration_ms, usage=usage, failed=failed)
+
     try:
-        await write_turn_end(
-            held,
-            TurnEnd(
-                number=turn.number,
-                command_id=turn.command_id,
-                run_id=turn.run_id,
-                ended=turn_ended_data(turn, duration_ms),
-                outcome="aborted" if turn.stopped else ("error" if failed else "success"),
-                asks_cause=turn.stop_cause if turn.stopped else ("failed" if failed else "stopped"),
-                usage=usage,
-                connections=list(held.credential_record),
-                done=turn.address is None,
-            ),
-        )
+        await write_turn_end(held, turn, read_end)
         if turn.address is not None:
             await finish_answered(holder, turn.command_id, finals_sent=turn.answered)
     except Exception as exc:
@@ -374,8 +420,35 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
     holder.poke()
 
 
-async def resume_turn(holder: Holder, number: int) -> None:
-    """Take up the input's turn the engine still runs after a lost holder: its events read on through ``turn``."""
+def _turn_end(
+    held: HeldSession, turn: RunningTurn, duration_ms: int, *, usage: TokenUsage | None, failed: bool
+) -> TurnEnd:
+    """The turn's end as its end write reads it.
+
+    A turn the kind reported its engine's end during ends stopped for it, unless a door stopped it.
+    """
+    if turn.engine_gone_message is not None:
+        stopped_at_engine_end(turn)
+    return TurnEnd(
+        number=turn.number,
+        command_id=turn.command_id,
+        run_id=turn.run_id,
+        ended=turn_ended_data(turn, duration_ms),
+        outcome="aborted" if turn.stopped else ("error" if failed else "success"),
+        asks_cause=turn.stop_cause if turn.stopped else ("failed" if failed else "stopped"),
+        usage=usage,
+        connections=list(held.credential_record),
+        done=turn.address is None,
+    )
+
+
+async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
+    """Hold the input's turn a lost holder left open, before the compute is read: the input its launch runs.
+
+    Each final the turn wrote is sent again at the hold, whether the turn then goes on or ends. A turn gone on with is
+    handed the input's text as recorded and no attachment: its files were placed at the turn's start, so nothing is
+    resolved or placed in the inbox.
+    """
     held = holder.held
     row = await input_of_turn(held.session_id, number)
     if row is None:
@@ -394,7 +467,7 @@ async def resume_turn(holder: Holder, number: int) -> None:
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
-    _launch_turn(holder, turn, ResolvedInput(text=row.text) if row.text is not None else ResolvedInput(text=""))
+    return ResolvedInput(turn=number, text=row.text)
 
 
 async def _taken_command_of(session_id: str, input_id: str) -> int:
@@ -526,11 +599,12 @@ __all__ = [
     "execute_input",
     "execute_stop",
     "fail_turn",
+    "hold_input_turn",
+    "launch_turn",
     "logged_bridge_result",
     "next_turn_number",
     "open_turn_row",
     "ready_for_turn",
-    "resume_turn",
     "turn_ended_data",
     "turn_run_id",
     "write_kind_event",

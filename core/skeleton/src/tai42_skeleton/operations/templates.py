@@ -30,6 +30,8 @@ fleet report and an unconfirmed worker is logged loudly.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from jinja2 import TemplateError
 from pydantic import BaseModel
 from tai42_contract.app import tai42_app
@@ -185,7 +187,11 @@ async def upload_template(path: str, content: str) -> dict:
     try:
         _, report = await broadcast_after_change(
             EvictTemplate(op="evict_template", path=key),
-            lambda: write_stored_file(key, lambda: manager.upload_template(path=key, content=content)),
+            lambda: write_stored_file(
+                key,
+                lambda: manager.upload_template(path=key, content=content),
+                lambda: manager.delete_object(key, standing=nullcontext()),
+            ),
         )
     except StoragePathConflictError as exc:
         raise path_conflict_refusal("upload template", key, exc) from exc

@@ -25,6 +25,7 @@ provides:
       - key: E2E_FAKE_SIGNIN_FALLBACK
         secret: true
         stands_for: deployment
+    signin_fallback_setting: E2E_FAKE_SIGNIN_FALLBACK
     connector:
       id: e2e_kind_signin
       ways:

@@ -35,6 +35,7 @@ def _record(**over: object) -> dict[str, object]:
         "agent": "assistant",
         "agent_version": 2,
         "built_version": None,
+        "started_builds": [],
         "kind": "neutral",
         "state": "idle",
         "keep_running": False,
@@ -78,6 +79,18 @@ def test_a_record_reads_and_is_read_only() -> None:
     assert record.open_work == {"w-1": 1}
     with pytest.raises(ValidationError):
         record.state = "running"  # type: ignore[misc]
+
+
+def test_a_record_reads_the_versions_whose_builds_started_oldest_first() -> None:
+    record = SessionRecord.model_validate(_record(built_version=1, started_builds=[2, 1]))
+    assert record.started_builds == [2, 1]
+
+
+def test_a_record_without_the_versions_whose_builds_started_is_refused() -> None:
+    fields = _record()
+    del fields["started_builds"]
+    with pytest.raises(ValidationError, match="started_builds"):
+        SessionRecord.model_validate(fields)
 
 
 def test_a_record_refuses_a_state_outside_the_eight() -> None:

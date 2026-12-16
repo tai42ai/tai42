@@ -1,6 +1,7 @@
 """The template version a session runs: the pinned version's document on every turn until a version move, read again
-after a take-over, and the build that follows ``built_version`` — run again at the next wake where a move's build
-failed, handed the version the workspace was built from.
+after a take-over, and the build that follows ``built_version`` and ``started_builds`` — after a move whose build
+failed part-way, handed the built version's document then the failed build's, at the next wake, at a move to a third
+version and at a move back to the version before.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_driving import (
     TAKE_OVER_DEADLINE,
     close,
@@ -29,13 +31,13 @@ pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-k
 REPORTING = {"report_template": True}
 
 
-async def test_a_move_s_failed_build_runs_again_at_the_next_wake_from_the_built_version(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api = person(sessions_stack, uniq)
+async def _v2_failed_part_way(api: ApiClient, uniq: Callable[[str], str]) -> tuple[str, str]:
+    """A session opened on v1, its open's build handed no document, whose move to v2 failed in its build; the
+    template's name and the session's id."""
     agent = await template(api, uniq)
     session_id = await opened(api, agent)
-    assert (await api.get(f"/api/sessions/{session_id}"))["built_version"] == 1
+    detail = await api.get(f"/api/sessions/{session_id}")
+    assert (detail["built_version"], detail["started_builds"]) == (1, [])
     assert await session_file(api, session_id, ".previous-build") == b"none"
 
     script = {"fail_at": "build", "fail_calls": [1], "fail_text": "the build broke"}
@@ -46,13 +48,49 @@ async def test_a_move_s_failed_build_runs_again_at_the_next_wake_from_the_built_
     failed = await event(api, session_id, "session.failed")
     assert failed["data"] == {"code": "wake_failed", "message": "the build broke"}
     detail = await state(api, session_id, "failed")
-    assert (detail["agent_version"], detail["built_version"]) == (2, 1)
+    assert (detail["agent_version"], detail["built_version"], detail["started_builds"]) == (2, 1, [2])
+    return agent, session_id
 
+
+async def _built(api: ApiClient, session_id: str, version: int, instructions: bytes) -> None:
+    """The session built at ``version``, handed v1's document then the failed v2's."""
+    detail = await api.get(f"/api/sessions/{session_id}")
+    assert (detail["agent_version"], detail["built_version"], detail["started_builds"]) == (version, version, [])
+    assert await session_file(api, session_id, "AGENTS.md") == instructions
+    assert await session_file(api, session_id, ".previous-build") == b"1,2"
+
+
+async def test_a_move_s_failed_build_runs_again_at_the_next_wake_handed_the_built_and_the_failed_versions(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    _, session_id = await _v2_failed_part_way(api, uniq)
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "hello"})
     await event(api, session_id, "turn.ended")
-    assert (await api.get(f"/api/sessions/{session_id}"))["built_version"] == 2
-    assert await session_file(api, session_id, "AGENTS.md") == b"v2"
-    assert await session_file(api, session_id, ".previous-build") == b"1"
+    await _built(api, session_id, 2, b"v2")
+    await close(api, session_id)
+
+
+async def test_a_move_to_a_third_version_after_a_failed_build_is_handed_the_built_and_the_failed_versions(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    agent, session_id = await _v2_failed_part_way(api, uniq)
+    await api.post(f"/api/agents/{agent}/versions", json={"kind": "e2e-fake-kind", "instructions": "v3"})
+    await api.post(f"/api/sessions/{session_id}/agent-version", json={"version": 3})
+    await event(api, session_id, "session.agent_version")
+    await _built(api, session_id, 3, b"v3")
+    await close(api, session_id)
+
+
+async def test_a_move_back_to_the_built_version_after_a_failed_build_builds_it_again(
+    sessions_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = person(sessions_stack, uniq)
+    _, session_id = await _v2_failed_part_way(api, uniq)
+    await api.post(f"/api/sessions/{session_id}/agent-version", json={"version": 1})
+    await event(api, session_id, "session.agent_version")
+    await _built(api, session_id, 1, b"Answer in one line.")
     await close(api, session_id)
 
 

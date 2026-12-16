@@ -9,12 +9,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from fastmcp.exceptions import ToolError
-from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.agent_kinds import HoldEnded, RuntimeRefused, SessionRuntime
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import engine_turns, turns
+from tai42_skeleton.sessions.writes import LeaseLostError
 
 from .conftest import (
     ENGINE_ORIGIN,
@@ -24,6 +24,7 @@ from .conftest import (
     listener_fails,
     next_holder_executes_the_fail,
     pending_fails,
+    taken_by_another_worker,
     the_first_append_of_fails,
 )
 
@@ -103,7 +104,7 @@ async def test_a_kind_s_failure_its_listener_writes_while_the_placement_before_a
     session_id = await world.opened(keep_running=True)
     runtime = world.runtime
     _failing_where_the_credentials_are_placed(world, monkeypatch)
-    with pytest.raises(ToolError, match=r"^session failed \(engine_lost\)$"):
+    with pytest.raises(RuntimeRefused, match=r"^session failed \(engine_lost\)$"):
         await runtime.open_turn(ENGINE_ORIGIN, "fe1")
     await world.released(session_id)
     names = await _failed_once(world, session_id)
@@ -119,7 +120,7 @@ async def test_a_kind_s_failure_landing_before_an_engine_turn_starts_is_executed
     session_id = await world.opened(keep_running=True)
     runtime = world.runtime
     _failing_where_the_reach_is_computed(world, monkeypatch, engine_turns)
-    with pytest.raises(ToolError, match=r"^session failed \(engine_lost\)$"):
+    with pytest.raises(RuntimeRefused, match=r"^session failed \(engine_lost\)$"):
         await runtime.open_turn(ENGINE_ORIGIN, "fe1")
     await world.released(session_id)
     names = await _failed_once(world, session_id)
@@ -192,7 +193,21 @@ async def test_a_kind_s_failure_whose_ending_raises_in_an_engine_turn_s_write_ra
     runtime = world.runtime
     _failing_where_the_reach_is_computed(world, monkeypatch, engine_turns)
     _ending_raising(monkeypatch, engine_turns, "_refused_by_failure", RuntimeError("the ending's write failed"))
-    with pytest.raises(ToolError, match=r"^engine turn fe1 was lost with its worker$"):
+    with pytest.raises(HoldEnded, match=r"^engine turn fe1 was lost with its worker$"):
         await runtime.open_turn(ENGINE_ORIGIN, "fe1")
     await _left_pending_with_no_turn(world, caplog, session_id)
     assert "error" not in await world.event_names(session_id)
+
+
+async def test_a_kind_s_failure_through_a_hold_whose_lease_another_took_is_refused_with_the_lease_s_text(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    runtime = world.runtime
+    await taken_by_another_worker(session_id)
+    lost = rf"^the lease on session {session_id} is no longer this holder's$"
+    with pytest.raises(HoldEnded, match=lost) as refused:
+        await runtime.fail("engine_lost", "the engine broke")
+    assert isinstance(refused.value.__cause__, LeaseLostError)
+    await world.released(session_id)
+    assert await pending_fails(session_id) == []

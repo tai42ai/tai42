@@ -154,3 +154,21 @@ async def test_a_fire_error_of_a_schedule_not_stored_writes_nothing(stored_sched
     assert await store.set_fire_error("gone", _REFUSAL) is False
     assert await store.set_fire_error("gone", None) is False
     assert not stored_schedule.exists(rq_settings().rq_job_key("gone"))
+
+
+# rq-scheduler 0.14.0 reads a zset score through the deprecated ``datetime.utcfromtimestamp``.
+@pytest.mark.filterwarnings("ignore:datetime.datetime.utcfromtimestamp:DeprecationWarning")
+async def test_the_listing_of_a_written_schedule_reads_the_real_scheduler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """rq-scheduler's ``get_jobs`` is a one-pass iterator: the listing still reads every stored schedule."""
+    import fakeredis
+
+    monkeypatch.setattr(schedule_store, "client_ctx", client_ctx_yielding(fakeredis.FakeRedis()))
+    store = schedule_store.RqScheduleStore()
+    await store.write(_record())
+
+    (listed,) = await store.read_all()
+    assert listed.name == "nightly"
+    assert listed.cadence == _HOURLY
+    assert listed.kwargs[rq_settings().tool_name_arg] == "sample_tool"
+    assert listed.error is None
+    assert listed.next_run_at_ts is not None

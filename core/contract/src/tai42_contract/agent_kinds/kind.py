@@ -11,6 +11,7 @@ from typing import Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict
 
 from tai42_contract.agent_kinds.acknowledged import Acknowledged
+from tai42_contract.agent_kinds.connection_entries import ConnectionsSetting
 from tai42_contract.agent_kinds.events import KindEvent
 from tai42_contract.agent_kinds.inputs import ResolvedInput
 from tai42_contract.agent_kinds.outcomes import AskOutcome, RewindResult, ShutdownResult
@@ -39,11 +40,12 @@ class AgentKind(Protocol):
     """One kind of agent, registered by the import of its item's module.
 
     ``skills_path`` is relative to ``/workspace`` and stays inside it; ``signin_connector`` names a
-    connector the kind's own item ships; no setting is named in two of ``credential_settings``,
-    ``connections_setting`` and ``signin_fallback_setting``. ``connections_setting`` is ``None`` for
-    an engine that uses no shared connection. ``engine_hosts`` answers ``[]`` for an engine that runs
-    outside the session or dials nothing; ``remove`` and ``state_lifetime_seconds`` are ``None`` for a
-    kind that keeps nothing of a session outside its two disks.
+    connector the kind's own item ships; ``signin_fallback_setting`` is the one its item declares;
+    no setting is named in two of ``credential_settings``, ``connections_setting.name`` and
+    ``signin_fallback_setting``. ``connections_setting`` is ``None`` for an engine that uses no
+    shared connection. ``engine_hosts`` answers ``[]`` for an engine that runs outside the session
+    or dials nothing; ``remove`` and ``state_lifetime_seconds`` are ``None`` for a kind that keeps
+    nothing of a session outside its two disks.
     """
 
     @property
@@ -72,8 +74,8 @@ class AgentKind(Protocol):
         ...
 
     @property
-    def connections_setting(self) -> str | None:
-        """The setting whose value is the list of the shared connections' ids the engine uses."""
+    def connections_setting(self) -> ConnectionsSetting | None:
+        """The setting whose value lists the shared connections the engine uses, and its entries' schema."""
         ...
 
     @property
@@ -105,8 +107,12 @@ class AgentKind(Protocol):
         """The kind's engine base plus the template's ``environment``, with the image user's ``home_path``."""
         ...
 
-    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: AgentTemplate | None) -> None:
-        """Write the kind's files for ``template``; ``previous`` is the version the last build wrote, if any."""
+    async def build(self, rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
+        """Write the kind's files for ``template``.
+
+        ``previous`` holds the documents whose files may stand in the workspace: the one the last completed build
+        wrote, then each version a build started since and did not finish, oldest first; ``[]`` where no build wrote.
+        """
         ...
 
     async def start(self, rt: SessionRuntime) -> None:
@@ -118,7 +124,10 @@ class AgentKind(Protocol):
         ...
 
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
-        """Re-establish the listener to an engine already up, acknowledging what the log holds."""
+        """Re-establish the listener to an engine already up, acknowledging what the log holds.
+
+        A report of the engine's end during the call (``rt.engine_gone``) is read as ``gone``.
+        """
         ...
 
     def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
@@ -138,11 +147,22 @@ class AgentKind(Protocol):
         ...
 
     async def rewind(self, rt: SessionRuntime, turn: int) -> RewindResult:
-        """Resume the engine from before ``turn`` started; a refusal raises with the kind's text."""
+        """Resume the engine from before ``turn`` started; a refusal raises with the kind's text.
+
+        Idempotent: a call again for the same turn finishes an act left unfinished and reports a finished
+        one's result, nothing done twice. A refusal before anything of the act moved leaves the
+        conversation and the files as they were; one after the engine ended inside the act, or where the
+        kind cannot read what the act left, names in its text what may have moved and that a rewind to
+        the same turn finishes it. The engine's end itself is ``rt.engine_gone``, never ``rt.fail``.
+        """
         ...
 
     async def shutdown(self, rt: SessionRuntime) -> ShutdownResult:
-        """Bring the engine down."""
+        """Bring the engine down; idempotent.
+
+        The engine's end here is the shutdown's own work, reported in its result: a ``rt.engine_gone``
+        during the call changes nothing.
+        """
         ...
 
 
