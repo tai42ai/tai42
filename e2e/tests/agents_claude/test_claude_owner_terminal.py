@@ -2,9 +2,9 @@
 scripted: a template that asks for the terminal on a session whose sign-in is not the Claude sign-in, a connection's
 or the deployment's credential, has its turn's ``remote_control_refused`` with the engine's whole text, the turn going
 on, a template that does not ask has no such error, and Claude Code's own refusal at a Claude sign-in's connect the
-turn's ``remote_control_refused`` with its whole text, the turn going on. The kind's text where Claude Code does not
-answer the start within the deadline is no outside act's: Claude Code answers it at once, and the plugin's unit tests
-hold it."""
+turn's ``remote_control_refused`` with its whole text, the turn going on; a rewind starts no terminal, and the next
+message does. The kind's text where Claude Code does not answer the start within the deadline is no outside act's:
+Claude Code answers it at once, and the plugin's unit tests hold it."""
 
 from __future__ import annotations
 
@@ -18,8 +18,10 @@ from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_driving import close, person, state
 from tai42_e2e.stack import TaiStack
 
+from ._claude_conversation import CHECKPOINTS, rewound, said
 from ._claude_support import (
     DONE,
+    claude_code_pids,
     claude_session,
     kind_events,
     login_connected,
@@ -98,4 +100,24 @@ async def test_a_terminal_claude_code_refuses_at_a_login_s_connect_is_the_turn_s
     assert refused == [{"code": "remote_control_refused", "message": _REFUSED_BY_CLAUDE_CODE}]
     assert events[-2] == ("message.final", {"text": "done", "structured": None})
     await state(api, session_id, "idle")
+    await close(api, session_id)
+
+
+async def test_a_rewind_on_a_login_starts_no_terminal_and_the_next_message_does(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api = await login_connected(stack, uniq)
+    session_id = await claude_session(api, uniq, keep_running=True, kind_settings={**_ASKS, **CHECKPOINTS})
+    place_login(stack, session_id)
+    await said(api, llm_stub, session_id, "one", "two")
+
+    assert await rewound(api, session_id, 2) is True
+    assert claude_code_pids(stack, session_id) == []
+    llm_stub.script([DONE])
+    number = await sent_turn(api, session_id, "three")
+    await turn_ended(api, session_id, number)
+    # A terminal the rewind started would have been refused too, and the engine, still up, says it on this turn.
+    refused = [data for name, data in await kind_events(api, session_id, number) if name == "error"]
+    assert refused == [{"code": "remote_control_refused", "message": _REFUSED_BY_CLAUDE_CODE}]
     await close(api, session_id)
