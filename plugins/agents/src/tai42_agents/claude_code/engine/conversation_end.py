@@ -65,7 +65,9 @@ def read_cut_rows(transcript: Transcript) -> frozenset[str]:
     at_entry: dict[str, int] = {}
     for at, entry in enumerate(transcript.entries):
         match entry:
-            case {"type": "last-prompt", "cutUuid": str(first_dropped)} if first_dropped in at_entry:
+            case {"type": record_type, "cutUuid": str(first_dropped)} if (
+                record_type == _RECORD_TYPE and first_dropped in at_entry
+            ):
                 rows = transcript.entries[at_entry[first_dropped] : at]
                 dropped.update(row["uuid"] for row in rows if isinstance(row.get("uuid"), str))
             case {"uuid": str(uuid)}:
