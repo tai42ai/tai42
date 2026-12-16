@@ -35,7 +35,7 @@ class Hold:
     ) -> None:
         self.runtime = FakeSessionRuntime(credentials=credentials, connection_entries=entries)
         self.reported: list[str] = []
-        self.home = SessionHome()
+        self.session_home = SessionHome()
         self.delivery = Delivery(
             self.runtime,
             DeliveryActs(
@@ -64,7 +64,7 @@ class Hold:
     async def placed(self) -> tuple[dict[str, str], dict[str, Any]]:
         """Place with an engine that takes the frame; the files written, and the frame."""
         handle = await self.opened()
-        placing = asyncio.create_task(place_credentials(self.runtime, self.delivery, self.home))
+        placing = asyncio.create_task(place_credentials(self.runtime, self.delivery, self.session_home))
         frame = await read(handle)
         send(handle, TakenFrame(id=frame.pop("id")))
         await asyncio.wait_for(placing, DEADLINE_SECONDS)

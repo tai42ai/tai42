@@ -68,7 +68,7 @@ def runtime(*, scrubs: bool = False) -> FakeSessionRuntime:
 
 
 async def started(hold: Hold) -> FakeExecHandle:
-    starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.home))
+    starting = asyncio.create_task(start_engine(hold.runtime, hold.delivery, hold.session_home))
     relay = await hold.relay(HELLO)
     assert (await read(relay))["type"] == "attach"
     await starting
@@ -89,7 +89,7 @@ def result(frame_id: str, *errors: FrameError) -> ShutdownResultFrame:
 
 
 async def failure_of(hold: Hold) -> str | None:
-    return (await shut_down_engine(hold.runtime, hold.delivery, hold.home)).failure
+    return (await shut_down_engine(hold.runtime, hold.delivery, hold.session_home)).failure
 
 
 def nothing_reported(hold: Hold) -> bool:

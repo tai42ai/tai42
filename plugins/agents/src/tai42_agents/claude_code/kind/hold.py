@@ -152,7 +152,7 @@ class Hold:
         #: The relays the hold's frames go and come through.
         self.delivery = delivery
         #: The session's home, read once through each sandbox handle of the hold.
-        self.home = SessionHome()
+        self.session_home = SessionHome()
         self._figures = TurnFigures()
         self._requests = EngineRequests(
             delivery, runtime_of_turn=self._runtime_of_turn, runtime_of_work=self._runtime_of_work

@@ -52,7 +52,7 @@ class Hold:
         self.acted: list[object] = []
         self.reports: list[tuple[str, str]] = []
         self.act_error: Exception | None = None
-        self.home = SessionHome()
+        self.session_home = SessionHome()
         self.delivery = Delivery(
             runtime,
             DeliveryActs(

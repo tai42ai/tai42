@@ -60,7 +60,7 @@ def refusal(credentials: Mapping[str, SecretStr | ResolvedConnection], entries: 
 
     async def scenario(hold: Hold) -> None:
         with pytest.raises(CredentialPlacementError) as raised:
-            await place_credentials(hold.runtime, hold.delivery, hold.home)
+            await place_credentials(hold.runtime, hold.delivery, hold.session_home)
         assert [call.argv for call in hold.runtime.sandbox.execs] == [HOME_READ]
         assert (await hold.opened()).written.empty()
         refusals.append(str(raised.value))
@@ -172,7 +172,7 @@ def test_the_files_are_one_exec_that_removes_the_others_before_the_engine_is_tol
             return exited(0)
 
         hold.runtime.sandbox.on_exec = _writes
-        placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery, hold.home))
+        placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery, hold.session_home))
         frame = await read(handle)
         assert not placing.done()
         send(handle, TakenFrame(id=frame["id"]))
@@ -208,7 +208,7 @@ def test_the_options_are_composed_as_the_settings_now_read(monkeypatch: pytest.M
 
 def test_with_no_engine_up_the_files_are_written_and_the_next_one_is_told() -> None:
     async def scenario(hold: Hold) -> None:
-        await place_credentials(hold.runtime, hold.delivery, hold.home)
+        await place_credentials(hold.runtime, hold.delivery, hold.session_home)
         assert hold.files() == {"ANTHROPIC_API_KEY": "s"}
         assert (await read(await hold.opened()))["type"] == "credentials"
 
@@ -218,7 +218,7 @@ def test_with_no_engine_up_the_files_are_written_and_the_next_one_is_told() -> N
 def test_an_engine_that_ends_before_it_read_the_files_leaves_them_placed() -> None:
     async def scenario(hold: Hold) -> None:
         handle = await hold.opened()
-        placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery, hold.home))
+        placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery, hold.session_home))
         await read(handle)
         handle.exit(0)
         (await asyncio.wait_for(hold.runtime.sandbox.started.get(), DEADLINE_SECONDS)).exit(REFUSED)
@@ -231,7 +231,7 @@ def test_an_engine_that_ends_before_it_read_the_files_leaves_them_placed() -> No
 def test_relays_that_fail_before_the_files_are_read_raise() -> None:
     async def scenario(hold: Hold) -> None:
         handle = await hold.opened()
-        placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery, hold.home))
+        placing = asyncio.create_task(place_credentials(hold.runtime, hold.delivery, hold.session_home))
         await read(handle)
         handle.send(b"no frame\n")
         with pytest.raises(DeliveryEndedError) as raised:
@@ -246,7 +246,7 @@ def test_files_that_cannot_be_written_are_not_told_of() -> None:
         handle = await hold.opened()
         hold.runtime.sandbox.on_exec = lambda call: exited(2, "no space")
         with pytest.raises(SessionCommandError, match=r"failed \(2\): no space$"):
-            await place_credentials(hold.runtime, hold.delivery, hold.home)
+            await place_credentials(hold.runtime, hold.delivery, hold.session_home)
         assert handle.written.empty()
 
     run(SIGNED_IN, scenario)
