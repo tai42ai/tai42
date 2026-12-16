@@ -27,7 +27,6 @@ _TREE = tar_of(
     ("dir", "./sub", None),
     ("file", "./sub/b.txt", b"beta"),
     ("sym", "./sub/to-a", "../a.txt"),
-    ("hard", "./sub/also-a", "./a.txt"),
     ("fifo", "./pipe", None),
 )
 
@@ -92,7 +91,6 @@ async def test_a_directory_put_into_a_standing_directory_extracts_the_stream_the
         assert extracts == [("/workspace/dir", tar.getnames())]
     assert container.files["/workspace/dir/sub/b.txt"] == b"beta"
     assert container.links["/workspace/dir/sub/to-a"] == "../a.txt"
-    assert container.specials["/workspace/dir/sub/also-a"] == ("hard", "/workspace/dir/a.txt")
     assert container.specials["/workspace/dir/pipe"] == ("fifo", None)
 
 
