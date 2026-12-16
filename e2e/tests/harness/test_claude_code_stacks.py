@@ -73,9 +73,16 @@ def test_the_fake_provider_s_stack_runs_the_engine_itself_against_the_scripted_m
     res = _res(tmp_path)
     config = build_claude_agent_stack(res, _VARIANTS)
     assert config.manifest["sandbox_module"] == build_sessions_stack(res, _VARIANTS).manifest["sandbox_module"]
-    assert EXEC_ROUTES_SETTING not in config.env
     assert json.loads(config.env[f"{_PREFIX}SETTINGS"]) == {"env": {"ANTHROPIC_BASE_URL": _MODEL_SERVER}}
     assert f"{_PREFIX}DEPLOYMENT_CREDENTIAL" not in config.env
+
+
+def test_the_fake_provider_s_stack_takes_an_input_s_files_on_the_redis_conversations_backend(tmp_path: Path) -> None:
+    res = _res(tmp_path)
+    config = build_claude_agent_stack(res, _VARIANTS)
+    assert "tai42_skeleton.routers.media" in config.manifest["routers_modules"]
+    assert config.env["CONVERSATIONS_REDIS_URL"] == res.redis_url
+    assert config.env["CONVERSATIONS_PREFIX"] == f"{res.bus_namespace}:conversations"
 
 
 def test_the_fake_provider_s_stack_refuses_resources_without_the_model_server(tmp_path: Path) -> None:

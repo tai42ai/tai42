@@ -196,13 +196,20 @@ def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) ->
 def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The sessions stack with the ``claude_code`` kind over the fake provider: a session runs the engine and
     Claude Code as they ship, their model calls reaching the scripted model server (``res.anthropic_base_url``)
-    through the deployment's Claude Code settings. A case's credential is its owner's connection, of any value.
-    Access control is on (``seed_auth=True``)."""
+    through the deployment's Claude Code settings. A case's credential is its owner's connection, of any value, and
+    its input's files come through the media door, on the redis conversations backend. Access control is on
+    (``seed_auth=True``)."""
     if res.anthropic_base_url is None:
         raise RuntimeError("build_claude_agent_stack requires resources.anthropic_base_url, the scripted model server")
     base = _build_claude_code_sessions_stack(res, variants)
     settings = {"env": {"ANTHROPIC_BASE_URL": res.anthropic_base_url}}
-    return replace(base, name="claude-agent", env={**base.env, "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps(settings)})
+    env = {
+        **base.env,
+        "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps(settings),
+        "CONVERSATIONS_REDIS_URL": res.redis_url,
+        "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
+    }
+    return replace(base, name="claude-agent", env=env)
 
 
 def build_deep_agent_durable_stack(res: StackResources, variants: Variants) -> StackConfig:
