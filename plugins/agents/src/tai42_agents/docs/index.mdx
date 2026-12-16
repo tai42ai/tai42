@@ -377,8 +377,8 @@ home's `.claude.json`, the plugins it loads and, under the Claude sign-in, the c
 signed-in claude.ai account. The `tai42` server lists the platform's tools the session
 reaches, by the template's `tools`, each with its full description and argument schema. A call of
 one runs on the platform as the act of the turn, or of the background work whose agent made it, and
-the platform's own checks decide whether it may run: Claude Code asks no person about one, except
-in plan mode, or where a `permissions.ask` rule of the settings it loads names the tool. A change to
+the platform's own checks decide whether it may run: outside plan mode, Claude Code asks no person
+about one unless the settings it loads say to, by a `permissions.ask` rule or a hook. A change to
 the session's tools reaches Claude Code at its next restart.
 
 ### Hosts the engine dials
