@@ -6,10 +6,8 @@ httpx-level mock cannot reach it). Guard policy is injected per test.
 
 from __future__ import annotations
 
-import errno
 import http.server
 import json
-import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -26,29 +24,16 @@ from tai42_kit.net import (
     guarded_request,
 )
 from tai42_kit.net.url_guard import UrlGuardError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from .conftest import enable_url_guard, record_async_clients
 
+# The pause between the drip mode's bytes: the slow body the server sends, cut short when the server stops.
+_DRIP_PAUSE_S = 0.2
+
 
 class _Handler(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def setup(self) -> None:
-        super().setup()
-        server: Any = self.server
-        with server.connections_lock:
-            server.connections.add(self.connection)
-
-    def finish(self) -> None:
-        server: Any = self.server
-        try:
-            super().finish()
-        finally:
-            with server.connections_lock:
-                server.connections.discard(self.connection)
-
     def _route(self) -> None:
         server: Any = self.server
         length = int(self.headers.get("Content-Length") or 0)
@@ -75,7 +60,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             for _ in range(20):
-                if server.stopping.wait(0.2):
+                if server.stopping.wait(_DRIP_PAUSE_S):
                     return
                 try:
                     self.wfile.write(b"x")
@@ -84,7 +69,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
             return
         if mode == "silent":
-            server.stopping.wait(3)
+            server.stopping.wait(WAIT_TIMEOUT_S)
             return
         payload: bytes = server.payload
         self.send_response(server.status)
@@ -110,10 +95,6 @@ class _Server:
         self.base_url = f"http://127.0.0.1:{server.server_address[1]}"
 
     @property
-    def open_connections(self) -> int:
-        return _open_connections(self._server)
-
-    @property
     def listening(self) -> bool:
         return self._server.socket.fileno() != -1
 
@@ -132,15 +113,12 @@ class _Server:
 
 @asynccontextmanager
 async def _loopback_server() -> AsyncIterator[_Server]:
-    """A loopback server whose exit stops it and ends every connection it served, whatever the release does.
+    """A loopback server whose exit stops it and joins its handlers, whatever the release does.
 
-    The test loop's kit clients are released first, closing the connections they keep alive; any
-    connection still open is then shut, so ``server_close`` joins every handler thread.
+    Each connection ends with its response; the silent and drip modes end on ``stopping``.
     """
     srv: Any = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = False
-    srv.connections = set()
-    srv.connections_lock = threading.Lock()
     srv.stopping = threading.Event()
     srv.requests = []
     srv.mode = "plain"
@@ -157,28 +135,7 @@ async def _loopback_server() -> AsyncIterator[_Server]:
         finally:
             srv.stopping.set()
             srv.shutdown()
-            poll_until_blocking(lambda: not thread.is_alive())
-            srv.socket.close()  # the listening socket closes before any handler is waited on
-            _shut_served_connections(srv)
-            poll_until_blocking(lambda: _open_connections(srv) == 0)  # server_close joins handlers unbounded
             srv.server_close()
-
-
-def _open_connections(srv: Any) -> int:
-    """The connections the server's handlers still serve."""
-    with srv.connections_lock:
-        return len(srv.connections)
-
-
-def _shut_served_connections(srv: Any) -> None:
-    """Shut every connection a handler still serves, so a handler waiting to read the next request ends."""
-    with srv.connections_lock:
-        for connection in srv.connections:
-            try:
-                connection.shutdown(socket.SHUT_RDWR)
-            except OSError as error:
-                if error.errno != errno.ENOTCONN:  # a connection its peer already reset is shut
-                    raise
 
 
 @pytest.fixture
@@ -374,7 +331,7 @@ async def test_refusal_and_timeout_text_carry_no_query(monkeypatch: pytest.Monke
     assert "query-secret" not in _chain_text(timed_out.value)
 
 
-async def test_the_server_stops_and_ends_its_connections_when_the_release_fails(
+async def test_the_server_stops_when_the_release_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fail_release() -> None:
@@ -382,7 +339,7 @@ async def test_the_server_stops_and_ends_its_connections_when_the_release_fails(
 
     async def request_once(target: _Server) -> dict[str, int]:
         response = await guarded_request("GET", f"{target.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
-        return {"status": response.status, "open_connections": target.open_connections}
+        return {"status": response.status}
 
     release = release_loop_bound_resources
     _allow_loopback(monkeypatch)
@@ -393,7 +350,7 @@ async def test_the_server_stops_and_ends_its_connections_when_the_release_fails(
         with pytest.raises(RuntimeError, match="release failed"):
             async with _loopback_server() as served:
                 seen = await request_once(served)
-        assert seen == {"status": 200, "open_connections": 1}
+        assert seen == {"status": 200}
         assert served is not None
         assert not served.listening
     finally:

@@ -24,9 +24,11 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Coroutine, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final
+
+from tai42_kit.process_existence import process_group_exists
 
 from .codec import ProtocolFault, read_down_frame, read_up_frame, write_down_frame
 from .engine_log import direct_output, with_last_lines
@@ -242,7 +244,7 @@ def _guard(daemon: int, ending: set[int]) -> None:
     _signal_group(daemon, signal.SIGTERM)
     os.waitpid(daemon, 0)
     deadline = time.monotonic() + _LEFT_GRACE_SECONDS
-    while _signal_group(daemon, 0):
+    while process_group_exists(daemon):
         # One that ended and that nobody reaps is here until the deadline as well.
         if time.monotonic() > deadline:
             _signal_group(daemon, signal.SIGKILL)
@@ -250,13 +252,10 @@ def _guard(daemon: int, ending: set[int]) -> None:
         time.sleep(_LEFT_POLL_SECONDS)
 
 
-def _signal_group(group: int, number: int) -> bool:
-    """Whether a process of the group was there to be signalled."""
-    try:
+def _signal_group(group: int, number: int) -> None:
+    """Send ``number`` to the group; a group with no process left has nothing to signal."""
+    with suppress(ProcessLookupError):
         os.killpg(group, number)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 def _leave_exec(engine_home: Path) -> None:

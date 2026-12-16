@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -39,16 +39,32 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 pytestmark = pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
 
 
-def _fork_sleeper(*, own_group: bool = False) -> int:
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - runs in the child
+@pytest.fixture
+def fork_sleeper() -> Iterator[Callable[..., int]]:
+    """Fork sleeping children; each one the test left unreaped is killed and reaped when it ends, passed or failed."""
+    pids: list[int] = []
+
+    def fork(*, own_group: bool = False) -> int:
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover - runs in the child
+            if own_group:
+                os.setpgid(0, 0)
+            time.sleep(60)
+            os._exit(0)
+        pids.append(pid)
         if own_group:
-            os.setpgid(0, 0)
-        time.sleep(60)
-        os._exit(0)
-    if own_group:
-        os.setpgid(pid, pid)
-    return pid
+            os.setpgid(pid, pid)
+        return pid
+
+    yield fork
+    for pid in pids:
+        try:
+            reaped, _ = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:  # the test reaped it, so its number may be another process's now
+            continue
+        if reaped == 0:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
 
 
 def _reaped_exit_code(pid: int) -> int:
@@ -56,15 +72,15 @@ def _reaped_exit_code(pid: int) -> int:
     return os.waitstatus_to_exitcode(status)
 
 
-def test_kill_process_ends_the_process_and_a_reaped_one_is_no_error() -> None:
-    pid = _fork_sleeper()
+def test_kill_process_ends_the_process_and_a_reaped_one_is_no_error(fork_sleeper: Callable[..., int]) -> None:
+    pid = fork_sleeper()
     kill_process(pid)
     assert _reaped_exit_code(pid) == -signal.SIGKILL
     kill_process(pid)
 
 
-def test_kill_process_group_ends_the_group_and_a_gone_one_is_no_error() -> None:
-    pid = _fork_sleeper(own_group=True)
+def test_kill_process_group_ends_the_group_and_a_gone_one_is_no_error(fork_sleeper: Callable[..., int]) -> None:
+    pid = fork_sleeper(own_group=True)
     kill_process_group(pid)
     assert _reaped_exit_code(pid) == -signal.SIGKILL
     kill_process_group(pid)
@@ -78,14 +94,12 @@ async def test_a_process_that_exited_and_was_reaped_is_gone() -> None:
     assert await process_is_gone(pid) is True
 
 
-async def test_a_running_process_is_not_gone_within_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_running_process_is_not_gone_within_the_bound(
+    monkeypatch: pytest.MonkeyPatch, fork_sleeper: Callable[..., int]
+) -> None:
     monkeypatch.setattr(time_testing, "WAIT_TIMEOUT_S", 0.2)
-    pid = _fork_sleeper()
-    try:
-        assert await process_is_gone(pid) is False
-    finally:
-        kill_process(pid)
-        os.waitpid(pid, 0)
+    pid = fork_sleeper()
+    assert await process_is_gone(pid) is False
 
 
 def test_the_stat_fields_are_read_past_a_command_name_holding_a_parenthesis(tmp_path: Path) -> None:
@@ -100,8 +114,8 @@ def test_the_stat_fields_are_read_past_a_command_name_holding_a_parenthesis(tmp_
         named.wait(WAIT_TIMEOUT_S)
 
 
-def test_a_reaped_process_has_no_stat_fields_and_has_ended() -> None:
-    pid = _fork_sleeper()
+def test_a_reaped_process_has_no_stat_fields_and_has_ended(fork_sleeper: Callable[..., int]) -> None:
+    pid = fork_sleeper()
     kill_process(pid)
     _reaped_exit_code(pid)
     assert process_stat_fields(pid) == []
@@ -110,9 +124,9 @@ def test_a_reaped_process_has_no_stat_fields_and_has_ended() -> None:
 
 @pytest.mark.parametrize(("read", "outcome"), [(process_stat_fields, []), (process_has_ended, True)])
 def test_a_process_reaped_between_the_stat_open_and_its_read_has_no_stat_fields_and_has_ended(
-    monkeypatch: pytest.MonkeyPatch, read: Callable[[int], Any], outcome: object
+    monkeypatch: pytest.MonkeyPatch, read: Callable[[int], Any], outcome: object, fork_sleeper: Callable[..., int]
 ) -> None:
-    pid = _fork_sleeper()
+    pid = fork_sleeper()
     stat_path = Path(f"/proc/{pid}/stat")
     read_text = Path.read_text
 
@@ -128,8 +142,10 @@ def test_a_process_reaped_between_the_stat_open_and_its_read_has_no_stat_fields_
     assert read(pid) == outcome
 
 
-def test_a_running_process_has_not_ended_and_an_exited_one_has_before_its_reap() -> None:
-    pid = _fork_sleeper()
+def test_a_running_process_has_not_ended_and_an_exited_one_has_before_its_reap(
+    fork_sleeper: Callable[..., int],
+) -> None:
+    pid = fork_sleeper()
     assert process_has_ended(pid) is False
     kill_process(pid)
     os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)  # exited, left unreaped

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 import pytest
 
 from tai42_kit.process_existence import process_exists, process_group_exists
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 @contextmanager
@@ -23,7 +24,7 @@ def _sleeper(*, own_group: bool = False) -> Iterator[subprocess.Popen[bytes]]:
         yield process
     finally:
         process.kill()
-        process.wait()
+        process.wait(WAIT_TIMEOUT_S)
 
 
 def _kill_and_leave_unreaped(process: subprocess.Popen[bytes]) -> None:
@@ -36,7 +37,7 @@ def test_a_process_exists_until_it_is_reaped() -> None:
         assert process_exists(process.pid) is True
         _kill_and_leave_unreaped(process)
         assert process_exists(process.pid) is True
-        process.wait()
+        process.wait(WAIT_TIMEOUT_S)
         assert process_exists(process.pid) is False
 
 
@@ -45,7 +46,7 @@ def test_a_process_group_exists_until_its_last_process_is_reaped() -> None:
         assert process_group_exists(process.pid) is True
         _kill_and_leave_unreaped(process)
         assert process_group_exists(process.pid) is True
-        process.wait()
+        process.wait(WAIT_TIMEOUT_S)
         assert process_group_exists(process.pid) is False
 
 
