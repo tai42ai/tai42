@@ -108,8 +108,7 @@ def leave_placed_values(home: Path) -> None:
 
 def left_transcript(home: Path) -> Path:
     """Where a case leaves a transcript of its own in Claude Code's projects folder beside the engine's ``home``."""
-    # The engine's own home is the working directory, whose parent a relative path does not name.
-    return claude_code_projects(home.absolute()) / "kept.jsonl"
+    return claude_code_projects(home) / "kept.jsonl"
 
 
 def leave_owed_transcript(home: Path) -> Path:

@@ -87,7 +87,11 @@ async def test_a_copy_is_made_on_the_source_s_home_alone_and_leaves_nothing_ther
     home = engine_home(stack, source)
     workspace = files_under(session_workspace(stack, source))
     store = {path: path.read_bytes() for path in transcripts(home)}
-    leftover = home / conversation_files.COPY_STORE / "projects" / "-left" / "left.jsonl"
+    leftover = (
+        conversation_files.projects_directory(home / conversation_files.COPY_STORE)
+        / "-left"
+        / conversation_files.transcript_name("left")
+    )
     leftover.parent.mkdir(parents=True)
     leftover.write_text("left by a copy that never ended\n", encoding="utf-8")
 
