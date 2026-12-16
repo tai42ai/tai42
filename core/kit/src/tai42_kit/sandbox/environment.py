@@ -38,9 +38,11 @@ def materialisation_commands(definition: PreparedEnvironment, mount: str) -> lis
     commands: list[list[str]] = []
     if packages.pip:
         commands.append(["python3", "-m", "venv", "--system-site-packages", _venv(mount)])
-        # Before the install, so ``pip`` resolves the packages against those a session imports.
+        # Before the install, so ``pip`` resolves the packages against those a session imports. ``-s`` leaves out
+        # the user site of whoever runs the commands: a session has another home, so it imports nothing from there.
         commands.append(["python3", "-c", _BASE_PTH, _venv(mount)])
-        commands.append([posixpath.join(_venv(mount), "bin", "pip"), "install", *packages.pip])
+        python, pip = (posixpath.join(_venv(mount), "bin", name) for name in ("python3", "pip"))
+        commands.append([python, "-s", pip, "install", *packages.pip])
     if packages.npm:
         # Without ``-g`` npm makes no ``bin`` directory under the prefix.
         commands.append(["npm", "install", "-g", "--prefix", _npm_prefix(mount), *packages.npm])

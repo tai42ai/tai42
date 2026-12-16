@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPacka
 from tai42_kit.sandbox.environment import materialisation_commands, path_entries
 
 _MOUNT = "/opt/env"
+
+_INSTALL = ["/opt/env/venv/bin/python3", "-s", "/opt/env/venv/bin/pip", "install"]
 
 _VENV = ["python3", "-m", "venv", "--system-site-packages", "/opt/env/venv"]
 
@@ -28,12 +31,15 @@ def test_pip_packages_are_installed_in_a_virtual_environment_made_first() -> Non
     made, layered, install = materialisation_commands(_definition(pip=["alpha==1.0", "beta[extra]>=2"]), _MOUNT)
     assert made == _VENV
     assert layered == ["python3", "-c", layered[2], "/opt/env/venv"]
-    assert install == ["/opt/env/venv/bin/pip", "install", "alpha==1.0", "beta[extra]>=2"]
+    assert install == [*_INSTALL, "alpha==1.0", "beta[extra]>=2"]
 
 
-def _run(argv: list[str], *path: Path) -> str:
-    """``argv``'s output, run with ``path`` alone on ``PATH``."""
-    env = {"PATH": os.pathsep.join(map(str, path))}
+_SYSTEM_PYTHON = f"{sys.base_prefix}/bin/python{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def _run(argv: list[str], *path: Path, **env: str) -> str:
+    """``argv``'s output, run in ``env`` alone with ``path`` as its ``PATH``."""
+    env["PATH"] = os.pathsep.join(map(str, path))
     ran = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
     assert ran.returncode == 0, ran.stderr
     return ran.stdout.strip()
@@ -63,12 +69,42 @@ def test_a_virtual_environment_s_own_packages_stay_importable_under_the_installe
 
 
 def test_a_system_interpreter_adds_no_directory_of_its_own(tmp_path: Path) -> None:
-    system = f"{sys.base_prefix}/bin/python{sys.version_info.major}.{sys.version_info.minor}"
     for _, *arguments in materialisation_commands(_definition(pip=["alpha"]), str(tmp_path))[:-1]:
-        _run([system, *arguments])
+        _run([_SYSTEM_PYTHON, *arguments])
 
     assert (_site_packages(tmp_path / "venv") / "base.pth").read_bytes() == b""
     assert "include-system-site-packages = true" in (tmp_path / "venv" / "pyvenv.cfg").read_text().splitlines()
+
+
+def _wheel(directory: Path, name: str, *requires: str) -> Path:
+    """A wheel of ``name``, one empty module, that requires ``requires``."""
+    wheel, record = directory / f"{name}-1.0-py3-none-any.whl", f"{name}-1.0.dist-info"
+    needed = "".join(f"Requires-Dist: {required}\n" for required in requires)
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(f"{name}.py", "")
+        archive.writestr(f"{record}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{needed}")
+        archive.writestr(f"{record}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        archive.writestr(f"{record}/RECORD", "")
+    return wheel
+
+
+@pytest.mark.parametrize("held", [("alpha", "beta"), ("beta",)], ids=["the-listed-package", "its-dependency"])
+def test_what_the_preparing_user_s_own_site_holds_is_installed_all_the_same(
+    tmp_path: Path, held: tuple[str, ...]
+) -> None:
+    wheels, mount = tmp_path / "wheels", tmp_path / "mount"
+    wheels.mkdir()
+    made = {"alpha": _wheel(wheels, "alpha", "beta"), "beta": _wheel(wheels, "beta")}
+    preparer, session = str(tmp_path / "preparer"), str(tmp_path / "session")
+    user_site = _run([_SYSTEM_PYTHON, "-c", "import site; print(site.getusersitepackages())"], HOME=preparer)
+    for name in held:
+        zipfile.ZipFile(made[name]).extractall(user_site)
+
+    offline = {"PIP_CONFIG_FILE": os.devnull, "PIP_NO_INDEX": "1", "PIP_FIND_LINKS": str(wheels)}
+    for program, *arguments in materialisation_commands(_definition(pip=["alpha"]), str(mount)):
+        _run([_SYSTEM_PYTHON if program == "python3" else program, *arguments], HOME=preparer, **offline)
+
+    _run(["python3", "-c", "import alpha, beta"], *map(Path, path_entries(str(mount))), HOME=session)
 
 
 def test_npm_packages_are_installed_globally_under_their_prefix() -> None:
@@ -81,7 +117,7 @@ def test_both_package_lists_are_built_side_by_side() -> None:
     pip = materialisation_commands(_definition(pip=["alpha"]), _MOUNT)
     assert materialisation_commands(_definition(pip=["alpha"], npm=["gamma"]), _MOUNT) == [
         *pip[:-1],
-        ["/opt/env/venv/bin/pip", "install", "alpha"],
+        [*_INSTALL, "alpha"],
         ["npm", "install", "-g", "--prefix", "/opt/env/node", "gamma"],
     ]
 

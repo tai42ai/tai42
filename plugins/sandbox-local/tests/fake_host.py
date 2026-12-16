@@ -9,8 +9,9 @@ kills the process group of every command entered into its holder's session once 
 A ``SIGTERM`` to ``unshare`` kills its holder; ``unshare`` is sent one when the thread that started
 it ends, and ends at once where the process that wrote the tools did not start it: a kept holder
 outlives no test run, though it outlives the worker in the product.
-``python3 -m venv`` makes a ``pip`` that installs a package as a command of its name, and ``npm`` does
-the same under its prefix; the package ``broken`` fails its install, and ``hanging`` never ends it.
+``python3 -m venv`` makes a ``python3`` that runs a script and a ``pip`` that installs a package as a
+command of its name, and ``npm`` does the same under its prefix; the package ``broken`` fails its
+install, and ``hanging`` never ends it.
 ``python3 -c`` only records its run.
 ``pasta`` and both restores record what they were given; each fails where its ``*-fails`` file
 stands in the tools' directory. That the real tools make, enter and confine the namespaces is shown
@@ -172,6 +173,8 @@ venv = Path(sys.argv[4])
 (venv / "bin").mkdir(parents=True)
 (venv / "bin" / "pip").write_text(HEAD + INSTALL)
 (venv / "bin" / "pip").chmod(0o755)
+(venv / "bin" / "python3").write_text('#!/bin/sh\\n[ "$1" = -s ] && shift\\nexec "$@"\\n')
+(venv / "bin" / "python3").chmod(0o755)
 """
 
 # ``<tool> install [-g --prefix <prefix>] <package>...``: each package a command of its name, in ``bin``

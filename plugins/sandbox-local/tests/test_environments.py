@@ -211,8 +211,11 @@ async def test_a_command_that_fails_fails_the_prepare_with_its_stderr_and_nothin
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:
     environment = _environment(local_root)
-    pip = environment / "venv" / "bin" / "pip"
-    failure = f"^the prepare's command {pip} install broken exited 1: ERROR: no matching distribution found for broken$"
+    commands = environment / "venv" / "bin"
+    failure = (
+        f"^the prepare's command {commands / 'python3'} -s {commands / 'pip'} install broken exited 1: "
+        "ERROR: no matching distribution found for broken$"
+    )
     with pytest.raises(SandboxError, match=failure):
         await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert not environment.exists()
