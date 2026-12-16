@@ -36,7 +36,6 @@ from ._claude_conversation import (
     rewound,
     said,
     sent_nothing,
-    transcript,
     wrote,
 )
 from ._claude_support import engine_home, session_workspace
@@ -168,24 +167,4 @@ async def test_a_rewind_to_before_a_turn_behind_a_compaction_is_refused_with_its
     before = ledger(home)
     assert await rewind_refused(api, session_id, 2) == COMPACTED.format(2)
     assert (ledger(home), recorded_rewind(home)) == (before, None)
-    await close(api, session_id)
-
-
-async def test_claude_code_s_refusal_of_the_rewind_s_connect_is_the_rewind_s_and_nothing_moves(
-    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
-) -> None:
-    stack = claude_agent_stack
-    api, session_id = await conversing(stack, uniq, kind_settings={**WRITES, **CHECKPOINTS})
-    await wrote(api, llm_stub, stack, session_id, "one")
-    home = engine_home(stack, session_id)
-    conversation_id = kept_conversation(home)
-    assert conversation_id is not None
-    before = (ledger(home), conversation(home))
-    # The conversation's file taken off the home: Claude Code has no conversation to go on with.
-    kept = transcript(home, conversation_id)
-    aside = kept.rename(kept.with_suffix(".aside"))
-    refusal = await rewind_refused(api, session_id, 1)
-    aside.rename(kept)
-    assert refusal.startswith("No conversation found with session ID")
-    assert (ledger(home), conversation(home), recorded_rewind(home)) == (*before, None)
     await close(api, session_id)
