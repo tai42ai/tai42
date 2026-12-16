@@ -1,11 +1,12 @@
-"""``turn.unseen``: the thread's exchanges the route's target has not seen, read at the start of a turn.
+"""``turn.unseen``: the thread's exchanges the route's target has not seen.
 
-The unseen of a thread, for one target, is its records newer than this target's newest completed
-turn, and the records that turn left pending as they stand now, oldest first, without the current
-turn's own batch, projected as the participant saw them. A turn's target receives it in its
-``turn`` block, and a session is handed its lines with its turn's input, so the target's view of the
-thread equals the participant's: a failed turn's line, a manual-mode exchange, an operator's line, a
-send made outside a turn and another target's turns all reach the next turn the target runs.
+It is read at a turn's start, a session's reply or a tool's completion. The unseen of a thread, for
+one target, is its records newer than the target's turn the read stops at, and the records that
+turn's read left pending as they stand now, oldest first, never the reading turn's own batch,
+projected as the participant saw them. A turn's target receives it in its ``turn`` block, and a
+session is handed its lines with its turn's input, so the target's view of the thread equals the
+participant's: a failed turn's line, a manual-mode exchange, an operator's line, a send made outside
+a turn and another target's turns all reach the next turn the target runs.
 """
 
 from __future__ import annotations
