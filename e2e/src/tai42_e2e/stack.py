@@ -22,11 +22,13 @@ config/resource/infra descriptions live in :mod:`~tai42_e2e.topology`."""
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
+from tai42_contract.sandbox import SandboxError
 
 from tai42_e2e import child_env, diagnostics, port_ownership, ports, readiness, restarts, spawning
 from tai42_e2e.httpapi import ApiClient
@@ -35,6 +37,8 @@ from tai42_e2e.metrics import Scrape, scrape
 from tai42_e2e.supervisor import RespawnSupervisor
 from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec
 from tai42_e2e.waiting import wait_for
+from tai42_e2e_fixtures.sandbox_compute_processes import end_processes_under
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -178,6 +182,7 @@ class TaiStack:
         self.supervisor.stop()
         errors: list[str] = []
         errors.extend(self._reap_processes())
+        errors.extend(self._reap_sandbox_processes())
         errors.extend(self._release_ports())
         errors.extend(self._release_infra())
         errors.extend(self._reap_relays())
@@ -199,6 +204,19 @@ class TaiStack:
             if handle.is_running():
                 errors.append(f"process {handle.name} still running after SIGKILL (leak)")
         return errors
+
+    def _reap_sandbox_processes(self) -> list[str]:
+        """End every process the fake sandbox's computes of this stack left running: a process an exec started
+        outside its group outlives the worker that ran the exec, and no compute's end reaches it once the workers
+        are gone."""
+        root = self.config.env.get(ROOT_SETTING)
+        if root is None:
+            return []
+        try:
+            asyncio.run(end_processes_under(Path(root).resolve()))
+        except SandboxError as exc:
+            return [f"fake sandbox processes: {exc}"]
+        return []
 
     def _release_ports(self) -> list[str]:
         """Assert every allocated port was released. A SIGKILL closes the listen socket

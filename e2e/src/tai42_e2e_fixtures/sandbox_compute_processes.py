@@ -32,6 +32,11 @@ async def end_compute_processes(directory: Path) -> None:
     await _end_processes(lambda compute: compute == directory)
 
 
+async def end_processes_under(root: Path) -> None:
+    """Kill every process of a compute that lies under ``root``, and return once none runs."""
+    await _end_processes(lambda compute: root in compute.parents)
+
+
 async def end_fallen_processes(parent: Path) -> None:
     """Kill every process of a compute that lay in ``parent`` and is gone, and return once none runs."""
     await _end_processes(lambda compute: compute.parent == parent and not compute.exists())

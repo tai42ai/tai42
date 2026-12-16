@@ -111,6 +111,23 @@ async def test_the_fall_of_a_dead_workers_compute_ends_its_daemon(sandbox: Any, 
     assert not daemon.stands()
 
 
+async def test_the_end_of_a_root_s_processes_ends_every_daemon_its_computes_left(
+    sandbox: Any, root: Path, tmp_path: Path, watched: list[ComputeHolder]
+) -> None:
+    daemons = [await _daemon(await _compute(sandbox, key), watched) for key in ("one", "two")]
+    compute_elsewhere = str(tmp_path.parent / "elsewhere" / "compute")
+    with subprocess.Popen(
+        ["sleep", "600"], env={**os.environ, sandbox_compute_processes.COMPUTE_VARIABLE: compute_elsewhere}
+    ) as elsewhere:
+        try:
+            await sandbox_compute_processes.end_processes_under(root)
+            assert [daemon.stands() for daemon in daemons] == [False, False]
+            # A compute under another root keeps its processes.
+            assert elsewhere.poll() is None
+        finally:
+            elsewhere.kill()
+
+
 async def test_a_process_that_outlives_its_kill_fails_the_end(
     sandbox: Any, watched: list[ComputeHolder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
