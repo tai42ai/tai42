@@ -24,27 +24,5 @@ whose value ``routes.exec_routes`` gives, so a case is chosen by its script's pa
 
 from __future__ import annotations
 
-import sys
-from importlib.machinery import ModuleSpec
-from importlib.util import find_spec, module_from_spec
-from pathlib import Path
-
-
-def _reach_engine_code() -> None:
-    """Make the installed engine code importable as the package ``engine``, the name it runs under in a session.
-
-    Importing it by its installed name would run the kind's own package, which needs a bound app.
-    """
-    installed = find_spec("tai42_agents")
-    if installed is None or not installed.submodule_search_locations:
-        raise ModuleNotFoundError("tai42-agents is not installed: the scripted engine has no protocol to speak")
-    package = ModuleSpec("engine", None, is_package=True)
-    package.submodule_search_locations = [
-        str(Path(location, "claude_code", "engine")) for location in installed.submodule_search_locations
-    ]
-    sys.modules["engine"] = module_from_spec(package)
-
-
 # Before any module of this package, each of which imports from ``engine``.
-if "engine" not in sys.modules:
-    _reach_engine_code()
+import tai42_e2e.engine_code  # noqa: F401

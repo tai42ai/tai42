@@ -6,9 +6,9 @@ import asyncio
 import contextlib
 from pathlib import Path
 
+from tai42_e2e.engine_home_files import leave_credentials, leave_placed_values
 from tai42_e2e_fixtures.scripted_engine.case import EngineCase
 from tai42_e2e_fixtures.scripted_engine.engine import ScriptedEngine
-from tai42_e2e_fixtures.scripted_engine.left_on_home import leave_credentials, leave_placed_values
 from tai42_e2e_fixtures.scripted_engine.start import start_engine
 
 

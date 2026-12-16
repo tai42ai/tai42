@@ -17,10 +17,10 @@ import pytest
 from tai42_contract.sandbox import SandboxExecHandle
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess
 
+from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_compute_processes import COMPUTE_VARIABLE, end_compute_processes
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING, resolve_launch
-from tai42_e2e_fixtures.scripted_engine.home_lock import engine_lives
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
 from tai42_e2e_fixtures.scripted_engine.wire import codec, commands, protocol
 

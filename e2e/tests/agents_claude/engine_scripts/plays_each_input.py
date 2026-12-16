@@ -31,9 +31,9 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
+from tai42_e2e.engine_home_files import keep_values
 from tai42_e2e_fixtures.scripted_engine.case import EngineCase
 from tai42_e2e_fixtures.scripted_engine.engine import ScriptedEngine
-from tai42_e2e_fixtures.scripted_engine.left_on_home import keep_values
 from tai42_e2e_fixtures.scripted_engine.start import start_engine
 from tai42_e2e_fixtures.scripted_engine.wire import credentials, protocol
 

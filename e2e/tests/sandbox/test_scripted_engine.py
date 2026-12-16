@@ -14,8 +14,8 @@ from types import ModuleType
 import pytest
 from tai42_contract.app import tai42_app
 
+from tai42_e2e.engine_home_files import leave_owed_transcript, leave_unwritable_transcript
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING, resolve_launch
-from tai42_e2e_fixtures.scripted_engine.left_on_home import leave_owed_transcript, leave_unwritable_transcript
 from tai42_e2e_fixtures.scripted_engine.routes import exec_routes
 from tai42_e2e_fixtures.scripted_engine.wire import codec, commands, credentials, placed_values, protocol
 

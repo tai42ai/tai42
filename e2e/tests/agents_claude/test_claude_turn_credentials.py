@@ -13,11 +13,11 @@ from typing import Any
 import pytest
 
 from tai42_e2e.connections import start_connect
+from tai42_e2e.engine_code import credentials
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import close, event, event_names, events, opened, person, state, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e_fixtures.scripted_engine.wire import credentials
 
 from ._claude_support import CLAUDE_CODE, WAY_FIELDS, engine_home, sent_turn, session_home, turn_ended
 

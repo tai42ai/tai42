@@ -11,6 +11,15 @@ from pathlib import Path
 
 import pytest
 
+from tai42_e2e.engine_code import credentials, placed_values
+from tai42_e2e.engine_home_files import (
+    engine_lives,
+    leave_credentials,
+    leave_endless_placed_values,
+    leave_irremovable_credentials,
+    leave_placed_values,
+    leave_unwritable_transcript,
+)
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import (
@@ -34,15 +43,6 @@ from tai42_e2e.session_driving import (
 )
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
-from tai42_e2e_fixtures.scripted_engine.home_lock import engine_lives
-from tai42_e2e_fixtures.scripted_engine.left_on_home import (
-    leave_credentials,
-    leave_endless_placed_values,
-    leave_irremovable_credentials,
-    leave_placed_values,
-    leave_unwritable_transcript,
-)
-from tai42_e2e_fixtures.scripted_engine.wire import credentials, placed_values
 
 from ._claude_support import (
     CLAUDE_CODE,

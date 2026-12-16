@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e_fixtures.scripted_engine.left_on_home import (
+from tai42_e2e.engine_home_files import (
     leave_endless_placed_values,
     leave_irremovable_credentials,
     leave_unwritable_transcript,
