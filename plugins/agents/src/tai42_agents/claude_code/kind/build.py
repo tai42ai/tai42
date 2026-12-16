@@ -120,7 +120,6 @@ async def _stored_bytes(file_id: str) -> bytes:
 async def build_session(rt: SessionRuntime, template: AgentTemplate, previous: list[AgentTemplate]) -> None:
     """Write ``template``'s files, after removing those only the documents of ``previous`` name.
 
-    ``previous`` holds each version whose files may stand in the workspace: the last built, then each started since.
     A build stopped part-way leaves, run again with the same ``previous``, what one run leaves.
     """
     sandbox = rt.sandbox
