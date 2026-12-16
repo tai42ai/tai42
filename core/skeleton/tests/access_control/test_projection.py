@@ -400,6 +400,31 @@ async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(se
     assert viewer.routes == []
 
 
+async def test_the_agents_entries_routes_project_for_an_administrator_alone(seeded_roles: _Env):
+    import tai42_skeleton.routers.manifest  # noqa: F401
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+
+    reset_route_index()
+    doors = {
+        ("POST", "/api/agents-config/entries"),
+        ("DELETE", "/api/agents-config/entries/{title}"),
+        ("POST", "/api/tools-config/entries"),
+    }
+    metas = [meta for meta in route_registry.routes() if any((m, meta.path) in doors for m in meta.methods)]
+    assert {(m, meta.path) for meta in metas for m in meta.methods} == doors
+    seeded_roles.mp.setattr(projection, "_registry_routes", lambda: metas)
+    editor = await build_projection("ed", ["*"], {})
+    assert editor.routes == [RouteEntry(path="/api/tools-config/entries", methods=["POST"])]
+    seeded_roles.pg.add_policy("admin1", scopes=["*"])
+    with bound_caller_identity("admin1", is_admin=True):
+        admin = await build_projection("admin1", ["*"], {})
+    assert admin.routes == [
+        RouteEntry(path="/api/agents-config/entries", methods=["POST"]),
+        RouteEntry(path="/api/agents-config/entries/{title}", methods=["DELETE"]),
+        RouteEntry(path="/api/tools-config/entries", methods=["POST"]),
+    ]
+
+
 async def test_the_editor_sees_both_mcp_tool_pick_routes_and_the_viewer_only_the_read(seeded_roles: _Env):
     seeded_roles.routes(
         ("/api/mcp-status/{title}/advertised-tools", ["GET"]),
