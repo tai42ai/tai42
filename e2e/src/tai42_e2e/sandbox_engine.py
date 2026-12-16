@@ -1,51 +1,48 @@
 """Where this host reaches the container engine of the compose file's ``sandbox`` profile.
 
-The engine publishes its control API on loopback and shares its client certificates through a bind mount, so both
-the suites that drive the docker sandbox provider in the pytest process and the stacks that run it in a server read
-the same address and the same files.
+The compose profile is the one home of the engine's coordinates, so both the suites that drive the docker sandbox
+provider in the pytest process and the stacks that run it in a server read them from it.
 """
 
 from __future__ import annotations
 
-import os
+import json
+import subprocess
 from pathlib import Path
-from typing import TypedDict
+from typing import Any
 
-#: The variable that holds the engine's ``tcp://`` address.
-ENGINE_HOST_VARIABLE = "SANDBOX_DOCKER_TEST_HOST"
+#: The directory the compose file is read from.
+E2E_DIR = Path(__file__).resolve().parents[2]
 
-_E2E_DIR = Path(__file__).resolve().parents[2]
+#: The command that acts on the ``sandbox`` profile.
+COMPOSE_SANDBOX = ("docker", "compose", "--profile", "sandbox")
 
-
-class EngineTlsPaths(TypedDict):
-    """The client certificate files, each under the docker provider's own name for it."""
-
-    tls_cert_path: str
-    tls_key_path: str
-    tls_ca_path: str
+#: The profile's container engine.
+ENGINE_SERVICE = "sandbox-engine"
 
 
-def engine_tls_paths() -> EngineTlsPaths:
-    """The engine's client certificates on this host.
-
-    They are in ``TAI_E2E_SANDBOX_CERT_DIR`` as the compose file mounts it, ``e2e/.sandbox-certs`` where it is unset;
-    a ``SANDBOX_DOCKER_TLS_*_PATH`` the environment names wins over its file."""
-    configured = os.environ.get("TAI_E2E_SANDBOX_CERT_DIR", "")
-    cert_dir = (Path(configured).expanduser() if configured else _E2E_DIR / ".sandbox-certs").resolve()
-    return EngineTlsPaths(
-        tls_cert_path=os.environ.get("SANDBOX_DOCKER_TLS_CERT_PATH", str(cert_dir / "cert.pem")),
-        tls_key_path=os.environ.get("SANDBOX_DOCKER_TLS_KEY_PATH", str(cert_dir / "key.pem")),
-        tls_ca_path=os.environ.get("SANDBOX_DOCKER_TLS_CA_PATH", str(cert_dir / "ca.pem")),
-    )
+def sandbox_profile() -> dict[str, Any]:
+    """The ``sandbox`` compose profile as compose resolves it, its variables interpolated."""
+    argv = [*COMPOSE_SANDBOX, "config", "--format", "json"]
+    result = subprocess.run(argv, cwd=E2E_DIR, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"`{' '.join(argv)}` failed ({result.returncode}): {result.stderr}")
+    return json.loads(result.stdout)
 
 
-def engine_provider_env() -> dict[str, str]:
-    """The docker provider's settings that point a server at the engine."""
-    host = os.environ.get(ENGINE_HOST_VARIABLE)
-    if not host:
-        raise RuntimeError(
-            f"{ENGINE_HOST_VARIABLE} is unset: a stack on the docker sandbox provider needs the engine of the compose "
-            "file's `sandbox` profile"
-        )
-    paths = {f"SANDBOX_DOCKER_{name.upper()}": str(path) for name, path in engine_tls_paths().items()}
-    return {"SANDBOX_DOCKER_HOST": host, **paths}
+def engine_provider_env(profile: dict[str, Any]) -> dict[str, str]:
+    """The docker provider's settings that point it at the engine of ``profile``.
+
+    They are its control API published on loopback, its client certificates in the host dir of their bind mount, and
+    its own image, which the provider's packet filter runs."""
+    engine = profile["services"][ENGINE_SERVICE]
+    [control_api] = engine["ports"]
+    [cert_mount] = engine["volumes"]
+    cert_dir = Path(cert_mount["source"])
+    return {
+        "SANDBOX_DOCKER_HOST": f"tcp://{control_api['host_ip']}:{control_api['published']}",
+        "SANDBOX_DOCKER_NETFILTER_IMAGE": engine["image"],
+        "SANDBOX_DOCKER_TLS_CERT_PATH": str(cert_dir / "cert.pem"),
+        "SANDBOX_DOCKER_TLS_KEY_PATH": str(cert_dir / "key.pem"),
+        "SANDBOX_DOCKER_TLS_CA_PATH": str(cert_dir / "ca.pem"),
+    }

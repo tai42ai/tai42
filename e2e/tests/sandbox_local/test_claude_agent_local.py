@@ -1,7 +1,8 @@
-"""The real Claude Code engine over the direct/host ``sandbox-local`` provider.
+"""The real Claude Code engine over the ``sandbox-local`` provider.
 
-The provider runs the engine as host processes, with the ``python3`` its ``PATH`` setting names: the one of this
-environment, where the pinned SDK and the Claude Code it bundles are installed. The session's owner holds no
+The provider runs the session on the host in namespaces of its own, its disks mounted at ``/workspace`` and at the
+kind's home. The engine runs with the ``python3`` the provider's ``PATH`` setting names: the one of this environment,
+where the pinned SDK and the Claude Code it bundles are installed, read on the host. The session's owner holds no
 connection, so its turn runs on the deployment's credential, the Anthropic key.
 """
 

@@ -984,14 +984,12 @@ jobs:
         run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-github-storage.xml tests/storage
       - name: Bring up the sandbox engine (default leg)
         # The real rootless container engine the next two steps run the docker sandbox
-        # provider against. Its address is a tcp:// endpoint: the provider normalizes it
-        # to mTLS https:// itself.
+        # provider against.
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
         working-directory: e2e
         run: |
           scripts/compose-up.sh sandbox sandbox-engine
           echo "TAI_E2E_SANDBOX_DOCKER=1" >> "$GITHUB_ENV"
-          echo "SANDBOX_DOCKER_TEST_HOST=tcp://127.0.0.1:2376" >> "$GITHUB_ENV"
       - name: Run the docker sandbox leg (default leg)
         # The docker-gated sandbox set (tests/sandbox_docker): the real
         # sandbox-docker provider driven against a REAL rootless-dind engine, for

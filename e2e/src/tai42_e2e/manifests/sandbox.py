@@ -18,7 +18,7 @@ from tai42_e2e.manifests.feature_env import (
 )
 from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
-from tai42_e2e.sandbox_engine import engine_provider_env
+from tai42_e2e.sandbox_engine import engine_provider_env, sandbox_profile
 from tai42_e2e.settings import LLM_PROVIDERS, real_llm_model
 from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.topology import StackConfig, StackResources, Topology
@@ -302,7 +302,7 @@ def build_claude_docker_stack(res: StackResources, variants: Variants) -> StackC
     env = {
         **base.env,
         **_anthropic_credential_env(),
-        **engine_provider_env(),
+        **engine_provider_env(sandbox_profile()),
         "TAI_AGENTS_CLAUDE_BASE_IMAGE": image,
     }
     return replace(base, name="claude-docker", manifest=manifest, env=env)

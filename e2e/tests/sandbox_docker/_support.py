@@ -20,12 +20,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
-import subprocess
 import uuid
 from collections.abc import AsyncIterator, Sequence
-from pathlib import Path
 from typing import Any
 
 from tai42_contract.sandbox import (
@@ -39,6 +36,13 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import Endpoint, ManagedSandbox, NetworkProbe, permissive_policy
 from tai42_kit.sandbox.reach_in_force import apply_reach
 
+from tai42_e2e.sandbox_engine import (
+    COMPOSE_SANDBOX,
+    E2E_DIR,
+    ENGINE_SERVICE,
+    engine_provider_env,
+    sandbox_profile,
+)
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.platform_resolving import platform_resolving
@@ -75,32 +79,13 @@ os.environ.setdefault("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-docker:{uuid.uuid4
 
 # -- engine coordinates ----------------------------------------------------------
 
-_E2E_ROOT = Path(__file__).resolve().parents[2]
-_COMPOSE_SANDBOX = ("docker", "compose", "--profile", "sandbox")
-_ENGINE_SERVICE = "sandbox-engine"
-
-
-def _sandbox_profile() -> dict[str, Any]:
-    """The ``sandbox`` compose profile as compose resolves it, its variables interpolated."""
-    argv = [*_COMPOSE_SANDBOX, "config", "--format", "json"]
-    result = subprocess.run(argv, cwd=_E2E_ROOT, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(f"`{' '.join(argv)}` failed ({result.returncode}): {result.stderr}")
-    return json.loads(result.stdout)
-
-
-# The ``sandbox`` compose profile is the one home of the engine's coordinates: its image, which the
-# provider's packet filter runs; the private network's subnet, which the ``internal`` tier reaches;
-# its published control API; and the host dir its client certs are shared through.
-_PROFILE = _sandbox_profile()
+# The ``sandbox`` compose profile is the one home of the engine's coordinates, which the provider's
+# settings name, and of the private network's subnet, which the ``internal`` tier reaches.
+_PROFILE = sandbox_profile()
 _SERVICES = _PROFILE["services"]
-_ENGINE = _SERVICES[_ENGINE_SERVICE]
-[_CONTROL_API] = _ENGINE["ports"]
-[_CERT_MOUNT] = _ENGINE["volumes"]
-os.environ["SANDBOX_DOCKER_NETFILTER_IMAGE"] = _ENGINE["image"]
+os.environ.update(engine_provider_env(_PROFILE))
 os.environ["TAI_SANDBOX_INTERNAL_CIDRS"] = _PROFILE["networks"]["sandbox-ctrl"]["ipam"]["config"][0]["subnet"]
 
-TEST_HOST = f"tcp://{_CONTROL_API['host_ip']}:{_CONTROL_API['published']}"
 # Pinned by digest so the session base cannot float across a pull.
 TEST_IMAGE = "busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
 
@@ -109,19 +94,8 @@ TEST_HOME = "/root"
 
 
 def engine_settings() -> DockerSandboxSettings:
-    """The provider's settings for the live engine. ``host`` is :data:`TEST_HOST`
-    (a ``tcp://`` endpoint — the provider normalizes it to mTLS ``https://`` itself);
-    the mTLS cert paths are the host dir of the engine's cert bind mount, since the
-    provider's default ``/certs/client`` is the in-container mount the host-run leg
-    lacks; every other ``SANDBOX_DOCKER_*`` knob resolves from the environment, exactly
-    as in a deployment."""
-    cert_dir = Path(_CERT_MOUNT["source"])
-    return DockerSandboxSettings(  # pyright: ignore[reportCallIssue]  # the netfilter image from env
-        host=TEST_HOST,
-        tls_cert_path=str(cert_dir / "cert.pem"),
-        tls_key_path=str(cert_dir / "key.pem"),
-        tls_ca_path=str(cert_dir / "ca.pem"),
-    )
+    """The provider's settings for the live engine, read from the environment as in a deployment."""
+    return DockerSandboxSettings()  # pyright: ignore[reportCallIssue]  # the required fields come from the env
 
 
 def build_sandbox() -> DockerSandbox:
@@ -285,9 +259,9 @@ done
 
 async def _compose(*arguments: str) -> str:
     """Run ``docker compose`` on the ``sandbox`` profile and return its output."""
-    argv = [*_COMPOSE_SANDBOX, *arguments]
+    argv = [*COMPOSE_SANDBOX, *arguments]
     process = await asyncio.create_subprocess_exec(
-        *argv, cwd=_E2E_ROOT, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        *argv, cwd=E2E_DIR, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
     output, _ = await process.communicate()
     if process.returncode != 0:
@@ -297,8 +271,8 @@ async def _compose(*arguments: str) -> str:
 
 async def restart_engine() -> None:
     """Restart the compose profile's engine, which stops every container it runs, and wait until it is healthy."""
-    await _compose("restart", _ENGINE_SERVICE)
-    [container] = (await _compose("ps", "--quiet", _ENGINE_SERVICE)).split()
+    await _compose("restart", ENGINE_SERVICE)
+    [container] = (await _compose("ps", "--quiet", ENGINE_SERVICE)).split()
 
     async def healthy() -> bool:
         process = await asyncio.create_subprocess_exec(
@@ -353,7 +327,6 @@ __all__ = [
     "PRIVATE_LISTENER_NAME",
     "PUBLIC_HOST",
     "SESSION_RESOLVER",
-    "TEST_HOST",
     "TEST_IMAGE",
     "TIER_NETWORKS",
     "WAY_HOST",

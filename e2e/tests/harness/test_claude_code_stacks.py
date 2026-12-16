@@ -43,21 +43,22 @@ _PREFIX = "TAI_AGENTS_CLAUDE_"
 _CREDENTIAL = f"{_PREFIX}DEPLOYMENT_CREDENTIAL"
 
 _IMAGE = f"registry.example/acme/engine@sha256:{'a' * 64}"
-_ENGINE_HOST = "tcp://127.0.0.1:2376"
+
+#: The compose file's sandbox engine as compose resolves its profile.
+_ENGINE = {
+    "image": f"registry.example/engine@sha256:{'b' * 64}",
+    "ports": [{"host_ip": "127.0.0.1", "published": "2376"}],
+    "volumes": [{"source": "/certs-of-the-engine"}],
+}
 
 
 @pytest.fixture(autouse=True)
 def mocked(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every seam is a mock until a test selects one, and the host's own engine settings are out of the way."""
+    """Every seam is a mock until a test selects one, and the host's own settings are out of the way."""
     for variable in (
         "TAI_E2E_REAL",
         "TAI_E2E_CLAUDE_BASE_IMAGE",
-        "TAI_E2E_SANDBOX_CERT_DIR",
         "TAI_E2E_SANDBOX_LOCAL_BASE_PATH",
-        "SANDBOX_DOCKER_TEST_HOST",
-        "SANDBOX_DOCKER_TLS_CERT_PATH",
-        "SANDBOX_DOCKER_TLS_KEY_PATH",
-        "SANDBOX_DOCKER_TLS_CA_PATH",
     ):
         monkeypatch.delenv(variable, raising=False)
 
@@ -220,8 +221,8 @@ def test_the_docker_provider_s_stack_runs_the_published_image_on_the_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TAI_E2E_CLAUDE_BASE_IMAGE", _IMAGE)
-    monkeypatch.setenv("SANDBOX_DOCKER_TEST_HOST", _ENGINE_HOST)
-    monkeypatch.setenv("TAI_E2E_SANDBOX_CERT_DIR", str(tmp_path))
+    profile = {"services": {"sandbox-engine": _ENGINE}}
+    monkeypatch.setattr("tai42_e2e.manifests.sandbox.sandbox_profile", lambda: profile)
     config = build_claude_docker_stack(_res(tmp_path), _VARIANTS)
     manifest = Manifest.model_validate(config.manifest)
     assert manifest.sandbox_module == "tai42_sandbox_docker.provider"
@@ -231,11 +232,12 @@ def test_the_docker_provider_s_stack_runs_the_published_image_on_the_engine(
     _placed(config, "SANDBOX_DOCKER_", monkeypatch)
     with tai42_app.bound(TaiMCP(name="e2e-claude-code-docker-stack")):
         settings = importlib.import_module("tai42_sandbox_docker.settings").DockerSandboxSettings()
-    assert settings.host == _ENGINE_HOST
+    assert settings.host == "tcp://127.0.0.1:2376"
+    assert settings.netfilter_image == _ENGINE["image"]
     assert (settings.tls_cert_path, settings.tls_key_path, settings.tls_ca_path) == (
-        str(tmp_path / "cert.pem"),
-        str(tmp_path / "key.pem"),
-        str(tmp_path / "ca.pem"),
+        "/certs-of-the-engine/cert.pem",
+        "/certs-of-the-engine/key.pem",
+        "/certs-of-the-engine/ca.pem",
     )
 
 
