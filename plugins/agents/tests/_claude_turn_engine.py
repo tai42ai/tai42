@@ -78,11 +78,10 @@ class ScriptedWork:
         self.refusal_failure: Exception | None = None
         #: Where set, each message's reading waits for it.
         self.may_read: asyncio.Event | None = None
-        # By run: the open works, and the run whose call started each; by task, its current run.
+        # By run: the open works, and the run whose call started each.
         self._open: dict[str, Bound] = {}
         self._refused_works: set[str] = set()
         self._callers: dict[str, str | None] = {}
-        self._current: dict[str, str] = {}
 
     async def read(
         self, message: TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage, turn_in_flight: int | None
@@ -96,9 +95,8 @@ class ScriptedWork:
             work = self._open.pop(message.data["run_id"], None)
             return [] if work is None else [self._event(work, WORK_FINISHED, work.work_id)]
         run_id = message.data["run_id"]
-        self._callers[run_id] = self._current_run_of(self._lineage.task_of(message))
-        above = self._open_from(self._callers[run_id])
-        self._current[message.task_id] = run_id
+        self._callers[run_id] = self._lineage.run_of(message)
+        above = self.open_work_of(self._callers[run_id])
         turn = turn_in_flight if above is None else above.turn
         assert turn is not None, f"the task {message.task_id} started in no turn"
         if not message.data["is_backgrounded"]:
@@ -120,13 +118,7 @@ class ScriptedWork:
         works, self._refused_works = self._refused_works, set()
         return works
 
-    def open_work_of(self, task_id: str | None) -> Bound | None:
-        return None if self._lineage.is_refused(task_id) else self._open_from(self._current_run_of(task_id))
-
-    def _current_run_of(self, task_id: str | None) -> str | None:
-        return None if task_id is None else self._current.get(task_id)
-
-    def _open_from(self, run_id: str | None) -> Bound | None:
+    def open_work_of(self, run_id: str | None) -> Bound | None:
         while run_id is not None:
             if run_id in self._open:
                 return self._open[run_id]

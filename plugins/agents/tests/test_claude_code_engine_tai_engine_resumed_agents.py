@@ -22,7 +22,7 @@ from tai42_agents.claude_code.engine.protocol import (
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous
 from ._claude_turn_engine import turn_frame
-from ._engine_life import Holder, Life, a_life, sent
+from ._engine_life import Holder, Life, a_held_turn_left, a_life, credentials, has_read, sent, stopped
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS, until
 
@@ -180,18 +180,11 @@ async def told_of_the_resumed_agent(life: Life, holder: Holder) -> list[tuple[in
 
 async def speaks(life: Life) -> None:
     """Have the resumed agent speak, under its first launch as Claude Code names it, and end."""
-    life.claude.play(frames.state_changed("running"))
-    await until(lambda: not life.engine._drive.is_idle)
-    life.claude.play(
+    await has_read(
+        life,
         frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="tb"),
         frames.task_notification("b", run_id="b2", tool_use_id="send"),
-        frames.state_changed("idle"),
     )
-    await until(lambda: life.engine._drive.is_idle)
-
-
-def stopped(life: Life) -> list[str]:
-    return [request["task_id"] for request in life.claude.requests if request["subtype"] == "stop_task"]
 
 
 @pytest.mark.parametrize("is_crossed", [False, True])
@@ -221,3 +214,83 @@ async def test_what_it_did_is_told_nowhere_where_the_turn_is_refused(speaks_firs
         assert started(holder) == [(1, ABSENT)]
         await life.acted()
         assert stopped(life) == ([] if speaks_first else ["b"])
+
+
+# --- An agent of a held turn that an open work resumes before that turn's number ------------
+
+
+async def the_work_w_runs(life: Life, holder: Holder) -> None:
+    """Turn 1: the main thread launches agent ``w``, which goes on."""
+    holder.send(turn_frame(1))
+    uuid = await life.next_message()
+    life.claude.play(
+        frames.agent_call("tw"), frames.task_started("w", run_id="w1", tool_use_id="tw"), frames.result(uuid)
+    )
+    await holder.next(TurnDoneFrame)
+
+
+def launched_b() -> list[frames.Frame]:
+    return [frames.agent_call("tb"), frames.task_started("b", run_id="b1", tool_use_id="tb")]
+
+
+def resumed_by_w() -> list[frames.Frame]:
+    return [
+        frames.agent_call("send", name="SendMessage", by="tw"),
+        frames.task_started("b", run_id="b2", tool_use_id="send"),
+    ]
+
+
+async def answered(life: Life, holder: Holder, seq: int, answer: str) -> None:
+    """Answer the held turn that asks by ``seq`` as ``answer`` says, and wait until it has left."""
+    if answer == "refused":
+        holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
+        await holder.until(lambda: not life.engine._drive.holds_engine_turn)
+    elif answer == "numbered":
+        holder.send(TurnOpenedFrame(seq=seq, turn=2))
+        await holder.next(TurnDoneFrame, 2)
+    else:
+        holder.send(turn_frame(2))
+        life.claude.play(frames.result(await life.next_message()))
+        await holder.next(TurnDoneFrame, 2)
+    await life.acted()
+
+
+@pytest.mark.parametrize("answer", ["numbered", "crossed", "refused"])
+@asynchronous
+async def test_an_agent_an_open_work_resumes_before_the_number_of_the_turn_that_launched_it_is_that_works(
+    answer: str,
+) -> None:
+    async with a_life() as (life, holder):
+        await the_work_w_runs(life, holder)
+        seq = await a_held_turn_left(
+            life, holder, *launched_b(), frames.task_notification("b", run_id="b1", tool_use_id="tb")
+        )
+        await has_read(life, *resumed_by_w())
+        await answered(life, holder, seq, answer)
+        assert await asked_for(life, holder, "b") == (1, "b2")
+        await speaks(life)
+        assert await told_of_the_resumed_agent(life, holder) == [(1, "tool.call"), (1, "background.finished")]
+        assert life.engine._tasks.open_works() == set()
+        assert stopped(life) == []
+        assert len(sent(holder, EngineTurnFrame)) == 1
+        holder.send(credentials("c-2", model="two"))
+        await until(lambda: len(life.clients) == 2)
+
+
+@asynchronous
+async def test_the_stop_of_a_refused_turns_agent_spares_the_run_an_open_work_resumed() -> None:
+    async with a_life() as (life, holder):
+        await the_work_w_runs(life, holder)
+        seq = await a_held_turn_left(life, holder, *launched_b())
+        await has_read(
+            life,
+            frames.text_delta("the next"),
+            frames.task_notification("b", run_id="b1", tool_use_id="tb"),
+            frames.result(),
+            *resumed_by_w(),
+        )
+        holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
+        await holder.next(EngineTurnFrame, 2)
+        await life.acted()
+        assert stopped(life) == []
+        assert life.engine._tasks.open_works() == {"w1", "b2"}

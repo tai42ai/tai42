@@ -58,12 +58,17 @@ def launched(
     )
     start = started(task_id, run_id, background=background, tool_use_id=call_id)
     lineage.read_start(cast("TaskStartedMessage", start))
-    lineage.admit(task_id)
     return start
 
 
 def start_message(task_id: str, run_id: str | None = None) -> TaskStartedMessage:
     return cast("TaskStartedMessage", started(task_id, run_id))
+
+
+async def read_start(tasks: EngineTasks, lineage: TaskLineage, start: TaskMessage, turn: int) -> list[BoundEvent]:
+    """Read a start as the drive reads one it tells at once: its run learned by the lineage, then by the tasks."""
+    lineage.read_start(cast("TaskStartedMessage", start))
+    return await tasks.read(start, turn)
 
 
 def updated(task_id: str, run_id: str | None = None, **patch: Any) -> TaskMessage:
@@ -145,13 +150,13 @@ def test_an_awaited_resume_is_no_work(tasks: EngineTasks) -> None:
     ids=["agent", "command"],
 )
 def test_a_work_finishes_at_its_notification_and_not_at_its_terminal_update(
-    tasks: EngineTasks, tmp_path: Path, members: dict[str, Any], result: str
+    tasks: EngineTasks, lineage: TaskLineage, tmp_path: Path, members: dict[str, Any], result: str
 ) -> None:
     output = tmp_path / "t.output"
     output.write_text("the output")
 
     async def go() -> None:
-        assert await tasks.read(started("t"), 1) == [start_event("t-run", "does t", Binding(turn=1))]
+        assert await read_start(tasks, lineage, started("t"), 1) == [start_event("t-run", "does t", Binding(turn=1))]
         assert await tasks.read(updated("t", status="completed", end_time=5), None) == []
         assert tasks.open_works() == {"t-run"}
         assert await tasks.work_of("t") == Binding(turn=1, work_id="t-run")
@@ -199,9 +204,11 @@ def test_a_task_moved_to_the_background_is_a_work_from_then(tasks: EngineTasks) 
 
 
 @pytest.mark.parametrize("background", [True, False])
-def test_an_awaited_run_is_no_work_when_moved_to_the_background(tasks: EngineTasks, background: bool) -> None:
+def test_an_awaited_run_is_no_work_when_moved_to_the_background(
+    tasks: EngineTasks, lineage: TaskLineage, background: bool
+) -> None:
     async def go() -> None:
-        await tasks.read(started("t", background=background, awaited=True), 1)
+        await read_start(tasks, lineage, started("t", background=background, awaited=True), 1)
         assert await tasks.read(updated("t", is_backgrounded=True), 1) == []
         assert tasks.open_works() == set()
         assert await tasks.work_of("t") == Binding(turn=IN_FLIGHT)
@@ -220,11 +227,11 @@ def test_a_finished_task_does_not_move_to_the_background(tasks: EngineTasks) -> 
     asyncio.run(go())
 
 
-def test_a_resumed_run_is_another_work(tasks: EngineTasks) -> None:
+def test_a_resumed_run_is_another_work(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
-        await tasks.read(started("t", "r1"), 1)
+        await read_start(tasks, lineage, started("t", "r1"), 1)
         await tasks.read(notified("t", "r1"), 1)
-        assert await tasks.read(started("t", "r2"), 2) == [start_event("r2", "does t", Binding(turn=2))]
+        assert await read_start(tasks, lineage, started("t", "r2"), 2) == [start_event("r2", "does t", Binding(turn=2))]
         assert await tasks.read(notified("t", "r1"), 2) == []
         assert tasks.open_works() == {"r2"}
         assert await tasks.work_of("t") == Binding(turn=2, work_id="r2")
@@ -245,14 +252,6 @@ def test_a_work_started_by_a_work_after_the_turn_is_the_parents(tasks: EngineTas
 
 
 # --- What it raises on ----------------------------------------------------------------------
-
-
-def test_a_start_with_no_run_id_raises(tasks: EngineTasks) -> None:
-    async def go() -> None:
-        with pytest.raises(ValueError, match=r"^the engine started the task t with no run_id$"):
-            await tasks.read(_message("task_started", "t", None, description="d"), 1)
-
-    asyncio.run(go())
 
 
 def test_a_start_in_no_turn_and_under_no_work_raises(tasks: EngineTasks) -> None:
@@ -314,9 +313,9 @@ def test_an_output_file_that_cannot_be_read_raises(tasks: EngineTasks, tmp_path:
 # --- Whose an agent's act is ----------------------------------------------------------------
 
 
-def test_the_act_of_a_background_agent_is_its_works(tasks: EngineTasks) -> None:
+def test_the_act_of_a_background_agent_is_its_works(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
-        await tasks.read(started("t"), 3)
+        await read_start(tasks, lineage, started("t"), 3)
         assert await tasks.work_of("t") == Binding(turn=3, work_id="t-run")
 
     asyncio.run(go())
@@ -377,7 +376,9 @@ def test_two_agents_that_resumed_each_other_have_no_open_work_once_both_ended(
 
     asyncio.run(go())
     found: list[Binding | None] = []
-    walking = threading.Thread(target=lambda: found.extend(tasks.open_work_of(task) for task in "ab"), daemon=True)
+    walking = threading.Thread(
+        target=lambda: found.extend(tasks.open_work_of(run) for run in ("a2", "b2")), daemon=True
+    )
     walking.start()
     walking.join(DEADLINE_SECONDS)
     assert found == [None, None]
@@ -387,16 +388,18 @@ def test_the_open_work_of_a_task_is_the_nearest_from_it_up(tasks: EngineTasks, l
     async def go() -> None:
         await tasks.read(launched(lineage, "outer", by=None), 3)
         await tasks.read(launched(lineage, "inner", by="outer", background=False), None)
-        assert tasks.open_work_of("outer") == tasks.open_work_of("inner") == Binding(turn=3, work_id="outer-run")
+        assert (
+            tasks.open_work_of("outer-run") == tasks.open_work_of("inner-run") == Binding(turn=3, work_id="outer-run")
+        )
         await tasks.read(notified("outer"), None)
-        assert tasks.open_work_of("outer") is None
-        assert tasks.open_work_of("inner") is None
+        assert tasks.open_work_of("outer-run") is None
+        assert tasks.open_work_of("inner-run") is None
 
     asyncio.run(go())
 
 
 @pytest.mark.parametrize("task_id", [None, "never-seen"])
-def test_no_task_and_an_unknown_one_have_no_open_work(tasks: EngineTasks, task_id: str | None) -> None:
+def test_no_run_and_an_unknown_one_have_no_open_work(tasks: EngineTasks, task_id: str | None) -> None:
     assert tasks.open_work_of(task_id) is None
 
 
@@ -407,13 +410,8 @@ async def _refuse(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMe
 
 
 async def _refuse_read(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMessage) -> None:
-    lineage.refuse(start.task_id)
+    lineage.refuse(start)
     await tasks.refuse(start)
-
-
-async def _admit_read(tasks: EngineTasks, lineage: TaskLineage, start: TaskStartedMessage, turn: int) -> None:
-    lineage.admit(start.task_id)
-    await tasks.read(start, turn)
 
 
 async def _settled(act: Coroutine[Any, Any, Binding | None]) -> asyncio.Task[Binding | None]:
@@ -445,7 +443,7 @@ def test_an_agent_resumed_after_its_refusal_is_its_new_runs(tasks: EngineTasks, 
         lineage.read_start(resumed)
         waiting = await _settled(tasks.work_of("t"))
         assert not waiting.done()
-        await _admit_read(tasks, lineage, resumed, 2)
+        await tasks.read(resumed, 2)
         async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=2, work_id="r2")
 
@@ -461,7 +459,7 @@ def test_an_agent_resumed_in_two_held_turns_waits_for_the_second(tasks: EngineTa
         await _refuse_read(tasks, lineage, first)
         await let_run(5)
         assert not waiting.done()
-        await _admit_read(tasks, lineage, second, 3)
+        await tasks.read(second, 3)
         async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=3, work_id="r2")
 
@@ -528,10 +526,10 @@ def test_an_open_works_agent_resumed_in_a_refused_turn_has_no_open_work(
         await tasks.read(launched(lineage, "outer", by=None), 1)
         await tasks.read(launched(lineage, "inner", by="outer", background=False), 1)
         await tasks.read(notified("inner"), 1)
-        assert tasks.open_work_of("inner") == Binding(turn=1, work_id="outer-run")
+        assert tasks.open_work_of("inner-run") == Binding(turn=1, work_id="outer-run")
         await _refuse(tasks, lineage, start_message("inner", "r2"))
-        assert tasks.open_work_of("inner") is None
-        assert tasks.open_work_of("outer") == Binding(turn=1, work_id="outer-run")
+        assert tasks.open_work_of("r2") is None
+        assert tasks.open_work_of("outer-run") == Binding(turn=1, work_id="outer-run")
 
     asyncio.run(go())
 
@@ -539,13 +537,13 @@ def test_an_open_works_agent_resumed_in_a_refused_turn_has_no_open_work(
 # --- An act that waits ----------------------------------------------------------------------
 
 
-def test_a_resumed_agents_act_waits_for_the_start_that_resumed_it(tasks: EngineTasks) -> None:
+def test_a_resumed_agents_act_waits_for_the_start_that_resumed_it(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
-        await tasks.read(started("t", "r1"), 1)
+        await read_start(tasks, lineage, started("t", "r1"), 1)
         await tasks.read(notified("t", "r1"), 1)
         waiting = await _settled(tasks.work_of("t"))
         assert not waiting.done()
-        await tasks.read(started("t", "r2"), 2)
+        await read_start(tasks, lineage, started("t", "r2"), 2)
         async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=2, work_id="r2")
 
@@ -571,7 +569,7 @@ def test_an_agents_act_is_judged_once_what_was_received_before_it_is_read(lineag
         assert not waiting.done()
         resumed = start_message("t", "r2")
         lineage.read_start(resumed)
-        await _admit_read(tasks, lineage, resumed, 2)
+        await tasks.read(resumed, 2)
         is_read.set()
         async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=2, work_id="r2")
@@ -579,20 +577,20 @@ def test_an_agents_act_is_judged_once_what_was_received_before_it_is_read(lineag
     asyncio.run(go())
 
 
-def test_whose_work_waits_for_the_agents_start(tasks: EngineTasks) -> None:
+def test_whose_work_waits_for_the_agents_start(tasks: EngineTasks, lineage: TaskLineage) -> None:
     async def go() -> None:
         waiting = asyncio.create_task(tasks.work_of("t"))
-        await tasks.read(started("other"), 1)
+        await read_start(tasks, lineage, started("other"), 1)
         await asyncio.sleep(0)
         assert not waiting.done()
-        await tasks.read(started("t"), 1)
+        await read_start(tasks, lineage, started("t"), 1)
         async with asyncio.timeout(DEADLINE_SECONDS):
             assert await waiting == Binding(turn=1, work_id="t-run")
 
     asyncio.run(go())
 
 
-def test_an_act_waits_for_its_turn_while_the_messages_are_read(outbox: Path) -> None:
+def test_an_act_waits_for_its_turn_while_the_messages_are_read(lineage: TaskLineage, outbox: Path) -> None:
     async def go() -> None:
         opened = asyncio.Event()
 
@@ -601,13 +599,13 @@ def test_an_act_waits_for_its_turn_while_the_messages_are_read(outbox: Path) -> 
             return IN_FLIGHT
 
         tasks = EngineTasks(
-            lineage=TaskLineage(),
+            lineage=lineage,
             turn_in_flight=turn_in_flight,
             read_received=_read_received,
             event_result_max_bytes=BOUND,
             outbox_dir=outbox,
         )
-        await tasks.read(started("t", background=False), 1)
+        await read_start(tasks, lineage, started("t", background=False), 1)
         waiting = asyncio.create_task(tasks.work_of("t"))
         await asyncio.sleep(0)
         async with asyncio.timeout(DEADLINE_SECONDS):
@@ -619,19 +617,19 @@ def test_an_act_waits_for_its_turn_while_the_messages_are_read(outbox: Path) -> 
     asyncio.run(go())
 
 
-def test_a_turn_that_cannot_be_told_raises(outbox: Path) -> None:
+def test_a_turn_that_cannot_be_told_raises(lineage: TaskLineage, outbox: Path) -> None:
     async def turn_in_flight() -> int:
         raise LookupError("no turn")
 
     async def go() -> None:
         tasks = EngineTasks(
-            lineage=TaskLineage(),
+            lineage=lineage,
             turn_in_flight=turn_in_flight,
             read_received=_read_received,
             event_result_max_bytes=BOUND,
             outbox_dir=outbox,
         )
-        await tasks.read(started("t", background=False), 1)
+        await read_start(tasks, lineage, started("t", background=False), 1)
         with pytest.raises(LookupError, match=r"^no turn$"):
             await tasks.work_of("t")
 

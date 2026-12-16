@@ -24,6 +24,7 @@ from tai42_agents.claude_code.engine.protocol import (
     ConnectionSignin,
     CredentialsFrame,
     DownFrame,
+    EngineTurnFrame,
     EventFrame,
     SettingSignin,
     StartFrame,
@@ -210,6 +211,26 @@ async def a_first_turn(life: Life, holder: Holder) -> None:
     holder.send(turn_frame(1))
     life.claude.play(frames.result(await life.next_message()))
     await holder.next(TurnDoneFrame)
+
+
+async def has_read(life: Life, *played: frames.Frame) -> None:
+    """Play frames, and wait until the engine has read every one."""
+    drive = life.engine._drive
+    life.claude.play(frames.state_changed("running"))
+    await until(lambda: not drive.is_idle)
+    life.claude.play(*played, frames.state_changed("idle"))
+    await until(lambda: drive.is_idle)
+
+
+async def a_held_turn_left(life: Life, holder: Holder, *left: frames.Frame) -> int:
+    """Have a turn of Claude Code's own that ended held, ``left`` written in it: the ``seq`` it asks by."""
+    await has_read(life, *left, frames.result())
+    return (await holder.next(EngineTurnFrame)).seq
+
+
+def stopped(life: Life) -> list[str]:
+    """The tasks Claude Code was asked to stop, in order."""
+    return [request["task_id"] for request in life.claude.requests if request["subtype"] == "stop_task"]
 
 
 def sent[F](holder: Holder, kind: type[F]) -> list[F]:

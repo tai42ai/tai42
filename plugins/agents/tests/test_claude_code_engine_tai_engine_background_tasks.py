@@ -24,7 +24,18 @@ from ._asynchronous import asynchronous
 from ._claude_sdk_fake import UNREADABLE_LINE
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import Session
-from ._engine_life import CANCELLED, Holder, Life, a_first_turn, a_life, credentials, sent
+from ._engine_life import (
+    CANCELLED,
+    Holder,
+    Life,
+    a_first_turn,
+    a_held_turn_left,
+    a_life,
+    credentials,
+    has_read,
+    sent,
+    stopped,
+)
 from ._session_home import enter_session_home
 from ._waits import until
 
@@ -35,10 +46,10 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     enter_session_home(tmp_path, monkeypatch)
 
 
-def work_events(holder: Holder) -> list[tuple[int, str]]:
-    """Each event of a work's start or end, as its turn and its name."""
+def work_events(holder: Holder) -> list[tuple[int, str, str]]:
+    """Each event of a work's start or end, as its turn, its name and the work it tells of."""
     return [
-        (frame.turn, frame.event.name)
+        (frame.turn, frame.event.name, frame.event.data["work_id"])
         for frame in sent(holder, EventFrame)
         if frame.event.name.startswith("background.")
     ]
@@ -96,28 +107,25 @@ def background_command(task_id: str = "k", *, run_id: str = "r", is_backgrounded
     return [frames.agent_call(f"{run_id}-call", name="Bash"), start]
 
 
-def end_of_command(task_id: str = "k", *, run_id: str = "r") -> frames.Frame:
+def background_agent(task_id: str, *, run_id: str, by: str | None = None) -> list[frames.Frame]:
+    """An agent's call and start, its tool use named after its run; ``by`` the caller's own tool use."""
+    return [
+        frames.agent_call(f"{run_id}-call", by=by),
+        frames.task_started(task_id, run_id=run_id, tool_use_id=f"{run_id}-call"),
+    ]
+
+
+def end_of_task(task_id: str = "k", *, run_id: str = "r") -> frames.Frame:
     return frames.task_notification(task_id, run_id=run_id, tool_use_id=f"{run_id}-call")
 
 
-async def has_read(life: Life, *played: frames.Frame) -> None:
-    """Play frames, and wait until the engine has read every one."""
-    drive = life.engine._drive
-    life.claude.play(frames.state_changed("running"))
-    await until(lambda: not drive.is_idle)
-    life.claude.play(*played, frames.state_changed("idle"))
-    await until(lambda: drive.is_idle)
-
-
-def stopped(life: Life) -> list[str]:
-    """The tasks Claude Code was asked to stop, in order."""
-    return [request["task_id"] for request in life.claude.requests if request["subtype"] == "stop_task"]
-
-
-async def a_held_turn_left(life: Life, holder: Holder, *left: frames.Frame) -> int:
-    """Have a turn of Claude Code's own that ended held, ``left`` written in it: the ``seq`` it asks by."""
-    await has_read(life, *left, frames.result())
-    return (await holder.next(EngineTurnFrame)).seq
+def calls_told(holder: Holder, call_id: str) -> list[tuple[int, object]]:
+    """The turn and the work each ``tool.call`` of the call was written on."""
+    return [
+        (frame.turn, frame.work_id)
+        for frame in sent(holder, EventFrame)
+        if frame.event.name == "tool.call" and frame.event.data["call_id"] == call_id
+    ]
 
 
 async def given_new_credentials(life: Life, holder: Holder) -> None:
@@ -141,9 +149,9 @@ async def test_new_credentials_wait_for_the_work_a_held_turn_started(is_crossed:
             await holder.next(TurnDoneFrame, 2)
         await life.acted()
         assert len(life.clients) == 1
-        life.claude.play(end_of_command())
+        life.claude.play(end_of_task())
         await until(lambda: len(life.clients) == 2)
-        assert work_events(holder) == [(2, "background.started"), (2, "background.finished")]
+        assert work_events(holder) == [(2, "background.started", "r"), (2, "background.finished", "r")]
         await runs_turn(life, holder, 3)
 
 
@@ -161,6 +169,21 @@ async def test_new_credentials_restart_claude_code_once_the_held_turn_is_refused
         await runs_turn(life, holder, 2)
 
 
+@asynchronous
+async def test_an_agents_words_read_beside_the_next_turn_are_told_on_its_work_before_its_end() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        first = await a_held_turn_left(life, holder, *background_agent("k", run_id="k1"))
+        words = frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="k1-call")
+        await has_read(life, frames.text_delta("the next"), words, frames.result())
+        holder.send(TurnOpenedFrame(seq=first, turn=2))
+        await holder.next(TurnDoneFrame, 2)
+        await has_read(life, end_of_task("k", run_id="k1"))
+        holder.send(TurnOpenedFrame(seq=(await holder.next(EngineTurnFrame, 2)).seq, turn=3))
+        await holder.next(TurnDoneFrame, 3)
+        assert calls_told(holder, "c") == [(2, "k1")]
+
+
 # --- A task of a refused turn ---------------------------------------------------------------
 
 
@@ -174,7 +197,7 @@ async def test_what_a_refused_turn_runs_in_the_background_is_stopped(has_ended: 
             life,
             *background_command(),
             *background_command("over", run_id="r2"),
-            end_of_command("over", run_id="r2"),
+            end_of_task("over", run_id="r2"),
             *background_command("later", run_id="r3", is_backgrounded=False),
             *([frames.result()] if has_ended else []),
         )
@@ -193,7 +216,7 @@ async def test_what_a_refused_turn_runs_in_the_background_is_stopped(has_ended: 
 
 @pytest.mark.parametrize("is_crossed", [False, True])
 @asynchronous
-async def test_what_a_refused_agent_started_beside_the_next_turn_is_stopped_once_that_leaves(is_crossed: bool) -> None:
+async def test_what_a_refused_agent_started_beside_the_next_turn_is_stopped_with_it(is_crossed: bool) -> None:
     async with a_life() as (life, holder):
         await a_first_turn(life, holder)
         agent = [frames.agent_call("a"), frames.task_started("agent", run_id="r1", tool_use_id="a")]
@@ -203,9 +226,15 @@ async def test_what_a_refused_agent_started_beside_the_next_turn_is_stopped_once
         holder.send(TurnOpenedFrame(seq=first, error="turn 1 ran since the event"))
         second = (await holder.next(EngineTurnFrame, 2)).seq
         await life.acted()
-        assert stopped(life) == ["agent"]
-        holder.send(turn_frame(2) if is_crossed else TurnOpenedFrame(seq=second, turn=2))
-        await until(lambda: stopped(life) == ["agent", "k"])
+        assert sorted(stopped(life)) == ["agent", "k"]
+        if is_crossed:
+            holder.send(turn_frame(2))
+            life.claude.play(frames.result(await life.next_message()))
+        else:
+            holder.send(TurnOpenedFrame(seq=second, turn=2))
+        await holder.next(TurnDoneFrame, 2)
+        await life.acted()
+        assert sorted(stopped(life)) == ["agent", "k"]
         assert work_events(holder) == []
 
 
@@ -215,7 +244,7 @@ async def test_an_agent_of_a_refused_turn_that_the_next_resumed_runs_on_under_th
         await a_first_turn(life, holder)
         first = await a_held_turn_left(life, holder, *background_command())
         await has_read(
-            life, frames.text_delta("the next"), end_of_command(), *background_command(run_id="again"), frames.result()
+            life, frames.text_delta("the next"), end_of_task(), *background_command(run_id="again"), frames.result()
         )
         holder.send(TurnOpenedFrame(seq=first, error="turn 1 ran since the event"))
         holder.send(TurnOpenedFrame(seq=(await holder.next(EngineTurnFrame, 2)).seq, turn=2))
@@ -223,6 +252,43 @@ async def test_an_agent_of_a_refused_turn_that_the_next_resumed_runs_on_under_th
         await life.acted()
         assert stopped(life) == []
         assert life.engine._tasks.open_works() == {"again"}
+
+
+@asynchronous
+async def test_what_a_numbered_turns_agent_started_beside_a_refused_turn_is_that_ones() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        first = await a_held_turn_left(life, holder, *background_agent("k", run_id="k1"))
+        started_by_k = background_agent("n", run_id="n1", by="k1-call")
+        await has_read(life, frames.text_delta("the next"), *started_by_k, frames.result())
+        holder.send(TurnOpenedFrame(seq=first, turn=2))
+        await holder.next(TurnDoneFrame, 2)
+        await has_read(life, end_of_task("k", run_id="k1"))
+        holder.send(
+            TurnOpenedFrame(seq=(await holder.next(EngineTurnFrame, 2)).seq, error="turn 2 ran since the event")
+        )
+        await until(lambda: not life.engine._drive.holds_engine_turn)
+        await life.acted()
+        assert stopped(life) == []
+        await has_read(life, end_of_task("n", run_id="n1"))
+        assert work_events(holder) == [
+            (2, "background.started", "k1"),
+            (2, "background.started", "n1"),
+            (2, "background.finished", "k1"),
+            (2, "background.finished", "n1"),
+        ]
+
+
+@asynchronous
+async def test_a_task_of_a_refused_turn_that_ended_beside_the_next_is_not_stopped() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        first = await a_held_turn_left(life, holder, *background_agent("k", run_id="k1"))
+        await has_read(life, frames.text_delta("the next"), end_of_task("k", run_id="k1"), frames.result())
+        holder.send(TurnOpenedFrame(seq=first, error="turn 1 ran since the event"))
+        await holder.next(EngineTurnFrame, 2)
+        await life.acted()
+        assert stopped(life) == []
 
 
 @asynchronous

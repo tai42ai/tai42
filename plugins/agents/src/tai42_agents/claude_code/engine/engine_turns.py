@@ -2,7 +2,8 @@
 
 Such a turn begins at the first message of a turn in flight that no numbered turn's window covers. It is
 asked its number by an ``engine_turn``, one at a time, and leaves here whole by one of three ways: opened
-under a number, refused, or taken into a platform turn whose ``turn`` frame crossed it.
+under a number, refused, or taken into a platform turn whose ``turn`` frame crossed it. What a task run it
+started writes meanwhile, beside a later turn too, is held with it, so that all of a run leaves in its order.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-from claude_agent_sdk import Message, ResultMessage, UserMessage
+from claude_agent_sdk import Message, ResultMessage, TaskStartedMessage, UserMessage
 
 from .delivery import Delivery
 from .figures import Figures
@@ -31,8 +32,16 @@ class ReadResult:
     figures: Figures
 
 
-#: What is held of a turn: a message as it came, a result with its figures, or the error its messages ended with.
-Held = Message | ReadResult | EngineEvent
+#: What is read of a turn: a message as it came, a result with its figures, or the error its messages ended with.
+ReadItem = Message | ReadResult | EngineEvent
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    """What is held, and the run it is of as it was read: the same agent may run again before it is let go."""
+
+    item: ReadItem
+    run_id: str | None
 
 
 @dataclass(kw_only=True, slots=True)
@@ -46,10 +55,18 @@ class HeldTurn:
     #: The unopened turns on the ledger when it began.
     standing: tuple[str, ...]
     messages: list[Held] = field(default_factory=list["Held"])
+    #: The task runs whose start is among its messages.
+    runs: set[str] = field(default_factory=set[str])
     #: Whether its result was read, or its messages ended with an error.
     has_ended: bool = False
     #: The ``seq`` of its ``engine_turn``, once sent.
     seq: int | None = None
+
+    def take(self, held: Held) -> None:
+        """Hold a message as the turn's last."""
+        self.messages.append(held)
+        if isinstance(held.item, TaskStartedMessage):
+            self.runs.add(held.item.data["run_id"])
 
 
 def origin_kind(origin: Mapping[str, Any] | None) -> str | None:
@@ -83,20 +100,27 @@ class EngineTurns:
 
     # --- What is read -----------------------------------------------------------------------
 
-    def hold(self, message: Held) -> None:
+    def hold(self, held: Held) -> None:
         """Hold a message of the turn in flight, which begins here where the one before has ended."""
         if not self._held or self._held[-1].has_ended:
-            self._held.append(self._begin(message))
+            self._held.append(self._begin(held.item))
         turn = self._held[-1]
-        turn.messages.append(message)
-        turn.has_ended = isinstance(message, ReadResult)
+        turn.take(held)
+        turn.has_ended = isinstance(held.item, ReadResult)
         self.ask_next()
 
-    def hold_beside(self, message: Held) -> None:
-        """Hold a message behind every other one held, without its being part of the turn in flight."""
-        self._held[-1].messages.append(message)
+    def hold_beside(self, held: Held) -> None:
+        """Hold a message with the turn that started its run, else behind every other one held.
 
-    def drop(self, message: Held) -> None:
+        It is no part of the turn in flight.
+        """
+        (self._starter_of(held.run_id) or self._held[-1]).take(held)
+
+    def holds_run(self, run_id: str | None) -> bool:
+        """Whether the start of the run is held: whose the run is comes with that turn's number."""
+        return self._starter_of(run_id) is not None
+
+    def drop(self, message: ReadItem) -> None:
         """Drop a message of the refused turn, which its result ends."""
         if isinstance(message, ReadResult):
             self._refused_runs = False
@@ -106,7 +130,7 @@ class EngineTurns:
         if not self._held or self._held[-1].has_ended:
             return False
         turn = self._held[-1]
-        turn.messages.append(error)
+        turn.take(Held(error, None))
         turn.has_ended = True
         self.ask_next()
         return True
@@ -158,7 +182,10 @@ class EngineTurns:
         self._held.clear()
         return messages
 
-    def _begin(self, message: Held) -> HeldTurn:
+    def _starter_of(self, run_id: str | None) -> HeldTurn | None:
+        return next((turn for turn in self._held if run_id in turn.runs), None)
+
+    def _begin(self, message: ReadItem) -> HeldTurn:
         standing = self._ledger.read().unopened
         if not (isinstance(message, UserMessage) and is_echo(message)):
             return HeldTurn(echo=None, kind=None, standing=standing)
