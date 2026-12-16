@@ -19,7 +19,7 @@ from tai42_contract.sandbox import SandboxError, SandboxSessionSpec
 from tai42_kit.sandbox import LABEL_SESSION, ComputeHolder, permissive_policy, write_compute_record
 
 from tai42_e2e.engine_code import codec, commands, protocol
-from tai42_e2e.engine_home_files import engine_lives
+from tai42_e2e.engine_home_files import engine_home_in, engine_lives
 from tai42_e2e_fixtures import sandbox_compute_processes
 
 from .conftest import fixture_module
@@ -162,7 +162,7 @@ async def test_a_process_that_outlives_its_kill_fails_the_end(
 async def test_the_engine_s_daemon_goes_with_its_compute(sandbox: Any) -> None:
     runtime = await _compute(sandbox, "engine")
     home = Path(sandbox.home_disk("engine"))
-    engine_home = home / ".tai42"
+    engine_home = engine_home_in(home)
     shutil.copytree(
         Path(commands.__file__).parent, engine_home / "engine", ignore=shutil.ignore_patterns("__pycache__")
     )

@@ -14,6 +14,11 @@ from typing import Final
 from tai42_e2e.engine_code import conversation_files, credentials, life, placed_values, redaction
 
 
+def engine_home_in(session_home: Path) -> Path:
+    """The engine's own folder in the session's home ``session_home``."""
+    return session_home / ".tai42"
+
+
 def engine_lives(home: Path) -> bool:
     """Whether a process holds the engine's lock on ``home``; none does where no start ever made the lock."""
     try:

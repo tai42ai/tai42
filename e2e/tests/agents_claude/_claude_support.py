@@ -21,6 +21,7 @@ from tai42_contract.agent_kinds import KIND_EVENT_NAMES
 
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import bridge_names, protocol
+from tai42_e2e.engine_home_files import engine_home_in
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import (
@@ -291,7 +292,7 @@ def session_workspace(stack: TaiStack, session_id: str) -> Path:
 
 def engine_home(stack: TaiStack, session_id: str) -> Path:
     """Where the engine of ``session_id`` keeps its state, on the host: its folder of the session's home."""
-    return session_home(stack, session_id) / ".tai42"
+    return engine_home_in(session_home(stack, session_id))
 
 
 def asked_texts(request: dict[str, Any], role: str = "user") -> list[str]:
