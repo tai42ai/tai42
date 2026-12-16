@@ -52,7 +52,9 @@ from tai42_e2e.fixture_catalog import (
     MU_PACKAGE,
     NU_PACKAGE,
     OMICRON_PACKAGE,
+    RHO_PACKAGE,
     SHAREDLIB_PACKAGE,
+    SIGMA_PACKAGE,
     THETA_PACKAGE,
     ZETA_COMPAT_VERSION,
     ZETA_INCOMPAT_VERSION,
@@ -65,6 +67,8 @@ from tai42_e2e.fixture_catalog import (
 from tai42_e2e.manifests import (
     build_marketplace_authz_stack,
     build_marketplace_connectors_stack,
+    build_marketplace_no_store_stack,
+    build_marketplace_skills_stack,
     build_marketplace_stack,
     build_marketplace_supervised_stack,
     build_router_merge_stack,
@@ -124,6 +128,8 @@ _FIXTURE_DISTRIBUTIONS = (
     NU_PACKAGE,
     OMICRON_PACKAGE,
     SHAREDLIB_PACKAGE,
+    RHO_PACKAGE,
+    SIGMA_PACKAGE,
 )
 
 
@@ -400,4 +406,51 @@ def marketplace_authz_stack(
         build_marketplace_authz_stack,
         resource_kwargs=resource_kwargs,
         seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def marketplace_skills_stack(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    marketplace_service: MarketplaceService,
+    package_index: FixturePackageIndex,
+    oauth_idp: OAuthIdp,
+) -> Iterator[TaiStack]:
+    """The sessions stack wired at the harness-run registry + fixture index — the home of the installed skill's
+    lifecycle, from its install to a session built with its files. Its kinds' connections ride random connector
+    keys and the stub sign-in service, as the sessions stack's do; seeded with a root key (``seed_auth=True``)."""
+    resource_kwargs = {
+        "marketplace_url": marketplace_service.base_url,
+        "package_index_url": package_index.url,
+        "idp_base_url": oauth_idp.base_url,
+        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+    }
+    yield from boot_stack(
+        infra,
+        tmp_path_factory.mktemp("marketplace-skills"),
+        build_marketplace_skills_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def marketplace_no_store_stack(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    marketplace_service: MarketplaceService,
+    package_index: FixturePackageIndex,
+) -> Iterator[TaiStack]:
+    """The marketplace stack with no storage provider, wired at the harness-run registry + fixture index."""
+    resource_kwargs = {
+        "marketplace_url": marketplace_service.base_url,
+        "package_index_url": package_index.url,
+    }
+    yield from boot_stack(
+        infra,
+        tmp_path_factory.mktemp("marketplace-nostore"),
+        build_marketplace_no_store_stack,
+        resource_kwargs=resource_kwargs,
     )

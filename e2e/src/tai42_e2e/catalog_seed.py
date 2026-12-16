@@ -48,6 +48,10 @@ from tai42_e2e.fixture_catalog import (
     OMICRON_VERSION,
     PI_PACKAGE,
     PI_REF,
+    RHO_PACKAGE,
+    RHO_REF,
+    SIGMA_PACKAGE,
+    SIGMA_REF,
     THETA_PACKAGE,
     THETA_REF,
     XI_PACKAGE,
@@ -354,6 +358,21 @@ async def seed_mu_nu_listings(mp: MarketplaceService, index: FixturePackageIndex
         await _admin_seed(mp, ((MU_PACKAGE, mu.plugin_yml), (NU_PACKAGE, nu.plugin_yml)))
         await _wait_published(mp, MU_REF, version)
         await _wait_published(mp, NU_REF, version)
+
+
+async def seed_rho_listing(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
+    """Stage rho's ``0.1.0`` and ``0.2.0`` wheels and drive the real admin-seed + ingest pipeline until both publish.
+
+    Rho is the skill fixture (see ``RHO_SKILL``), kept OUT of :func:`seed_fixture_catalog` so it never pollutes the
+    shared browse catalog. Each version is installed or updated to by an explicit ``version`` pin."""
+    await _publish_wheel(mp, index, RHO_PACKAGE, RHO_REF, artifacts.rho_v1)
+    await _publish_wheel(mp, index, RHO_PACKAGE, RHO_REF, artifacts.rho_v2)
+
+
+async def seed_sigma_listing(mp: MarketplaceService, index: FixturePackageIndex, artifacts: FixtureArtifacts) -> None:
+    """Stage sigma's ``0.1.0`` wheel, whose skill item's folder ships no file, and publish it through the real
+    admin-seed + ingest pipeline."""
+    await _publish_wheel(mp, index, SIGMA_PACKAGE, SIGMA_REF, artifacts.sigma_v1)
 
 
 # ---- descriptor-only (source='spec') seeding ----------------------------

@@ -164,7 +164,9 @@ from tai42_e2e.manifests.manifest_mcp import (
 from tai42_e2e.manifests.marketplace import (
     build_marketplace_authz_stack,
     build_marketplace_connectors_stack,
+    build_marketplace_no_store_stack,
     build_marketplace_quarantine_stack,
+    build_marketplace_skills_stack,
     build_marketplace_stack,
     build_marketplace_supervised_stack,
 )
@@ -349,7 +351,9 @@ __all__ = [
     "build_limits_stack",
     "build_marketplace_authz_stack",
     "build_marketplace_connectors_stack",
+    "build_marketplace_no_store_stack",
     "build_marketplace_quarantine_stack",
+    "build_marketplace_skills_stack",
     "build_marketplace_stack",
     "build_marketplace_supervised_stack",
     "build_mcp_door_stack",

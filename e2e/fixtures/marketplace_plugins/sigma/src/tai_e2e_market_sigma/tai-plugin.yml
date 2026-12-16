@@ -1,0 +1,22 @@
+spec_version: 1
+namespace: tai42
+name: e2e-sigma
+package: tai-e2e-market-sigma
+version: 0.0.0
+description: "Installable marketplace fixture plugin: a skill whose folder ships no file."
+license: Apache-2.0
+repository: https://github.com/tai42ai/tai-e2e
+contract: ">=0.4,<0.5"
+categories: [utilities]
+tags: [skill, sigma]
+permissions:
+  network: false
+  subprocess: false
+  filesystem: false
+provides:
+  - kind: skill
+    name: e2e_sigma_skill
+    description: "A skill whose folder the package ships empty."
+    tags: [sigma]
+    skill:
+      path: skill

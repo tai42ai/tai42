@@ -59,6 +59,8 @@ ETA_PACKAGE = "tai-e2e-market-eta"
 LAMBDA_PACKAGE = "tai-e2e-market-lambda"
 MU_PACKAGE = "tai-e2e-market-mu"
 NU_PACKAGE = "tai-e2e-market-nu"
+RHO_PACKAGE = "tai-e2e-market-rho"
+SIGMA_PACKAGE = "tai-e2e-market-sigma"
 ALPHA_REF = "tai42/e2e-alpha"
 BETA_REF = "tai42/e2e-beta"
 GAMMA_REF = "tai42/e2e-gamma"
@@ -70,6 +72,8 @@ ETA_REF = "tai42/e2e-eta"
 LAMBDA_REF = "tai42/e2e-lambda"
 MU_REF = "tai42/e2e-mu"
 NU_REF = "tai42/e2e-nu"
+RHO_REF = "tai42/e2e-rho"
+SIGMA_REF = "tai42/e2e-sigma"
 
 # Lambda is the late-loaded settings fixture: its tool module defines a settings group
 # whose one field, ``LAMBDA_POOL_URL_ENV``, is recycle-class. Installing it loads that
@@ -139,6 +143,18 @@ PI_PACKAGE = "tai-e2e-market-pi"
 PI_REF = "tai42/e2e-pi"
 PI_V1_VERSION = "0.1.0"
 PI_V2_VERSION = "0.2.0"
+
+# Rho is the skill fixture: one ``skill`` item whose folder holds a guide and a ``.py`` script, published at
+# ``RHO_V1_VERSION`` and ``RHO_V2_VERSION`` from two source trees (``rho``, ``rho_v2``) whose files differ, each
+# script printing its release's mark. Sigma's one ``skill`` item names a folder its package ships no file under.
+RHO_SKILL = "e2e_rho_skill"
+RHO_SKILL_FILES = ("SKILL.md", "probe.py")
+RHO_V1_VERSION = "0.1.0"
+RHO_V2_VERSION = "0.2.0"
+# The mark the first release's script prints.
+RHO_V1_MARK = "e2e-rho-skill-1"
+SIGMA_SKILL = "e2e_sigma_skill"
+SIGMA_VERSION = "0.1.0"
 
 # Zeta is the plugin-compat fixture: two published versions whose DECLARED
 # contract ranges straddle the running tai42-contract major. 0.1.0 declares the
@@ -237,7 +253,8 @@ _DESCRIPTOR_TOKEN_RE = re.compile(r"\{\{([A-Z_]+)\}\}")
 class FixtureArtifacts:
     """The forged fixture artifacts a marketplace-area run needs: the pypi-sourced
     wheels (alpha 0.1.0/0.2.0, beta 0.1.0, gamma 0.1.0, epsilon 0.1.0/0.2.0,
-    theta 0.1.0, eta 0.1.0/0.2.0, lambda 0.1.0, mu 0.1.0/0.2.0, nu 0.1.0/0.2.0), the
+    theta 0.1.0, eta 0.1.0/0.2.0, lambda 0.1.0, mu 0.1.0/0.2.0, nu 0.1.0/0.2.0, rho 0.1.0/0.2.0,
+    sigma 0.1.0), the
     dependency-only library wheels the index serves beside them (etalib 1.0.0, sharedlib
     1.0.0/2.0.0) and the github-sourced delta source tarballs (0.1.0/0.2.0).
     Immutable and shareable across modules — forging is pure and the built files never
@@ -259,6 +276,9 @@ class FixtureArtifacts:
     mu_v2: BuiltWheel
     nu_v1: BuiltWheel
     nu_v2: BuiltWheel
+    rho_v1: BuiltWheel
+    rho_v2: BuiltWheel
+    sigma_v1: BuiltWheel
     etalib: IndexWheel
     sharedlib_v1: IndexWheel
     sharedlib_v2: IndexWheel
@@ -370,6 +390,9 @@ def forge_fixture_artifacts(out_dir: Path, fixtures_dir: Path | None = None) -> 
         nu_v2=build_fixture_wheel(
             src / "nu", "0.2.0", out_dir, contract_range=contract_range, requires=(f"{SHAREDLIB_PACKAGE}>=2",)
         ),
+        rho_v1=build_fixture_wheel(src / "rho", RHO_V1_VERSION, out_dir, contract_range=contract_range),
+        rho_v2=build_fixture_wheel(src / "rho_v2", RHO_V2_VERSION, out_dir, contract_range=contract_range),
+        sigma_v1=build_fixture_wheel(src / "sigma", SIGMA_VERSION, out_dir, contract_range=contract_range),
         etalib=build_dependency_wheel(src / "etalib", ETALIB_VERSION, out_dir),
         sharedlib_v1=build_dependency_wheel(src / "sharedlib", SHAREDLIB_V1_VERSION, out_dir),
         sharedlib_v2=build_dependency_wheel(src / "sharedlib", SHAREDLIB_V2_VERSION, out_dir),
