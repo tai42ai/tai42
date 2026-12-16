@@ -30,12 +30,14 @@ from tai42_kit.sandbox import (
     ProviderRef,
     StandingCompute,
     compute_directory_of,
+    compute_key_of,
     destroy_recorded_compute,
     host_compute_record,
     list_compute_directories,
     list_compute_directories_of_key,
     list_compute_objects,
     make_compute_directory,
+    mint_compute_directory,
     read_standing_computes,
     remove_compute_directory,
     remove_computes_left_on_key,
@@ -731,6 +733,19 @@ async def test_the_compute_directories_of_a_key_are_those_made_for_it_alone(tmp_
 
     assert list_compute_directories_of_key(tmp_path, "ws") == sorted([first.directory, second.directory])
     assert list_compute_directories_of_key(tmp_path / "absent", "ws") == []
+
+
+def test_a_minted_name_that_stands_mints_again_each_name_carrying_its_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    minted = iter(["aaaaaaaa", "aaaaaaaa", "bbbbbbbb"])
+    monkeypatch.setattr(host_compute_record.secrets, "token_hex", lambda _size: next(minted))
+
+    first, second = mint_compute_directory(tmp_path / "parent", "ws"), mint_compute_directory(tmp_path / "parent", "ws")
+
+    assert [first.name, second.name] == ["ws.aaaaaaaa", "ws.bbbbbbbb"]
+    assert sorted(os.listdir(tmp_path / "parent")) == ["ws.aaaaaaaa", "ws.bbbbbbbb"]
+    assert [compute_key_of(first), compute_key_of(second)] == ["ws", "ws"]
 
 
 async def test_the_computes_left_on_a_key_are_removed_after_the_renewal_another_key_s_kept(

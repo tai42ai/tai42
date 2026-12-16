@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import re
-import secrets
 import shutil
 import signal
 import subprocess
@@ -156,16 +155,6 @@ async def test_a_preparation_s_directory_lists_as_its_environment_apart_from_the
         ListedEnvironment(cache_key=_CACHE_KEY)
     ]
     assert await computes.sessions() == []
-
-
-async def test_a_name_that_stands_mints_again(computes: HostComputes, monkeypatch: pytest.MonkeyPatch) -> None:
-    minted = iter(["aaaaaaaa", "aaaaaaaa", "bbbbbbbb"])
-    monkeypatch.setattr(secrets, "token_hex", lambda _size: next(minted))
-
-    first, second = await computes.make(_session()), await computes.make(_session())
-
-    assert [first.name, second.name] == ["ws.aaaaaaaa", "ws.bbbbbbbb"]
-    assert len(await computes.sessions()) == 2
 
 
 async def test_a_root_read_through_a_link_gives_the_one_name(tmp_path: Path) -> None:
