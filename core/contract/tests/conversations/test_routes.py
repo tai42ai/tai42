@@ -162,12 +162,13 @@ def test_tool_target_carries_exprs_by_id():
     assert route.reply_expr == TemplatedText(id="route-reply")
 
 
-_PROGRAMLESS_TARGETS = [("agent", "an agent"), ("session", "a session")]
+_SESSION_TARGETS = [("agent", "an agent"), ("session", "a session")]
+_TOOL_TARGET_ONLY_FIELDS = ("cancel_expr", "resume_expr", "extras_expr")
 
 
-@pytest.mark.parametrize("field", _DOOR_EXPR_FIELDS)
-@pytest.mark.parametrize(("target_kind", "noun"), _PROGRAMLESS_TARGETS)
-def test_a_target_that_is_no_tool_refuses_each_program(target_kind: str, noun: str, field: str):
+@pytest.mark.parametrize("field", _TOOL_TARGET_ONLY_FIELDS)
+@pytest.mark.parametrize(("target_kind", "noun"), _SESSION_TARGETS)
+def test_a_target_that_is_no_tool_refuses_each_tool_target_only_program(target_kind: str, noun: str, field: str):
     for kwargs, name in ((_route_kwargs, "chat-sms"), (_api_kwargs, "api-assistant")):
         with pytest.raises(ValidationError) as caught:
             _create(kwargs(target_kind=target_kind, **{field: {"content": "."}}))
@@ -176,17 +177,24 @@ def test_a_target_that_is_no_tool_refuses_each_program(target_kind: str, noun: s
         ]
 
 
-def test_the_program_refusal_names_every_program_set_in_field_order():
-    with pytest.raises(
-        ValidationError,
-        match=r"conversation route chat-sms targets an agent; "
-        r"start_expr and reply_expr can only shape a tool target's turn",
-    ):
-        _create(_route_kwargs(reply_expr={"content": ".answer"}, start_expr={"id": "route-start"}))
+def test_the_program_refusal_names_every_refused_program_set_in_field_order():
+    with pytest.raises(ValidationError) as caught:
+        _create(
+            _route_kwargs(
+                extras_expr={"content": "{}"},
+                start_expr={"id": "route-start"},
+                cancel_expr={"content": "null"},
+                reply_expr={"content": ".text"},
+            )
+        )
+    assert [error["msg"] for error in caught.value.errors()] == [
+        "Value error, conversation route chat-sms targets an agent; "
+        "cancel_expr and extras_expr can only shape a tool target's turn"
+    ]
 
 
-@pytest.mark.parametrize(("target_kind", "noun"), _PROGRAMLESS_TARGETS)
-def test_a_stored_row_whose_target_is_no_tool_refuses_a_program(target_kind: str, noun: str):
+@pytest.mark.parametrize(("target_kind", "noun"), _SESSION_TARGETS)
+def test_a_stored_row_whose_target_is_no_tool_refuses_a_tool_target_only_program(target_kind: str, noun: str):
     row = _route_kwargs(target_kind=target_kind, owner="alice", runs_as_fingerprint="fp")
     assert ConversationRouteBody.model_validate(row).root.start_expr is None
     with pytest.raises(ValidationError, match=f"targets {noun}; resume_expr can only shape a tool target's turn"):
@@ -197,6 +205,32 @@ def test_a_stored_row_whose_target_is_no_tool_refuses_a_program(target_kind: str
 def test_a_target_that_is_no_tool_carries_no_program(target_kind: str):
     route = _create(_route_kwargs(target_kind=target_kind))
     assert [getattr(route, field) for field in _DOOR_EXPR_FIELDS] == [None] * len(_DOOR_EXPR_FIELDS)
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+def test_a_target_that_is_no_tool_takes_a_start_and_a_reply_program(target_kind: str):
+    from tai42_contract.template import TemplatedText
+
+    for kwargs in (_route_kwargs, _api_kwargs):
+        route = _create(
+            kwargs(
+                target_kind=target_kind,
+                start_expr={"content": "{text: .message, attachments: [], unseen: .turn.lines}"},
+                reply_expr={"id": "route-reply"},
+            )
+        )
+        assert route.start_expr == TemplatedText(content="{text: .message, attachments: [], unseen: .turn.lines}")
+        assert route.reply_expr == TemplatedText(id="route-reply")
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+def test_a_stored_row_whose_target_is_no_tool_keeps_its_start_and_reply_programs(target_kind: str):
+    row = _route_kwargs(target_kind=target_kind, owner="alice", runs_as_fingerprint="fp")
+    stored = ConversationRouteBody.model_validate(
+        {**row, "start_expr": {"content": ".message"}, "reply_expr": {"content": ".text"}}
+    ).root
+    assert stored.start_expr is not None
+    assert stored.reply_expr is not None
 
 
 @pytest.mark.parametrize("field", _DOOR_EXPR_FIELDS)

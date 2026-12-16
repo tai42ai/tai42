@@ -17,6 +17,8 @@ from tai42_contract.agent_kinds import (
     FinalMessage,
     KindEvent,
     MessageFinalEvent,
+    MessageText,
+    ReasoningDeltaEvent,
     ResolvedAttachment,
     ResolvedInput,
     ToolResultEvent,
@@ -36,6 +38,7 @@ def test_the_vocabulary_is_the_rows_marked_kind() -> None:
         frozenset(
             {
                 "message.delta",
+                "reasoning.delta",
                 "message.final",
                 "tool.call",
                 "tool.result",
@@ -55,6 +58,16 @@ def test_an_event_parses_by_its_name() -> None:
     )
     assert isinstance(event, UsageEvent)
     assert event.frame_id == "f-9"
+
+
+def test_a_reasoning_delta_is_a_piece_of_text_of_a_frame() -> None:
+    event = _EVENTS.validate_python({"event": "reasoning.delta", "frame_id": "f-2", "data": {"text": "weighing"}})
+    assert event == ReasoningDeltaEvent(frame_id="f-2", data=MessageText(text="weighing"))
+    assert kind_event_refusal("neutral", event) is None
+    assert (
+        kind_event_refusal("neutral", ReasoningDeltaEvent(data=MessageText(text="weighing")))
+        == "kind neutral emitted reasoning.delta with no frame_id"
+    )
 
 
 def test_a_name_outside_the_vocabulary_does_not_parse() -> None:
@@ -163,7 +176,7 @@ def test_a_resolved_input_carries_the_number_of_the_turn_its_input_started() -> 
         ResolvedInput.model_validate({"text": "hi"})
 
 
-def test_a_resolved_input_s_unseen_is_the_thread_s_lines_as_role_and_content() -> None:
+def test_a_resolved_input_s_unseen_is_the_thread_s_lines_as_role_content_and_attachments() -> None:
     resolved = ResolvedInput.model_validate(
         {
             "turn": 1,
@@ -177,6 +190,22 @@ def test_a_resolved_input_s_unseen_is_the_thread_s_lines_as_role_and_content() -
         ResolvedInput.model_validate({"turn": 1, "unseen": [{"record_id": "m-1", "role": "user", "content": "hi"}]})
     with pytest.raises(ValidationError):
         ResolvedInput.model_validate({"turn": 1, "unseen": [{"role": "user", "text": "hi"}]})
+
+
+def test_an_unseen_line_carries_its_files_as_the_input_carries_its_own() -> None:
+    line = UnseenLine.model_validate(
+        {
+            "role": "user",
+            "content": "the photo",
+            "attachments": [{"path": ".inbox/2/p.jpg", "media_type": "image/jpeg", "kind": "image"}],
+        }
+    )
+    assert line.attachments == [
+        ResolvedAttachment(path=".inbox/2/p.jpg", media_type="image/jpeg", kind=MediaKind.IMAGE)
+    ]
+    assert UnseenLine(role="assistant", content="ok").attachments == []
+    with pytest.raises(ValidationError):
+        UnseenLine.model_validate({"role": "user", "content": "x", "attachments": [{"path": ".inbox/2/p.jpg"}]})
 
 
 def test_a_resolved_attachment_carries_the_platform_s_media_kind() -> None:

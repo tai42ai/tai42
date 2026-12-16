@@ -161,7 +161,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+            "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
             "label": "reply expression",
             "language": "jq",
             "returns": "the reply: null (silent), a string, or a list of answer parts",
@@ -355,7 +355,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+            "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
             "keys": [
               {
                 "gloss": "the inbound message text",
@@ -432,7 +432,7 @@
             ],
             "label": "start expression",
             "language": "jq",
-            "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+            "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
             "variables": [
               {
                 "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
@@ -666,7 +666,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+            "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
             "label": "reply expression",
             "language": "jq",
             "returns": "the reply: null (silent), a string, or a list of answer parts",
@@ -825,7 +825,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+            "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
             "keys": [
               {
                 "gloss": "the inbound message text",
@@ -902,7 +902,7 @@
             ],
             "label": "start expression",
             "language": "jq",
-            "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+            "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
             "variables": [
               {
                 "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
@@ -1107,7 +1107,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+            "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
             "label": "reply expression",
             "language": "jq",
             "returns": "the reply: null (silent), a string, or a list of answer parts",
@@ -1301,7 +1301,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+            "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
             "keys": [
               {
                 "gloss": "the inbound message text",
@@ -1378,7 +1378,7 @@
             ],
             "label": "start expression",
             "language": "jq",
-            "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+            "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
             "variables": [
               {
                 "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
@@ -1605,7 +1605,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+            "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
             "label": "reply expression",
             "language": "jq",
             "returns": "the reply: null (silent), a string, or a list of answer parts",
@@ -1764,7 +1764,7 @@
           ],
           "default": null,
           "x-tai42-expression": {
-            "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+            "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
             "keys": [
               {
                 "gloss": "the inbound message text",
@@ -1841,7 +1841,7 @@
             ],
             "label": "start expression",
             "language": "jq",
-            "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+            "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
             "variables": [
               {
                 "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",

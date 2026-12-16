@@ -558,6 +558,19 @@ def test_conversations_create_help_says_the_error_reply_yields_to_the_targets_ow
     ) in visible(result.output)
 
 
+def test_conversations_create_help_says_the_start_and_reply_programs_shape_a_session_target_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "create", "--help"])
+    assert result.exit_code == 0, result.output
+    text = visible(result.output)
+    assert "or to the session's input {text, attachments, unseen} on an agent or a session target" in text
+    assert "or each final message {text, structured?} on an agent or a session target, to the reply" in text
+
+
 def test_conversations_list_renders_the_overlap_column(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/conversations"

@@ -550,8 +550,8 @@ async def test_a_restored_channel_route_naming_an_unregistered_channel_restores(
     assert wired.rows["line"].door == channel_door("ghost")
 
 
-async def test_a_restored_agent_route_carrying_a_program_is_refused_per_row(gated, wired):
-    bad = _api_route("bad", "x").model_dump(mode="json") | {"start_expr": {"content": "{message: .message}"}}
+async def test_a_restored_agent_route_carrying_a_tool_target_only_program_is_refused_per_row(gated, wired):
+    bad = _api_route("bad", "x").model_dump(mode="json") | {"resume_expr": {"content": "null"}}
     good = _api_route("good", "x").model_dump(mode="json")
 
     with bound_caller_identity("root", is_admin=True):
@@ -559,7 +559,7 @@ async def test_a_restored_agent_route_carrying_a_program_is_refused_per_row(gate
 
     assert report.skipped == 1
     [error] = report.errors
-    assert "conversation route bad targets an agent; start_expr can only shape a tool target's turn" in error
+    assert "conversation route bad targets an agent; resume_expr can only shape a tool target's turn" in error
     assert set(wired.rows) == {"good"}
 
 

@@ -88,7 +88,13 @@ def create_route(
     target_kind: Annotated[str, typer.Option("--target-kind", help="Target: 'agent', 'tool' or 'session'.")] = "agent",
     start_expr: Annotated[
         str | None,
-        typer.Option("--start-expr", help="jq mapping the inbound turn payload to the started run's kwargs."),
+        typer.Option(
+            "--start-expr",
+            help=(
+                "jq mapping the inbound turn payload to the started run's kwargs on a tool target, or to the "
+                "session's input {text, attachments, unseen} on an agent or a session target."
+            ),
+        ),
     ] = None,
     cancel_expr: Annotated[
         str | None,
@@ -104,7 +110,13 @@ def create_route(
     ] = None,
     reply_expr: Annotated[
         str | None,
-        typer.Option("--reply-expr", help="jq mapping the run's result to the reply ($turn/$asks/$parked bound)."),
+        typer.Option(
+            "--reply-expr",
+            help=(
+                "jq mapping the run's result ($turn/$asks/$parked bound) on a tool target, or each final message "
+                "{text, structured?} on an agent or a session target, to the reply."
+            ),
+        ),
     ] = None,
     initial_mode: Annotated[
         str,

@@ -231,12 +231,12 @@ async def create_conversation_route(
     with it off); the caller must be allowed to delegate it and it must be usable by a tokenless
     fire. Both are decided at this door BEFORE the route write service
     runs the route's own rules, so a refusal leaves any existing row untouched. The write service
-    runs the target's bind check (a refusal is a 422 carrying its lines), then, on a ``tool``
-    target, renders and compiles the five programs
-    (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/``reply_expr``), so an invalid
-    one — or a text whose stored resource cannot be fetched, or that cannot be rendered — is
-    refused at create, not at first message; an ``agent`` or ``session`` target carries no program
-    (a set one is refused by the body's rule, 400). A
+    runs the target's bind check (a refusal is a 422 carrying its lines), then renders and
+    compiles the programs set (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/
+    ``reply_expr``), so an invalid one — or a text whose stored resource cannot be fetched, or
+    that cannot be rendered — is refused at create, not at first message; an ``agent`` or
+    ``session`` target carries ``start_expr`` and ``reply_expr`` alone (a ``cancel_expr``,
+    ``resume_expr`` or ``extras_expr`` set on one is refused by the body's rule, 400). A
     channel row's ``our_identity`` is stored canonicalized and must not already be routed
     on that channel. An edit that would change the door KIND (api ↔ channel) of a route already
     HOLDING threads is refused: the two kinds key their threads differently, so the held threads

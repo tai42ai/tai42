@@ -27,12 +27,16 @@ MemoryRole = Literal["user", "assistant"]
 
 
 class UnseenLine(BaseModel):
-    """One line of the conversation thread a session neither wrote nor was handed: who said it and its text."""
+    """One line of the conversation thread a session neither wrote nor was handed: who said it, its text, its files.
+
+    A line's ``attachments`` are placed in the turn's inbox directory as the input's are.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     role: MemoryRole
     content: str
+    attachments: list[ResolvedAttachment] = Field(default_factory=list[ResolvedAttachment])
 
 
 class ResolvedInput(BaseModel):

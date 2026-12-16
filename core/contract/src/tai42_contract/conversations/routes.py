@@ -231,7 +231,10 @@ RouteStartExpr = Annotated[
         json_schema_extra={
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="start expression",
-                blurb="the inbound turn payload the route maps to the started run's kwargs",
+                blurb=(
+                    "the inbound turn payload the route maps to the started run's kwargs on a tool target, "
+                    "or to the session's input on an agent or a session target"
+                ),
                 variables=[PARKED_VARIABLE_ANNOTATION],
                 keys=[
                     ("message", "the inbound message text"),
@@ -284,7 +287,10 @@ RouteStartExpr = Annotated[
                     ),
                     ("event", "an event turn's structured payload {id, kind, payload}; absent on a message turn"),
                 ],
-                returns="the JSON object dispatched as the started run's kwargs; null starts nothing",
+                returns=(
+                    "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; "
+                    "an agent or a session target: the whole input {text, attachments, unseen}, null building none"
+                ),
             )
         }
     ),
@@ -292,8 +298,9 @@ RouteStartExpr = Annotated[
 """A conversation route's ``start_expr`` field type, carrying the route's expression annotation.
 
 A templated text carrying (inline or by stored id) a jq program mapping the inbound turn payload to
-the started run's kwargs; rendered then compiled at create. It reads the run's currently parked
-interactions as ``$parked``. Every surface that creates or reads back a route declares its
+the started run's kwargs on a tool target, or to the session's input on an agent or a session
+target; rendered then compiled at create. It reads the run's currently parked interactions as
+``$parked``. Every surface that creates or reads back a route declares its
 ``start_expr`` with this type, so each generated schema glosses the same input keys."""
 
 RouteReplyExpr = Annotated[
@@ -303,8 +310,9 @@ RouteReplyExpr = Annotated[
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="reply expression",
                 blurb=(
-                    "the started run's result (the SUCCESS shape) the route maps to the participant reply; "
-                    "null when the run asked its caller instead of finishing"
+                    "a tool target: the started run's result (the SUCCESS shape) the route maps to the "
+                    "participant reply, null when the run asked its caller instead of finishing; an agent or a "
+                    "session target: each message.final sent to the address, {text, structured?}"
                 ),
                 variables=[
                     (
@@ -368,16 +376,17 @@ RouteReplyExpr = Annotated[
 ]
 """A conversation route's ``reply_expr`` field type, carrying the route's expression annotation.
 
-A jq program mapping the started run's returned value to the participant reply; a failed run raises
-and takes the error outcome before mapping. Every surface that creates or reads back a route
-declares its ``reply_expr`` with this type, so each generated schema glosses the same input."""
+A jq program mapping the started run's returned value (a tool target) or each final message sent to the
+address (an agent or a session target) to the participant reply; a failed run raises and takes the
+error outcome before mapping. Every surface that creates or reads back a route declares its
+``reply_expr`` with this type, so each generated schema glosses the same input."""
 
 
 #: How a refusal names a route's target that runs no tool, by its kind.
 NON_TOOL_TARGET_NOUNS: Final = {"agent": "an agent", "session": "a session"}
 
-#: The jq programs a route's ``tool`` target may carry, in the route model's field order.
-_TOOL_TARGET_PROGRAMS: Final = (*ParkableDoorMixin.model_fields, "reply_expr")
+#: The jq programs only a route's ``tool`` target may carry, in the route model's field order.
+_TOOL_TARGET_ONLY_PROGRAMS: Final = tuple(name for name in ParkableDoorMixin.model_fields if name != "start_expr")
 
 
 class _ConversationRouteFields(ParkableDoorMixin):
@@ -389,8 +398,10 @@ class _ConversationRouteFields(ParkableDoorMixin):
     ``start_expr`` / ``extras_expr``) plus a ``reply_expr``: ``start_expr`` builds the dispatch's
     kwargs, the cancel/resume jqs act on the run's parked interactions, ``extras_expr`` builds the
     run's extras, and ``reply_expr`` maps the result to the participant reply. An ``agent`` or
-    ``session`` target carries none of them: its message is a session's input and the session's
-    turn is the session's own, so a program set on such a route is refused at the write. The door
+    ``session`` target carries ``start_expr``, building the session's input, and ``reply_expr``,
+    shaping each final message sent to the address; a session's questions are answered and
+    cancelled through its own doors and no kind reads extras, so ``cancel_expr``, ``resume_expr``
+    and ``extras_expr`` set on such a route are refused at the write. The door
     variants refine the door-exclusive fields: :class:`ApiConversationRouteCreate` MAY carry an https ``callback_url``
     (the answer sink; when absent the caller reads its answer back from the poll door);
     :class:`ChannelConversationRouteCreate` carries its channel's ``channel:<name>`` door plus the
@@ -451,10 +462,10 @@ class _ConversationRouteFields(ParkableDoorMixin):
         return normalize_optional_locale(value)
 
     @model_validator(mode="after")
-    def _programs_only_on_a_tool_target(self) -> Self:
+    def _tool_target_only_programs(self) -> Self:
         if self.target_kind == "tool":
             return self
-        programs = [name for name in _TOOL_TARGET_PROGRAMS if getattr(self, name) is not None]
+        programs = [name for name in _TOOL_TARGET_ONLY_PROGRAMS if getattr(self, name) is not None]
         if programs:
             raise ValueError(
                 f"conversation route {self.route_name} targets {NON_TOOL_TARGET_NOUNS[self.target_kind]}; "

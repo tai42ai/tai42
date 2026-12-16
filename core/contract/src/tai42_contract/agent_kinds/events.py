@@ -103,6 +103,13 @@ class MessageDeltaEvent(_KindEventBase):
     data: MessageText
 
 
+class ReasoningDeltaEvent(_KindEventBase):
+    """Part of the model's thinking as the engine streams it, live-only."""
+
+    event: Literal["reasoning.delta"] = "reasoning.delta"
+    data: MessageText
+
+
 class MessageFinalEvent(_KindEventBase):
     """A whole message."""
 
@@ -165,6 +172,7 @@ def _reports_no_frame(event: _KindEventBase) -> bool:
 #: One event a kind writes: a turn's iterator yields it, a bound runtime's ``emit`` takes it.
 KindEvent = Annotated[
     MessageDeltaEvent
+    | ReasoningDeltaEvent
     | MessageFinalEvent
     | ToolCallEvent
     | ToolResultEvent
@@ -211,6 +219,7 @@ __all__ = [
     "MessageDeltaEvent",
     "MessageFinalEvent",
     "MessageText",
+    "ReasoningDeltaEvent",
     "ToolCallEvent",
     "ToolResultEvent",
     "TurnUsage",
