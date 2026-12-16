@@ -97,11 +97,13 @@ def _copy_conversation(turn: int | None) -> str:
         rewind_record=RewindRecord(ENGINE_HOME),
     )
     try:
-        return copy_conversation(
-            engine_home=ENGINE_HOME,
-            workspace=WORKSPACE,
-            conversation_id=conversation.stored_id(),
-            turn=turn,
+        return asyncio.run(
+            copy_conversation(
+                engine_home=ENGINE_HOME,
+                workspace=WORKSPACE,
+                conversation_id=conversation.stored_id(),
+                turn=turn,
+            )
         )
     except NoTurnPointError as refusal:
         raise _ForkRefused(str(refusal)) from refusal

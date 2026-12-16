@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+from claude_agent_sdk import InMemorySessionStore, SessionKey, SessionStoreEntry
 
 from tai42_agents.claude_code.engine import fork as fork_module
 from tai42_agents.claude_code.engine.conversation_files import (
@@ -54,11 +56,13 @@ class Session:
         return self.fork_of(self.script.conversation_id, turn)
 
     def fork_of(self, conversation_id: str | None, turn: int | None = None) -> str:
-        return copy_conversation(
-            engine_home=self.engine_home,
-            workspace=self.workspace,
-            conversation_id=conversation_id,
-            turn=turn,
+        return asyncio.run(
+            copy_conversation(
+                engine_home=self.engine_home,
+                workspace=self.workspace,
+                conversation_id=conversation_id,
+                turn=turn,
+            )
         )
 
     def copy_of(self, line: str) -> Path:
@@ -361,26 +365,6 @@ def test_the_copy_leaves_claude_codes_store_and_the_workspace_as_they_were(sessi
     assert list(session.workspace.iterdir()) == []
 
 
-@pytest.mark.parametrize("earlier", [None, "/somewhere/else"])
-def test_the_process_finds_its_own_store_again(
-    session: Session, monkeypatch: pytest.MonkeyPatch, earlier: str | None
-) -> None:
-    session.opening_turn()
-    seen = []
-
-    def refuse(*_: object, **__: object) -> None:
-        seen.append(os.environ["CLAUDE_CONFIG_DIR"])
-        raise OSError("no space left")
-
-    monkeypatch.setattr(fork_module, "fork_session", refuse)
-    if earlier is not None:
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", earlier)
-    with pytest.raises(OSError, match=r"^no space left$"):
-        session.fork()
-    assert seen == [str(session.store)]
-    assert os.environ.get("CLAUDE_CONFIG_DIR") == earlier
-
-
 @pytest.mark.parametrize(("turn", "lacked"), [(None, []), (3, []), (None, ["a row the file lacks"])])
 def test_a_compactions_kept_rows_are_named_by_the_copys_own_ids(
     session: Session, turn: int | None, lacked: list[str]
@@ -402,23 +386,72 @@ def test_a_compactions_kept_rows_are_named_by_the_copys_own_ids(
     }
 
 
-def test_a_copy_with_no_boundary_is_left_as_the_sdk_wrote_it(tmp_path: Path) -> None:
-    copy = tmp_path / "copy.jsonl"
-    copy.write_bytes(b'{"type":"user","uuid":"b","forkedFrom":{"messageUuid":"a"},"text":"\\u00e9"}\n')
-    before = copy.read_bytes(), copy.stat().st_mtime_ns
+class WatchedStore(InMemorySessionStore):
+    """The SDK's own store, which keeps what the SDK's fork appended to it."""
 
-    fork_module._follow_kept_rows(copy)
+    appended: list[tuple[SessionKey, list[SessionStoreEntry]]]
 
-    assert (copy.read_bytes(), copy.stat().st_mtime_ns) == before
+    async def append(self, key: SessionKey, entries: list[SessionStoreEntry]) -> None:
+        WatchedStore.appended.append((key, list(entries)))
+        await super().append(key, entries)
 
 
-def test_a_message_with_a_line_separator_is_copied_whole(session: Session) -> None:
-    text = "a\x85b\N{LINE SEPARATOR}c\N{PARAGRAPH SEPARATOR}d"
-    kept = [session.script.user("one"), session.script.user(text), session.script.assistant("reply")]
-    entries = read_entries(session.copy_of(session.fork()))[:-1]
-    assert [entry["forkedFrom"]["messageUuid"] for entry in entries] == kept
-    assert entries[1]["message"]["content"] == text
-    assert [entry["parentUuid"] for entry in entries] == [None, entries[0]["uuid"], entries[1]["uuid"]]
+@pytest.fixture
+def watched_store(monkeypatch: pytest.MonkeyPatch) -> type[WatchedStore]:
+    WatchedStore.appended = []
+    monkeypatch.setattr(fork_module, "InMemorySessionStore", WatchedStore)
+    return WatchedStore
+
+
+@pytest.mark.parametrize("turn", [None, 2])
+def test_a_copy_with_no_boundary_is_written_as_the_sdk_made_it(
+    session: Session, watched_store: type[WatchedStore], turn: int | None
+) -> None:
+    session.opening_turn()
+    session.turn(2, TURN_2)
+    session.script.queued_command("é \N{LINE SEPARATOR}", source_uuid="a-message")
+    copy = session.copy_of(session.fork(turn))
+
+    (source_key, rows), (copy_key, made) = watched_store.appended
+    assert source_key == {"project_key": copy.parent.name, "session_id": session.script.conversation_id}
+    assert rows == read_entries(session.script.path)
+    assert copy_key == {"project_key": copy.parent.name, "session_id": copy.stem}
+    assert copy.read_bytes() == b"".join(json.dumps(entry, separators=(",", ":")).encode() + b"\n" for entry in made)
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o600
+
+
+LINE_ENDS = "a\x85b\N{LINE SEPARATOR}c\N{PARAGRAPH SEPARATOR}d"
+
+
+@pytest.mark.parametrize("turn", [None, 3])
+def test_every_row_with_a_line_end_json_leaves_raw_is_copied_whole_under_its_parent(
+    session: Session, turn: int | None
+) -> None:
+    session.turns.record_sent_turn(1, TURN_2)
+    session.script.user(f"the person's {LINE_ENDS}", uuid=TURN_2)
+    session.script.assistant(f"the reply's {LINE_ENDS}")
+    session.script.entry("user", message={"role": "user", "content": [{"type": "tool_result", "content": LINE_ENDS}]})
+    session.turns.record_sent_turn(2, "a-folded-message")
+    session.script.queued_command(f"the folded {LINE_ENDS}", source_uuid="a-folded-message")
+    session.script.compaction(f"the summary's {LINE_ENDS}")
+    session.script.assistant("reply")
+    source = read_entries(session.script.path)
+    session.turn(3, TURN_3)
+
+    entries = read_entries(session.copy_of(session.fork(turn)))[:-1]
+
+    assert len(entries) == len(source) + (2 if turn is None else 0)
+    pairs = list(zip(entries, source, strict=False))
+    assert [as_kept(entry) for entry, _ in pairs] == [as_kept(row) for _, row in pairs]
+    copied = {row["uuid"]: entry["uuid"] for entry, row in pairs}
+    assert [entry["forkedFrom"]["messageUuid"] for entry, _ in pairs] == list(copied)
+    assert [entry["parentUuid"] for entry, _ in pairs] == [copied.get(row["parentUuid"]) for _, row in pairs]
+
+
+def as_kept(entry: dict[str, Any]) -> dict[str, Any]:
+    """An entry without the members the SDK's fork gives each copied row anew."""
+    renewed = {"uuid", "parentUuid", "logicalParentUuid", "sessionId", "timestamp", "forkedFrom"}
+    return {key: value for key, value in entry.items() if key not in renewed}
 
 
 @pytest.mark.parametrize("turn", [None, 2])
@@ -427,10 +460,7 @@ def test_a_fork_removes_what_an_earlier_one_left(session: Session, turn: int | N
     earlier = session.copy_of(session.fork())
     if turn is None:
         line = session.fork()
-        assert {path.name for path in earlier.parent.iterdir()} == {
-            session.script.path.name,
-            session.copy_of(line).name,
-        }
+        assert list(earlier.parent.iterdir()) == [session.copy_of(line)]
     else:
         with pytest.raises(NoTurnPointError):
             session.fork(turn)
@@ -438,24 +468,20 @@ def test_a_fork_removes_what_an_earlier_one_left(session: Session, turn: int | N
     assert not earlier.exists()
 
 
-@pytest.mark.parametrize(
-    "failure",
-    [
-        FileNotFoundError("Session x not found in project directory for /workspace"),
-        ValueError("Message x not found in session x"),
-    ],
-)
-def test_any_other_refusal_of_the_sdks_is_the_forks_failure(
-    session: Session, monkeypatch: pytest.MonkeyPatch, failure: Exception
-) -> None:
-    def refuse(*_: object, **__: object) -> None:
-        raise failure
+def test_a_conversation_id_the_sdk_refuses_fails_the_fork(session: Session) -> None:
+    script = ScriptedTranscript(session.workspace, "not-a-uuid")
+    script.user("one")
+    with pytest.raises(ValueError, match=r"^Invalid session_id: not-a-uuid$"):
+        session.fork_of("not-a-uuid")
+    assert not session.store.exists()
 
-    session.opening_turn()
-    monkeypatch.setattr(fork_module, "fork_session", refuse)
-    with pytest.raises(type(failure)) as raised:
-        session.fork()
-    assert raised.value is failure
+
+def test_a_point_the_sdk_does_not_copy_fails_the_fork(session: Session) -> None:
+    side = session.script.entry("assistant", isSidechain=True)
+    session.turn(1, TURN_2)
+    with pytest.raises(ValueError, match=rf"^Message {side} not found in session "):
+        session.fork(1)
+    assert not session.store.exists()
 
 
 def test_a_ledger_that_does_not_read_fails_the_fork(session: Session) -> None:

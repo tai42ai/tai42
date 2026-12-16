@@ -116,13 +116,9 @@ def redact_store(home: Path, values: Collection[str]) -> None:
                 _redact_file_with(path, search)
 
 
-def redact_file(path: Path, values: Collection[str]) -> None:
-    """Replace every value in a file, which is whole at every moment.
-
-    Raises:
-        RedactionFailed: the file could not be read or replaced; it is whole, as it was or redacted.
-    """
-    _redact_file_with(path, _text_search(values))
+def redact_content(content: bytes, values: Collection[str]) -> bytes:
+    """``content`` with every value replaced, as in a file's bytes."""
+    return _text_search(values).replace(content, _MARKER)
 
 
 def _text_search(values: Collection[str]) -> TextSearch:

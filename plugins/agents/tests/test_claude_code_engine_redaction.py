@@ -7,7 +7,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import NoReturn
 
@@ -19,7 +19,7 @@ from tai42_agents.claude_code.engine.redaction import (
     private_key_lines,
     read_placed_values,
     record_placed_values,
-    redact_file,
+    redact_content,
     redact_owed,
     redact_store,
 )
@@ -51,6 +51,10 @@ def stored(home: Path, name: str, content: str | bytes) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content.encode() if isinstance(content, str) else content)
     return path
+
+
+def redact_in_place(path: Path, values: Collection[str]) -> None:
+    path.write_bytes(redact_content(path.read_bytes(), values))
 
 
 # --- The record -----------------------------------------------------------------------------
@@ -153,7 +157,7 @@ def test_a_value_is_found_at_any_depth_of_quoting_and_the_line_still_reads(
     content = quoted(f"before {VALUE} after", quotings, ensure_ascii=ensure_ascii)
     path.write_text(f"{json.dumps({'content': content}, ensure_ascii=ensure_ascii)}\n", encoding="utf-8")
 
-    redact_file(path, {VALUE})
+    redact_in_place(path, {VALUE})
 
     assert unquoted(json.loads(path.read_text(encoding="utf-8"))["content"], quotings) == "before [REDACTED] after"
 
@@ -175,7 +179,7 @@ def test_a_value_is_found_under_any_escape_a_json_writer_gives_it(
     content = quoted(escape(json.dumps(f"before {value} after")), quotings - 1, ensure_ascii=True)
     path.write_text(f'{{"content": {content}}}\n')
 
-    redact_file(path, {value})
+    redact_in_place(path, {value})
 
     assert unquoted(json.loads(path.read_text())["content"], quotings - 1) == "before [REDACTED] after"
 
@@ -187,7 +191,7 @@ def test_a_value_after_an_escaped_backslash_is_found_and_one_ending_in_backslash
     path = tmp_path / "copy.jsonl"
     path.write_text(json.dumps({"content": quoted('C:\\s3cr3t\\\\"', quotings, ensure_ascii=True)}))
 
-    redact_file(path, {"s3cr3t\\\\"})
+    redact_in_place(path, {"s3cr3t\\\\"})
 
     assert unquoted(json.loads(path.read_text())["content"], quotings) == 'C:\\[REDACTED]\\\\"'
 
@@ -198,7 +202,7 @@ def test_a_value_is_not_found_in_an_escape(tmp_path: Path, content: str) -> None
     path.write_text(json.dumps({"content": content}))
     before = path.read_bytes()
 
-    redact_file(path, {"nab", "9ab", "bab"})
+    redact_in_place(path, {"nab", "9ab", "bab"})
 
     assert path.read_bytes() == before
 
@@ -216,7 +220,7 @@ def test_a_value_ending_in_a_quote_leaves_the_strings_own_quote_and_the_line_sti
     path = tmp_path / "copy.jsonl"
     path.write_text(line)
 
-    redact_file(path, {value})
+    redact_in_place(path, {value})
 
     assert path.read_text() == redacted
     json.loads(path.read_text())
@@ -227,7 +231,7 @@ def test_a_quote_after_an_even_run_of_backslashes_is_the_strings_own(tmp_path: P
     path.write_text('{"content": "a\\\\"}\n')
     before = path.read_bytes()
 
-    redact_file(path, {'a"'})
+    redact_in_place(path, {'a"'})
 
     assert path.read_bytes() == before
 
@@ -238,7 +242,7 @@ def test_a_quote_under_its_odd_run_of_backslashes_is_found(tmp_path: Path, quoti
     content = quoted('say tok" end', quotings - 1, ensure_ascii=True)
     path.write_text(f"{json.dumps({'content': content})}\n")
 
-    redact_file(path, {'tok"'})
+    redact_in_place(path, {'tok"'})
 
     assert unquoted(json.loads(path.read_text())["content"], quotings - 1) == "say [REDACTED] end"
 
@@ -247,7 +251,7 @@ def test_a_value_holding_a_quote_is_found_as_written_in_a_file_that_is_no_json(t
     path = tmp_path / "snapshot.sh"
     path.write_text("export A='\"tok\"'\n")
 
-    redact_file(path, {'"tok"'})
+    redact_in_place(path, {'"tok"'})
 
     assert path.read_text() == "export A='[REDACTED]'\n"
 
@@ -267,7 +271,7 @@ def test_a_value_after_an_escaped_backslash_is_found_whatever_its_first_characte
     path = tmp_path / "copy.jsonl"
     path.write_text(f"{json.dumps({'content': quoted(text, quotings - 1, ensure_ascii=True)})}\n")
 
-    redact_file(path, {value})
+    redact_in_place(path, {value})
 
     assert unquoted(json.loads(path.read_text())["content"], quotings - 1) == text.replace(value, "[REDACTED]")
 
@@ -276,7 +280,7 @@ def test_a_value_after_a_backslash_is_found_in_a_file_that_is_no_json(tmp_path: 
     path = tmp_path / "notes.txt"
     path.write_text("x\\rABC123\n")
 
-    redact_file(path, {"rABC123"})
+    redact_in_place(path, {"rABC123"})
 
     assert path.read_text() == "x\\[REDACTED]\n"
 
@@ -285,7 +289,7 @@ def test_a_value_of_several_lines_is_found_whole_in_a_file_that_is_no_json(tmp_p
     path = tmp_path / "snapshot.sh"
     path.write_text("export A='line one\nline two'\n")
 
-    redact_file(path, {"line one\nline two"})
+    redact_in_place(path, {"line one\nline two"})
 
     assert path.read_text() == "export A='[REDACTED]'\n"
 
@@ -295,7 +299,7 @@ def test_a_line_nested_past_the_parsers_depth_is_redacted(tmp_path: Path) -> Non
     path = tmp_path / "copy.jsonl"
     path.write_text(f"{'[' * depth}{json.dumps(SECRET)}{']' * depth}\n")
 
-    redact_file(path, {SECRET})
+    redact_in_place(path, {SECRET})
 
     assert path.read_text() == f'{"[" * depth}"[REDACTED]"{"]" * depth}\n'
 
@@ -304,7 +308,7 @@ def test_a_line_that_reads_as_json_only_in_another_encoding_is_searched_as_it_is
     path = tmp_path / "copy.jsonl"
     path.write_bytes(b'"\x00x""\x00')
 
-    redact_file(path, {'x"'})
+    redact_in_place(path, {'x"'})
 
     assert path.read_bytes() == b'"\x00[REDACTED]"\x00'
 
@@ -383,7 +387,7 @@ def test_a_private_key_whose_line_ends_are_escaped_twice_is_redacted(tmp_path: P
     path = tmp_path / "copy.jsonl"
     path.write_text(json.dumps({"content": f"2\t{document.splitlines()[2]}"}))
 
-    redact_file(path, {document})
+    redact_in_place(path, {document})
 
     expected = re.sub("|".join(map(re.escape, KEY_LINES)), "[REDACTED]", document.splitlines()[2])
     assert json.loads(path.read_text()) == {"content": f"2\t{expected}"}
@@ -395,7 +399,7 @@ def test_a_long_run_of_backslashes_is_searched_in_time_that_grows_with_its_lengt
     path.write_text(content)
     started = time.process_time()
 
-    redact_file(path, {PEM})
+    redact_in_place(path, {PEM})
 
     assert time.process_time() - started < 2
     assert path.read_text() == content
@@ -409,7 +413,7 @@ def test_a_long_line_that_does_not_read_as_json_is_searched_in_time_that_grows_w
     path.write_text(torn)
     started = time.process_time()
 
-    redact_file(path, {SECRET})
+    redact_in_place(path, {SECRET})
 
     assert time.process_time() - started < 2
     assert path.read_text() == torn.replace(SECRET, "[REDACTED]")
@@ -421,7 +425,7 @@ def test_a_json_line_is_redacted_and_still_parses(tmp_path: Path, ensure_ascii: 
     lines = [{"type": "user", "content": f"before {KEY} after"}, {"type": "assistant", "content": "kept é"}]
     path.write_text("".join(f"{json.dumps(line, ensure_ascii=ensure_ascii)}\n" for line in lines))
 
-    redact_file(path, {KEY})
+    redact_in_place(path, {KEY})
 
     redacted = [json.loads(line) for line in path.read_text().splitlines()]
     assert redacted == [{"type": "user", "content": "before [REDACTED] after"}, lines[1]]
@@ -443,22 +447,21 @@ def test_a_value_holding_the_line_ends_json_leaves_raw_is_found(
 def test_a_file_that_is_no_json_is_redacted_of_the_value_as_it_is(tmp_path: Path) -> None:
     path = tmp_path / "snapshot.sh"
     path.write_bytes(f"export A_KEY='{KEY}'\r\n".encode())
-    redact_file(path, {KEY})
+    redact_in_place(path, {KEY})
     assert path.read_bytes() == b"export A_KEY='[REDACTED]'\r\n"
 
 
 def test_a_value_that_holds_another_is_replaced_whole(tmp_path: Path) -> None:
     path = tmp_path / "file"
     path.write_text("token-long token")
-    redact_file(path, ["token", "token-long"])
+    redact_in_place(path, ["token", "token-long"])
     assert path.read_text() == "[REDACTED] [REDACTED]"
 
 
-def test_a_rewrite_keeps_the_files_mode(tmp_path: Path) -> None:
-    path = tmp_path / "file"
-    path.write_text(SECRET)
+def test_a_rewrite_keeps_the_files_mode(home: Path) -> None:
+    path = stored(home, "projects/1.jsonl", SECRET)
     path.chmod(0o440)
-    redact_file(path, {SECRET})
+    redact_store(home, {SECRET})
     assert stat.S_IMODE(path.stat().st_mode) == 0o440
 
 
@@ -467,26 +470,26 @@ def test_a_file_that_does_not_read_as_utf8_is_redacted(tmp_path: Path) -> None:
     torn = json.dumps({"content": "kept é"}, ensure_ascii=False).encode()[:-3]
     path.write_bytes(torn + b"\n" + json.dumps({"content": f"\xff {VALUE}"}).encode() + b"\n")
 
-    redact_file(path, {VALUE})
+    redact_in_place(path, {VALUE})
 
     assert path.read_bytes() == torn + b'\n{"content": "\\u00ff [REDACTED]"}\n'
 
 
-def test_a_file_without_a_value_is_not_written(tmp_path: Path) -> None:
+def test_a_file_without_a_value_is_not_written(home: Path) -> None:
     content = b"nothing of it \xff"
-    path = tmp_path / "file"
-    path.write_bytes(content)
+    path = stored(home, "projects/1.jsonl", content)
     before = path.stat()
-    redact_file(path, {SECRET})
+    redact_store(home, {SECRET})
     assert path.read_bytes() == content
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
-def test_a_file_that_cannot_be_read_fails_naming_it(tmp_path: Path) -> None:
-    path = tmp_path / "gone"
+def test_a_file_that_cannot_be_read_fails_naming_it(home: Path) -> None:
+    path = stored(home, "projects/1.jsonl", SECRET)
+    path.chmod(0)
     with pytest.raises(RedactionFailed) as failure:
-        redact_file(path, {SECRET})
-    assert str(failure.value) == f"FileNotFoundError: [Errno 2] No such file or directory: '{path}' at {path}"
+        redact_store(home, {SECRET})
+    assert str(failure.value) == f"PermissionError: [Errno 13] Permission denied: '{path}' at {path}"
 
 
 # --- The store ------------------------------------------------------------------------------

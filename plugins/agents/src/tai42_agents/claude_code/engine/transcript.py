@@ -91,21 +91,38 @@ def read_transcript(workspace: Path, conversation_id: str | None) -> Transcript:
 
     It has no entry where Claude Code has written none, nor where there is no conversation, whose id is ``None``.
 
-    A line that is no JSON object is no entry, as Claude Code skips a torn or corrupt line.
+    Raises:
+        OSError: the file is there and could not be read.
+        UnicodeDecodeError: as ``parse_transcript``.
+    """
+    return parse_transcript(read_transcript_content(workspace, conversation_id))
+
+
+def read_transcript_content(workspace: Path, conversation_id: str | None) -> bytes:
+    """The bytes of the conversation's transcript, in one read; none where there is no file or no conversation.
 
     Raises:
         OSError: the file is there and could not be read.
-        UnicodeDecodeError: the file is not UTF-8, as a line torn inside a character leaves it: the file is
-            decoded whole, as the SDK's reader of a transcript decodes it.
     """
     if conversation_id is None:
-        return Transcript(())
+        return b""
     try:
-        content = transcript_path(workspace, conversation_id).read_text(encoding="utf-8")
+        return transcript_path(workspace, conversation_id).read_bytes()
     except FileNotFoundError:
-        return Transcript(())
+        return b""
+
+
+def parse_transcript(content: bytes) -> Transcript:
+    """The entries of a transcript's bytes: each line that is a JSON object, in the file's order.
+
+    A line that is no JSON object is no entry, as Claude Code skips a torn or corrupt line.
+
+    Raises:
+        UnicodeDecodeError: the bytes are not UTF-8, as a line torn inside a character leaves them: they are
+            decoded whole, as the SDK's reader of a transcript decodes them.
+    """
     entries = []
-    for line in content.split("\n"):
+    for line in content.decode("utf-8").split("\n"):
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:

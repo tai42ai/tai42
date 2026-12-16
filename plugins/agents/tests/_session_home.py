@@ -18,6 +18,5 @@ def enter_session_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     engine_home = home / Path(ENGINE_HOME).name
     engine_home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.chdir(engine_home)
     return engine_home
