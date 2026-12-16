@@ -136,8 +136,6 @@ class FakeSessionSandbox(SessionSandbox):
     ``start_error`` set, the next ones fail to start with it.
     """
 
-    root = "/workspace"
-
     def __init__(self, *, scrub_transcript: bool = False, files: Mapping[str, bytes] | None = None) -> None:
         self.execs: list[ExecCall] = []
         self.on_exec: Callable[[ExecCall], ExecResult] = _exits_zero
@@ -145,6 +143,10 @@ class FakeSessionSandbox(SessionSandbox):
         self.start_error: SandboxError | None = None
         self.files: dict[str, bytes] = dict(files or {})
         self._policy = SandboxPolicy(egress="egress", isolation="none", scrub_transcript=scrub_transcript, durable=True)
+
+    @property
+    def workspace_path(self) -> str:
+        return "/workspace"
 
     @property
     def policy(self) -> SandboxPolicy:
@@ -180,7 +182,7 @@ class FakeSessionSandbox(SessionSandbox):
     def _resolved(self, path: str) -> str:
         resolved = posixpath.normpath(path)
         if resolved.startswith("/") or resolved.split("/")[0] == "..":
-            raise SandboxPathOutsideWorkspaceError(path, self.root)
+            raise SandboxPathOutsideWorkspaceError(path, self.workspace_path)
         return "" if resolved == "." else resolved
 
     def _under(self, directory: str) -> dict[str, bytes]:
@@ -378,7 +380,7 @@ class FakeSessionRuntime(_FakeAsker):
     platform's does. ``works`` holds the runtime of each open work. ``open_turn`` numbers each turn it opens
     from ``next_turn`` and keeps its runtime in ``turns``, or raises ``open_turn_refusal`` where that is set.
     ``failures`` holds the code and the message of every ``fail``, ``gone`` the message of every ``engine_gone``.
-    ``connection_entries`` are those handed with ``credentials``.
+    ``connection_entries`` are those handed with ``credentials``. ``end_hold`` ends the hold its acts go through.
     """
 
     def __init__(
@@ -402,6 +404,7 @@ class FakeSessionRuntime(_FakeAsker):
         self.open_turn_refusal: Exception | None = None
         self.failures: list[tuple[str, str]] = []
         self.gone: list[str] = []
+        self._hold_end = asyncio.Event()
         self._session = session or session_record()
         self._template = template or agent_template()
         self._event_result_max_bytes = event_result_max_bytes
@@ -451,6 +454,16 @@ class FakeSessionRuntime(_FakeAsker):
     async def engine_gone(self, message: str) -> None:
         self.gone.append(message)
 
+    def end_hold(self) -> None:
+        self._hold_end.set()
+
+    @property
+    def hold_ended(self) -> bool:
+        return self._hold_end.is_set()
+
+    async def wait_hold_end(self) -> None:
+        await self._hold_end.wait()
+
 
 def session_record(**changes: Any) -> SessionRecord:
     """An idle session of the ``claude_code`` kind, with ``changes``."""
@@ -463,6 +476,7 @@ def session_record(**changes: Any) -> SessionRecord:
         "agent": "assistant",
         "agent_version": 1,
         "built_version": 1,
+        "started_builds": [],
         "kind": "claude_code",
         "state": "idle",
         "keep_running": False,

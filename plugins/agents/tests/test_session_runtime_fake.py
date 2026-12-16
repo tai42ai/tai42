@@ -170,6 +170,21 @@ def test_the_runtime_refuses_a_turn_and_a_dropped_sandbox() -> None:
     asyncio.run(scenario())
 
 
+def test_the_runtime_tells_of_its_holds_end() -> None:
+    async def scenario() -> None:
+        fake = FakeSessionRuntime()
+        waiting = asyncio.create_task(fake.wait_hold_end())
+        await asyncio.sleep(0)
+        assert not fake.hold_ended
+        assert not waiting.done()
+        fake.end_hold()
+        await asyncio.wait_for(waiting, 5)
+        assert fake.hold_ended
+        await asyncio.wait_for(fake.wait_hold_end(), 5)
+
+    asyncio.run(scenario())
+
+
 def test_the_bridge_lists_describes_and_calls_its_tools() -> None:
     async def scenario() -> None:
         tool = BridgeToolDefinition(name="relay_send", description="Send an event", schema={"type": "object"})

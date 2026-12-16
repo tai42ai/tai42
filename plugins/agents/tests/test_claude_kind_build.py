@@ -182,6 +182,10 @@ class DiskSandbox(FakeSessionSandbox):
         self.workspace = workspace
         self.on_exec = self._run
 
+    @property
+    def workspace_path(self) -> str:
+        return str(self.workspace)
+
     def _run(self, call: ExecCall) -> ExecResult:
         argv = [sys.executable, *call.argv[1:]] if call.argv[0] == "python3" else call.argv
         ended = subprocess.run(argv, cwd=self.workspace, input=call.stdin, capture_output=True, check=False)
