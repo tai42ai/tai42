@@ -189,11 +189,11 @@ class TaiStack:
 
         self.procs.clear()
         if not self.infra.settings.keep_stacks:
-            shutil.rmtree(self.root, ignore_errors=True)
+            errors.extend(remove_tree(Path(self.root)))
             # The fake sandbox's disks lie outside the stack's own directory.
             sandbox_root = self.config.env.get(ROOT_SETTING)
             if sandbox_root is not None:
-                shutil.rmtree(sandbox_root, ignore_errors=True)
+                errors.extend(remove_tree(Path(sandbox_root)))
         if errors:
             raise RuntimeError("stack teardown found leaks:\n  " + "\n  ".join(errors))
 
@@ -414,3 +414,17 @@ class TaiStack:
         sever the connection mid-run; attaching it here means teardown stops it
         and asserts it left nothing listening (like a leaked port)."""
         self._relays.append(relay)
+
+
+def remove_tree(path: Path) -> list[str]:
+    """Remove the directory ``path`` whole, and name each entry that could not be removed; a directory no run made
+    (a stack whose fake sandbox made no disk) is nothing to remove."""
+    failures: list[str] = []
+
+    def failed(_function: object, failed_path: str | Path, error: BaseException) -> None:
+        if Path(failed_path) == path and isinstance(error, FileNotFoundError):
+            return
+        failures.append(f"remove {failed_path}: {error!r}")
+
+    shutil.rmtree(path, onexc=failed)
+    return failures
