@@ -5,7 +5,6 @@ reclamation + parked-ask cascade), the slug guard, and the registered target bin
 from __future__ import annotations
 
 import time
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -24,7 +23,6 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.conversations import target_reference as target_reference_module
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 
 from .._fakes.access_control_gate import set_access_control
@@ -33,6 +31,7 @@ from .._fakes.live_principals import every_owner_live
 from .._fakes.memory_resource_manager import resource_manager_holding
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import MappedStorage
+from .._fakes.session_target_owner import sessions_owned_by
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
 from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, create_record
 
@@ -712,7 +711,7 @@ async def test_create_refuses_a_door_expr_on_an_agent_target(wired):
 
 
 async def test_create_refuses_a_door_expr_on_a_session_target(wired, monkeypatch):
-    _sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
+    sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
     with pytest.raises(
         BadRequestError,
         match=r"conversation route chat targets a session; start_expr can only shape a tool target's turn",
@@ -1792,17 +1791,8 @@ async def test_create_naming_no_key_with_access_control_off_stores_none(wired, m
     assert wired.rows["chat"].runs_as_fingerprint is None
 
 
-def _sessions_owned_by(monkeypatch: pytest.MonkeyPatch, owner: str) -> None:
-    """Every session id names a session of ``owner``."""
-
-    async def read_record(session_id: str) -> SimpleNamespace:
-        return SimpleNamespace(id=session_id, owner=owner)
-
-    monkeypatch.setattr(target_reference_module, "read_record", read_record)
-
-
 async def test_create_binds_a_session_target_of_the_route_owner(wired, monkeypatch):
-    _sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
+    sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
     result = await ops.create_conversation_route(
         route_name="chat",
         door="api:conversations-messages",
@@ -1816,7 +1806,7 @@ async def test_create_binds_a_session_target_of_the_route_owner(wired, monkeypat
 
 
 async def test_create_refuses_a_session_target_of_another_principal(wired, monkeypatch):
-    _sessions_owned_by(monkeypatch, "someone-else")
+    sessions_owned_by(monkeypatch, "someone-else")
     with pytest.raises(BadRequestError, match=r"^session s-1 is not yours$") as refused:
         await ops.create_conversation_route(
             route_name="chat",
@@ -1841,7 +1831,7 @@ def test_the_http_door_answers_a_400_for_a_session_target_not_the_owner_s(wired,
     with tai42_app.bound(instance.build_app()):
         from tai42_skeleton.routers import conversations as router
 
-    _sessions_owned_by(monkeypatch, "someone-else")
+    sessions_owned_by(monkeypatch, "someone-else")
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
     response = TestClient(Starlette(routes=routes)).post(
         "/api/conversations/chat",

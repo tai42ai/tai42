@@ -5,7 +5,6 @@ the in-flight-turn guard, the interrupted-retry finish, and the parked-ask casca
 from __future__ import annotations
 
 import time
-from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -17,11 +16,11 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.conversations import target_reference as target_reference_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
+from .._fakes.session_target_owner import sessions_owned_by
 from .conftest import (
     _assert_park_cancelled,
     _seed_park,
@@ -804,10 +803,7 @@ async def test_a_person_erase_of_a_session_the_caller_does_not_own_is_its_404_an
 async def _session_route(monkeypatch: pytest.MonkeyPatch, route_name: str = "chat") -> None:
     """A route whose target is the session ``s-t`` of the route's owner."""
 
-    async def read_record(session_id: str) -> SimpleNamespace:
-        return SimpleNamespace(id=session_id, owner=DEPLOYMENT_PRINCIPAL)
-
-    monkeypatch.setattr(target_reference_module, "read_record", read_record)
+    sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
     await ops.create_conversation_route(
         route_name=route_name,
         door="api:conversations-messages",

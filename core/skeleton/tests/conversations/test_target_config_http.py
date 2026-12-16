@@ -13,8 +13,8 @@ from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.operations.conversations import target_config as target_config_ops_module
-from tai42_skeleton.operations.conversations import target_reference as target_reference_module
 
+from .._fakes.session_target_owner import sessions_owned_by
 from .conftest import conversations_router
 from .fake_config_redis import FakeConfigRedis
 
@@ -139,10 +139,7 @@ def test_a_put_to_an_unknown_target_is_a_400(client):
 
 
 def test_a_put_to_a_session_target_of_another_principal_is_a_400(client, monkeypatch):
-    async def read_record(session_id: str) -> SimpleNamespace:
-        return SimpleNamespace(id=session_id, owner="someone-else")
-
-    monkeypatch.setattr(target_reference_module, "read_record", read_record)
+    sessions_owned_by(monkeypatch, "someone-else")
     monkeypatch.setattr(target_config_ops_module, "caller", lambda: "alice")
     resp = client.put("/api/conversation-configs/session/s-1", json={"multichannel": True})
     assert resp.status_code == 400
