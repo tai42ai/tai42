@@ -382,15 +382,18 @@ except in plan mode. A change to the session's tools reaches Claude Code at its 
 
 ### Hosts the engine dials
 
-Every session reaches the hosts Claude Code dials for its model calls and its sign-in, whatever its
-network tier: `api.anthropic.com`, `platform.claude.com`, `oauth2.googleapis.com`,
+Every session reaches the hosts Claude Code dials for its model calls, its sign-in and the owner
+terminal's Remote Control, whatever its network tier, so a session on `none` still runs its turns, its
+login and its terminal: `api.anthropic.com`, `platform.claude.com`, `oauth2.googleapis.com`,
 `www.googleapis.com`, `claude.googleapis.com` and `login.microsoftonline.com`, plus the host of
 `env.ANTHROPIC_BASE_URL` in `TAI_AGENTS_CLAUDE_SETTINGS` where it names one. That host is read as the
 setting reads at each start, so a change to it reaches a running session from its next restart. A
-provider way whose host follows its connection's fields (a region, a resource) adds that host to the
-session it was created under. Any other address Claude Code is sent to, by a template's `settings`
-or a proxy variable, is reached only where the session's network reaches it; elsewhere the turn
-ends with Claude Code's error.
+provider way whose host follows its credential's fields (a region, a resource) adds that host to the
+session, read at the session's create from the credential it was created under: a connection, or the
+deployment's fall-back. A changed host reaches the session from its next create (a wake, a version
+move); until then its turns end with Claude Code's error. Any other address Claude Code is sent to,
+by a template's `settings` or a proxy variable, is reached only where the session's network reaches
+it; elsewhere the turn ends with Claude Code's error.
 
 ### System prompt
 
