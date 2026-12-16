@@ -1080,8 +1080,8 @@ def replies(monkeypatch: pytest.MonkeyPatch) -> SentReplies:
 
 
 @pytest.fixture(scope="session")
-def worlds_database() -> Iterator[None]:
-    """A Postgres database this test process's worlds alone use, dropped at the process's end.
+def worlds_database() -> Iterator[str]:
+    """The name of a Postgres database this test process's worlds alone use, dropped at the process's end.
 
     Every world acts as the deployment principal, whose open sessions count against one limit across the database.
     """
@@ -1092,21 +1092,18 @@ def worlds_database() -> Iterator[None]:
     with psycopg.connect(server_dsn, autocommit=True) as server:
         server.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     try:
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setenv("TAI_DATABASE_DEFAULT_PG_DB", name)
-            reset_all_settings()
-            yield
+        yield name
     finally:
-        reset_all_settings()
         with psycopg.connect(server_dsn, autocommit=True) as server:
             server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
 @pytest.fixture
 async def world(
-    monkeypatch: pytest.MonkeyPatch, ledger_redis: object, worlds_database: None
+    monkeypatch: pytest.MonkeyPatch, ledger_redis: object, worlds_database: str
 ) -> AsyncIterator[SessionWorld]:
     require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_DB", worlds_database)
     monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
     monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "0.2")
