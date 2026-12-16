@@ -202,6 +202,7 @@ timeout = 120
 timeout_method = "thread"
 markers = [
     "integration: exercises a real external service (e.g. a live Postgres); skips VISIBLY with a clear reason when the service is not configured, never a silent skip",
+    "module_isolation: imports every tai42_skeleton module first in a fresh process of its own, minutes of CPU; deselected from the offline pass and run on its own (`pytest -m module_isolation`)",
 ]
 # Warnings are errors so a real bug (e.g. an un-awaited coroutine) fails the
 # suite instead of scrolling past. The one ignore is a third-party test-infra

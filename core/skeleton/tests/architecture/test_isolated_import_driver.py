@@ -164,7 +164,7 @@ def test_an_importer_that_catches_the_refused_import_still_fails_as_importing_it
     }
 
 
-def test_a_dependency_that_catches_the_refused_import_is_not_warmed_and_its_importer_fails(tmp_path: Path) -> None:
+def test_a_module_whose_dependency_catches_the_refused_import_still_fails_as_importing_it(tmp_path: Path) -> None:
     (tmp_path / "isolation_reg_outhang.py").write_text("import time\n\ntime.sleep(10**6)\n")
     (tmp_path / "isolation_reg_wrapdep.py").write_text(
         "try:\n    import isolation_reg_outhang\nexcept Exception:\n    isolation_reg_outhang = None\n"
@@ -185,87 +185,81 @@ def test_a_dependency_that_catches_the_refused_import_is_not_warmed_and_its_impo
     }
 
 
-def test_a_module_a_dependency_makes_at_runtime_is_not_warmed_by_name(tmp_path: Path) -> None:
-    # Made from a string and put in sys.modules by its maker, so no finder finds it by its name.
-    (tmp_path / "isolation_rt_maker.py").write_text(
-        "import importlib.util\nimport sys\n\n\nclass _StringLoader:\n"
-        "    def create_module(self, spec):\n        return None\n\n"
-        "    def exec_module(self, module):\n        exec('VALUE = 1', module.__dict__)\n\n\n"
-        "spec = importlib.util.spec_from_loader('isolation_rt_made', _StringLoader())\n"
-        "made = importlib.util.module_from_spec(spec)\nsys.modules[spec.name] = made\n"
-        "spec.loader.exec_module(made)\n"
+def test_a_dependency_a_call_configures_before_loading_its_backend_is_judged_with_that_call(tmp_path: Path) -> None:
+    (tmp_path / "isolation_cfg_lib").mkdir()
+    (tmp_path / "isolation_cfg_lib" / "__init__.py").write_text(
+        "import importlib\n\nMODE = 'default'\n\n\ndef use(mode):\n    global MODE\n    MODE = mode\n"
+        "    return importlib.import_module('isolation_cfg_lib.backend')\n"
     )
-    package = tmp_path / "isolation_rt_pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("import isolation_rt_maker\n")
-
-    result = _run(tmp_path, "isolation_rt_pkg")
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
-
-
-def test_a_submodule_of_a_package_a_dependency_makes_at_runtime_is_warmed_after_its_maker(tmp_path: Path) -> None:
-    # The made package sorts before its maker, so only the order its maker's body ran in finds its submodule.
-    (tmp_path / "isolation_anc_sources").mkdir()
-    (tmp_path / "isolation_anc_sources" / "sub.py").write_text("VALUE = 1\n")
-    (tmp_path / "isolation_anc_maker.py").write_text(
-        "import importlib.util\nimport os\nimport sys\n\n"
-        "spec = importlib.util.spec_from_loader('isolation_anc_built', loader=None, is_package=True)\n"
-        "spec.submodule_search_locations = [os.path.join(os.path.dirname(__file__), 'isolation_anc_sources')]\n"
-        "sys.modules[spec.name] = importlib.util.module_from_spec(spec)\n\n"
-        "import isolation_anc_built.sub\n"
+    (tmp_path / "isolation_cfg_lib" / "backend.py").write_text(
+        "import isolation_cfg_lib\n\nCHOSEN = isolation_cfg_lib.MODE\n"
     )
-    package = tmp_path / "isolation_anc_pkg"
+    package = tmp_path / "isolation_cfg_pkg"
     package.mkdir()
-    (package / "__init__.py").write_text("import isolation_anc_maker\n")
+    (package / "__init__.py").write_text(
+        "import isolation_cfg_lib\n\nif isolation_cfg_lib.use('x').CHOSEN != 'x':\n"
+        "    raise RuntimeError('the backend was configured before use() chose it')\n"
+    )
 
-    result = _run(tmp_path, "isolation_anc_pkg")
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
+    assert _run_driver(tmp_path, "isolation_cfg_pkg") == {"checked": 1, "registering": 0, "failures": {}}
 
 
-def test_a_module_a_finder_a_dependency_installs_at_import_serves_is_warmed_after_its_installer(tmp_path: Path) -> None:
-    # The served module sorts before its installer, so only the order the installer's body ran in finds it.
-    (tmp_path / "isolation_fin_installer.py").write_text(
+def test_a_module_that_fails_alone_fails_even_when_a_sibling_imports_what_it_lacks(tmp_path: Path) -> None:
+    (tmp_path / "isolation_sib_lib").mkdir()
+    (tmp_path / "isolation_sib_lib" / "__init__.py").write_text("")
+    (tmp_path / "isolation_sib_lib" / "sub.py").write_text("VALUE = 1\n")
+    package = tmp_path / "isolation_sib_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "lacks.py").write_text("import isolation_sib_lib\n\nX = isolation_sib_lib.sub.VALUE\n")
+    (package / "loads.py").write_text("import isolation_sib_lib.sub\n")
+
+    report = _run_driver(tmp_path, "isolation_sib_pkg")
+
+    failures = report["failures"]
+    assert isinstance(failures, dict)
+    assert sorted(failures) == ["isolation_sib_pkg.lacks"]
+    assert "AttributeError: module 'isolation_sib_lib' has no attribute 'sub'" in failures["isolation_sib_pkg.lacks"]
+
+
+def test_a_module_whose_dependency_registers_on_the_app_at_import_is_judged_with_the_stand_in_app(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "isolation_regdep.py").write_text(
+        "from tai42_contract.app import tai42_app\n\ntai42_app.register_something('x')\n"
+    )
+    package = tmp_path / "isolation_regdep_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "uses.py").write_text("import isolation_regdep\n")
+
+    assert _run_driver(tmp_path, "isolation_regdep_pkg") == {"checked": 2, "registering": 1, "failures": {}}
+
+
+def test_a_module_a_finder_ahead_of_every_other_serves_runs_its_whole_body_first(tmp_path: Path) -> None:
+    (tmp_path / "isolation_front_state.py").write_text("ok = False\n")
+    (tmp_path / "isolation_front_needs.py").write_text(
+        "import isolation_front_state\n\nassert isolation_front_state.ok, 'the served body did not run first'\n"
+    )
+    (tmp_path / "isolation_front_installer.py").write_text(
         "import importlib.abc\nimport importlib.util\nimport sys\n\n\n"
         "class _Loader(importlib.abc.Loader):\n"
         "    def create_module(self, spec):\n        return None\n\n"
-        "    def exec_module(self, module):\n        module.VALUE = 1\n\n\n"
+        "    def exec_module(self, module):\n"
+        "        exec('import isolation_front_state\\nisolation_front_state.ok = True\\n"
+        "import isolation_front_needs\\n', module.__dict__)\n\n\n"
         "class _Finder(importlib.abc.MetaPathFinder):\n"
         "    def find_spec(self, name, path, target=None):\n"
-        "        if name == 'isolation_fin_found':\n"
+        "        if name == 'isolation_front_served':\n"
         "            return importlib.util.spec_from_loader(name, _Loader())\n"
         "        return None\n\n\n"
-        "sys.meta_path.append(_Finder())\n\n"
-        "import isolation_fin_found\n"
+        "sys.meta_path.insert(0, _Finder())\n"
     )
-    package = tmp_path / "isolation_fin_pkg"
+    package = tmp_path / "isolation_front_pkg"
     package.mkdir()
-    (package / "__init__.py").write_text("import isolation_fin_installer\n")
+    (package / "__init__.py").write_text("import isolation_front_installer\nimport isolation_front_served\n")
 
-    result = _run(tmp_path, "isolation_fin_pkg")
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
-
-
-def test_a_dependency_whose_module_class_refuses_attribute_writes_is_warmed(tmp_path: Path) -> None:
-    (tmp_path / "isolation_guard_maker.py").write_text(
-        "import sys\nimport types\n\n\nclass _Guarded(types.ModuleType):\n"
-        "    def __setattr__(self, name, value):\n"
-        "        raise AttributeError(f'{self.__name__}.{name} does not exist')\n\n\n"
-        "sys.modules[__name__].__class__ = _Guarded\n"
-    )
-    package = tmp_path / "isolation_guard_pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("import isolation_guard_maker\n")
-
-    result = _run(tmp_path, "isolation_guard_pkg")
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
+    assert _run_driver(tmp_path, "isolation_front_pkg") == {"checked": 1, "registering": 0, "failures": {}}
 
 
 def test_a_stand_in_binding_that_outlives_its_bound_fails_naming_the_binding(tmp_path: Path) -> None:
@@ -276,42 +270,7 @@ def test_a_stand_in_binding_that_outlives_its_bound_fails_naming_the_binding(tmp
     result = _run(tmp_path, "isolation_bind_bound_pkg", "--bind-timeout", "0.001")
 
     assert result.returncode != 0
-    assert "the stand-in binding in the dependency probe did not finish within 0 s" in result.stderr
-
-
-def test_a_warm_import_that_keeps_finishing_nested_modules_is_not_cut_off(tmp_path: Path) -> None:
-    (tmp_path / "isolation_fk_b.py").write_text("import time\n\ntime.sleep(3.5)\n")
-    (tmp_path / "isolation_fk_a.py").write_text("import time\n\nimport isolation_fk_b\n\ntime.sleep(3.5)\n")
-    package = tmp_path / "isolation_fk_pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("import isolation_fk_a\n")
-
-    result = _run(tmp_path, "isolation_fk_pkg", "--import-timeout", "5")
-
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"checked": 1, "registering": 0, "failures": {}}
-
-
-def test_a_warm_import_that_starts_and_finishes_no_module_for_the_bound_ends_the_run_naming_it(
-    tmp_path: Path,
-) -> None:
-    # The module hangs only outside the dependency probe, whose import statements run through its
-    # recording wrapper, so the probe warms it and the hang is met in the forking process.
-    (tmp_path / "isolation_wd_hang.py").write_text(
-        "import builtins\nimport time\n\nif builtins.__import__.__name__ != 'recording_import':\n"
-        "    time.sleep(10**6)\n"
-    )
-    package = tmp_path / "isolation_wd_pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("import isolation_wd_hang\n")
-
-    result = _run(tmp_path, "isolation_wd_pkg", "--import-timeout", "5")
-
-    assert result.returncode == 1
-    assert (
-        "the warm-up import of isolation_wd_hang started or finished no module for 5 s "
-        "(innermost running: isolation_wd_hang)"
-    ) in result.stderr
+    assert "the stand-in binding in the hang probe did not finish within 0 s" in result.stderr
 
 
 # The driver reaches a package module's import in about 0.6 s at load 10; fifteen times that still
@@ -388,42 +347,3 @@ def test_a_sigterm_to_the_process_running_the_driver_ends_the_driver_with_it(tmp
                 raise
 
     poll_until_blocking(lambda: not _held(lock))
-
-
-def test_a_submodule_of_a_dependency_whose_package_fails_partway_is_not_warmed(tmp_path: Path) -> None:
-    (tmp_path / "isolation_partial_dep").mkdir()
-    (tmp_path / "isolation_partial_dep" / "good.py").write_text("VALUE = 1\n")
-    (tmp_path / "isolation_partial_dep" / "__init__.py").write_text(
-        "from . import good\nimport isolation_partial_missing\n"
-    )
-    package = tmp_path / "isolation_partial_pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text("try:\n    import isolation_partial_dep\nexcept ImportError:\n    pass\n")
-
-    assert _run_driver(tmp_path, "isolation_partial_pkg") == {"checked": 1, "registering": 0, "failures": {}}
-
-
-def test_a_module_asked_for_before_a_finder_serving_its_import_exists_is_warmed_after_it(tmp_path: Path) -> None:
-    (tmp_path / "isolation_early_check.py").write_text(
-        "import importlib.util\n\nimportlib.util.find_spec('isolation_early_late')\n"
-    )
-    (tmp_path / "isolation_early_installer.py").write_text(
-        "import importlib.abc\nimport importlib.util\nimport sys\n\n\n"
-        "class _Loader(importlib.abc.Loader):\n"
-        "    def create_module(self, spec):\n        return None\n\n"
-        "    def exec_module(self, module):\n        module.VALUE = 1\n\n\n"
-        "class _Finder(importlib.abc.MetaPathFinder):\n"
-        "    def find_spec(self, name, path, target=None):\n"
-        "        if name == 'isolation_early_served':\n"
-        "            return importlib.util.spec_from_loader(name, _Loader())\n"
-        "        return None\n\n\n"
-        "sys.meta_path.append(_Finder())\n"
-    )
-    (tmp_path / "isolation_early_late.py").write_text("import isolation_early_served\n")
-    package = tmp_path / "isolation_early_pkg"
-    package.mkdir()
-    (package / "__init__.py").write_text(
-        "import isolation_early_check\nimport isolation_early_installer\nimport isolation_early_late\n"
-    )
-
-    assert _run_driver(tmp_path, "isolation_early_pkg") == {"checked": 1, "registering": 0, "failures": {}}

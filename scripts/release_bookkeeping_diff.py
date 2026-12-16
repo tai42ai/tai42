@@ -10,9 +10,10 @@ entries the lockfile records, and the changelogs. Any other content — source, 
 third-party dependency change, a first-party requirement added, removed or
 re-marked, tests, a rebuilt frontend bundle — makes the diff NOT bookkeeping.
 
-Two callers read it. ci.yml gates the heavy e2e backend matrix and browser suite
-off a bookkeeping-only ``base...head`` range (the command line below: exit 0
-for bookkeeping-only, 1 for anything else). The consumer boot gate reads a
+Two callers read it. ci.yml gates its heavy lanes (the e2e backend matrix, the
+browser suite and the skeleton's module-isolation job) off a bookkeeping-only
+``base...head`` range (the command line below: exit 0 for bookkeeping-only, 1
+for anything else). The consumer boot gate reads a
 released member's diff since its previous release tag: a member released for
 bookkeeping alone publishes the code it already published, so its published
 version is still booted against the candidate core.

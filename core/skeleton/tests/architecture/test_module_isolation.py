@@ -18,12 +18,16 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from ._isolated_import_run import run_isolated_import_driver
 from .isolated_import_driver import DEFAULT_BIND_TIMEOUT_SECONDS, DEFAULT_IMPORT_TIMEOUT_SECONDS
 
+# The driver's own work, every module imported with nothing imported before it: 802 s at most on four
+# cores of a 20-core host; twice that, rounded up to whole minutes.
+_DRIVER_WORK_BOUND_S = 1620.0
+
 # Above every bound of the driver's own, so the driver names a module whose import never ends: one such
-# module costs two import bounds and a child's start one bind bound, and the run's own work, 138 s at
-# most on a 20-core host beside 40 busy loops, one import bound more.
-_DRIVER_BOUND_S = 3 * DEFAULT_IMPORT_TIMEOUT_SECONDS + DEFAULT_BIND_TIMEOUT_SECONDS
+# module costs two import bounds and a child's start one bind bound, on top of the driver's own work.
+_DRIVER_BOUND_S = 2 * DEFAULT_IMPORT_TIMEOUT_SECONDS + DEFAULT_BIND_TIMEOUT_SECONDS + _DRIVER_WORK_BOUND_S
 
 
+@pytest.mark.module_isolation
 @pytest.mark.timeout(_DRIVER_BOUND_S + WAIT_TIMEOUT_S)
 def test_every_skeleton_module_imports_on_its_own_in_a_fresh_interpreter() -> None:
     result = run_isolated_import_driver([], bound_s=_DRIVER_BOUND_S)
