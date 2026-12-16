@@ -194,7 +194,7 @@ class HolderRuntime:
         """The session's sandbox handle."""
         with _refused_as_the_contract():
             if self._held.sandbox is None:
-                raise RuntimeError(f"session {self._held.session_id} has no compute up")
+                raise ActRefusedError(f"session {self._held.session_id} has no compute up")
             return self._held.sandbox
 
     @property

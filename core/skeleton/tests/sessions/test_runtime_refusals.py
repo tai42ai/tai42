@@ -326,6 +326,8 @@ async def test_a_raise_that_is_no_refusal_reaches_the_kind_unchanged(raised: Exc
     assert escaped.value is raised
 
 
-def test_a_sandbox_read_with_no_compute_up_raises_its_error_unchanged() -> None:
-    with pytest.raises(RuntimeError, match=r"^session s-1 has no compute up$"):
+def test_a_sandbox_read_with_no_compute_up_is_refused_as_the_contracts_runtime_refused() -> None:
+    with pytest.raises(RuntimeRefused, match=r"^session s-1 has no compute up$") as refused:
         _ = _runtime().sandbox
+    assert type(refused.value) is RuntimeRefused
+    assert type(refused.value.__cause__) is ActRefusedError
