@@ -22,7 +22,10 @@ guard (or, where a spec is parametrized across channels, a per-param skip), so
 naming that seam real deselects the mock leg rather than running it against a live
 vendor it was never written to reach. The real leg for these runs only where
 `TAI_E2E_REAL` names the seam and its credentials are exported, never in the
-default CI run. The seams that step aside:
+default CI run, `claude_agent`'s excepted: a step of the default CI run runs its
+real legs (the tests marked `claude_code_real`) wherever the run holds a vendor
+credential for them, each leg whose credential is absent skipping. The seams that
+step aside:
 
 - `llm`, `embeddings` — scripted-stub determinism legs.
 - `classifier` — the classify determinism leg against the stub's `/v1/systemone`.
