@@ -28,7 +28,7 @@ _CLAUDE_CODE = """
 import asyncio, json, sys
 from pathlib import Path
 from claude_agent_sdk import ClaudeSDKClient, ResultMessage
-import tai42_e2e_fixtures.scripted_engine
+import tai42_e2e.engine_code
 from engine.claude_binary import bundled_claude_path
 from engine.options import build_options
 
@@ -147,6 +147,18 @@ def test_the_calls_that_took_a_turn_are_kept_apart_from_the_session_s_naming(stu
     assert [call["tools"] for call in stub.message_turns] == [[{"name": "Bash"}]]
     stub.reset()
     assert stub.message_turns == []
+
+
+def test_a_subagent_s_calls_take_the_turns_scripted_for_its_prompt_and_the_main_thread_s_its_own(stub: LlmStub) -> None:
+    stub.script([{"content": "the main thread's"}])
+    stub.script_agent("review the change", [{"content": "the subagent's"}])
+    subagent = [{"role": "user", "content": [{"type": "text", "text": "review the change"}]}]
+    assert _events(_call(stub, stream=True, messages=subagent))[2][1]["delta"]["text"] == "the subagent's"
+    assert _events(_call(stub, stream=True))[2][1]["delta"]["text"] == "the main thread's"
+    assert _call(stub, stream=True, messages=subagent).status_code == 500
+    stub.reset()
+    stub.script([{"content": "after the reset"}])
+    assert _events(_call(stub, stream=True, messages=subagent))[2][1]["delta"]["text"] == "after the reset"
 
 
 def test_a_held_reply_is_sent_once_released_its_request_recorded_meanwhile(stub: LlmStub) -> None:

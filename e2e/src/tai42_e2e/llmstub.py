@@ -42,7 +42,9 @@ class LlmStub:
     "output_tokens"}``, the figures its reply reports, each ``0`` where unset, and a
     turn ``{"refusal": {"status", "type", "message"}}`` is the service's error answer:
     that HTTP status, with an error body of that type and message.
-    :meth:`hold` keeps each Messages reply unsent until :meth:`release`.
+    :meth:`hold` keeps each Messages reply unsent until :meth:`release`. :meth:`script_agent`
+    keeps a queue of its own for the Messages calls of one subagent, told apart by the prompt it
+    was given, so its calls and the main thread's, in flight at once, each take their own turns.
 
     It also serves ``/v1/embeddings`` with DETERMINISTIC vectors (a fixed-length
     hash of each input item), so the vector-store agents (retrieval) embed and
@@ -69,6 +71,8 @@ class LlmStub:
         # ephemeral one.
         self.port = port if port is not None else allocate_port()
         self._queue: deque[dict[str, Any]] = deque()
+        # The turns of each subagent's Messages calls, by the prompt that began it.
+        self._agent_queues: dict[str, deque[dict[str, Any]]] = {}
         self._requests: list[dict[str, Any]] = []
         # The Messages calls that took a turn of the queue, in their order.
         self._message_turns: list[dict[str, Any]] = []
@@ -112,9 +116,15 @@ class LlmStub:
         """Replace the pending turn queue."""
         self._queue = deque(turns)
 
+    def script_agent(self, prompt: str, turns: list[dict[str, Any]]) -> None:
+        """Replace the pending turns of the Messages calls whose first message is the text ``prompt``: a subagent's,
+        begun with that prompt."""
+        self._agent_queues[prompt] = deque(turns)
+
     def reset(self) -> None:
         self.release()
         self._queue.clear()
+        self._agent_queues.clear()
         self._requests.clear()
         self._message_turns.clear()
         self._response_delay_seconds = 0.0
@@ -171,10 +181,21 @@ class LlmStub:
         concurrent turns, as the turn engine's global ceiling bounds it."""
         return self._max_in_flight_completions
 
-    def _next_turn(self) -> dict[str, Any]:
-        if not self._queue:
+    def _next_turn(self, queue: deque[dict[str, Any]] | None = None) -> dict[str, Any]:
+        queue = self._queue if queue is None else queue
+        if not queue:
             raise _UnscriptedError()
-        return self._queue.popleft()
+        return queue.popleft()
+
+    def _queue_of(self, body: dict[str, Any]) -> deque[dict[str, Any]]:
+        """The queue a Messages call takes its turn from: its subagent's, where its first message began one."""
+        messages = body.get("messages") or [{}]
+        first = messages[0].get("content")
+        texts = [first] if isinstance(first, str) else [block.get("text") for block in first or []]
+        for prompt, queue in self._agent_queues.items():
+            if prompt in texts:
+                return queue
+        return self._queue
 
     async def _serve_completion(self, body: dict[str, Any]) -> Any:
         """Serve one scripted chat-completion turn (streaming or whole), tracking
@@ -220,7 +241,7 @@ class LlmStub:
             # Claude Code's own call beside a conversation's first turn, in flight with it: no turn of the script.
             return StreamingResponse(_message_events(_SESSION_TITLE, body), media_type="text/event-stream")
         try:
-            turn = self._next_turn()
+            turn = self._next_turn(self._queue_of(body))
         except _UnscriptedError:
             return JSONResponse(status_code=500, content=_messages_error("llmstub: no scripted turn for this call"))
         self._message_turns.append(body)
