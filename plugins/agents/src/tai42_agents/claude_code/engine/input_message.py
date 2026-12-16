@@ -18,20 +18,25 @@ UNSEEN_HEADING: Final = (
 
 
 def input_message(turn_input: TurnInput, *, uuid: str, workspace: Path) -> dict[str, Any]:
-    """The message of ``turn_input`` under ``uuid``: its unseen lines, its images, then its text and other files' paths.
+    """The message of ``turn_input`` under ``uuid``: its unseen lines, the lines' images and its own, then its text.
 
     Raises:
         OSError: an image's file cannot be read.
     """
-    images = [_image_block(attachment, workspace) for attachment in turn_input.attachments if _is_image(attachment)]
+    line_files = [attachment for line in turn_input.unseen for attachment in line.attachments]
+    images = [
+        _image_block(attachment, workspace)
+        for attachment in [*line_files, *turn_input.attachments]
+        if _is_image(attachment)
+    ]
     lines = [turn_input.text] if turn_input.text else []
     lines += [
-        f"Attached file: {workspace / attachment.path} ({attachment.media_type})"
+        f"Attached file: {_named_file(attachment, workspace)}"
         for attachment in turn_input.attachments
         if not _is_image(attachment)
     ]
     # Claude Code runs a slash command only where the text is the message's last block.
-    content = [*_unseen_blocks(turn_input.unseen), *images]
+    content = [*_unseen_blocks(turn_input.unseen, workspace), *images]
     if lines:
         content.append({"type": "text", "text": "\n".join(lines)})
     return {
@@ -42,12 +47,23 @@ def input_message(turn_input: TurnInput, *, uuid: str, workspace: Path) -> dict[
     }
 
 
-def _unseen_blocks(unseen: list[UnseenLine]) -> list[dict[str, Any]]:
+def _unseen_blocks(unseen: list[UnseenLine], workspace: Path) -> list[dict[str, Any]]:
     if not unseen:
         return []
     # JSON writes a line break inside a content as ``\n``: each entry is one line.
-    entries = [json.dumps({"role": line.role, "content": line.content}) for line in unseen]
+    entries = [json.dumps(_unseen_entry(line, workspace)) for line in unseen]
     return [{"type": "text", "text": "\n".join([UNSEEN_HEADING, *entries])}]
+
+
+def _unseen_entry(line: UnseenLine, workspace: Path) -> dict[str, Any]:
+    entry: dict[str, Any] = {"role": line.role, "content": line.content}
+    if line.attachments:
+        entry["attachments"] = [_named_file(attachment, workspace) for attachment in line.attachments]
+    return entry
+
+
+def _named_file(attachment: Attachment, workspace: Path) -> str:
+    return f"{workspace / attachment.path} ({attachment.media_type})"
 
 
 def _is_image(attachment: Attachment) -> bool:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -67,8 +68,8 @@ UNSEEN_HEADING = (
 
 def test_the_unseen_lines_are_the_first_block_one_json_object_each_oldest_first(workspace: Path) -> None:
     unseen = [
-        UnseenLine(role="user", content="/status\nplease"),
-        UnseenLine(role="assistant", content='It is "up".'),
+        UnseenLine(role="user", content="/status\nplease", attachments=[]),
+        UnseenLine(role="assistant", content='It is "up".', attachments=[]),
     ]
     turn_input = TurnInput(text="/compact", attachments=[PICTURE], unseen=unseen)
     content = input_message(turn_input, uuid="u", workspace=workspace)["message"]["content"]
@@ -82,3 +83,47 @@ def test_the_unseen_lines_are_the_first_block_one_json_object_each_oldest_first(
 
 def test_no_unseen_line_adds_no_block(workspace: Path) -> None:
     assert _content(workspace, "look") == [{"type": "text", "text": "look"}]
+
+
+LINE_PICTURE = Attachment(path=".inbox/3/c.png", media_type="image/png", kind="image")
+LINE_REPORT = Attachment(path=".inbox/3/d.pdf", media_type="application/pdf", kind="document")
+LINE_DRAWING = Attachment(path=".inbox/3/e.jpg", media_type="image/jpeg", kind="image")
+
+
+def test_a_line_s_files_are_named_in_its_entry_and_its_images_follow_the_lines_before_the_input_s(
+    workspace: Path,
+) -> None:
+    (workspace / LINE_PICTURE.path).write_bytes(b"first")
+    (workspace / LINE_DRAWING.path).write_bytes(b"second")
+    unseen = [
+        UnseenLine(role="user", content="see these", attachments=[LINE_PICTURE, LINE_REPORT]),
+        UnseenLine(role="assistant", content="Seen.", attachments=[]),
+        UnseenLine(role="user", content="and this", attachments=[LINE_DRAWING]),
+    ]
+    turn_input = TurnInput(text="/compact", attachments=[PICTURE], unseen=unseen)
+    content = input_message(turn_input, uuid="u", workspace=workspace)["message"]["content"]
+    named = [f"{workspace}/.inbox/3/c.png (image/png)", f"{workspace}/.inbox/3/d.pdf (application/pdf)"]
+    drawing = f"{workspace}/.inbox/3/e.jpg (image/jpeg)"
+    lines = [
+        UNSEEN_HEADING,
+        json.dumps({"role": "user", "content": "see these", "attachments": named}),
+        '{"role": "assistant", "content": "Seen."}',
+        json.dumps({"role": "user", "content": "and this", "attachments": [drawing]}),
+    ]
+    first = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "Zmlyc3Q="}}
+    second = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "c2Vjb25k"}}
+    assert content == [
+        {"type": "text", "text": "\n".join(lines)},
+        first,
+        second,
+        PICTURE_BLOCK,
+        {"type": "text", "text": "/compact"},
+    ]
+
+
+def test_a_line_s_image_that_cannot_be_read_is_raised(workspace: Path) -> None:
+    gone = Attachment(path=".inbox/3/gone.png", media_type="image/png", kind="image")
+    unseen = [UnseenLine(role="user", content="", attachments=[gone])]
+    turn_input = TurnInput(text="look", attachments=[], unseen=unseen)
+    with pytest.raises(FileNotFoundError, match=r"gone\.png"):
+        input_message(turn_input, uuid="u", workspace=workspace)

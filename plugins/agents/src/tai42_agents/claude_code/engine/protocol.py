@@ -126,10 +126,11 @@ class Attachment:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class UnseenLine:
-    """A line of the conversation from before the input that the engine did not answer."""
+    """A line of the conversation from before the input that the engine did not answer, with its files."""
 
     role: Literal["user", "assistant"]
     content: str
+    attachments: list[Attachment]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

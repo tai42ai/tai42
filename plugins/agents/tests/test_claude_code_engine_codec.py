@@ -146,7 +146,13 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
             input=TurnInput(
                 text="hé \ud83d",
                 attachments=[Attachment(path="p.png", media_type="image/png", kind="image")],
-                unseen=[UnseenLine(role="assistant", content="Sent.")],
+                unseen=[
+                    UnseenLine(
+                        role="assistant",
+                        content="Sent.",
+                        attachments=[Attachment(path="q.pdf", media_type="application/pdf", kind="document")],
+                    )
+                ],
             ),
             reach=[ReachTool(name="status", description="The status.")],
         ),
@@ -156,7 +162,13 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
             "input": {
                 "text": "hé \ud83d",
                 "attachments": [{"path": "p.png", "media_type": "image/png", "kind": "image"}],
-                "unseen": [{"role": "assistant", "content": "Sent."}],
+                "unseen": [
+                    {
+                        "role": "assistant",
+                        "content": "Sent.",
+                        "attachments": [{"path": "q.pdf", "media_type": "application/pdf", "kind": "document"}],
+                    }
+                ],
             },
             "reach": [{"name": "status", "description": "The status."}],
         },
