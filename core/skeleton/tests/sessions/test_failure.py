@@ -596,7 +596,7 @@ async def test_an_engine_that_ends_once_the_kind_s_start_returned_is_its_end_bet
 
     held = held_session(Hold("t-1"), kind=SimpleNamespace(start=start))
     holder = Holder(held)
-    assert await start_engine(held, cast(Any, holder.runtime), nothing_more) is True
+    assert await start_engine(held, holder.runtime, nothing_more) is True
     await asyncio.gather(*reports)
     assert refused == []
     assert held.engine_up is False
@@ -640,7 +640,7 @@ async def test_a_report_once_start_returned_inside_a_step_ends_the_step_in_its_w
     held = held_session(Hold("t-1"), kind=SimpleNamespace(start=start))
     holder = Holder(held)
     async with needing_engine(held, ending) as step:
-        assert await start_engine(held, cast(Any, holder.runtime), step.ending(ending)) is False
+        assert await start_engine(held, holder.runtime, step.ending(ending)) is False
     await asyncio.gather(*reports)
     assert refused == []
     assert held.engine_up is False
