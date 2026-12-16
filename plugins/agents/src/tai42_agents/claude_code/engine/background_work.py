@@ -133,8 +133,9 @@ class EngineTasks:
         return None
 
     async def work_of(self, agent_id: str) -> Binding | None:
-        """Whose an act of the agent is, once its newest start is refused or told: its open work's, else the turn's.
+        """Whose an act of the agent is: its open work's, else the turn's.
 
+        Judged once its newest run is refused, or told and not ended; after a told run ends, at its next start.
         ``None`` where the session refused the turn the run started in.
         """
         await self._read_received()
