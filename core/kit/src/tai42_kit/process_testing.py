@@ -11,7 +11,7 @@ import contextlib
 import os
 import signal
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +40,11 @@ _ENDED_STATES = frozenset({"Z", "X"})
 
 
 def process_exists(pid: int) -> bool:
-    """Whether the host process ``pid`` exists; one exited but not yet reaped still does."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    """Whether the host process ``pid`` exists; one exited but not yet reaped, or another user owns, still does.
+
+    No process has a number below one: ``kill`` reads such a number as a set of processes.
+    """
+    return pid > 0 and _signal_reaches(os.kill, pid)
 
 
 async def process_is_gone(pid: int) -> bool:
@@ -93,11 +92,21 @@ def a_thread_named(name: str) -> bool:
 
 
 def process_group_alive(group: int) -> bool:
-    """Whether any process of the process group ``group`` still exists."""
+    """Whether any process of the process group ``group`` still exists, one another user owns among them.
+
+    No group has a number below one: ``killpg`` reads ``0`` as this process's own group.
+    """
+    return group > 0 and _signal_reaches(os.killpg, group)
+
+
+def _signal_reaches(send: Callable[[int, int], None], target: int) -> bool:
+    """Whether ``send`` with no signal finds ``target``; a refusal to signal it means it exists."""
     try:
-        os.killpg(group, 0)
+        send(target, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
     return True
 
 

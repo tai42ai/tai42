@@ -61,7 +61,7 @@ def report(seen):
 
 def ended(pid):
     # A main thread that ended shows as a zombie while the process's other threads still run, so a
-    # zombie has ended once its thread count, the 18th field, is one.
+    # zombie has ended once its thread count, the 20th field of its stat, is one.
     fields = process_stat_fields(pid)
     return not fields or (fields[0] == "Z" and fields[17] == "1")
 

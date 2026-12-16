@@ -1,14 +1,16 @@
 """The host-process test helpers: a kill ends a process or its group and a gone one is no error, a
 group is alive until its last process is killed, a process is gone once reaped and not while it
-runs, a process's stat fields are read past its command name and are none once it is reaped, even
-between the open and the read, a process has ended once it exits and not while it runs, a flock's
-and a POSIX record lock's holder and waiter are named, a lock line names its file by device and
-inode, a file is named by its mount's device and its inode, and the loop serves while a child
-computes and not while a job holds it."""
+runs, a process or group another user owns exists and none has a number below one, a process's
+stat fields are read past its command name and are none once it is reaped, even between the open
+and the read, a process has ended once it exits and not while it runs, a flock's and a POSIX
+record lock's holder and waiter are named, a lock line names its file by device and inode, a file
+is named by its mount's device and its inode, and the loop serves while a child computes and not
+while a job holds it."""
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import fcntl
 import os
 import signal
@@ -90,6 +92,22 @@ def test_a_process_exists_until_it_is_reaped() -> None:
     assert process_exists(pid) is True
     _reaped_exit_code(pid)
     assert process_exists(pid) is False
+
+
+def test_a_process_and_a_group_another_user_owns_exist(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(pid: int, sig: int) -> None:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "kill", refuse)
+    monkeypatch.setattr(os, "killpg", refuse)
+    assert process_exists(1) is True
+    assert process_group_alive(1) is True
+
+
+@pytest.mark.parametrize("pid", [0, -1, -os.getpgrp()])
+def test_no_process_and_no_group_has_a_number_below_one(pid: int) -> None:
+    assert process_exists(pid) is False
+    assert process_group_alive(pid) is False
 
 
 async def test_a_process_that_exited_and_was_reaped_is_gone() -> None:

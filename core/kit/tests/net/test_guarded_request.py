@@ -6,11 +6,14 @@ httpx-level mock cannot reach it). Guard policy is injected per test.
 
 from __future__ import annotations
 
+import errno
 import http.server
 import json
+import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -31,6 +34,20 @@ from .conftest import enable_url_guard, record_async_clients
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def setup(self) -> None:
+        super().setup()
+        server: Any = self.server
+        with server.connections_lock:
+            server.connections.add(self.connection)
+
+    def finish(self) -> None:
+        server: Any = self.server
+        try:
+            super().finish()
+        finally:
+            with server.connections_lock:
+                server.connections.discard(self.connection)
 
     def _route(self) -> None:
         server: Any = self.server
@@ -93,6 +110,15 @@ class _Server:
         self.base_url = f"http://127.0.0.1:{server.server_address[1]}"
 
     @property
+    def open_connections(self) -> int:
+        with self._server.connections_lock:
+            return len(self._server.connections)
+
+    @property
+    def listening(self) -> bool:
+        return self._server.socket.fileno() != -1
+
+    @property
     def requests(self) -> list[dict[str, Any]]:
         return self._server.requests
 
@@ -105,15 +131,17 @@ class _Server:
         self._server.set_cookie = set_cookie
 
 
-@pytest.fixture
-async def server() -> AsyncIterator[_Server]:
-    """A loopback server whose teardown ends every connection it served.
+@asynccontextmanager
+async def _loopback_server() -> AsyncIterator[_Server]:
+    """A loopback server whose exit stops it and ends every connection it served, whatever the release does.
 
-    The test loop's kit clients are released first, so the connections they keep alive close and
-    ``server_close`` joins every handler thread.
+    The test loop's kit clients are released first, closing the connections they keep alive; any
+    connection still open is then shut, so ``server_close`` joins every handler thread.
     """
     srv: Any = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = False
+    srv.connections = set()
+    srv.connections_lock = threading.Lock()
     srv.stopping = threading.Event()
     srv.requests = []
     srv.mode = "plain"
@@ -125,11 +153,31 @@ async def server() -> AsyncIterator[_Server]:
     try:
         yield _Server(srv)
     finally:
-        await release_loop_bound_resources()
-        srv.stopping.set()
-        srv.shutdown()
-        srv.server_close()
-        poll_until_blocking(lambda: not thread.is_alive())
+        try:
+            await release_loop_bound_resources()
+        finally:
+            srv.stopping.set()
+            srv.shutdown()
+            _shut_served_connections(srv)
+            srv.server_close()
+            poll_until_blocking(lambda: not thread.is_alive())
+
+
+def _shut_served_connections(srv: Any) -> None:
+    """Shut every connection a handler still serves, so a handler waiting to read the next request ends."""
+    with srv.connections_lock:
+        for connection in srv.connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError as error:
+                if error.errno != errno.ENOTCONN:  # a connection its peer already reset is shut
+                    raise
+
+
+@pytest.fixture
+async def server() -> AsyncIterator[_Server]:
+    async with _loopback_server() as served:
+        yield served
 
 
 def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,6 +365,27 @@ async def test_refusal_and_timeout_text_carry_no_query(monkeypatch: pytest.Monke
     with pytest.raises(GuardedRequestTimeoutError) as timed_out:
         await guarded_request("GET", f"{server.base_url}/x?code=query-secret", timeout=0.3, max_bytes=1024)
     assert "query-secret" not in _chain_text(timed_out.value)
+
+
+async def test_the_server_stops_and_ends_its_connections_when_the_release_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_release() -> None:
+        raise RuntimeError("release failed")
+
+    release = release_loop_bound_resources
+    _allow_loopback(monkeypatch)
+    monkeypatch.setitem(globals(), "release_loop_bound_resources", fail_release)
+    served: _Server | None = None
+    try:
+        with pytest.raises(RuntimeError, match="release failed"):
+            async with _loopback_server() as served:
+                await guarded_request("GET", f"{served.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+        assert served is not None
+        assert not served.listening
+        assert served.open_connections == 0
+    finally:
+        await release()
 
 
 def test_the_package_exports_the_functions_not_their_modules() -> None:
