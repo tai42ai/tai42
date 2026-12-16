@@ -1,6 +1,6 @@
 """The files a template of the ``claude_code`` kind puts into a session: its instructions, skills and slash commands in
 the workspace and its plugins on the home; what a version move removes of them, a person's own files kept; and a
-build stopped part-way, run again."""
+build stopped part-way, run again or followed by a move to a third version."""
 
 from __future__ import annotations
 
@@ -143,4 +143,66 @@ async def test_a_build_stopped_after_its_removals_leaves_run_again_what_one_run_
     assert await session_file(api, session_id, "CLAUDE.md") == b"v2"
     assert _tree(claude) == {"skills/fresh/SKILL.md": "Write short notes.", "commands/tidy.md": "Tidy up."}
     assert not (claude / "skills" / "dropped").exists()
+    await close(api, session_id)
+
+
+async def test_a_move_to_a_third_version_after_a_build_stopped_part_way_removes_what_only_the_stopped_version_names(
+    claude_agent_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = claude_agent_stack
+    api = await signed_in(stack, uniq)
+    kept = {"name": "kept", "source": await stored_folder(api, uniq, {"SKILL.md": "Write notes."})}
+    agent = await template(
+        api,
+        uniq,
+        kind=CLAUDE_CODE,
+        instructions="v1",
+        skills=[kept],
+        kind_settings={"slash_commands": {"sweep": "Sweep up."}},
+    )
+    session_id = await opened(api, agent)
+    claude = Path(workspace_disk(stack.config.env[ROOT_SETTING], session_id), ".claude")
+    plugins = engine_home(stack, session_id) / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    (plugins / "blocked").write_text("in the way", encoding="utf-8")
+    stopped = {
+        "kind": CLAUDE_CODE,
+        "instructions": "v2",
+        "skills": [kept, {"name": "stopped", "source": await stored_folder(api, uniq, {"SKILL.md": "Stop."})}],
+        "kind_folders": [
+            {"name": "stopped", "source": await stored_folder(api, uniq, {"plugin.json": "{}"})},
+            {"name": "blocked", "source": await stored_folder(api, uniq, {"plugin.json": "{}"})},
+        ],
+        "kind_settings": {"slash_commands": {"tidy": "Tidy up."}},
+    }
+    await api.post(f"/api/agents/{agent}/versions", json=stopped)
+    await api.post(f"/api/sessions/{session_id}/agent-version", json={})
+    failed = await event(api, session_id, "session.failed")
+    assert failed["data"]["code"] == "wake_failed"
+    detail = await state(api, session_id, "failed", compute="none")
+    assert (detail["agent_version"], detail["built_version"], detail["started_builds"]) == (2, 1, [2])
+    assert _tree(claude) == {
+        "skills/kept/SKILL.md": "Write notes.",
+        "skills/stopped/SKILL.md": "Stop.",
+        "commands/tidy.md": "Tidy up.",
+    }
+    assert _tree(plugins) == {"stopped/plugin.json": "{}", "blocked": "in the way"}
+
+    (plugins / "blocked").unlink()
+    third = {
+        "kind": CLAUDE_CODE,
+        "instructions": "v3",
+        "skills": [kept],
+        "kind_folders": [{"name": "third", "source": await stored_folder(api, uniq, {"plugin.json": "{}"})}],
+        "kind_settings": {"slash_commands": {"polish": "Polish."}},
+    }
+    await api.post(f"/api/agents/{agent}/versions", json=third)
+    await api.post(f"/api/sessions/{session_id}/agent-version", json={"version": 3})
+    await event(api, session_id, "session.agent_version")
+    detail = await api.get(f"/api/sessions/{session_id}")
+    assert (detail["agent_version"], detail["built_version"], detail["started_builds"]) == (3, 3, [])
+    assert await session_file(api, session_id, "CLAUDE.md") == b"v3"
+    assert _tree(claude) == {"skills/kept/SKILL.md": "Write notes.", "commands/polish.md": "Polish."}
+    assert _tree(plugins) == {"third/plugin.json": "{}"}
+    assert [path for path in (claude / "skills" / "stopped", plugins / "stopped") if path.exists()] == []
     await close(api, session_id)
