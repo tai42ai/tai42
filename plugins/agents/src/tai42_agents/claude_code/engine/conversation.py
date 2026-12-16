@@ -12,8 +12,8 @@ from pathlib import Path
 
 from claude_agent_sdk import ClaudeSDKClient, ConversationResetMessage, Message, ResultError, SystemMessage
 
+from .conversation_end import append_cut_record
 from .conversation_files import CONVERSATION_ID_FILE
-from .cut_point import append_cut_record
 from .error_codes import ErrorCode
 from .file_replacement import replace_file
 from .protocol import FrameError

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_agents.claude_code.engine.cut_point import (
+from tai42_agents.claude_code.engine.conversation_end import (
     ConversationEnd,
     append_cut_record,
     read_conversation_chain,
@@ -108,7 +108,7 @@ def test_a_turn_under_a_cut_ends_the_conversation_at_its_last_row(
 @pytest.mark.parametrize("named", ["the last row", "an earlier row", "a row the file lacks"])
 def test_claude_codes_own_record_moves_the_end_nowhere(home: ConversationHome, connected: bool, named: str) -> None:
     earlier = home.script.user("one")
-    # A folded prompt's attachment last, its time the older.
+    # A folded prompt's attachment last.
     last = home.script.queued_command("two", source_uuid="the-message")
     leaf = {"the last row": last, "an earlier row": earlier, "a row the file lacks": "no-row-has-it"}[named]
     home.script.record(leaf)

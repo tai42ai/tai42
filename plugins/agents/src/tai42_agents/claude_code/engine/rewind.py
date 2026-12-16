@@ -23,7 +23,7 @@ from .turns_ledger import TurnsLedger
 
 
 class RewindRefused(Exception):  # noqa: N818 - the word of the code it carries
-    """The rewind is refused and the conversation is not cut; ``error`` is what the session is told."""
+    """The rewind is refused and this act cut nothing; ``error`` is what the session is told."""
 
     def __init__(self, message: str) -> None:
         """Take the text a person reads."""

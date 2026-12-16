@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .cut_point import read_conversation_chain, read_conversation_end
+from .conversation_end import read_conversation_chain, read_conversation_end
 from .transcript import Transcript
 
 
