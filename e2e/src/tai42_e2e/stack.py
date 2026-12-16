@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -216,8 +217,10 @@ class TaiStack:
         root = self.config.env.get(ROOT_SETTING)
         if root is None:
             return []
+        # The teardown may run under a test's event loop: the end runs on a loop of its own thread.
         try:
-            ended = asyncio.run(end_processes_under(Path(root).resolve()))
+            with ThreadPoolExecutor(max_workers=1) as ending:
+                ended = ending.submit(lambda: asyncio.run(end_processes_under(Path(root).resolve()))).result()
         except SandboxError as exc:
             return [f"fake sandbox processes: {exc}"]
         return [
