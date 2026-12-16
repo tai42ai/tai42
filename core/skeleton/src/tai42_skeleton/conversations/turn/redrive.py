@@ -154,7 +154,7 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
     The one resolution both the in-process watcher and the periodic re-drive apply; the turn is
     never re-run. Losing the guarded transition leaves the existing outcome standing. A record whose
     message a session holds as an input takes the session's outcome (:func:`session_took`) and names that
-    session, whatever its route is now; any other takes the error outcome.
+    session, whatever its route is now; any other takes the error outcome, the hand-over its turn stamped taken back.
 
     The outcome goes through the same seam a live turn takes (:func:`_outcome_record`), so
     a failed turn the participant sent delivers the route's ``reply_texts.error`` (else the built-in line)
@@ -171,6 +171,9 @@ async def _complete_stranded_turn(store: ConversationRecordStore, record: Conver
         outcome, route = taken.outcome, None
         target_action, target = "none", ("session", taken.session_id)
     else:
+        # A turn lost mid-dispatch cannot tell whether its target wrote the lines it was handed: they are owed
+        # again. A record gone meanwhile is the guarded transition's below to report.
+        await store.take_back_turn_handed(record.message_id)
         outcome = _FailedOutcome(error="turn was interrupted before it produced an answer", reply=None)
         route = await _route_of(record)
         target_action, target = None, None

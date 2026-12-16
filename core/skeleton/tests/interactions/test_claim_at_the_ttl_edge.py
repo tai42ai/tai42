@@ -82,7 +82,7 @@ async def test_an_expiry_kill_at_the_ttl_edge_finds_the_park_gone(fake_redis):
     store = await _park_lapsing_after_reading(fake_redis, "status")
     now_ms = int(datetime.now(UTC).timestamp() * 1000)
 
-    result = await store.enqueue_kill(
+    result, _due = await store.enqueue_kill(
         fake_redis,
         _IID,
         _GROUP,
@@ -92,9 +92,8 @@ async def test_an_expiry_kill_at_the_ttl_edge_finds_the_park_gone(fake_redis):
         chain_keys=[],
         reason="expired",
         terminal=PARK_COMPLETION_FAILED,
-        kill_due_ttl=500,
+        horizon=100,
         first_attempt_at_ms=now_ms,
-        deadline_ms=now_ms + 100_000,
         act_on=KILL_ACT_ON_PENDING,
         continuation_tool="resume_tool",
     )
@@ -113,7 +112,7 @@ async def test_an_answer_at_the_ttl_edge_finds_the_park_gone(fake_redis):
         response,
         _GROUP,
         reply_ttl=5,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=now_ms,
     )
 
@@ -131,7 +130,7 @@ async def test_an_answer_whose_park_lapses_mid_read_finds_the_park_gone(fake_red
         response,
         _GROUP,
         reply_ttl=5,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=now_ms,
     )
 
@@ -169,9 +168,8 @@ async def test_a_kill_of_a_live_park_with_no_pending_count_raises(fake_redis):
             chain_keys=[],
             reason="expired",
             terminal=PARK_COMPLETION_FAILED,
-            kill_due_ttl=500,
+            horizon=100,
             first_attempt_at_ms=now_ms,
-            deadline_ms=now_ms + 100_000,
             act_on=KILL_ACT_ON_PENDING,
             continuation_tool="resume_tool",
         )
@@ -188,7 +186,7 @@ async def test_an_answer_to_a_live_park_with_no_pending_count_raises(fake_redis)
             response,
             _GROUP,
             reply_ttl=5,
-            continuation_due_ttl=60,
+            continuation_horizon=60,
             continuation_first_attempt_at_ms=now_ms,
         )
 

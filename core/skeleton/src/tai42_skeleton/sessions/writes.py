@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from typing import Any, Final, LiteralString
+from typing import TYPE_CHECKING, Any, Final, LiteralString
 
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.impl.postgres import Json
@@ -22,6 +22,10 @@ from tai42_skeleton.sessions.log import LoggedEvent, insert_event
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import lock_record_on, read_record_on
 from tai42_skeleton.sessions.streams import publish_events, wake_holder
+
+if TYPE_CHECKING:
+    from tai42_skeleton.sessions.input_binding import InputBinding
+    from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +56,7 @@ _INSERT_COMMAND_SQL: Final = "INSERT INTO session_commands (session_id, kind, pa
 _TAKE_SQL: Final = "UPDATE session_commands SET taken_at = now(), taken_by = %s WHERE id = %s"
 _DONE_SQL: Final = "UPDATE session_commands SET done_at = now() WHERE id = %s"
 _DONE_ANSWER_SQL: Final = "UPDATE session_commands SET done_at = now(), payload = payload - 'answer' WHERE id = %s"
-_INPUT_TURN_SQL: Final = "UPDATE session_inputs SET turn = %s WHERE input_id = %s"
+_INPUT_TURN_SQL: Final = "UPDATE session_inputs SET turn = %s, shaped = %s, binding = %s WHERE input_id = %s"
 _NOW_SQL: Final = "SELECT now()"
 _TOOL_REACH_SQL: Final = "SELECT tool_reach FROM sessions WHERE id = %s"
 
@@ -148,9 +152,19 @@ class SessionWrite:
         row = await cursor.fetchone()
         return None if row is None or row[0] is None else list(row[0])
 
-    async def set_input_turn(self, input_id: str, turn: int) -> None:
-        """Write the number of the turn the input started."""
-        await self._conn.execute(_INPUT_TURN_SQL, (turn, input_id))
+    async def set_input_turn(
+        self, input_id: str, turn: int, *, shaped: ShapedInput | None, binding: InputBinding | None
+    ) -> None:
+        """Write the number of the turn the input started, with the input it is handed and the binding it runs under."""
+        await self._conn.execute(
+            _INPUT_TURN_SQL,
+            (
+                turn,
+                None if shaped is None else Json(shaped.model_dump(mode="json")),
+                None if binding is None else Json(binding.model_dump(mode="json")),
+                input_id,
+            ),
+        )
 
     async def execute(self, sql: LiteralString, params: Sequence[Any] | dict[str, Any]) -> Any:
         """Run one more statement in the transaction."""

@@ -240,13 +240,18 @@ reaction POSTs are answered with the uniform not-found, and its card settles fro
 ## Link parameters
 
 Query parameters on the chat page URL are **captured with the visitor's session**
-and delivered to the turn. A route whose target is a **tool** receives them on
-its payload under a `params` key — string values, reachable from `start_expr`
-as `.params.<name>`:
+and delivered to the turn on its payload under a `params` key — string values,
+reachable from the route's `start_expr` as `.params.<name>` on every target kind,
+where the program builds a **tool** target's arguments, or an **agent** or **session**
+target's input, from them:
 
 ```
 https://<your deployment>/api/channels/web/chat/assistant?topic=news&ref=abc
 ```
+
+The platform never splices them into prompt text; with no `start_expr`, an agent or
+session turn reads the default input — the turn's messages and the thread's missed lines as
+`unseen` — and never sees them.
 
 Bounds are enforced at the door — **at most 16** parameters, each key matching
 `^[A-Za-z0-9_-]{1,64}$`, each value at most **512** characters, the whole set at

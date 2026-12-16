@@ -11,7 +11,8 @@ result).
 The legs run over ``bridge``. Three run on a tool route and cover a null start (nothing runs),
 ``start_expr`` + ``extras_expr`` reaching the run, and ``cancel_expr`` whole-run killing a parked
 run (its ``withdrawn`` terminal delivered: the park leaves the inbox and nothing is said to the
-person); one creates an agent route carrying a program and sees it refused at the create.
+person); one creates an agent route carrying a program only a tool target takes and sees it
+refused at the create.
 """
 
 from __future__ import annotations
@@ -82,7 +83,9 @@ async def test_tool_route_null_start_starts_nothing(bridge: BridgeHarness, uniq:
     assert [direction for direction, _t in exchange] == ["in"], f"a null-start turn posted a reply: {exchange!r}"
 
 
-async def test_agent_route_carrying_a_program_is_refused(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
+async def test_agent_route_carrying_a_tool_target_only_program_is_refused(
+    bridge: BridgeHarness, uniq: Callable[[str], str]
+) -> None:
     route_name = uniq("dcagent-route").replace("_", "-")
     runs_as = uniq("dcagent-exec")
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
@@ -96,12 +99,12 @@ async def test_agent_route_carrying_a_program_is_refused(bridge: BridgeHarness, 
             "target_name": uniq("dcagent-target"),
             "runs_as": runs_as,
             "our_identity": uniq("dcagent-site").replace("_", "-"),
-            "start_expr": {"content": "{message: .message}"},
+            "cancel_expr": {"content": "null"},
         },
     )
     assert refused.status_code == 400, refused.text
     assert (
-        f"conversation route {route_name} targets an agent; start_expr can only shape a tool target's turn"
+        f"conversation route {route_name} targets an agent; cancel_expr can only shape a tool target's turn"
         in refused.json()["error"]
     )
     await bridge.api().get(f"/api/conversations/{route_name}", expect=404)

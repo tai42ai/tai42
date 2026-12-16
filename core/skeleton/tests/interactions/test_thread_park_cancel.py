@@ -113,7 +113,7 @@ async def test_reverse_index_cleared_on_answer(fake_redis):
         InteractionResponse(interaction_id="i1", answer="yes", answered_by="op", answered_at=datetime.now(UTC)),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     assert claimed is True

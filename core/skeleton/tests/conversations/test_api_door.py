@@ -16,6 +16,7 @@ from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
 from .conftest import (
+    DeclaresNoRunKind,
     EchoTool,
     FakeChannel,
     FakeManager,
@@ -36,7 +37,7 @@ from .conftest import (
 )
 
 
-class _SlowTool:
+class _SlowTool(DeclaresNoRunKind):
     """A tool registry whose tool echoes the message once ``release`` is set."""
 
     def __init__(self, release: asyncio.Event) -> None:

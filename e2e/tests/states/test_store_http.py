@@ -36,6 +36,7 @@ from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import build_replicas_stack
 from tai42_e2e.pgwire import PgStatementTap
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.state_records import record_path
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
 
 # The OFF door's machine-readable refusal code (``operations.states._NOT_CONFIGURED_CODE``).
@@ -43,11 +44,7 @@ _NOT_CONFIGURED_CODE = "states-not-configured"
 
 
 def _record_path(state: str, target_kind: str, target_name: str, kind: str, key: str) -> str:
-    # Each segment is percent-encoded (``safe=""`` encodes ``/`` too), the same contract
-    # the SDK and CLI apply, so a subject key that carries ``/`` (a thread id) forms one
-    # path segment the record doors route to intact rather than splitting.
-    parts = [quote(part, safe="") for part in (state, target_kind, target_name, kind, key)]
-    return "/api/states/{}/records/{}/{}/{}/{}".format(*parts)
+    return record_path(state, {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key})
 
 
 @pytest.mark.needs("kind:states")

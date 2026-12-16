@@ -27,11 +27,13 @@ from tai42_skeleton.conversations.turn.completion_delivery import resolve_comple
 from tai42_skeleton.conversations.turn.errors import ThreadAddressUnknownError
 from tai42_skeleton.conversations.turn.event_door import _resolve_event_thread
 from tai42_skeleton.conversations.turn.overlap import _gather_superseded
+from tai42_skeleton.conversations.turn.record import _superseded_record
+from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.conversations.operator_send import _person_target
 
 from .conftest import create_record
-from .linked_erase import LINE, LINE_B, channel_address, person, states_pg, world
+from .linked_erase import CHAT, LINE, LINE_B, channel_address, person, states_pg, world
 
 pytestmark = pytest.mark.usefixtures(world.__name__, states_pg.__name__)
 
@@ -47,6 +49,23 @@ _X = "+15550003003"
 def _shallow_queue(monkeypatch):
     """A thread FIFO depth smaller than the run of sends each test writes."""
     monkeypatch.setenv("CONVERSATIONS_THREAD_QUEUE_DEPTH", str(_DEPTH))
+
+
+def _api_inbound(message_id: str, thread_id: str, address: str, created_at: float) -> ConversationRecord:
+    """A participant message at intake (``accepted``) on the api route ``CHAT``, created at ``created_at``."""
+    return ConversationRecord(
+        message_id=message_id,
+        route_name=CHAT.route_name,
+        door=CHAT.door,
+        thread_id=thread_id,
+        client_address=address,
+        caller_principal="alice",
+        origin="client",
+        inbound_text=f"text of {message_id}",
+        delivery_status=DeliveryStatus.ACCEPTED,
+        created_at=created_at,
+        updated_at=created_at,
+    )
 
 
 def _inbound(
@@ -147,6 +166,54 @@ async def test_the_superseded_gather_finds_the_record_behind_a_run_of_newer_send
     carried = await _gather_superseded(store, lead, {"lead"})
 
     assert [record.message_id for record in carried] == ["dropped"]
+
+
+async def _deliver_marker(store, message_id: str) -> None:
+    """Deliver the api marker ``message_id`` as the delivery worker does: it reaches ``delivered``."""
+    assert await store.claim_delivery(message_id, time.time(), "worker-1", 120) == 1
+    assert await store.mark_delivered(message_id, [], 1, time.time(), "worker-1") == 1
+
+
+async def _fail_marker(store, message_id: str) -> None:
+    """Fail the api marker ``message_id`` as the delivery worker does once its attempts run out."""
+    assert await store.claim_delivery(message_id, time.time(), "worker-1", 120) == 1
+    assert await store.mark_failed(message_id, 1, time.time(), "worker-1", sends=[]) == 1
+
+
+async def _leave_marker_pending(store, message_id: str) -> None:
+    """Leave the api marker ``message_id`` at ``pending_delivery``, before the delivery worker takes it."""
+
+
+@pytest.mark.parametrize(
+    ("move_marker", "delivery_status"),
+    [
+        (_leave_marker_pending, DeliveryStatus.PENDING_DELIVERY),
+        (_deliver_marker, DeliveryStatus.DELIVERED),
+        (_fail_marker, DeliveryStatus.FAILED),
+    ],
+    ids=["pending", "delivered", "failed"],
+)
+async def test_the_superseded_gather_carries_an_api_record_at_any_delivery_state(world, move_marker, delivery_status):
+    await world.routes(CHAT)
+    store = world.lua_env.store
+    address = "alice/user-7"
+    thread = route_thread_id(CHAT.route_name, address)
+    now = time.time()
+    stopped = _api_inbound("stopped", thread, address, now - 100)
+    await create_record(store, stopped, route=CHAT, intake_token="w")
+    lead = _api_inbound("lead", thread, address, now - 90)
+    await create_record(store, lead, route=CHAT, intake_token="w")
+    assert await store.complete_turn(_superseded_record(stopped, "lead")) == 1
+    await move_marker(store, "stopped")
+    marker = await store.get_record("stopped")
+    assert marker is not None
+    assert (marker.answer_status, marker.delivery_status) == ("superseded", delivery_status)
+
+    carried = await _gather_superseded(store, lead, {"lead"})
+    not_its_successor = await _gather_superseded(store, lead, {"other"})
+
+    assert [record.message_id for record in carried] == ["stopped"]
+    assert not_its_successor == []
 
 
 # -- where the participant last wrote from ------------------------------------------------------
@@ -315,3 +382,34 @@ async def test_a_receipt_for_an_id_in_no_record_raises_and_reaches_no_trace(worl
         await record_delivery_status("twilio", "never-sent", DeliveryReceipt.DELIVERED)
 
     assert traced == []
+
+
+async def _stopped_before(store, message_id: str, address: str, *, handed: bool) -> ConversationRecord:
+    """An api record its turn started, superseded by the lead this returns; its handing standing or none."""
+    thread = route_thread_id(CHAT.route_name, address)
+    now = time.time()
+    stopped = _api_inbound(message_id, thread, address, now - 100)
+    lead = _api_inbound(f"{message_id}-lead", thread, address, now - 90)
+    for record in (stopped, lead):
+        await create_record(store, record, route=CHAT, intake_token="w")
+    target = ("tool", "model-call")
+    if handed:
+        await store.mark_turn_handed(message_id, TurnHanding(target=target, unseen_pending=[], memory_appended=None))
+    started = _superseded_record(stopped, lead.message_id).model_copy(
+        update={"target_action": "started", "target_kind": target[0], "target_name": target[1]}
+    )
+    assert await store.complete_turn(started) == 1
+    return lead
+
+
+async def test_the_superseded_gather_leaves_out_a_record_whose_message_stands_handed(world):
+    await world.routes(CHAT)
+    store = world.lua_env.store
+    handed_lead = await _stopped_before(store, "handed", "alice/user-8", handed=True)
+    started_lead = await _stopped_before(store, "started", "alice/user-9", handed=False)
+
+    handed = await _gather_superseded(store, handed_lead, {handed_lead.message_id})
+    started = await _gather_superseded(store, started_lead, {started_lead.message_id})
+
+    assert handed == []
+    assert [record.message_id for record in started] == ["started"]

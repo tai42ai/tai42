@@ -141,7 +141,7 @@ async def test_react_on_answered_interaction_is_closed(wired, monkeypatch):
         InteractionResponse(interaction_id="r1", answer={}, answered_by="x", answered_at=datetime.now(UTC)),
         "rg",
         reply_ttl=60,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=int(datetime.now(UTC).timestamp() * 1000),
     )
     _stub_handler(monkeypatch)

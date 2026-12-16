@@ -63,7 +63,14 @@ LossPoint = Literal[
 
 #: The frames a turn presents.
 FrameEvent = Literal[
-    "background.started", "background.finished", "message.delta", "message.final", "tool.call", "tool.result", "usage"
+    "background.started",
+    "background.finished",
+    "message.delta",
+    "reasoning.delta",
+    "message.final",
+    "tool.call",
+    "tool.result",
+    "usage",
 ]
 
 

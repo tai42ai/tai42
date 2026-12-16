@@ -15,7 +15,8 @@ from redis.exceptions import WatchError
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, DeliveryAddress
 from tai42_contract.states import StateContext
 
-from . import records, serde
+from . import records, serde, ttl
+from .records import KillDue
 from .writes_base import _StoreWritesBase
 
 # ``enqueue_kill``'s outcome. The three ``PruneResult`` states plus ``"skipped"``: the target was
@@ -47,16 +48,15 @@ class _StoreKillWrites(_StoreWritesBase):
         subjects: dict[str, Any] | None,
         chain_keys: list[str],
         reason: str,
-        kill_due_ttl: int,
+        horizon: int,
         first_attempt_at_ms: int,
-        deadline_ms: int,
         act_on: frozenset[str] = KILL_ACT_ON_ANY,
         terminal: str = PARK_COMPLETION_FAILED,
         continuation_tool: str | None = None,
         identity: str | None = None,
         fingerprint: str | None = None,
         state_context: StateContext | None = None,
-    ) -> KillEnqueueResult:
+    ) -> tuple[KillEnqueueResult, KillDue | None]:
         """The whole-run kill's teardown MULTI: prune the park, clear its continuation-due, enqueue the kill-due.
 
         Status-gated exactly like :meth:`prune_pending`, atomically under WATCH — and, when the
@@ -68,14 +68,17 @@ class _StoreKillWrites(_StoreWritesBase):
           a running entry whose state hash aged out while its continuation-due record still stands is
           cleared (the due record deleted, the kill-due written) and returns ``"pruned"`` too, so the
           caller tears it down now rather than deferring to the reaper; a missing state with NO
-          continuation-due record is ``"gone"`` (nothing written);
+          continuation-due record is ``"gone"`` (nothing written), and so is a park whose kill-due
+          record stands: a park is revoked once;
         * the interaction's continuation-due record + its due-index member are deleted
           UNCONDITIONALLY of the ``pending`` status, so a buffered/answered sibling reached by the
           whole-run walk has its live due record cleared and nothing redelivers into a run whose
           driver dropped its tombstones;
-        * UNCONDITIONALLY of the ``pending`` status too, the park leaves its run's index
-          (``run_parks_key``) and the run is marked taken down (``run_killed_key``, written once
-          with the kill-due TTL), so no face resumes the run and no park is written for it;
+        * UNCONDITIONALLY of the ``pending`` status too, the park stays in its run's index
+          (``run_parks_key``) until its kill-due record's clear, the index's TTL set or extended to the
+          kill-due TTL, and the run is marked taken down (``run_killed_key``, written once and set or
+          extended to the kill-due TTL, never shortened), so no face resumes the run and no park is
+          written for it while any kill of it is owed;
         * a durable kill-due record + its next-attempt index member are written, carrying the
           killed run's copied ``delivery`` address, ``run_delivery_id``, subject descriptor, the
           ``chain_keys`` the interaction is nested under, the ``terminal`` the door named, its
@@ -92,20 +95,22 @@ class _StoreKillWrites(_StoreWritesBase):
         owns the run and the door delivers no terminal, tears nothing down and clears no due record.
 
         The kill seam revokes every park of the run through this MULTI before any driver is told,
-        and completes each one's kill-due record: each MULTI prunes its park, leaves its thread,
-        subject and run indexes, clears its continuation-due ticket and writes its own kill-due
-        record — no park of a taken-down run stays open, keeps a channel slot, or keeps a
-        continuation ticket.
+        and completes each one's kill-due record: each MULTI prunes its park, leaves its thread and
+        subject indexes, clears its continuation-due ticket and writes its own kill-due record — no
+        park of a taken-down run stays open, keeps a channel slot, or keeps a continuation ticket.
 
         The caller passes the run's ``delivery``/``run_delivery_id``/``subjects``/``chain_keys``/
-        ``continuation_tool``/``turn_id`` it read off the surviving record (state hash or continuation-due), and
-        the kill-due TTL, first-attempt score and hard ``deadline_ms`` (the reaper's give-up
-        horizon).
+        ``continuation_tool``/``turn_id`` it read off the surviving record (state hash or continuation-due), the
+        ``horizon`` (seconds) and the first-attempt score. The record's ``deadline_ms``, past which the
+        reaper closes the kill, is one ``horizon`` out; its TTL a backstop of
+        :data:`~.records.KILL_DUE_TTL_HORIZONS` horizons. Returns the outcome with the
+        :class:`KillDue` the MULTI wrote, ``None`` where it wrote nothing (``"gone"``, ``"skipped"``).
         """
         state_key = self.state_key(interaction_id)
         due_key = self.continuation_due_key(interaction_id)
         kill_key = self.kill_due_key(interaction_id)
-        watch_keys = [state_key, due_key] + ([self.count_key(group_id)] if group_id is not None else [])
+        watch_keys = [state_key, due_key, kill_key] + ([self.count_key(group_id)] if group_id is not None else [])
+        deadline_ms, kill_due_ttl = ttl.owed_record_timing(horizon, records.KILL_DUE_TTL_HORIZONS)
         kill_mapping = records._kill_due_mapping(
             reason,
             deadline_ms,
@@ -130,10 +135,14 @@ class _StoreKillWrites(_StoreWritesBase):
                     count = await pipe.get(self.count_key(group_id)) if group_id is not None else None
                     status = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "status")))
                     due_exists = bool(await cast("Awaitable[dict[str | bytes, str | bytes]]", pipe.hgetall(due_key)))
+                    if await pipe.exists(kill_key):
+                        # Revoked once: the standing kill-due record owns the park's end.
+                        await pipe.reset()
+                        return "gone", None
                     if status is None and not due_exists:
                         # Nothing live to kill: no park state and no running-entry due record.
                         await pipe.reset()
-                        return "gone"
+                        return "gone", None
                     # The target's resolved state: pending (a live park) or answered (an
                     # answered/running entry, its state retained or aged to its due record alone).
                     resolved = "pending" if status == "pending" else "answered"
@@ -141,7 +150,7 @@ class _StoreKillWrites(_StoreWritesBase):
                         # The door may act only on a still-pending target and the park was resolved in
                         # the claim window: write nothing, so the answer's own continuation owns the run.
                         await pipe.reset()
-                        return "skipped"
+                        return "skipped", None
                     prune = (
                         await self._read_prune_fields(pipe, state_key, group_id, count) if status == "pending" else None
                     )
@@ -153,10 +162,12 @@ class _StoreKillWrites(_StoreWritesBase):
                     pipe.delete(due_key)
                     pipe.zrem(self.continuation_due_index_key, interaction_id)
                     if run_delivery_id is not None:
-                        # UNCONDITIONAL too: the park leaves its run's index and the run is marked
-                        # taken down once, so nothing of it is resumed or parks again.
-                        self._queue_run_leave(pipe, run_delivery_id, interaction_id)
-                        pipe.set(self.run_killed_key(run_delivery_id), reason, ex=kill_due_ttl, nx=True)
+                        # UNCONDITIONAL too: the park stays in its run's index to its record's clear,
+                        # and the run is marked taken down while any kill of it is owed.
+                        self._queue_run_index_extend(pipe, run_delivery_id, kill_due_ttl)
+                        killed_key = self.run_killed_key(run_delivery_id)
+                        pipe.set(killed_key, reason, ex=kill_due_ttl, nx=True)
+                        pipe.expire(killed_key, kill_due_ttl, gt=True)
                     pipe.hset(kill_key, mapping=kill_mapping)
                     pipe.expire(kill_key, kill_due_ttl)
                     pipe.zadd(self.kill_due_index_key, {interaction_id: first_attempt_at_ms})
@@ -164,25 +175,29 @@ class _StoreKillWrites(_StoreWritesBase):
                 except WatchError:
                     continue
                 else:
+                    due = KillDue(
+                        interaction_id=interaction_id,
+                        reason=reason,
+                        attempts=0,
+                        deadline_ms=deadline_ms,
+                        delivery=delivery,
+                        run_delivery_id=run_delivery_id,
+                        subjects=subjects,
+                        chain_keys=chain_keys,
+                        terminal=terminal,
+                        continuation_tool=continuation_tool,
+                        identity=identity,
+                        fingerprint=fingerprint,
+                        state_context=state_context,
+                    )
                     if status == "answered":
-                        return "answered"
+                        return "answered", due
                     # A pending park was pruned, or a running entry whose state hash aged out
                     # (``status`` is None — reached only WITH a continuation-due record present, the
                     # ``status is None and not due_exists`` case returns ``"gone"`` before the MULTI)
                     # had that due record cleared and its kill-due written: either way the entry is
                     # now torn down, so the caller delivers the terminal and clears the kill-due at once.
-                    return "pruned"
-
-    async def clear_kill_due(self, r: Redis, interaction_id: str) -> None:
-        """Delete the kill-due record and its index member once the kill completed.
-
-        Atomic, and a no-op on an already-cleared record (a redelivery the original kill raced to
-        completion), so double-clear is harmless.
-        """
-        pipe = r.pipeline()
-        pipe.delete(self.kill_due_key(interaction_id))
-        pipe.zrem(self.kill_due_index_key, interaction_id)
-        await pipe.execute()
+                    return "pruned", due
 
     async def thread_park_members(self, r: Redis, thread_id: str) -> list[str]:
         """The interaction ids of the async parks bound to ``thread_id`` — the thread reverse-index snapshot.

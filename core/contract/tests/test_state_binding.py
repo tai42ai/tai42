@@ -142,6 +142,15 @@ def test_every_target_kind_config_carries_a_state_binding(target_kind: Conversat
     assert config.state_binding == binding
 
 
+@pytest.mark.parametrize("target_kind", ["tool", "agent", "session"])
+def test_every_target_kind_config_s_binding_is_saved_and_read_back_whole(target_kind: ConversationTargetKind) -> None:
+    config = TargetConversationConfig(target_kind=target_kind, target_name="assistant", state_binding=_binding())
+
+    saved = config.model_dump_json()
+
+    assert TargetConversationConfig.model_validate_json(saved) == config
+
+
 def test_binding_requires_at_least_one_state() -> None:
     with pytest.raises(ValidationError):
         StateBinding(states=[])

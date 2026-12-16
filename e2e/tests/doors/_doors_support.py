@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
@@ -118,12 +117,6 @@ SCHEDULE_INTERVAL_SECONDS = 2
 def slug(uniq: Callable[[str], str], prefix: str) -> str:
     """A unique name usable where a route, topic, identity or mount name is: no ``_``."""
     return uniq(prefix).replace("_", "-")
-
-
-def state_record_path(state: str, subject: dict[str, str]) -> str:
-    """The record door of ``subject`` on ``state``, each segment one percent-encoded path segment."""
-    parts = [state, subject["target_kind"], subject["target_name"], subject["kind"], subject["key"]]
-    return "/api/states/{}/records/{}/{}/{}/{}".format(*(quote(part, safe="") for part in parts))
 
 
 def channel_door(name: str) -> str:

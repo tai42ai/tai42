@@ -68,6 +68,12 @@ def installed_kind(name: str) -> InstalledKind | None:
     return _GENERATION.committed().get(name)
 
 
+def kind_reads_images(name: str) -> bool:
+    """Whether the committed kind ``name`` reads images; a kind no installed item registers reads none."""
+    installed = installed_kind(name)
+    return installed is not None and installed.kind.capabilities.images
+
+
 def installed_kinds() -> list[InstalledKind]:
     """Every committed kind, in name order."""
     return [_GENERATION.committed()[name] for name in sorted(_GENERATION.committed())]
@@ -101,6 +107,7 @@ __all__ = [
     "installed_kind",
     "installed_kinds",
     "kind_item",
+    "kind_reads_images",
     "register_agent_kind",
     "reset_kind_registry",
 ]

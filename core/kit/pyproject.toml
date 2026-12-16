@@ -35,7 +35,8 @@ dependencies = [
     # Imported directly by utils/lc/lc_util.py (not just transitively via fastmcp).
     "mcp>=1",
     # Imported directly by clients/impl/mcp.py (core FastMCP client disconnection set).
-    "anyio>=4",
+    # 4.16 closes a connection connect_tcp opened when its caller is cancelled.
+    "anyio>=4.16",
     "httpx>=0.28",
     # Imported directly by net/fetch_url.py (the SSRF-pinning httpx network backend).
     "httpcore>=1",

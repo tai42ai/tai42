@@ -79,9 +79,9 @@ async def test_kill_park_suspended_on_the_kill_enqueue_holds_no_retired_settings
     async def _read_kill_target(self: InteractionStore, r: Any, interaction_id: str) -> KillTarget:
         return KillTarget(kind="park", group_id="g-1", delivery=None, run_delivery_id="d-1", subjects=None)
 
-    async def _enqueue_kill(self: InteractionStore, r: Any, *args: Any, **kwargs: Any) -> str:
+    async def _enqueue_kill(self: InteractionStore, r: Any, *args: Any, **kwargs: Any) -> tuple[str, None]:
         await gate()
-        return "gone"
+        return "gone", None
 
     monkeypatch.setattr(InteractionStore, "read_kill_target", _read_kill_target)
     monkeypatch.setattr(InteractionStore, "enqueue_kill", _enqueue_kill)

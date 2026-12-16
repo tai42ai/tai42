@@ -2,7 +2,7 @@
 
 The live stream's position is taken before the log is first read, and the stream is read in bounded blocks only to
 end a wait: a block that brings a logged event reads the log again, and so does a block that brings nothing, so an
-entry the stream's trim passed loses nothing; a block that brings live-only entries alone (``message.delta``) reads
+entry the stream's trim passed loses nothing; a block that brings live-only entries alone (the deltas) reads
 nothing. A session removed while the wait runs ends it with :class:`WaitSessionRemovedError`; a bounded wait whose
 bound passed ends with :class:`WaitBoundPassedError`.
 """

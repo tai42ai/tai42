@@ -20,13 +20,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
 
 import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.state_records import declare_state, record_path
 
 pytestmark = [
     pytest.mark.backendless,
@@ -37,11 +37,6 @@ _TOOL = "e2e_resume_buffered"
 _RESUME_BUFFERED_MARKER_KEY = "tai42:resume_buffered"
 
 
-def _record_path(state: str, key: str) -> str:
-    parts = [quote(part, safe="") for part in (state, "agent", "relay", "thread", key)]
-    return "/api/states/{}/records/{}/{}/{}/{}".format(*parts)
-
-
 async def test_a_resume_buffered_dispatch_over_mcp_records_parked_and_applies_no_update(
     async_park_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -50,15 +45,7 @@ async def test_a_resume_buffered_dispatch_over_mcp_records_parked_and_applies_no
     preset = uniq("buffered-preset")
     key = uniq("subject")
 
-    await api.put(
-        f"/api/states/{state}",
-        json={
-            "description": "e2e resume-buffered binding target",
-            "schema": {"type": "object", "properties": {"mark": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
-        },
-    )
+    await declare_state(api, state, "thread", {"mark": {"type": "string"}})
     await api.post(
         "/api/presets",
         json={
@@ -89,7 +76,8 @@ async def test_a_resume_buffered_dispatch_over_mcp_records_parked_and_applies_no
     assert buffered.structured_content == {_RESUME_BUFFERED_MARKER_KEY: {"remaining_ids": ["open-1", "open-2"]}}
 
     # The control's update wrote the record; the buffered call's update did not apply.
-    record: Any = await api.get(_record_path(state, key))
+    subject = {"target_kind": "agent", "target_name": "relay", "kind": "thread", "key": key}
+    record: Any = await api.get(record_path(state, subject))
     assert record["data"] == {"mark": "control"}
 
     async def both_rows_terminal() -> bool:

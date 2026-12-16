@@ -28,8 +28,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunFailed
 from tai42_contract.tools import TOOL_META_HIDDEN, TOOL_META_PAUSES, ToolAlreadyRegisteredError
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, register_park_giveup_handler
-from tai42_kit.interactions.park_index import DriveInProgressError, ResolutionMissingError
-from tai42_kit.interactions.park_kill import ParkKillNotReadyError, register_park_kill_handler
+from tai42_kit.interactions.park_index import ResolutionMissingError
+from tai42_kit.interactions.park_kill import register_park_kill_handler
 
 from tai42_agents._internal.park.capability import chained_resume_from_entry
 from tai42_agents._internal.park.errors import AgentResumeBarrierNotFoundError
@@ -144,12 +144,13 @@ async def agent_park_kill_handler(node: str, reason: str) -> bool:
     outcome (which can hold person data) behind.
 
     A LIVE super-step is ended under its drive lease: the kill CLAIMS it first, so it never stomps
-    an in-flight resume drive — a held lease raises the kit
-    :class:`~tai42_kit.interactions.park_kill.ParkKillNotReadyError`, so the platform keeps the
-    kill-due record and redelivers once the drive completes or its lease expires. Holding the
-    lease, it drops every OTHER resolved super-step of the run (the prior delivered outcomes, which
-    can hold person data) and finalizes the super-step ``aborted``. The platform delivers the
-    killed run's single DOOR terminal itself, once, after every handler returns.
+    an in-flight resume drive — a held lease's kit
+    :class:`~tai42_kit.interactions.park_index.DriveInProgressError` propagates as it is, the kill
+    seam's signal that a drive is alive, so the platform keeps the kill-due record and redelivers
+    once the drive completes or its lease expires. Holding the lease, it drops every OTHER resolved
+    super-step of the run (the prior delivered outcomes, which can hold person data) and finalizes
+    the super-step ``aborted``. The platform delivers the killed run's single DOOR terminal itself,
+    once, after every handler returns.
     """
     entry = await _owned_entry(node, "kill")
     if entry is None:
@@ -168,12 +169,7 @@ async def agent_park_kill_handler(node: str, reason: str) -> bool:
     thread_id = entry["thread_id"]
     superstep_id = entry["superstep_id"]
     lease = index.claim(thread_id, superstep_id)
-    try:
-        await lease.acquire()
-    except DriveInProgressError as exc:
-        raise ParkKillNotReadyError(
-            node, f"a drive holds agent thread {thread_id!r} super-step {superstep_id!r}"
-        ) from exc
+    await lease.acquire()
     try:
         barrier = await index.read_barrier(thread_id, superstep_id)
         if barrier is None:

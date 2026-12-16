@@ -24,7 +24,6 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat
-from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
 from tai42_kit.time_testing import park_until, poll_until
 from tai42_kit.utils.state_context import state_context
@@ -37,6 +36,7 @@ from tai42_skeleton.sessions.actor.failure import Ending
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
 from tai42_skeleton.sessions.actor.turn_end import TurnEnd
 from tai42_skeleton.sessions.answer_continuation import session_answer
+from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
 from tai42_skeleton.sessions.log import LoggedEvent
 
@@ -141,7 +141,7 @@ async def test_a_report_after_the_turn_started_write_and_before_its_launch_ends_
 ) -> None:
     resolve_attachments = turns.resolve_attachments
 
-    async def reported_then_resolved(held: HeldSession, number: int, body: SessionInput) -> ResolvedInput:
+    async def reported_then_resolved(held: HeldSession, number: int, body: ShapedInput) -> ResolvedInput:
         await world.runtime.engine_gone(GONE)
         return await resolve_attachments(held, number, body)
 

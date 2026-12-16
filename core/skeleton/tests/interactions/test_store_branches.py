@@ -188,7 +188,7 @@ async def test_kill_target_off_the_continuation_due_record_carries_the_parks_con
         _response("i1"),
         "g",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=now_ms + 10_000,
     )
     # The state hash aged out; only the continuation-due record stands.
@@ -208,26 +208,23 @@ async def test_kill_due_record_keeps_the_parks_continuation_for_its_redelivery(f
     await store.add(fake_redis, _async_request("k1", "g", store), idle_ttl=3600, run_delivery_id="rd-1")
     now = datetime.now(UTC)
     now_ms = int(now.timestamp() * 1000)
-    assert (
-        await store.enqueue_kill(
-            fake_redis,
-            "k1",
-            "g",
-            delivery=None,
-            run_delivery_id="rd-1",
-            subjects=None,
-            chain_keys=[],
-            reason="cancelled",
-            kill_due_ttl=3600,
-            first_attempt_at_ms=now_ms,
-            deadline_ms=now_ms + 3_600_000,
-            continuation_tool="resume_tool",
-            identity="svc-key",
-            fingerprint="fp-1",
-            state_context=_PARK_CONTEXT,
-        )
-        == "pruned"
+    result, _due = await store.enqueue_kill(
+        fake_redis,
+        "k1",
+        "g",
+        delivery=None,
+        run_delivery_id="rd-1",
+        subjects=None,
+        chain_keys=[],
+        reason="cancelled",
+        horizon=3600,
+        first_attempt_at_ms=now_ms,
+        continuation_tool="resume_tool",
+        identity="svc-key",
+        fingerprint="fp-1",
+        state_context=_PARK_CONTEXT,
     )
+    assert result == "pruned"
 
     due = await store.claim_kill_retry(fake_redis, "k1", now, 1000, 60000)
 

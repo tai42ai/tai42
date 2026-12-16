@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tai42_kit.interactions import park_kill
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_kill import (
     ParkKillHandler,
     ParkKillNotReadyError,
@@ -77,13 +78,30 @@ async def test_a_not_ready_raise_propagates_and_later_handlers_are_not_fired() -
     ended: list[tuple[str, str, str]] = []
 
     async def _held(key: str, reason: str) -> bool:
-        raise ParkKillNotReadyError(key, "a drive holds its lease")
+        raise ParkKillNotReadyError(key, "a nested child's link is still pending")
 
     register_park_kill_handler(_held, continuation_tool="held_resume")
     register_park_kill_handler(_probe_driver("later", {"i-1"}, ended), continuation_tool="later_resume")
 
-    with pytest.raises(ParkKillNotReadyError, match="a drive holds its lease"):
+    with pytest.raises(ParkKillNotReadyError, match="link is still pending"):
         await fire_park_killed("i-1", "operator kill", continuation_tool="held_resume")
+    assert ended == []
+
+
+async def test_a_live_drive_raise_propagates_as_it_is_and_later_handlers_are_not_fired() -> None:
+    ended: list[tuple[str, str, str]] = []
+    alive = DriveInProgressError("t-1", "s-1")
+
+    async def _held(key: str, reason: str) -> bool:
+        raise alive
+
+    register_park_kill_handler(_held, continuation_tool="held_resume")
+    register_park_kill_handler(_probe_driver("later", {"i-1"}, ended), continuation_tool="later_resume")
+
+    with pytest.raises(DriveInProgressError) as caught:
+        await fire_park_killed("i-1", "operator kill", continuation_tool="held_resume")
+    assert caught.value is alive
+    assert not isinstance(caught.value, ParkKillNotReadyError)
     assert ended == []
 
 

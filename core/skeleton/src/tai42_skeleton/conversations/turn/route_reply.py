@@ -1,0 +1,190 @@
+"""The route's reply: a run's result, or its caller asks, mapped through the route's reply program to an outcome.
+
+Every target kind's reply runs it: a tool turn's result, a parked run's late completion and a session's reply.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from tai42_contract.app import tai42_app
+from tai42_contract.conversations import AnswerPart, ConversationRoute, door_channel
+from tai42_kit.utils.data import run_jq_bounded
+
+from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.turn.context import _turn_block
+from tai42_skeleton.conversations.turn.outcome import (
+    _FailedOutcome,
+    _ResolvedOutcome,
+    _SilentOutcome,
+    _text_part,
+    _tool_error,
+)
+from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
+from tai42_skeleton.conversations.turn.tool_result import _result_shape
+
+if TYPE_CHECKING:
+    from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
+
+logger = logging.getLogger("tai42_skeleton.conversations.turn")
+
+
+async def mapped_reply(
+    route: ConversationRoute,
+    result: object,
+    *,
+    turn: dict[str, object] | None,
+    asks: list[dict[str, Any]],
+    parked: list[dict[str, Any]],
+) -> _SilentOutcome | _ResolvedOutcome | _FailedOutcome:
+    """The outcome a run's ``result`` (or its caller ``asks``) maps to through the route's reply.
+
+    The reply (:func:`_tool_reply`) is an answer, or a silent outcome when it is null or blank. A
+    reply the route cannot map is the turn's error outcome (:func:`_reply_failure`), logged with the
+    value-free shape of ``result`` (:func:`~tai42_skeleton.conversations.turn.tool_result._result_shape`):
+    the structure the run returned is the ground truth of a mapping fault, never its content values.
+    """
+    try:
+        parts = _reply_parts(await _tool_reply(route, result, turn=turn, asks=asks, parked=parked))
+    except Exception as exc:
+        logger.exception("conversations: mapping the run's reply for route %r failed", route.route_name, exc_info=exc)
+        try:
+            logger.exception(
+                "conversations: the run's result that failed to map for route %r had shape: %s",
+                route.route_name,
+                _result_shape(result),
+            )
+        except Exception:
+            logger.exception("conversations: result-shape diagnostic failed")
+        return _tool_error(_reply_failure(exc))
+    if parts is None:
+        return _SilentOutcome()
+    return _ResolvedOutcome(parts=parts)
+
+
+def _reply_failure(exc: Exception) -> str:
+    """The failure text of a result or caller-asks outcome the route's reply mapping refused."""
+    return f"reply_expr error: {exc}"
+
+
+async def _tool_reply(
+    route: ConversationRoute,
+    result: object,
+    *,
+    turn: dict[str, object] | None,
+    asks: list[dict[str, Any]],
+    parked: list[dict[str, Any]],
+) -> str | list[AnswerPart] | None:
+    """The reply a started run's outcome maps to.
+
+    Either ``None`` for a silent outcome, a single string, or an ORDERED LIST OF
+    RICH :class:`AnswerPart` messages the delivery machine sends as separate
+    messages in order. No ``reply_expr`` → the result must itself be ``None``, a
+    string, or a list (so a caller-asks outcome, whose ``result`` is null, is silent).
+    Otherwise the jq program over the run's result as ``.`` (null for a caller-asks outcome),
+    with ``$turn`` (this turn's ids/subject, null on a late delivery whose record aged out),
+    ``$asks`` (the caller ask entries, empty on a plain result) and ``$parked`` (the run's parked
+    interactions) bound beside it; it MUST emit exactly one value and it MUST be null, a string,
+    or an array.
+
+    A reply ARRAY is the multi-message authoring surface: each element is EITHER a plain
+    string (shorthand for a text-only part) or a part OBJECT (``{message, media?, options?,
+    template?}``) — both normalize to the one internal :class:`AnswerPart` model. An empty
+    array, a blank string element, or a malformed part object (an unknown key, a bad shape) is
+    a loud ``ValueError`` — never silently coerced (order is meaning; parts are strict from
+    birth).
+    """
+    if route.reply_expr is None:
+        if result is None or isinstance(result, str):
+            return result
+        if isinstance(result, list):
+            return _checked_reply_parts(result)
+        raise ValueError(
+            "a tool target with no reply_expr must return null, a string, or a list of parts, "
+            f"returned {type(result).__name__}"
+        )
+    # Render the templated reply_expr to its jq program IMMEDIATELY before evaluating it; a
+    # by-id text whose stored resource cannot be fetched raises here and is surfaced as the
+    # route's loud reply_expr error.
+    program = await tai42_app.storage.resource_manager.render_templated_text(route.reply_expr)
+    # Bounded at one, so an over-emitting program is capped rather than materialized whole. The
+    # result is the ``.`` (null when the run asked its caller); ``$turn`` / ``$asks`` / ``$parked``
+    # ride beside it (``$turn`` null on a late delivery whose originating record has aged out).
+    values = await run_jq_bounded(program, result, 1, variables={"turn": turn, "asks": asks, "parked": parked})
+    if len(values) != 1:
+        raise ValueError(f"reply_expr must emit exactly one value, emitted {'more than one' if values else 'none'}")
+    reply = values[0]
+    if reply is None or isinstance(reply, str):
+        return reply
+    if isinstance(reply, list):
+        return _checked_reply_parts(reply)
+    raise ValueError(f"reply_expr must emit null, a string, or an array of parts, emitted {type(reply).__name__}")
+
+
+def _checked_reply_parts(value: list[object]) -> list[AnswerPart]:
+    """A tool reply array normalized to ordered :class:`AnswerPart` messages.
+
+    Non-empty, and every element EITHER a plain string (a text-only part) or a
+    part object. A blank string, a malformed/unknown-key part object
+    (``AnswerPart`` is ``extra="forbid"``), or an unsupported element type is a
+    loud ``ValueError`` — an empty array has no message to send, and a bad element
+    would deliver an empty or garbled part.
+    """
+    if not value:
+        raise ValueError("a tool reply array must carry at least one message, emitted an empty array")
+    parts: list[AnswerPart] = []
+    for index, element in enumerate(value):
+        if isinstance(element, str):
+            if not element.strip():
+                raise ValueError(f"tool reply array element {index} is a blank string; a text part must be non-blank")
+            parts.append(_text_part(element))
+        elif isinstance(element, dict):
+            try:
+                parts.append(AnswerPart.model_validate(element))
+            except ValueError as exc:
+                raise ValueError(f"tool reply array element {index} is not a valid part: {exc}") from exc
+        else:
+            raise ValueError(  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+                f"tool reply array element {index} must be a string or a part object, got {type(element).__name__}"
+            )
+    return parts
+
+
+def _reply_parts(reply: str | list[AnswerPart] | None) -> list[AnswerPart] | None:
+    """The ordered parts a :func:`_tool_reply` result delivers, or ``None`` for a silent outcome.
+
+    A ``None`` reply and a blank single string are both silent; a non-blank
+    single string is one text part; a list is already normalized and validated by
+    :func:`_tool_reply`, so it passes through as the ordered parts.
+    """
+    if reply is None:
+        return None
+    if isinstance(reply, str):
+        return [_text_part(reply)] if reply.strip() else None
+    return reply
+
+
+async def rebuild_late_reply_turn(
+    answered: ConversationRecord,
+    route: ConversationRoute,
+    *,
+    unseen: ThreadUnseen,
+    delivery_route: ConversationRoute,
+    client_address: str,
+) -> dict[str, object]:
+    """Rebuild the ``$turn`` block a late reply maps against, from the record of the message its turn answered.
+
+    The SAME generic ``turn`` block a live tool turn surfaces, so an out-of-band reply reads ``$turn`` symmetric to a
+    live one. ``route`` is the route the reply maps through; ``delivery_route`` and ``client_address`` are the target
+    the reply is sent to. The block's ``reply_window`` is read FRESH for that target, so a long run sees the window as
+    it stands when it replies; ``unseen`` is the thread as the reply's target reads it as of the reply. A failed read
+    raises to the caller.
+    """
+    window = await read_turn_reply_window(
+        door_channel(delivery_route.door), delivery_route.our_identity, client_address
+    )
+    return _turn_block(answered, route, person=None, thread_id=answered.thread_id, reply_window=window, unseen=unseen)
+
+
+__all__ = ["mapped_reply", "rebuild_late_reply_turn"]

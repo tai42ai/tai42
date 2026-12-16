@@ -40,6 +40,7 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.interactions.models import MediaKind
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ToolRunKind
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until
 from tai42_kit.utils import render as door_contract_module
@@ -70,19 +71,21 @@ from tai42_skeleton.conversations.managers.redis_conversations_manager import Re
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.access_control_gate import set_access_control
@@ -674,7 +677,21 @@ NO_REPLY_WINDOW = ReplyWindow(state="none", closes_at=None)
 NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("tool", "echo"))
 
 
-class EchoTool:
+async def opened_route_turn(opening: RouteTurnOpening) -> OpenedRouteTurn:
+    """The route's turn opened on ``opening``, whose route builds an input."""
+    opened = await RouteTurns().open(opening)
+    assert opened is not None, "the route's start program built no input"
+    return opened
+
+
+class DeclaresNoRunKind:
+    """A tool registry fake whose tools declare no run kind: every dispatch starts a ``tool`` run."""
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        return "tool"
+
+
+class EchoTool(DeclaresNoRunKind):
     """A tool registry whose tool records each dispatch as ``(message, thread)`` in ``calls`` — the thread its door
     context carries — and answers ``reply``, or echoes the message when it is ``None``."""
 
@@ -1046,7 +1063,7 @@ def _tool_api_route(
     )
 
 
-class _FakeTools:
+class _FakeTools(DeclaresNoRunKind):
     """A tool registry whose ``run_tool`` returns whatever a supplied callable produces from
     the dispatched kwargs, awaited where it is awaitable — the stateless dispatch the tool-target turn drives."""
 
@@ -1364,7 +1381,7 @@ def _wire(
     # start/cancel/resume/extras jq slots, through the bound resource manager immediately before
     # evaluating them; a fake renders inline slots verbatim and a stored id from ``template_by_id``.
     fake_template_app = _FakeTemplateApp(template_by_id)
-    monkeypatch.setattr(tool_turn_module, "tai42_app", fake_template_app)
+    monkeypatch.setattr(route_reply_module, "tai42_app", fake_template_app)
     monkeypatch.setattr(door_contract_module, "tai42_app", fake_template_app)
     if channel is not None:
         # The reply's send and the turn's reply-window read resolve the SAME registered channel.
@@ -1396,7 +1413,7 @@ def _completion_warnings(caplog, completion_id: str) -> list[str]:
     ]
 
 
-class MemoryTool:
+class MemoryTool(DeclaresNoRunKind):
     """A tool registry whose tool accumulates the messages it has seen per thread and answers with the running
     history — so a second turn on the same thread proves the turn ran under the SAME thread (its door context's)."""
 
@@ -1426,7 +1443,7 @@ _BASELINE_CHANNEL_PAYLOAD = {
 }
 
 
-class BlockingTool:
+class BlockingTool(DeclaresNoRunKind):
     """A tool registry whose tool holds its turn open until released, so a second message for the same
     thread meets a genuinely full per-thread FIFO."""
 

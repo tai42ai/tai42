@@ -127,7 +127,7 @@ async def _claim_storable_answer(
     *,
     ticket: str | None = None,
     ticket_ttl: int | None = None,
-    continuation_due_ttl: int | None = None,
+    continuation_horizon: int | None = None,
     continuation_first_attempt_at_ms: int | None = None,
 ) -> bool:
     """Call ``record_answer`` and return its claim result; an answer the store cannot hold is a 400.
@@ -138,7 +138,7 @@ async def _claim_storable_answer(
     :class:`BadRequestError`: the ``NonFiniteNumberError`` text for a non-finite number, else
     ``answer payload could not be serialized``.
 
-    ``continuation_due_ttl`` / ``continuation_first_attempt_at_ms`` are threaded to
+    ``continuation_horizon`` / ``continuation_first_attempt_at_ms`` are threaded to
     ``record_answer`` so an async park's durable continuation-due record is enqueued
     ATOMICALLY with the claim; a sync question passes ``None`` and enqueues nothing.
     """
@@ -150,7 +150,7 @@ async def _claim_storable_answer(
             reply_ttl,
             ticket=ticket,
             ticket_ttl=ticket_ttl,
-            continuation_due_ttl=continuation_due_ttl,
+            continuation_horizon=continuation_horizon,
             continuation_first_attempt_at_ms=continuation_first_attempt_at_ms,
         )
     except NonFiniteNumberError as exc:
@@ -316,7 +316,7 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
     )
     # An async park enqueues its durable continuation-due record atomically with
     # the claim; a sync question passes no timing and enqueues nothing.
-    due_ttl, due_first_attempt_at_ms = (
+    due_horizon, due_first_attempt_at_ms = (
         continuation_due_timing(interactions_settings()) if state.request.mode == "async" else (None, None)
     )
     claimed = await _claim_storable_answer(
@@ -325,7 +325,7 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
         response,
         state.group_id,
         _reply_ttl(state.request),
-        continuation_due_ttl=due_ttl,
+        continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
     if not claimed:

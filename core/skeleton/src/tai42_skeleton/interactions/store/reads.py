@@ -11,6 +11,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
 
 from redis.asyncio import Redis
@@ -29,8 +30,10 @@ from . import serde, ttl
 from .keys import _StoreKeys
 from .pending_order import PendingPosition, PendingQuestion
 from .records import (
+    KillDue,
     KillTarget,
     decode_chain_keys,
+    decode_kill_due,
     subjects_descriptor,
 )
 
@@ -227,19 +230,12 @@ class _StoreReads(_StoreKeys):
         """
         return bool(await r.exists(self.continuation_due_key(interaction_id)))
 
-    async def clear_continuation_due(self, r: Redis, interaction_id: str) -> None:
-        """Delete the durable continuation-due record + drop its index member once ``run_tool`` has returned.
-
-        The consumer durably applied the resume. Atomic so a reaper pass never
-        reads a half-cleared record. A no-op on an already-cleared record (a
-        redelivery the original fire raced to completion), so double-clear is
-        harmless.
-        """
-        key = self.continuation_due_key(interaction_id)
-        pipe = r.pipeline()
-        pipe.delete(key)
-        pipe.zrem(self.continuation_due_index_key, interaction_id)
-        await pipe.execute()
+    async def read_kill_due(self, r: Redis, interaction_id: str) -> KillDue | None:
+        """``interaction_id``'s kill-due record, ``None`` where none stands."""
+        raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.kill_due_key(interaction_id)))
+        if not raw:
+            return None
+        return decode_kill_due(interaction_id, {serde.as_str(k): serde.as_str(v) for k, v in raw.items()})
 
     async def read_kill_target(self, r: Redis, interaction_id: str) -> KillTarget | None:
         """Read the run's delivery identity + subjects off whichever record survives, for a whole-run kill.
@@ -336,6 +332,30 @@ class _StoreReads(_StoreKeys):
             pipe.hget(self.state_key(member), "status")
         statuses = await pipe.execute()
         return [member for member, status in zip(members, statuses, strict=True) if serde.as_str(status) == "pending"]
+
+    async def open_run_members(self, r: Redis, run_delivery_id: str) -> list[str]:
+        """The park ids of the run ``run_delivery_id`` the machinery still holds, sorted.
+
+        A member is open while its question is pending or its continuation-due or kill-due record
+        stands.
+        """
+        members = sorted(
+            serde.as_str(member)
+            for member in await cast("Awaitable[set[str | bytes]]", r.smembers(self.run_parks_key(run_delivery_id)))
+        )
+        if not members:
+            return []
+        pipe = r.pipeline()
+        for member in members:
+            pipe.hget(self.state_key(member), "status")
+            pipe.exists(self.continuation_due_key(member))
+            pipe.exists(self.kill_due_key(member))
+        reads = await pipe.execute()
+        return [
+            member
+            for member, (status, due, kill) in zip(members, batched(reads, 3, strict=True), strict=True)
+            if serde.as_str(status) == "pending" or due or kill
+        ]
 
     async def run_killed(self, r: Redis, run_delivery_id: str) -> bool:
         """Whether the run ``run_delivery_id`` was taken down (its ``run_killed_key`` mark stands)."""

@@ -1,8 +1,8 @@
 """The write primitives shared by the question-lifecycle mutations.
 
 The open-slot index selector, the denormalized ``to`` reader, the subject-parks and run-parks leave
-enqueuers, the one prune of a pending question and the owed-settle enqueue that the add, answer,
-prune and kill mutations all write through.
+enqueuers, the run-parks TTL extend, the one prune of a pending question and the owed-settle enqueue
+that the add, answer, prune and kill mutations all write through.
 """
 
 from __future__ import annotations
@@ -79,6 +79,12 @@ class _StoreWritesBase(_StoreKeys):
         """Enqueue the ``SREM`` of ``member`` from its run's park index (nothing for a run-less park)."""
         if run_delivery_id is not None:
             pipe.srem(self.run_parks_key(run_delivery_id), member)
+
+    def _queue_run_index_extend(self, pipe: Any, run_delivery_id: str, ttl_seconds: int) -> None:
+        """Enqueue the set-or-extend of the run's park index TTL to ``ttl_seconds``, never shortening it."""
+        run_parks_key = self.run_parks_key(run_delivery_id)
+        pipe.expire(run_parks_key, ttl_seconds, nx=True)
+        pipe.expire(run_parks_key, ttl_seconds, gt=True)
 
     def _queue_subject_leave(self, pipe: Any, subjects: str | None, member: str) -> None:
         """Enqueue the ``SREM`` of ``member`` from every subject-parks set the descriptor addresses."""
@@ -159,7 +165,8 @@ class _StoreWritesBase(_StoreKeys):
         """Enqueue a pending question's prune: its state, every pending index, its removed event, the settle it owes.
 
         A prune before the deadline withdraws the question, so it owes its delivering channel a
-        ``withdrawn`` settle. The run index is the caller's: a kill leaves it whatever the status.
+        ``withdrawn`` settle. The run index is the caller's: a kill keeps the member there until its
+        kill-due record's clear.
         """
         pipe.delete(self.state_key(interaction_id))
         pipe.zrem(self._open_key_for(prune.to), interaction_id)

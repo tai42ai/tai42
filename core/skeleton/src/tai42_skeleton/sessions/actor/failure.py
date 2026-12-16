@@ -183,16 +183,11 @@ def fails_under(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
     return reading
 
 
-def refuses_as(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
-    """A kind call's raise read as the kind's refusal: its ``error`` under ``code`` at turn ``0``, and ``ending``.
-
-    One fenced write; the ``error`` is written even where ``ending`` writes nothing, its step taken already.
-    """
+def refuses_as(held: HeldSession, command: Command, code: str) -> RaiseReading:
+    """A kind call's raise read as the kind's refusal: ``command`` left unapplied with its ``error`` under ``code``."""
 
     async def reading(exc: Exception) -> bool:
-        async with held.fenced() as write:
-            await write.append(held.session_id, 0, "error", {"code": code, "message": _raise_text(exc)})
-            await ending(write)
+        await leave_unapplied(held, command, code, _raise_text(exc))
         return True
 
     return reading

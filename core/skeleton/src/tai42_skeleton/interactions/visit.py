@@ -411,7 +411,7 @@ async def _resume_one(
             answered_by=CALLER_RESUMED_BY,
             answered_at=_now(),
         )
-        due_ttl, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
+        due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
         if on_act is not None:
             await on_act(VisitAct(action="resume", interaction_ids=(item.id,), phase="before"))
         claimed = await store.record_answer(
@@ -419,7 +419,7 @@ async def _resume_one(
             response,
             state.group_id,
             _reply_ttl(request),
-            continuation_due_ttl=due_ttl,
+            continuation_horizon=due_horizon,
             continuation_first_attempt_at_ms=due_first_attempt_at_ms,
         )
         if not claimed:

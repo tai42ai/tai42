@@ -21,12 +21,14 @@ from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     NO_REPLY_WINDOW,
     NO_UNSEEN,
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -84,6 +86,7 @@ async def test_tool_target_delivers_its_string_reply(conversations_env, monkeypa
                     },
                     "reply_window": {"state": "none", "closes_at": None},
                     "unseen": {"truncated": False, "entries": []},
+                    "lines": [],
                 },
             },
             "offload_sync": True,
@@ -859,12 +862,12 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
         TargetConversationConfig(target_kind="tool", target_name="echo-tool", state_binding=binding)
     )
     route = _tool_channel_route(start_expr=".")
-    monkeypatch.setattr(tool_turn_module, "tai42_app", _FakeTemplateApp())
+    monkeypatch.setattr(route_reply_module, "tai42_app", _FakeTemplateApp())
     monkeypatch.setattr(door_contract_module, "tai42_app", _FakeTemplateApp())
 
     seen: dict = {}
 
-    class _RecordingTools:
+    class _RecordingTools(DeclaresNoRunKind):
         async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None

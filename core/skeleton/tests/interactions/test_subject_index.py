@@ -136,22 +136,19 @@ async def test_kill_teardown_leaves_the_index(fake_redis):
     await store.add(fake_redis, req, idle_ttl=86400, thread_id="th")
     target = await store.read_kill_target(fake_redis, "i1")
     assert target is not None
-    assert (
-        await store.enqueue_kill(
-            fake_redis,
-            "i1",
-            "g1",
-            delivery=target.delivery,
-            run_delivery_id=target.run_delivery_id,
-            subjects=target.subjects,
-            chain_keys=target.chain_keys,
-            reason="thread_deleted",
-            kill_due_ttl=86400,
-            first_attempt_at_ms=0,
-            deadline_ms=0,
-        )
-        == "pruned"
+    result, _due = await store.enqueue_kill(
+        fake_redis,
+        "i1",
+        "g1",
+        delivery=target.delivery,
+        run_delivery_id=target.run_delivery_id,
+        subjects=target.subjects,
+        chain_keys=target.chain_keys,
+        reason="thread_deleted",
+        horizon=43200,
+        first_attempt_at_ms=0,
     )
+    assert result == "pruned"
     assert await fake_redis.smembers(store.subject_parks_key("agent", "a", "person", "pA")) == set()
 
 
@@ -163,7 +160,7 @@ async def test_answer_keeps_the_index_member_as_running(fake_redis):
         _answer("i1"),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     assert claimed is True
@@ -202,7 +199,7 @@ async def test_answer_frees_the_caller_slot_not_the_user_slot(fake_redis):
         _answer("c1"),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     assert await fake_redis.zcard(store.open_caller_key) == 0
@@ -248,7 +245,7 @@ async def test_list_parked_for_reports_running_and_finished(fake_redis):
         _answer("i1"),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     running = await store.list_parked_for(fake_redis, cands)
@@ -457,7 +454,7 @@ async def test_continuation_due_carries_delivery_and_run_identity(fake_redis):
         _answer("i1"),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     due = await store.claim_continuation_retry(fake_redis, "i1", datetime.now(UTC), 1000, 60000)
@@ -555,6 +552,7 @@ async def test_rekey_subject_rewrites_the_continuation_due_state_context(fake_re
             "answer": "null",
             "answered_by": "alice",
             "attempts": "0",
+            "deadline_ms": "9999999999999",
             "state_context": ctx.model_dump_json(),
         },
     )
@@ -639,7 +637,7 @@ async def test_list_parked_for_drops_a_resolved_entry_with_no_due(fake_redis):
         _answer("i1"),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     # The continuation completed and cleared its due record: the answered state has no
@@ -723,7 +721,7 @@ async def test_asked_by_survives_the_store_round_trip_to_the_due_record(fake_red
         _answer("i1"),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     # ...carried into the durable continuation-due record and read back for the

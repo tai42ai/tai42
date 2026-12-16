@@ -1,9 +1,9 @@
 """The attach: the log replayed, a resume after ``Last-Event-ID``, the live stream joined, an idle keepalive.
 
-Every logged frame carries its ``seq``; across the replay and the live join each appears once, in order. A
-``message.delta`` reaches the live stream alone: it carries no ``seq`` and no replay holds it. Each frame of an open
-work's event carries its ``work_id`` and a turn's own none, so a work's ``message.final`` in the replay ends none of the
-turn's own deltas after the join.
+Every logged frame carries its ``seq``; across the replay and the live join each appears once, in order. A delta,
+``message.delta`` or ``reasoning.delta``, reaches the live stream alone: it carries no ``seq`` and no replay holds it.
+Each frame of an open work's event carries its ``work_id`` and a turn's own none, so a work's ``message.final`` in the
+replay ends none of the turn's own deltas after the join.
 """
 
 from __future__ import annotations
@@ -61,11 +61,12 @@ async def test_an_attach_during_a_turn_joins_the_live_stream_with_nothing_lost_o
     await close(api, session_id)
 
 
+@pytest.mark.parametrize(("setting", "delta"), [("deltas", "message.delta"), ("reasoning", "reasoning.delta")])
 async def test_a_delta_reaches_the_live_attach_and_is_never_replayed(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
+    sessions_stack: TaiStack, uniq: Callable[[str], str], setting: str, delta: str
 ) -> None:
     api = person(sessions_stack, uniq)
-    session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True, "deltas": True}))
+    session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True, setting: True}))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "streamed in words"})
     await event(api, session_id, "turn.started")
     joined = asyncio.Event()
@@ -75,20 +76,20 @@ async def test_a_delta_reaches_the_live_attach_and_is_never_replayed(
     await asyncio.wait_for(joined.wait(), timeout=30)
     await api.post(f"/api/sessions/{session_id}/stop", json={})
     attached = frames(await asyncio.wait_for(reading, timeout=30))
-    deltas = [frame for frame in attached if frame["event"] == "message.delta"]
+    deltas = [frame for frame in attached if frame["event"] == delta]
     (final,) = [frame for frame in attached if frame["event"] == "message.final"]
     assert [frame["data"]["text"] for frame in deltas] == final["data"]["text"].split(" ")
     assert {(frame["seq"], frame["turn"]) for frame in deltas} == {(None, 1)}
     assert attached.index(deltas[-1]) < attached.index(final)
 
     logged = await events(api, session_id)
-    assert "message.delta" not in [frame["event"] for frame in logged]
+    assert delta not in [frame["event"] for frame in logged]
     ended = next(index for index, frame in enumerate(logged) if frame["event"] == "turn.ended")
-    assert [frame for frame in attached if frame["event"] != "message.delta"] == logged[: ended + 1]
+    assert [frame for frame in attached if frame["event"] != delta] == logged[: ended + 1]
     resumed = frames(
         await api.sse_until_idle(f"/api/sessions/{session_id}/events", headers={"Last-Event-ID": str(logged[0]["seq"])})
     )
-    assert "message.delta" not in [frame["event"] for frame in resumed]
+    assert delta not in [frame["event"] for frame in resumed]
     await close(api, session_id)
 
 

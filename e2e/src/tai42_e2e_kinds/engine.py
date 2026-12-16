@@ -1,9 +1,11 @@
 """The scripted engine every fake kind runs: no model, each act of the engine set by its template's ``kind_settings``.
 
 ``build`` writes the template's agent file at the workspace's root; a turn answers its input's text back as one
-message, or as the several numbered ones the script asks for — each streamed word by word as deltas before it where
-the script says —, then its usage; where the script says, an input naming a workspace file after
-:data:`READ_FILE_PREFIX` is answered with that file's text. The script (:class:`ScriptSettings`) makes a turn hold
+message, or as the several numbered ones the script asks for, the turn's own count where the script numbers each
+turn's, or as none — the thread lines it was handed, each with its files, shown after the text where the script says,
+and each message streamed word by word as deltas before it where the script says —, then its usage; where the
+script says, an input naming a workspace file after :data:`READ_FILE_PREFIX` is answered with that file's text.
+The script (:class:`ScriptSettings`) makes a turn hold
 until it is stopped, call a tool through the bridge — its own session's id among the arguments where the script names
 the argument —, read the reach, report its credentials — each under its name, with a connection's way —, start a work
 the session's next turn finishes first — its result past the runtime's bound written whole to a workspace file —,
@@ -11,7 +13,7 @@ await a tool of its own to its end, record each start, placement, fork and shutd
 template version it runs, or emit an event the platform refuses; it makes a step raise or fail on the kind's own
 terms — at every call of that step, or at the calls it numbers, its ``rt.fail`` called from a task of the engine's
 own where the script says —, a shutdown report its failure or raise it, an interrupt take its time, and the first
-``attach``, ``start`` or ``fork`` it names hold until the test releases it through a host directory
+``attach``, ``start``, ``fork`` or ``turn`` it names hold until the test releases it through a host directory
 (``host_signals``) — a ``start`` failed before its hold where the script says —, and a held turn ended with its hold
 call ``fail`` and ``open_turn``, writing what each raised to that directory; and it makes the engine open a turn of
 its own once it is up — at its start, once an input's turn ended and the session reads ``idle``, or while the holder
@@ -47,7 +49,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from itertools import count
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -70,6 +72,7 @@ from tai42_contract.agent_kinds import (
     MessageDeltaEvent,
     MessageFinalEvent,
     MessageText,
+    ReasoningDeltaEvent,
     ResolvedInput,
     RewindResult,
     RuntimeRefused,
@@ -79,6 +82,7 @@ from tai42_contract.agent_kinds import (
     ToolResultEvent,
     TurnRuntime,
     TurnUsage,
+    UnseenLine,
     UsageEvent,
     WorkFinished,
     WorkStarted,
@@ -205,7 +209,7 @@ ENGINE_GONE_TEXT = "the engine's process exited"
 ENGINE_TASK_FAILED_CODE = "engine_task_failed"
 
 #: The kind calls the script can hold until the test releases them.
-HeldCall = Literal["attach", "start", "fork"]
+HeldCall = Literal["attach", "start", "fork", "turn"]
 
 #: The kind calls the engine's own event can be raised in, the call held while the event asks for its turn.
 EventCall = Literal["rewind", "shutdown", "fork"]
@@ -239,9 +243,11 @@ class ScriptSettings(BaseModel):
 
     reply_prefix: str = "echo: "
     show_unseen: bool = False
-    replies: int = Field(default=1, ge=1)
+    replies: int = Field(default=1, ge=0)
+    replies_by_turn: list[Annotated[int, Field(ge=0)]] = Field(default_factory=list)
     answer_named_file: bool = False
     deltas: bool = False
+    reasoning: bool = False
     hold: bool = False
     call_tool: str | None = None
     call_arguments: dict[str, Any] = Field(default_factory=dict)
@@ -742,12 +748,17 @@ class ScriptedKind:
         text = await self._answer_text(rt, script, turn_input.text or "")
         attached = "".join(f" [{item.path} {item.media_type}]" for item in turn_input.attachments)
         if script.show_unseen:
-            attached += "".join(f" [{line.role}: {line.text}]" for line in turn_input.unseen)
+            attached += "".join(_shown_line(line) for line in turn_input.unseen)
         if script.engine_tool:
             call_id = self._frame(rt)
             frames.append(EngineFrame(event="tool.call", frame_id=self._frame(rt), call_id=call_id))
             frames.append(EngineFrame(event="tool.result", frame_id=self._frame(rt), call_id=call_id, text="tooled"))
-        for reply in _replies(f"{text}{attached}", script.replies):
+        for reply in _replies(f"{text}{attached}", _reply_count(script, turn_input.turn)):
+            if script.reasoning:
+                frames += [
+                    EngineFrame(event="reasoning.delta", frame_id=self._frame(rt), text=word)
+                    for word in reply.split(" ")
+                ]
             if script.deltas:
                 frames += [
                     EngineFrame(event="message.delta", frame_id=self._frame(rt), text=word) for word in reply.split(" ")
@@ -820,6 +831,7 @@ class ScriptedKind:
         if rt.session.id in self._acknowledged:
             frames = unacknowledged(state.frames, self._acknowledged.pop(rt.session.id))
         else:
+            await self._hold(rt, "turn")
             frames = await self._finishing_frames(rt)
             if script.worded_work == "before":
                 frames += self._worded_work_frames(rt, finished=False)
@@ -1089,8 +1101,21 @@ async def _first_opened(
     return None, []
 
 
+def _reply_count(script: ScriptSettings, turn: int) -> int:
+    """How many replies the session's turn ``turn`` sends: its own count in ``replies_by_turn``, else ``replies``."""
+    by_turn = script.replies_by_turn
+    return by_turn[turn - 1] if turn <= len(by_turn) else script.replies
+
+
+def _shown_line(line: UnseenLine) -> str:
+    """A thread line as a turn's answer shows it: who said it, its text, and each of its files' path and type."""
+    files = "".join(f" {item.path} {item.media_type}" for item in line.attachments)
+    return f" [{line.role}: {line.content}{files}]"
+
+
 def _replies(text: str, count: int) -> list[str]:
-    """The turn's replies to ``text``: the text itself where it answers once, else each numbered of ``count``."""
+    """The turn's replies to ``text``: the text itself where it answers once, else each numbered of ``count``; none for
+    a turn that ends with no text."""
     if count == 1:
         return [text]
     return [f"{text} ({number}/{count})" for number in range(1, count + 1)]
@@ -1130,6 +1155,8 @@ def _kind_event(frame: EngineFrame) -> KindEvent:
         )
     if frame.event == "message.delta":
         return MessageDeltaEvent(frame_id=frame.frame_id, data=MessageText(text=frame.text))
+    if frame.event == "reasoning.delta":
+        return ReasoningDeltaEvent(frame_id=frame.frame_id, data=MessageText(text=frame.text))
     if frame.event == "message.final":
         return MessageFinalEvent(frame_id=frame.frame_id, data=FinalMessage(text=frame.text))
     return UsageEvent(

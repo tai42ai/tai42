@@ -137,6 +137,9 @@ async def test_an_expiry_kill_that_finds_the_park_gone_surfaces_it_in_the_same_p
     assert len(_abandon_errors(caplog)) == 1
     assert await wired.store.due_expiries(wired.fake, datetime.now(UTC)) == []
     assert await wired.fake.hgetall(wired.store.kill_due_key("k1")) == {}
+    # The abandoned member stands in its run's index, and the machinery holds nothing of it.
+    assert await wired.store.run_members(wired.fake, "rd-k1") == ["k1"]
+    assert await wired.store.open_run_members(wired.fake, "rd-k1") == []
 
 
 async def test_an_expiry_claim_that_finds_the_park_gone_surfaces_it_in_the_same_pass(

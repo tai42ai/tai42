@@ -531,7 +531,7 @@ def test_a_forged_entry_is_listed_with_no_credential_ever(path, caplog, server_p
         assert "borrowed" not in m._failed_mcps
 
 
-# -- the budget is kept and the rotation survives, on each door's real loop ------------------------
+# -- every door's listing, on each door's real loop --------------------------------------------------
 
 
 def _door(m: _Mixin, door: str, config: TaiMCPConfig, loop: asyncio.AbstractEventLoop) -> Any:

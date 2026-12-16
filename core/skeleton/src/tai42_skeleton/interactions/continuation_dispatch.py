@@ -164,11 +164,11 @@ def _spawn_detached_delivery(
 
 
 def continuation_due_timing(settings: InteractionsSettings) -> tuple[int, int]:
-    """``(record TTL, first-attempt time in ms)`` for a durable continuation-due record, computed at call time.
+    """``(horizon in seconds, first-attempt time in ms)`` for a durable continuation-due record, computed at call time.
 
-    TTL = the idle retention horizon; the first
-    redelivery attempt is seeded one redelivery delay out, so a healthy fire clears the
-    record before the reaper would ever redeliver it. Callers pass these to
+    The horizon is the idle retention horizon, from which the store sets the record's deadline and
+    its TTL backstop; the first redelivery attempt is seeded one redelivery delay out, so a healthy
+    fire clears the record before the reaper would ever redeliver it. Callers pass these to
     ``record_answer`` so the outbox enqueue commits in the SAME transaction as the
     claim; the caller supplies its own ``settings`` (the store holds none).
     """

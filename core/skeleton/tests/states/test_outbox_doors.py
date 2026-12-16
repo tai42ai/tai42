@@ -283,7 +283,7 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
                 seen.append("react")
                 return {}
 
-            async with continuation._continuation_scope("svc-key", "fp", "i-1", ctx, None, (), mark_detached=True):
+            async with continuation.continuation_scope("svc-key", "fp", "i-1", ctx, None, (), mark_detached=True):
                 await continuation._run_continuation(
                     "probe_resume", "i-1", "yes", answered_by="alice", reply_to_medium_message_id=None, params=None
                 )

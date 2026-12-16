@@ -162,6 +162,7 @@ async def test_an_attachment_no_medium_serves_is_refused_for_its_content(monkeyp
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
+    assert record.error == "input refused: attachment 'https://cdn.example/i.png' is no medium the platform serves"
     assert [sent.message for sent in channel.sends] == [_UNSUPPORTED]
 
 
@@ -257,7 +258,7 @@ def _committed_then(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> 
     async def reached(session_id: str, *, delivering: bool = False) -> Any:
         return None
 
-    async def bound(record: Any, input_id: str, media: Any, *, route_delivered: bool) -> None:
+    async def bound(record: Any, input_id: str, media: Any, *, principal: str, route_delivered: bool) -> None:
         return None
 
     async def written(

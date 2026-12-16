@@ -1,0 +1,408 @@
+"""A route's model-call target: the arguments the route fills on it and the hand-over of the turn's lines.
+
+A tool target whose tool declares the run kind ``model-call`` takes, of its exposed arguments, those the model call's
+face declares: with no start program ``{input: {text, attachments, unseen}}``, and ``thread``, the address's thread,
+written after the start program and the binding. Its lines are stamped handed on the route's record of the message
+right before the dispatch; the stamp stands only where the call marked the turn's hand-over receipt, else the lines
+and the message are owed to the next turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from tai42_contract.conversations import (
+    ChannelConversationRoute,
+    OverlapPolicy,
+    current_conversation_turn,
+    current_hand_over_receipt,
+)
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ToolRunKind
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
+
+from tai42_skeleton.conversations import caps as caps_module
+from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
+from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
+from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.tools import door_run as door_run_module
+
+from .conftest import (
+    DeclaresNoRunKind,
+    EchoTool,
+    FakeChannel,
+    FakeManager,
+    _settle,
+    _store,
+    _wire,
+    record_is,
+    serve_tool,
+)
+
+_OUR = "+15550001111"
+_ADDR = "+15550002222"
+_THREAD = f"bridge:model-line:{_ADDR}"
+_TARGET = "model-call"
+_PHOTO_ID = "p" * 43
+_PHOTO = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{_PHOTO_ID}")
+
+Step = Callable[[], Awaitable[str]]
+
+
+async def _answers() -> str:
+    _mark()
+    return "answered"
+
+
+async def _fails_before_its_write() -> str:
+    raise RuntimeError("the model call failed before its write")
+
+
+async def _refused_before_its_write() -> str:
+    raise PermissionDeniedError("the model call refused the input")
+
+
+async def _marks_then_fails() -> str:
+    _mark()
+    raise RuntimeError("the model call failed after its write")
+
+
+def _mark() -> None:
+    receipt = current_hand_over_receipt()
+    assert receipt is not None
+    receipt.mark()
+
+
+class _ModelCall(DeclaresNoRunKind):
+    """A tool declaring the run kind ``model-call``, exposing ``exposes``; each dispatch runs the next of ``steps``.
+
+    ``calls`` holds each dispatch's arguments, ``owned`` the arguments the route owns on it, and ``at_dispatch`` the
+    route's record of the turn's message as the dispatch reads it.
+    """
+
+    def __init__(self, *steps: Step, exposes: Sequence[str] = ("input", "thread")) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.owned: list[dict[str, Any] | None] = []
+        self.at_dispatch: list[ConversationRecord] = []
+        self._steps = list(steps)
+        self._properties = {name: {} for name in exposes}
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        return "model-call"
+
+    async def get_tool(self, key: str) -> SimpleNamespace:
+        return SimpleNamespace(parameters={"type": "object", "properties": self._properties})
+
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        turn = current_conversation_turn()
+        assert turn is not None
+        record = await _store().get_record(turn.message_id)
+        assert record is not None
+        self.at_dispatch.append(record)
+        self.calls.append(dict(arguments))
+        owned = door_run_module._door_arguments.get()
+        self.owned.append(dict(owned) if owned is not None else None)
+        step = self._steps.pop(0) if self._steps else _answers
+        return await step()
+
+
+def _route(*, start_expr: str | None = None, overlap: OverlapPolicy | None = None) -> ChannelConversationRoute:
+    return ChannelConversationRoute(
+        owner="svc",
+        route_name="model-line",
+        door="channel:twilio",
+        target_kind="tool",
+        target_name=_TARGET,
+        start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
+        runs_as="svc",
+        our_identity=_OUR,
+        runs_as_fingerprint="fp-1",
+        overlap=overlap or OverlapPolicy(),
+    )
+
+
+def _serve(
+    monkeypatch: pytest.MonkeyPatch, tools: DeclaresNoRunKind, route: ChannelConversationRoute | None = None
+) -> None:
+    _wire(monkeypatch, FakeManager(route or _route()), FakeChannel())
+    serve_tool(monkeypatch, tools)
+
+
+async def _accept(text: str, pid: str, *, attachments: list[MediaItem] | None = None) -> str:
+    return await turn_module.accept(
+        "twilio",
+        _OUR,
+        _ADDR,
+        _ADDR,
+        text,
+        pid,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+        attachments=attachments,
+    )
+
+
+async def _turn(text: str, pid: str) -> ConversationRecord:
+    message_id = await _accept(text, pid)
+    await _settle()
+    record = await _store().get_record(message_id)
+    assert record is not None
+    return record
+
+
+def _lines(call: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(line["role"], line["content"]) for line in call["input"]["unseen"]]
+
+
+async def test_with_no_start_program_the_model_call_takes_the_default_input_and_the_address_thread(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools)
+
+    record = await _turn("hi", "P1")
+
+    assert tools.calls == [{"input": {"text": "hi", "attachments": [], "unseen": []}}]
+    assert tools.owned == [{"thread": _THREAD}]
+    assert record.answer == "answered"
+
+
+async def test_the_lines_are_stamped_before_the_dispatch_and_stand_where_the_call_marked_its_receipt(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(_fails_before_its_write, _answers, _answers)
+    _serve(monkeypatch, tools)
+
+    failed = await _turn("first", "P1")
+    handed = await _turn("second", "P2")
+    await _turn("third", "P3")
+
+    assert _lines(tools.calls[1]) == [("user", "first"), ("assistant", failed.answer)]
+    at_dispatch = tools.at_dispatch[1]
+    assert (at_dispatch.target_action, at_dispatch.target_kind, at_dispatch.target_name) == ("started", "tool", _TARGET)
+    assert at_dispatch.memory_appended == MemoryAppended(
+        target_kind="tool", target_name=_TARGET, lines={failed.message_id: ["user", "assistant"]}
+    )
+    assert handed.target_action == "started"
+    assert handed.memory_appended == at_dispatch.memory_appended
+    assert _lines(tools.calls[2]) == []
+
+
+@pytest.mark.parametrize("ending", [_fails_before_its_write, _refused_before_its_write], ids=["a failure", "a refusal"])
+async def test_a_dispatch_that_ends_before_its_write_takes_the_stamp_back(conversations_env, monkeypatch, ending):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(_fails_before_its_write, ending, _answers)
+    _serve(monkeypatch, tools)
+
+    failed = await _turn("first", "P1")
+    unhanded = await _turn("second", "P2")
+    await _turn("third", "P3")
+
+    assert tools.at_dispatch[1].target_action == "started"
+    assert unhanded.target_action == "none"
+    assert unhanded.memory_appended is None
+    assert _lines(tools.calls[2]) == [
+        ("user", "first"),
+        ("assistant", failed.answer),
+        ("user", "second"),
+        ("assistant", unhanded.answer),
+    ]
+
+
+async def test_a_dispatch_that_fails_after_its_write_keeps_the_stamp(conversations_env, monkeypatch):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(_fails_before_its_write, _marks_then_fails, _answers)
+    _serve(monkeypatch, tools)
+
+    await _turn("first", "P1")
+    handed = await _turn("second", "P2")
+    await _turn("third", "P3")
+
+    assert handed.answer_status == "error"
+    assert handed.target_action == "started"
+    assert _lines(tools.calls[2]) == [("assistant", handed.answer)]
+
+
+class _HeldModelCall(_ModelCall):
+    """A model call whose second dispatch holds until a newer message stops it, marking its receipt first or not."""
+
+    def __init__(self, *, marks: bool) -> None:
+        self.entered = asyncio.Event()
+        self._marks = marks
+        super().__init__(_fails_before_its_write, self._held)
+
+    async def _held(self) -> str:
+        if self._marks:
+            _mark()
+        self.entered.set()
+        await park_until(asyncio.Event())
+        return "never"
+
+
+async def _stop_the_second_by_a_third(
+    conversations_env, monkeypatch, tools: _HeldModelCall, overlap: OverlapPolicy
+) -> tuple[ConversationRecord, ConversationRecord]:
+    monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
+    caps_module._CAPS_CACHE.clear()
+    conversations_env.seed_route("model-line")
+    _serve(monkeypatch, tools, _route(overlap=overlap))
+
+    failed = await _turn("first", "P1")
+    stopped = await _accept("second", "P2")
+    await asyncio.wait_for(tools.entered.wait(), WAIT_TIMEOUT_S)
+    await _accept("third", "P3")
+    await poll_until(lambda: record_is(stopped, DeliveryStatus.SUPERSEDED))
+    await _settle()
+
+    record = await _store().get_record(stopped)
+    assert record is not None
+    return failed, record
+
+
+async def test_a_stop_by_a_newer_message_before_the_write_hands_the_lines_and_the_message_to_the_next_turn(
+    conversations_env, monkeypatch
+):
+    tools = _HeldModelCall(marks=False)
+    failed, stopped = await _stop_the_second_by_a_third(
+        conversations_env, monkeypatch, tools, OverlapPolicy(running="cancel", deliver="all")
+    )
+
+    assert stopped.memory_appended is None
+    assert _lines(tools.calls[2]) == [("user", "first"), ("assistant", failed.answer)]
+    assert tools.calls[2]["input"]["text"] == "second\n\nthird"
+
+
+@pytest.mark.parametrize("deliver", ["one", "all"])
+async def test_a_stop_by_a_newer_message_after_the_write_keeps_the_stamp_and_hands_the_message_once(
+    conversations_env, monkeypatch, deliver
+):
+    tools = _HeldModelCall(marks=True)
+    _, stopped = await _stop_the_second_by_a_third(
+        conversations_env, monkeypatch, tools, OverlapPolicy(running="cancel", deliver=deliver)
+    )
+
+    assert stopped.memory_appended is not None
+    assert _lines(tools.calls[2]) == []
+    assert tools.calls[2]["input"]["text"] == "third"
+
+
+async def test_a_start_program_setting_thread_fails_the_turn_where_the_target_exposes_it(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools, _route(start_expr='{input: {text: .message}, thread: "mine"}'))
+
+    record = await _turn("hi", "P1")
+
+    assert tools.calls == []
+    assert record.answer_status == "error"
+    assert record.error == THREAD_OWNED_REFUSAL
+    assert record.target_action == "none"
+    assert record.memory_appended is None
+
+
+async def test_a_target_baking_thread_takes_none_from_the_route_and_the_program_s_thread(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(exposes=("input",))
+    _serve(monkeypatch, tools, _route(start_expr='{input: {text: .message}, thread: "mine"}'))
+
+    await _turn("hi", "P1")
+
+    assert tools.calls == [{"input": {"text": "hi"}, "thread": "mine"}]
+    assert tools.owned == [{}]
+
+
+async def test_a_target_with_an_input_map_is_handed_what_the_start_program_builds(conversations_env, monkeypatch):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(exposes=("question",))
+    _serve(monkeypatch, tools, _route(start_expr="{question: .message}"))
+
+    record = await _turn("hi", "P1")
+
+    assert tools.calls == [{"question": "hi"}]
+    assert tools.owned == [{}]
+    assert record.target_action == "started"
+
+
+async def test_a_start_program_building_nothing_dispatches_and_stamps_nothing(conversations_env, monkeypatch):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools, _route(start_expr="null"))
+
+    record = await _turn("hi", "P1")
+
+    assert tools.calls == []
+    assert record.delivery_status is DeliveryStatus.SILENT
+    assert record.target_action == "none"
+    assert record.memory_appended is None
+
+
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
+async def test_a_gathered_turn_hands_the_model_call_every_message_s_text_and_files_in_order(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools, _route(overlap=OverlapPolicy(deliver="all", settle_seconds=1)))
+
+    await _accept("one", "P1")
+    await asyncio.sleep(0.2)
+    await _accept("[photo]", "P2", attachments=[_PHOTO])
+    await _settle()
+
+    assert tools.calls == [{"input": {"text": "one\n\n[photo]", "attachments": [_PHOTO_ID], "unseen": []}}]
+
+
+# -- the cost: the stamp a model call's turn writes ------------------------------------------------
+
+
+class _StampWrites:
+    """The route-record store's stamp writes and take-backs a turn makes, counted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.stamps = self.take_backs = 0
+        mark, take_back = ConversationRecordStore.mark_turn_handed, ConversationRecordStore.take_back_turn_handed
+
+        async def counted_mark(this: ConversationRecordStore, *args: Any, **kwargs: Any) -> None:
+            self.stamps += 1
+            await mark(this, *args, **kwargs)
+
+        async def counted_take_back(this: ConversationRecordStore, *args: Any, **kwargs: Any) -> bool:
+            self.take_backs += 1
+            return await take_back(this, *args, **kwargs)
+
+        monkeypatch.setattr(ConversationRecordStore, "mark_turn_handed", counted_mark)
+        monkeypatch.setattr(ConversationRecordStore, "take_back_turn_handed", counted_take_back)
+
+
+@pytest.mark.parametrize(
+    ("tools", "writes"),
+    [
+        pytest.param(EchoTool, (0, 0), id="a tool"),
+        pytest.param(lambda: _ModelCall(_answers), (1, 0), id="a model call"),
+        pytest.param(lambda: _ModelCall(_fails_before_its_write), (1, 1), id="a model call failing before its write"),
+    ],
+)
+async def test_a_model_call_s_turn_writes_its_lines_stamp_once_more_than_a_tool_s(
+    conversations_env, monkeypatch, tools, writes
+):
+    conversations_env.seed_route("model-line")
+    _serve(monkeypatch, tools())
+    counted = _StampWrites(monkeypatch)
+
+    await _turn("hi", "P1")
+
+    assert (counted.stamps, counted.take_backs) == writes

@@ -273,7 +273,7 @@ async def test_callback_answer_whose_form_was_answered_before_its_submit_check_i
             response,
             "g1",
             reply_ttl=60,
-            continuation_due_ttl=60,
+            continuation_horizon=60,
             continuation_first_attempt_at_ms=int(datetime.now(UTC).timestamp() * 1000) + 3_600_000,
         )
 

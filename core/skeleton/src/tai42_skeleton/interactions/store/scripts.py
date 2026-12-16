@@ -1,4 +1,4 @@
-"""The four atomic server-side Lua scripts the store's writes and reads run.
+"""The five atomic server-side Lua scripts the store's writes and reads run.
 
 Each folds a read-and-act sequence into one round trip so a concurrent caller can never observe or corrupt
 a torn intermediate state.
@@ -106,19 +106,21 @@ return #members
 
 # Atomic retry-claim for a durable continuation-due record. The reaper's
 # redelivery pass runs this per due member: it advances the record's next-attempt
-# score by an exponential backoff BEFORE returning the record to fire, so a
+# score by an exponential backoff BEFORE returning the record whole to fire, so a
 # concurrent reaper pass reading the SAME member finds the score already pushed
 # past ``now`` and declines (returns nil) — one pass re-fires per backoff window.
 # At-least-once, not exactly-once: the fired continuation's consumer must be
 # idempotent (an at-least-once redelivery may fire the same continuation more than
 # once), so even a rare double-fire across passes is harmless. A member whose record
-# hash has vanished (TTL-expired past the retention horizon) is an orphan index
+# hash has vanished (its TTL, a backstop past the record's bound, lapsed) is an orphan index
 # entry — reconciled off the index (ZREM) rather than re-firing a record that no
-# longer exists, and returns the ``'dropped'`` marker so the caller can surface a
-# LOUD terminal give-up (no further redelivery will ever fire that resume).
+# longer exists, and returns the ``'dropped'`` marker so the caller states the record
+# abandoned, loudly (no further redelivery will ever fire it).
+# With ARGV[5] = 'deadline', a claim before the record's ``deadline_ms`` never schedules its next
+# attempt past it, so a record whose deadline is its bound gets an attempt at that bound.
 #   KEYS[1] = continuation_due_index_key,  KEYS[2] = continuation_due_record_key  # noqa: ERA001 (Lua param docs)
 #   ARGV[1] = interaction_id (member),  ARGV[2] = now_ms (due cutoff),
-#   ARGV[3] = backoff_base_ms,  ARGV[4] = backoff_cap_ms  # noqa: ERA001 (Lua param docs)
+#   ARGV[3] = backoff_base_ms,  ARGV[4] = backoff_cap_ms,  ARGV[5] = '' or 'deadline'  # noqa: ERA001 (Lua param docs)
 _CONTINUATION_RETRY_CLAIM_LUA = """
 -- interactions:continuation-retry-claim
 local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
@@ -131,6 +133,29 @@ end
 local attempts = redis.call('HINCRBY', KEYS[2], 'attempts', 1)
 local delay = tonumber(ARGV[3]) * (2 ^ (attempts - 1))
 if delay > tonumber(ARGV[4]) then delay = tonumber(ARGV[4]) end
-redis.call('ZADD', KEYS[1], tonumber(ARGV[2]) + delay, ARGV[1])
+local next_at = tonumber(ARGV[2]) + delay
+if ARGV[5] == 'deadline' then
+    local deadline = tonumber(redis.call('HGET', KEYS[2], 'deadline_ms'))
+    if tonumber(ARGV[2]) < deadline and next_at > deadline then next_at = deadline end
+end
+redis.call('ZADD', KEYS[1], next_at, ARGV[1])
 return redis.call('HGETALL', KEYS[2])
+"""
+
+
+# Atomic clear of a continuation-due or kill-due record: reads the record's ``run_delivery_id``, then
+# deletes the record and drops the park from its due index and from that run's park index, so the
+# run-index member leaves only with the record it was read off. The run-index key is built from the
+# value read at runtime — a single-node access (undeclared for Cluster), as the media script's.
+#   KEYS[1] = the owed record's key,  KEYS[2] = its due index
+#   ARGV[1] = interaction_id (member),  ARGV[2] = run-parks key prefix
+_PARK_DUE_CLEAR_LUA = """
+-- interactions:park-due-clear
+local run_delivery_id = redis.call('HGET', KEYS[1], 'run_delivery_id')
+redis.call('DEL', KEYS[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+if run_delivery_id then
+    redis.call('SREM', ARGV[2] .. run_delivery_id, ARGV[1])
+end
+return 1
 """

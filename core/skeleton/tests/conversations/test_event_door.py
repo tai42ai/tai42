@@ -35,6 +35,7 @@ from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.presets.bind import preset_bind
 
 from .conftest import (
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -67,7 +68,7 @@ async def test_the_event_door_turn_runs_in_its_own_run_context(conversations_env
 
     seen: dict = {}
 
-    class _CapturingTools:
+    class _CapturingTools(DeclaresNoRunKind):
         def __init__(self) -> None:
             self.calls: list[dict] = []
 
@@ -165,6 +166,7 @@ async def test_turn_block_on_the_event_door(conversations_env, monkeypatch):
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert kwargs["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"amount": 5}}
     assert result.thread_id == thread_id
@@ -543,7 +545,7 @@ async def test_event_on_a_plain_thread_carries_no_person_fields(conversations_en
     assert "person_addresses" not in kwargs
 
 
-class _OrderedBlockingTools:
+class _OrderedBlockingTools(DeclaresNoRunKind):
     """A tool registry that blocks the FIRST turn until released and records the turn kind of
     each dispatch in the order it is invoked — so the FIFO's serialization is observable."""
 
@@ -670,7 +672,7 @@ async def _payload_arg_preset_tool(received: dict) -> Tool:
     )
 
 
-class _PresetTools:
+class _PresetTools(DeclaresNoRunKind):
     """Runs the conversation turn's kwargs through the real preset bind."""
 
     def __init__(self, tool: Tool) -> None:
@@ -714,6 +716,7 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(conversat
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert received["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"n": 1}}
     assert received["message"] is None

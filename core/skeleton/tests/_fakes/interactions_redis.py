@@ -81,6 +81,9 @@ class _FakePipeline:
     def hget(self, *a, **k):
         return self._dispatch("hget", a, k)
 
+    def hdel(self, *a, **k):
+        return self._dispatch("hdel", a, k)
+
     def hgetall(self, *a, **k):
         return self._dispatch("hgetall", a, k)
 
@@ -308,16 +311,18 @@ class FakeRedis:
         self._bump(key)
         return True
 
-    def _zadd(self, key, mapping, gt=False, nx=False) -> int:
+    def _zadd(self, key, mapping, gt=False, nx=False, xx=False) -> int:
         self._expired(key)
-        z = self._zsets.setdefault(key, {})
+        z = self._zsets.get(key, {}) if xx else self._zsets.setdefault(key, {})
         added = 0
         for member, score in mapping.items():
             member = str(member)
             score = float(score)
             if member not in z:
-                z[member] = score
-                added += 1
+                # ``XX`` never adds a member.
+                if not xx:
+                    z[member] = score
+                    added += 1
             elif not nx and (not gt or score > z[member]):
                 # ``NX`` never updates an existing member; ``GT`` updates one only when the
                 # new score is greater; with neither, every write updates unconditionally.
@@ -489,8 +494,8 @@ class FakeRedis:
     async def set(self, key, value, ex=None, nx=False, px=None, pxat=None) -> bool | None:
         return self._set(key, value, ex=ex, nx=nx, px=px, pxat=pxat)
 
-    async def zadd(self, key, mapping, gt=False) -> int:
-        return self._zadd(key, mapping, gt=gt)
+    async def zadd(self, key, mapping, gt=False, xx=False) -> int:
+        return self._zadd(key, mapping, gt=gt, xx=xx)
 
     async def zrem(self, key, *members) -> int:
         return self._zrem(key, *members)
@@ -521,13 +526,17 @@ class FakeRedis:
           admits (ZADD) the member only while the live count is below the limit,
           all in one call (the atomicity the concurrency-cap test relies on).
         * ``interactions:continuation-retry-claim`` — score-guards a due
-          continuation record, advances its exponential backoff, and returns the
+          continuation record, advances its exponential backoff (never past the record's
+          ``deadline_ms`` before it, where the claim asks), and returns the
           record hash as a flat ``[k, v, ...]`` array (matching Lua ``HGETALL``);
           ``nil`` when not due or already re-claimed, and the ``'dropped'`` marker
           on an orphan member whose record TTL-expired (reconciled off the index).
         * ``interactions:media-set-or-extend`` — reads the group media index, SADDs
           the add's new ids, then set-or-extends (EXPIRE NX then GT) the index and every
-          member ``media:{id}`` key to the group horizon, all in one call."""
+          member ``media:{id}`` key to the group horizon, all in one call.
+        * ``interactions:park-due-clear`` — reads the owed record's ``run_delivery_id``,
+          deletes the record, drops the member from its due index and from that run's
+          park index, all in one call."""
         keys = keys_and_args[:numkeys]
         args = keys_and_args[numkeys:]
         if "interactions:pending-deadline-purge" in script:
@@ -587,11 +596,25 @@ class FakeRedis:
             delay = base_ms * (2 ** (attempts - 1))
             if delay > cap_ms:
                 delay = cap_ms
-            self._zadd(index_key, {member: now_ms + delay})
+            next_at = now_ms + delay
+            if len(args) > 4 and str(args[4]) == "deadline":
+                deadline_ms = float(self._hashes[record_key]["deadline_ms"])
+                if now_ms < deadline_ms < next_at:
+                    next_at = deadline_ms
+            self._zadd(index_key, {member: next_at})
             flat: list[str] = []
             for field, value in self._hashes.get(record_key, {}).items():
                 flat.extend((field, value))
             return flat
+        if "interactions:park-due-clear" in script:
+            record_key, index_key = keys[0], keys[1]
+            member, run_parks_prefix = str(args[0]), str(args[1])
+            run_delivery_id = self._hget(record_key, "run_delivery_id")
+            self._delete(record_key)
+            self._zrem(index_key, member)
+            if run_delivery_id is not None:
+                self._srem(run_parks_prefix + run_delivery_id, member)
+            return 1
         raise NotImplementedError("FakeRedis.eval only emulates the interactions Lua scripts")
 
     async def sadd(self, key, *members) -> int:

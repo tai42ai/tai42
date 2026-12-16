@@ -71,8 +71,9 @@ class _StoreKeys:
         """The durable continuation-due record for one async park.
 
         A self-contained, consumer-agnostic hash (tool NAME, execution identity, key fingerprint, generic answer,
-        attempt count) written when the park resolves and cleared when its continuation's ``run_tool``
-        returns. Its presence past a healthy fire's window is the reaper's signal to redeliver.
+        attempt count, deadline) written when the park resolves and cleared when the park's end is
+        delivered. Its presence past a healthy fire's window is the reaper's signal to redeliver; its TTL
+        is a backstop past the record's bound.
         """
         return f"{self._p}continuation:due:{interaction_id}"
 
@@ -80,9 +81,9 @@ class _StoreKeys:
     def continuation_due_index_key(self) -> str:
         """Deadline index over the continuation-due records: member = interaction id, score = next-attempt ms.
 
-        The redelivery reaper scans it for members due at or before now; a member is dropped when its
-        continuation's ``run_tool`` returns (``clear_continuation_due``) or reconciled off when its record
-        hash has TTL-expired.
+        The redelivery reaper scans it for members due at or before now; a member is dropped when the
+        park's end is delivered (``clear_continuation_due``) or reconciled off when its record hash has
+        TTL-expired.
         """
         return f"{self._p}continuation:due"
 
@@ -206,16 +207,20 @@ class _StoreKeys:
     def run_parks_key(self, run_delivery_id: str) -> str:
         """SET of the park ids of one run — the index a kill reads to revoke every park of the run.
 
-        A park of a run joins it in the park's own ``add`` pipeline and leaves it on prune and on
-        kill; the set's TTL is set-or-extended to the park's own key TTL (the thread index's NX+GT
-        discipline), so it outlives the longest-lived park it indexes and expires drained.
+        A park of a run joins it in the park's own ``add`` pipeline and leaves it on a prune or at its
+        continuation-due or kill-due record's clear, so it stays while the machinery owes it anything.
+        The set's TTL is set or extended, never shortened (the thread index's NX+GT discipline), to the
+        park's own key TTL at ``add`` and to its owed record's at the claim, the revoke and every move
+        of the record's deadline, so it outlives every record of the parks it indexes.
         """
         return f"{self._p}run-parks:{run_delivery_id}"
 
     def run_killed_key(self, run_delivery_id: str) -> str:
         """The mark a kill writes once per run.
 
-        While it stands no face may resume the run and no park may be written for it.
+        While it stands no face may resume the run and no park may be written for it. Its TTL is set
+        or extended, never shortened, to the kill-due record's at every revoke and every move of a
+        kill's deadline, so it stands while any kill of the run is owed.
         """
         return f"{self._p}run-killed:{run_delivery_id}"
 
@@ -233,7 +238,7 @@ class _StoreKeys:
         ``run_delivery_id`` (self-contained, so the run's terminal delivery and its dedup id survive
         the prune and a redelivery). It is cleared only when the driver teardown returned normally
         AND the platform's terminal delivery for the killed run committed; while it stands the
-        reaper redelivers the kill, and past its retention horizon it is dropped with a loud give-up.
+        reaper redelivers the kill, and past its deadline the reaper closes it.
         """
         return f"{self._p}kill:due:{interaction_id}"
 
@@ -243,7 +248,7 @@ class _StoreKeys:
 
         The kill-due reaper leg scans it for members due at or before now, exactly as the
         continuation-due reaper scans :attr:`continuation_due_index_key`; a member is dropped when
-        the kill's teardown-and-delivery completes or its record TTL-expires past the horizon.
+        the kill's teardown-and-delivery completes or reconciled off when its record hash has TTL-expired.
         """
         return f"{self._p}kill:due"
 

@@ -8,12 +8,11 @@ reply (or to a silent/error outcome).
 from __future__ import annotations
 
 import logging
-from contextlib import AsyncExitStack
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from tai42_contract.app import tai42_app
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import AnswerPart, ConversationRoute, Person, TurnSupersededError, door_channel
+from tai42_contract.conversations import ConversationRoute, HandOverReceipt, Person, TurnSupersededError
 from tai42_contract.interactions import (
     LocationElement,
     MediaItem,
@@ -26,31 +25,34 @@ from tai42_contract.interactions import (
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
-from tai42_kit.utils.data import run_jq_bounded
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_tool_route
 from tai42_skeleton.conversations.turn import accessors
-from tai42_skeleton.conversations.turn.context import _event_block, _record_inbound_fields, _turn_block
 from tai42_skeleton.conversations.turn.dispatch import _VisitActs
+from tai42_skeleton.conversations.turn.model_call import (
+    ModelCallInputError,
+    model_call_face,
+    model_call_hand_over,
+    model_call_start,
+    owned_arguments,
+)
 from tai42_skeleton.conversations.turn.outcome import (
-    _FailedOutcome,
-    _ResolvedOutcome,
     _SilentOutcome,
     _SupersededOutcome,
     _terminal_failure,
-    _text_part,
     _tool_error,
     _ToolOutcome,
 )
-from tai42_skeleton.conversations.turn.overlap import is_message_turn
+from tai42_skeleton.conversations.turn.payload import turn_payload
 from tai42_skeleton.conversations.turn.route_identity import bind_route_turn
-from tai42_skeleton.conversations.turn.tool_result import _result_shape
+from tai42_skeleton.conversations.turn.route_reply import mapped_reply
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.interactions.visit import visit
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.tools.door_run import door_arguments
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -65,112 +67,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
 
-def _overlap_message_entries(records: list[ConversationRecord]) -> list[dict[str, object]]:
-    """The ``{id, text, accepted_at}`` payload entries for a batch's records, media/form when carried.
-
-    Each record contributes its id, verbatim inbound text and acceptance moment, plus its
-    ``form`` / ``form_tag`` / ``attachments`` / ``location`` / ``reply_to`` when it carried them — the shape the
-    ``messages`` and ``superseded`` payload keys share under ``deliver="all"``.
-    """
-    entries: list[dict[str, object]] = []
-    for r in records:
-        entry: dict[str, object] = {"id": r.message_id, "text": r.inbound_text, "accepted_at": r.created_at}
-        entries.append(entry | _record_inbound_fields(r))
-    return entries
-
-
-def _structured_inbound(
-    record: ConversationRecord,
-    *,
-    params: dict[str, str] | None,
-    form: dict[str, Any] | None,
-    form_tag: str | None,
-    attachments: list[MediaItem] | None,
-    location: LocationElement | None,
-) -> dict[str, object]:
-    """The optional structured payload keys of a tool turn, each present only when carried.
-
-    ``params`` (when non-empty), ``form``, ``form_tag``, ``attachments`` and ``location`` are the
-    turn's own; ``reply_to`` is the quoted message the intake record resolved.
-    """
-    fields: dict[str, object] = {}
-    if params:
-        fields["params"] = params
-    if form is not None:
-        fields["form"] = form
-    if form_tag is not None:
-        fields["form_tag"] = form_tag
-    if attachments is not None:
-        fields["attachments"] = [a.model_dump(mode="json") for a in attachments]
-    if location is not None:
-        fields["location"] = location.model_dump(mode="json")
-    if record.inbound_reply_to is not None:
-        fields["reply_to"] = record.inbound_reply_to.model_dump(mode="json")
-    return fields
-
-
-def _tool_payload(
-    route: ConversationRoute,
-    text: str,
-    client_address: str,
-    thread_id: str,
-    *,
-    record: ConversationRecord,
-    batch: Batch,
-    person: Person | None,
-    params: dict[str, str] | None,
-    form: dict[str, Any] | None,
-    form_tag: str | None,
-    attachments: list[MediaItem] | None,
-    location: LocationElement | None,
-    reply_window: ReplyWindow,
-    unseen: ThreadUnseen,
-) -> dict[str, object]:
-    """Assemble the dispatch payload dict for a tool turn.
-
-    Carries the message/sender/route/event/person fields, the optional structured fields of
-    :func:`_structured_inbound`, plus the generic ``turn`` block. ``route`` is the name of the
-    conversation route the turn entered through — a required non-blank string on every door, so a tool
-    bound to several routes can tell them apart. An event turn nulls
-    ``message``/``sender`` and carries its structured ``event``; the person and
-    the optional structured fields ride only when present. Under ``deliver="all"``
-    (a message turn only) the payload gains ``messages`` — the batch in order — and,
-    when non-empty, ``superseded``; ``message`` is then the turn's whole text and the
-    lead's own top-level ``form``/``attachments``/``location`` stay the lead's.
-    """
-    payload: dict[str, object] = {
-        "message": text,
-        "sender": client_address,
-        "our_identity": route.our_identity,
-        "channel": door_channel(route.door),
-        "route": route.route_name,
-        "thread_id": thread_id,
-        "turn": _turn_block(
-            record, route, person=person, thread_id=thread_id, reply_window=reply_window, unseen=unseen
-        ),
-    }
-    if record.inbound_kind == "event":
-        # An event turn has no human text and no sender; its structured payload rides the
-        # dedicated ``event`` key, and ``message``/``sender`` are null so a start_expr
-        # (and the default kwargs) never read an event as a text message.
-        payload["message"] = None
-        payload["sender"] = None
-        payload["event"] = _event_block(record)
-    if person is not None:
-        payload["person_id"] = person.person_id
-        payload["person_addresses"] = [a.model_dump(mode="json") for a in person.addresses]
-    payload |= _structured_inbound(
-        record, params=params, form=form, form_tag=form_tag, attachments=attachments, location=location
-    )
-    if route.overlap.deliver == "all" and is_message_turn(record):
-        # The whole turn: the ordered batch, and the superseded records it carries when non-empty.
-        # An event turn is never batched, so it never grows these keys.
-        payload["messages"] = _overlap_message_entries(batch.members)
-        if batch.superseded:
-            payload["superseded"] = _overlap_message_entries(batch.superseded)
-    return payload
-
-
 async def _drive_visit(
     route: ConversationRoute,
     thread_id: str,
@@ -181,6 +77,7 @@ async def _drive_visit(
     kwargs: dict[str, object],
     start_requested: bool,
     route_state_binding: StateBinding | None,
+    owned: Mapping[str, object],
     on_act: Callable[[VisitAct], Awaitable[None]],
 ) -> VisitOutcome:
     """Drive the route's parkable run through the shared visit and return its :class:`VisitOutcome`.
@@ -189,8 +86,9 @@ async def _drive_visit(
     dispatch and it is the run's fire authority a detached resume re-binds) and the bound generic
     tool-route completion, under which the outermost minting call frame reads that completion as this
     run's out-of-band delivery address. ``visit`` deposits the route's ``state_binding`` around
-    ``start`` alone — never around a resume/take/cancel continuation. ``on_act`` hears the visit's
-    acts. The caller owns the denied/failed dispatch guards.
+    ``start`` alone — never around a resume/take/cancel continuation; ``owned``, the arguments the route
+    owns on the start, are written over its input after that binding's injections. ``on_act`` hears the
+    visit's acts. The caller owns the denied/failed dispatch guards.
     """
     # ``completion_delivery`` imports this module, so the constant is read lazily to keep
     # the door↔turn package free of an import cycle.
@@ -219,7 +117,8 @@ async def _drive_visit(
     # door, so a blocking tool cannot starve the turn engine. ``start`` is ``None`` when the
     # contract asked to start nothing (a ``start_expr`` yielding null).
     async def _start(extras: Mapping[str, Any]) -> object:
-        return await accessors._tools().run_tool(route.target_name, kwargs, offload_sync=True, extras=extras)
+        with door_arguments(owned):
+            return await accessors._tools().run_tool(route.target_name, kwargs, offload_sync=True, extras=extras)
 
     try:
         # The outermost minting call frame in its DOOR form (name=None): it mints the run's
@@ -247,39 +146,6 @@ async def _drive_visit(
         reset_park_completion(completion_token)
 
 
-async def mapped_reply(
-    route: ConversationRoute,
-    result: object,
-    *,
-    turn: dict[str, object] | None,
-    asks: list[dict[str, Any]],
-    parked: list[dict[str, Any]],
-) -> _SilentOutcome | _ResolvedOutcome | _FailedOutcome:
-    """The outcome a run's ``result`` (or its caller ``asks``) maps to through the route's reply.
-
-    The reply (:func:`_tool_reply`) is an answer, or a silent outcome when it is null or blank. A
-    reply the route cannot map is the turn's error outcome (:func:`_reply_failure`), logged with the
-    value-free shape of ``result`` (:func:`~tai42_skeleton.conversations.turn.tool_result._result_shape`):
-    the structure the run returned is the ground truth of a mapping fault, never its content values.
-    """
-    try:
-        parts = _reply_parts(await _tool_reply(route, result, turn=turn, asks=asks, parked=parked))
-    except Exception as exc:
-        logger.exception("conversations: mapping the run's reply for route %r failed", route.route_name, exc_info=exc)
-        try:
-            logger.exception(
-                "conversations: the run's result that failed to map for route %r had shape: %s",
-                route.route_name,
-                _result_shape(result),
-            )
-        except Exception:
-            logger.exception("conversations: result-shape diagnostic failed")
-        return _tool_error(_reply_failure(exc))
-    if parts is None:
-        return _SilentOutcome()
-    return _ResolvedOutcome(parts=parts)
-
-
 async def _tool_outcome_of_result(
     route: ConversationRoute, result: object, *, turn: dict[str, object], parked: list[dict[str, Any]]
 ) -> _ToolOutcome:
@@ -292,11 +158,6 @@ async def _tool_outcome_of_result(
     / silent outcome, never a ``result``.
     """
     return await mapped_reply(route, result, turn=turn, asks=[], parked=parked)
-
-
-def _reply_failure(exc: Exception) -> str:
-    """The failure text of a result or caller-asks outcome the route's reply mapping refused."""
-    return f"reply_expr error: {exc}"
 
 
 async def _run_tool_turn(
@@ -323,7 +184,8 @@ async def _run_tool_turn(
 
     The outcome is a :class:`_SilentOutcome` or a :class:`_ResolvedOutcome`; the target action is
     what the visit did with the tool, heard from its acts.
-    Stateless per message — no conversation memory. The inbound payload maps to
+    Each message is its own dispatch; the route keeps no conversation memory for the tool, and a model-call
+    target keeps its own in its thread (below). The inbound payload maps to
     the tool kwargs (``start_expr`` or a fixed
     ``{message, sender, our_identity, channel, route, turn}``), the tool runs under
     the bound execution identity (whose ``run_tool`` seam authorizes the dispatch), and the
@@ -341,9 +203,10 @@ async def _run_tool_turn(
     deliberately or not at all. The caller-set opaque ``form_tag`` that rode back with that submission rides the
     payload under a ``form_tag`` key beside ``form``, present under the SAME rule — ONLY when the
     submission carried one. Structured inbound ``attachments`` (the participant's media, as JSON ``MediaItem``
-    objects) and a ``location`` (a JSON ``LocationElement``) ride the payload under those stable
-    keys under the SAME rule — present ONLY when the inbound carried them, so a media-/location-
-    unaware route sees a byte-identical payload and still reads the whole turn as ``message``.
+    objects, every gathered message's in order under ``deliver="all"``) and a ``location`` (a JSON
+    ``LocationElement``) ride the payload under those stable keys under the SAME rule — present ONLY when the
+    inbound carried them, so a media-/location-unaware route sees a byte-identical payload and still reads the
+    whole turn as ``message``.
     Every tool turn's payload carries a generic ``turn`` block (:func:`_turn_block`);
     an EVENT turn additionally carries ``event`` and nulls ``message``/``sender``.
     A reply that is ``None`` or blank is a deliberate silent outcome; a mapping fault, a
@@ -364,9 +227,14 @@ async def _run_tool_turn(
     posted back here. A tool that never parks never fires it; the turn stays byte-identical to
     a plain dispatch. The platform learns nothing of the tool's resume machinery — only that a
     park may deliver later through this bound address.
+
+    A target whose tool declares the run kind ``model-call`` takes the route's model-call arguments
+    and hands its lines over on the record (:mod:`~tai42_skeleton.conversations.turn.model_call`): a
+    start input that sets the ``thread`` the route owns fails the turn before any dispatch, and where
+    the call did not mark its hand-over receipt the turn records ``target_action`` ``"none"``.
     """
     acts = _VisitActs()
-    payload = _tool_payload(
+    payload = turn_payload(
         route,
         text,
         client_address,
@@ -405,28 +273,44 @@ async def _run_tool_turn(
                 type(exc).__name__,
             )
             return _tool_error(f"door contract error ({type(exc).__name__})"), acts.action
-        kwargs, start_requested = _start_kwargs(payload, contract.start)
+        try:
+            face = await model_call_face(route.target_name)
+            if face is None:
+                kwargs, start_requested = _start_kwargs(payload, contract.start)
+            else:
+                kwargs, start_requested = model_call_start(
+                    face, contract.start, payload, text=text, attachments=attachments, unseen=unseen
+                )
+        except ModelCallInputError as exc:
+            return _tool_error(str(exc)), acts.action
+        owned = owned_arguments(face, thread_id) if face is not None else {}
         # The route's optional door binding, read from the target config; handed to ``visit``, which
         # deposits it around ``start`` alone. A route with no binding deposits nothing.
         target_config = await cache.get_conversations_manager().target_configs.get(route.target_kind, route.target_name)
         route_state_binding = target_config.state_binding if target_config is not None else None
+        hand_over: AbstractAsyncContextManager[HandOverReceipt | None] = (
+            model_call_hand_over(record, unseen) if face is not None and start_requested else nullcontext()
+        )
+        receipt: HandOverReceipt | None = None
         try:
-            outcome = await _drive_visit(
-                route,
-                thread_id,
-                message_id=record.message_id,
-                inbound_kind=record.inbound_kind,
-                contract=contract,
-                kwargs=kwargs,
-                start_requested=start_requested,
-                route_state_binding=route_state_binding,
-                on_act=acts.notice,
-            )
+            async with hand_over as receipt:
+                outcome = await _drive_visit(
+                    route,
+                    thread_id,
+                    message_id=record.message_id,
+                    inbound_kind=record.inbound_kind,
+                    contract=contract,
+                    kwargs=kwargs,
+                    start_requested=start_requested,
+                    route_state_binding=route_state_binding,
+                    owned=owned,
+                    on_act=acts.notice,
+                )
         except TurnSupersededError as exc:
             # The tool read the pending seam and yielded to a newer message: resolve the turn
             # ``superseded`` exactly as the cancel watcher does — no reply, no error reply, no
             # delivery. Caught BEFORE the generic arm so a yield is never mistaken for a turn error.
-            return _SupersededOutcome(exc.successor_id), acts.action
+            return _SupersededOutcome(exc.successor_id), _target_action(acts, receipt)
         except RunTerminalFailed as exc:
             # The run reached a failed terminal: the failure is RAISED (never a returned status-keyed
             # value), carrying the driver's outcome as an OPAQUE payload. Record the payload WHOLE as
@@ -436,14 +320,21 @@ async def _run_tool_turn(
             # rather than collapsed to ``str(exc)``.
             failed = _terminal_failure(exc)
             logger.exception("conversations: tool turn for route %r failed: %s", route.route_name, failed.error)
-            return failed, acts.action
+            return failed, _target_action(acts, receipt)
         except PermissionDeniedError as exc:
-            return _tool_error(f"turn denied: {exc}"), acts.action
+            return _tool_error(f"turn denied: {exc}"), _target_action(acts, receipt)
         except Exception as exc:
             logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
-            return _tool_error(f"turn error: {exc}"), acts.action
+            return _tool_error(f"turn error: {exc}"), _target_action(acts, receipt)
         turn = cast("dict[str, object]", payload["turn"])
-        return await _outcome_of_visit(route, outcome, turn=turn, parked=parked), acts.action
+        return await _outcome_of_visit(route, outcome, turn=turn, parked=parked), _target_action(acts, receipt)
+
+
+def _target_action(acts: _VisitActs, receipt: HandOverReceipt | None) -> TargetAction:
+    """What the turn did with its target: the visit's act, ``"none"`` where a model call did not mark its receipt."""
+    if receipt is not None and not receipt.marked:
+        return "none"
+    return acts.action
 
 
 def _default_tool_kwargs(payload: dict[str, object]) -> dict[str, object]:
@@ -496,100 +387,3 @@ async def _outcome_of_visit(
     if outcome.kind == "asks":
         return await mapped_reply(route, None, turn=turn, asks=parked_entries_for_jq(outcome.asks), parked=parked)
     return _SilentOutcome(reply_pending=outcome.kind == "parked")
-
-
-async def _tool_reply(
-    route: ConversationRoute,
-    result: object,
-    *,
-    turn: dict[str, object] | None,
-    asks: list[dict[str, Any]],
-    parked: list[dict[str, Any]],
-) -> str | list[AnswerPart] | None:
-    """The reply a started run's outcome maps to.
-
-    Either ``None`` for a silent outcome, a single string, or an ORDERED LIST OF
-    RICH :class:`AnswerPart` messages the delivery machine sends as separate
-    messages in order. No ``reply_expr`` → the result must itself be ``None``, a
-    string, or a list (so a caller-asks outcome, whose ``result`` is null, is silent).
-    Otherwise the jq program over the run's result as ``.`` (null for a caller-asks outcome),
-    with ``$turn`` (this turn's ids/subject, null on a late delivery whose record aged out),
-    ``$asks`` (the caller ask entries, empty on a plain result) and ``$parked`` (the run's parked
-    interactions) bound beside it; it MUST emit exactly one value and it MUST be null, a string,
-    or an array.
-
-    A reply ARRAY is the multi-message authoring surface: each element is EITHER a plain
-    string (shorthand for a text-only part) or a part OBJECT (``{message, media?, options?,
-    template?}``) — both normalize to the one internal :class:`AnswerPart` model. An empty
-    array, a blank string element, or a malformed part object (an unknown key, a bad shape) is
-    a loud ``ValueError`` — never silently coerced (order is meaning; parts are strict from
-    birth).
-    """
-    if route.reply_expr is None:
-        if result is None or isinstance(result, str):
-            return result
-        if isinstance(result, list):
-            return _checked_reply_parts(result)
-        raise ValueError(
-            "a tool target with no reply_expr must return null, a string, or a list of parts, "
-            f"returned {type(result).__name__}"
-        )
-    # Render the templated reply_expr to its jq program IMMEDIATELY before evaluating it; a
-    # by-id text whose stored resource cannot be fetched raises here and is surfaced as the
-    # route's loud reply_expr error.
-    program = await tai42_app.storage.resource_manager.render_templated_text(route.reply_expr)
-    # Bounded at one, so an over-emitting program is capped rather than materialized whole. The
-    # result is the ``.`` (null when the run asked its caller); ``$turn`` / ``$asks`` / ``$parked``
-    # ride beside it (``$turn`` null on a late delivery whose originating record has aged out).
-    values = await run_jq_bounded(program, result, 1, variables={"turn": turn, "asks": asks, "parked": parked})
-    if len(values) != 1:
-        raise ValueError(f"reply_expr must emit exactly one value, emitted {'more than one' if values else 'none'}")
-    reply = values[0]
-    if reply is None or isinstance(reply, str):
-        return reply
-    if isinstance(reply, list):
-        return _checked_reply_parts(reply)
-    raise ValueError(f"reply_expr must emit null, a string, or an array of parts, emitted {type(reply).__name__}")
-
-
-def _checked_reply_parts(value: list[object]) -> list[AnswerPart]:
-    """A tool reply array normalized to ordered :class:`AnswerPart` messages.
-
-    Non-empty, and every element EITHER a plain string (a text-only part) or a
-    part object. A blank string, a malformed/unknown-key part object
-    (``AnswerPart`` is ``extra="forbid"``), or an unsupported element type is a
-    loud ``ValueError`` — an empty array has no message to send, and a bad element
-    would deliver an empty or garbled part.
-    """
-    if not value:
-        raise ValueError("a tool reply array must carry at least one message, emitted an empty array")
-    parts: list[AnswerPart] = []
-    for index, element in enumerate(value):
-        if isinstance(element, str):
-            if not element.strip():
-                raise ValueError(f"tool reply array element {index} is a blank string; a text part must be non-blank")
-            parts.append(_text_part(element))
-        elif isinstance(element, dict):
-            try:
-                parts.append(AnswerPart.model_validate(element))
-            except ValueError as exc:
-                raise ValueError(f"tool reply array element {index} is not a valid part: {exc}") from exc
-        else:
-            raise ValueError(  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-                f"tool reply array element {index} must be a string or a part object, got {type(element).__name__}"
-            )
-    return parts
-
-
-def _reply_parts(reply: str | list[AnswerPart] | None) -> list[AnswerPart] | None:
-    """The ordered parts a :func:`_tool_reply` result delivers, or ``None`` for a silent outcome.
-
-    A ``None`` reply and a blank single string are both silent; a non-blank
-    single string is one text part; a list is already normalized and validated by
-    :func:`_tool_reply`, so it passes through as the ordered parts.
-    """
-    if reply is None:
-        return None
-    if isinstance(reply, str):
-        return [_text_part(reply)] if reply.strip() else None
-    return reply

@@ -577,7 +577,7 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
 
     # While the fire is in flight the record stands and is consumer-agnostic.
     raw = await wired.fake.hgetall(wired.store.continuation_due_key("fb1"))
-    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "answered_by", "attempts"}
+    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "answered_by", "attempts", "deadline_ms"}
     assert raw["tool"] == "resume_tool"
     assert raw["identity"] == "svc-key"
     assert raw["fingerprint"] == "fp-1"
@@ -667,7 +667,7 @@ async def test_continuation_resume_runs_detached(monkeypatch):
 
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
-    async with continuation_module._continuation_scope("id-1", None, "iid-1", None, None, (), mark_detached=True):
+    async with continuation_module.continuation_scope("id-1", None, "iid-1", None, None, (), mark_detached=True):
         await continuation_module._run_continuation(
             "resume_tool", "iid-1", {"a": 1}, answered_by="alice", reply_to_medium_message_id=None, params=None
         )

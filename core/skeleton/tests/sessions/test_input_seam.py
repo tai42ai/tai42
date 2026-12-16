@@ -56,8 +56,7 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, st
 
     from tai42_contract.interactions import MediaNotFoundError
 
-    from tai42_skeleton.operations.sessions import media_binding
-    from tai42_skeleton.sessions import inputs
+    from tai42_skeleton.sessions import inputs, media_binding
 
     calls: dict[str, list[tuple[str, str]]] = {"bound": [], "unbound": [], "released": []}
     metas = {
@@ -86,8 +85,8 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, st
     monkeypatch.setattr(input_seam, "lookup_door", lambda name: None)
     monkeypatch.setattr(input_seam, "reached_session", reached)
     monkeypatch.setattr(input_seam, "ended_detail", lambda record, now: None)
-    monkeypatch.setattr(media_binding, "caller", lambda: "alice")
-    monkeypatch.setattr(media_binding, "installed_kind", lambda name: None)
+    monkeypatch.setattr(input_seam, "caller", lambda: "alice")
+    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
         media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )

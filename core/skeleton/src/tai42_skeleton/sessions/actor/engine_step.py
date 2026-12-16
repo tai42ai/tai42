@@ -1,7 +1,6 @@
-"""The step of a command needing the engine up, from its command's execution to the write that takes it: taken once.
+"""The step whose next kind call needs the engine up, from its command's execution to that call: its command taken once.
 
-A turn's step runs to its ``turn.started`` write, a rewind's to its ``session.rewound`` write, its ``kind.rewind`` call
-inside it. The step's command is taken by
+A turn's step runs to its ``turn.started`` write, a rewind's to its ``kind.rewind`` call. The step's command is taken by
 the first of: a turn's ``turn.started`` write, an ending of the step, or the kind's report of its engine's end, whose
 write ends the step with the step's ending at that end, read behind the writes in flight at every kind call of the
 step, its entry and its exit.

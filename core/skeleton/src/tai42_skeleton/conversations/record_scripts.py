@@ -19,11 +19,12 @@ _F_GRACE = "grace_deadline"
 _F_UPDATED = "updated_at"
 _F_INTAKE = "intake_claim"
 _F_ASK_REPLY = "ask_reply"
-# The handing of a record's message to the session that took it — ``{target, unseen_pending, memory_appended,
-# binding}`` — present from the write right before that session's turn runs; taken back where that turn ends with its
-# kind not known to have run on it: a lost holder's turn ended ``worker lost``, or one stopped before its kind ran.
-# While present the record reads ``target_action`` ``"started"`` and the handing's target, ``unseen_pending`` and
-# ``memory_appended`` over the ``data`` blob's.
+# The handing of a record's message to its target — the session that took it, or the model-call tool its turn runs —
+# ``{target, unseen_pending, memory_appended}``, present from the write right before the target is handed the turn;
+# taken back where the turn ends with the target not known to hold the message: a session's turn ended ``worker lost``
+# or stopped before its kind ran, a model call that did not mark its hand-over receipt, a tool turn the re-drive
+# completes. While present the record reads ``target_action`` ``"started"`` and the handing's target,
+# ``unseen_pending`` and ``memory_appended`` over the ``data`` blob's.
 _F_TURN_HANDED = "turn_handed"
 
 # Every record-mutating script takes the same key layout: KEYS[1]=record key, then one
@@ -385,7 +386,7 @@ return 1
 """
 
 
-# Record the handing of the record's message to the session that took it: its own hash field, outside the ``data``
+# Record the handing of the record's message to its target: its own hash field, outside the ``data``
 # blob, so every later write of the record keeps it. 1 written, -1 gone. KEYS[1]=record key; ARGV[1]=the JSON facts.
 _TURN_HANDED_LUA = f"""
 -- conversations:record:turn_handed

@@ -25,6 +25,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from tai42_contract.conversations import ConversationRoute, TurnSupersededError, conversation_door_kind
+from tai42_contract.interactions import MediaItem
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -32,6 +33,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import record as record_module
+from tai42_skeleton.conversations.turn.unseen import _status
 from tai42_skeleton.utils.redis_typing import awaited
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
@@ -110,6 +112,20 @@ async def resolve_batch(route: ConversationRoute, intake: ConversationRecord) ->
     return Batch(lead=lead, members=members, superseded=superseded)
 
 
+async def delivered_batch(route: ConversationRoute, lead: ConversationRecord) -> Batch:
+    """The batch ``lead``'s delivered turn carries, read back from the thread where the turn runs past its delivery.
+
+    Under ``deliver="all"`` a message turn's members are ``lead`` and the followers merged into it, and its superseded
+    records those whose successor is a member, as :func:`resolve_batch` resolved them; otherwise the lead alone.
+    """
+    if route.overlap.deliver != "all" or not is_message_turn(lead):
+        return Batch(lead=lead, members=[lead])
+    store = cache.get_conversations_manager().records
+    members = [lead, *await store.merged_into(lead)]
+    superseded = await _gather_superseded(store, lead, {member.message_id for member in members})
+    return Batch(lead=lead, members=members, superseded=superseded)
+
+
 async def _settle(policy, lead: ConversationRecord) -> None:
     """Hold the turn until ``settle_seconds`` have passed since the lead was accepted.
 
@@ -129,7 +145,8 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
 
     A record dropped by the cancel watcher names its successor; when that successor is a member
     of this batch (the turn that took its place), it rides the payload's ``superseded`` so its
-    text is not lost. Read from the thread's own index, newest first, bounded by the FIFO depth.
+    text is not lost; one whose message stands handed to its target is not carried, the target holding it already.
+    Read from the thread's own index, newest first, bounded by the FIFO depth.
     The bound counts only records that are not send records (an unreadable member counts): the
     index is read in batches of that depth until that many were read or the index ends, so the
     sends the thread holds never use up the bound.
@@ -152,16 +169,18 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
         if page.next is None:
             break
         after = page.next
-    carried = [r for r in read if _is_superseded(r) and r.successor_id in member_ids]
+    carried = [
+        r
+        for r in read
+        if _is_superseded(r) and r.successor_id in member_ids and not await store.turn_handed(r.message_id)
+    ]
     carried.sort(key=lambda r: (r.created_at, r.message_id))
     return carried
 
 
 def _is_superseded(record: ConversationRecord) -> bool:
-    """Whether ``record`` sits at a superseded overlap outcome on either door."""
-    if record.delivery_status is DeliveryStatus.SUPERSEDED:
-        return True
-    return record.delivery_status is DeliveryStatus.PENDING_DELIVERY and record.answer_status == "superseded"
+    """Whether ``record``'s overlap outcome is ``superseded`` on either door, at any delivery state of its marker."""
+    return _status(record) == "superseded"
 
 
 async def _persist_overlap(store, record: ConversationRecord) -> int:
@@ -211,6 +230,20 @@ def turn_text(route: ConversationRoute, batch: Batch, lead_text: str) -> str:
         return lead_text
     texts = [r.inbound_text for r in batch.superseded] + [r.inbound_text for r in batch.members]
     return "\n\n".join(text for text in texts if text.strip())
+
+
+def turn_attachments(
+    route: ConversationRoute, batch: Batch, lead_attachments: list[MediaItem] | None
+) -> list[MediaItem] | None:
+    """The files this turn runs on, as :func:`turn_text` gathers its text.
+
+    Under ``deliver="one"`` they are the lead's own. Under ``deliver="all"`` they are the superseded records' files then
+    the batch's, in acceptance order; ``None`` where none carried a file.
+    """
+    if route.overlap.deliver != "all":
+        return lead_attachments
+    files = [item for r in [*batch.superseded, *batch.members] for item in r.inbound_attachments or []]
+    return files or None
 
 
 # -- the cancel marker + watcher ---------------------------------------------

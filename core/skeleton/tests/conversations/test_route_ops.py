@@ -691,37 +691,54 @@ async def test_create_rejects_a_reply_expr_reading_an_undeclared_variable(wired)
         )
 
 
-async def test_create_refuses_a_door_expr_on_an_agent_target(wired):
+async def test_create_refuses_a_tool_target_only_expr_on_an_agent_target(wired):
     with pytest.raises(
         BadRequestError,
         match=r"^invalid conversation route: (?s:.*)conversation route chat targets an agent; "
-        r"start_expr and reply_expr can only shape a tool target's turn",
+        r"resume_expr and extras_expr can only shape a tool target's turn",
     ):
         await ops.create_conversation_route(
             route_name="chat",
             door="api:conversations-messages",
             target_kind="agent",
             target_name="relay",
-            start_expr=TemplatedText(content="{user_message: {content: .message}}"),
-            reply_expr=TemplatedText(content=".reply"),
+            start_expr=TemplatedText(content="{text: .message}"),
+            resume_expr=TemplatedText(content="null"),
+            extras_expr=TemplatedText(content="{}"),
+            reply_expr=TemplatedText(content=".text"),
             runs_as="svc",
             callback_url="https://example.com/cb",
         )
     assert "chat" not in wired.rows
 
 
-async def test_create_refuses_a_door_expr_on_a_session_target(wired, monkeypatch):
+async def test_create_stores_a_start_and_a_reply_expr_on_an_agent_target(wired):
+    await ops.create_conversation_route(
+        route_name="chat",
+        door="api:conversations-messages",
+        target_kind="agent",
+        target_name="relay",
+        start_expr=TemplatedText(content="{text: .message}"),
+        reply_expr=TemplatedText(content=".text"),
+        runs_as="svc",
+        callback_url="https://example.com/cb",
+    )
+    assert wired.rows["chat"].start_expr == TemplatedText(content="{text: .message}")
+    assert wired.rows["chat"].reply_expr == TemplatedText(content=".text")
+
+
+async def test_create_refuses_a_tool_target_only_expr_on_a_session_target(wired, monkeypatch):
     sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
     with pytest.raises(
         BadRequestError,
-        match=r"conversation route chat targets a session; start_expr can only shape a tool target's turn",
+        match=r"conversation route chat targets a session; cancel_expr can only shape a tool target's turn",
     ):
         await ops.create_conversation_route(
             route_name="chat",
             door="api:conversations-messages",
             target_kind="session",
             target_name="s-1",
-            start_expr=TemplatedText(content="{message: .message}"),
+            cancel_expr=TemplatedText(content="null"),
             runs_as="svc",
             callback_url="https://example.com/cb",
         )
@@ -1898,12 +1915,12 @@ def test_the_http_door_answers_a_400_for_a_door_expr_on_an_agent_target(wired):
             "target_name": "relay",
             "runs_as": "svc",
             "callback_url": "https://example.com/cb",
-            "start_expr": {"content": "{message: .message}"},
+            "extras_expr": {"content": "{}"},
         },
     )
     assert response.status_code == 400
     assert (
-        "conversation route chat targets an agent; start_expr can only shape a tool target's turn"
+        "conversation route chat targets an agent; extras_expr can only shape a tool target's turn"
         in response.json()["error"]
     )
     assert wired.rows == {}

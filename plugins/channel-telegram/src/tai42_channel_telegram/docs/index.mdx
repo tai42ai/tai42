@@ -154,8 +154,10 @@ the ids and addresses it records:
 A message sent as a reply carries `reply_to_message.message_id`, the id of the message it
 quotes in the same chat. The channel hands that id to the platform beside the message, and
 the platform resolves it against the conversation's own records into a typed `reply_to`
-(`{message_id, status, text}`): a `tool` target reads it in its payload; an `agent` or
-`session` target's session reads the message alone. An inline-keyboard tap is a reply to the
+(`{message_id, status, text}`) on the turn's payload, which a route's `start_expr` reads on
+every target kind; with no `start_expr`, an `agent` or `session` target's session reads the
+default input — the turn's messages and the thread's missed lines as `unseen` — and no `reply_to`.
+An inline-keyboard tap is a reply to the
 message holding the keyboard.
 A message posted in a forum topic, whose `reply_to_message` Telegram fills with the topic's
 first message, is a reply only when the participant replied to another message. A reply to a

@@ -22,6 +22,8 @@ from tai42_contract.conversations import (
     TurnSupersededError,
     current_conversation_turn,
 )
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.sessions import SessionInput
 from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
@@ -33,12 +35,13 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.conversations.turn.payload import turn_payload
 
 from .conftest import (
     NO_REPLY_WINDOW,
     NO_UNSEEN,
     BlockingTool,
+    DeclaresNoRunKind,
     EchoTool,
     FakeChannel,
     FakeManager,
@@ -266,6 +269,94 @@ async def test_settle_window_rides_a_burst_into_one_turn(conversations_env, monk
     assert (await _record(id3)).delivery_status is DeliveryStatus.MERGED
 
 
+_PHOTO = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+_SERVED_PHOTO_ID = "p" * 43
+_SERVED_PHOTO = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{_SERVED_PHOTO_ID}")
+
+
+async def _accept_photo(pid: str, *, photo: MediaItem = _PHOTO) -> str:
+    return await turn_module.accept(
+        "twilio",
+        _OUR,
+        _ADDR,
+        _ADDR,
+        "[photo]",
+        pid,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+        attachments=[photo],
+    )
+
+
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
+async def test_a_text_then_a_photo_inside_the_window_are_one_turn_whose_program_reads_both_in_order(
+    conversations_env, monkeypatch
+):
+    tools = _wire_tool(monkeypatch, lambda kw: "ok")
+    route = _tool_route(OverlapPolicy(deliver="all", settle_seconds=1), start_expr=".")
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+
+    await _accept("one", "P1")
+    await asyncio.sleep(0.2)
+    await _accept_photo("P2")
+    await _settle()
+
+    (call,) = tools.calls
+    captured = call["arguments"]
+    assert captured["message"] == "one\n\n[photo]"
+    assert captured["attachments"] == [_PHOTO.model_dump(mode="json")]
+    assert [(m["text"], m.get("attachments")) for m in captured["messages"]] == [
+        ("one", None),
+        ("[photo]", [_PHOTO.model_dump(mode="json")]),
+    ]
+
+
+@pytest.mark.usefixtures("jq_on_the_loop")
+@in_virtual_time
+async def test_a_text_then_a_photo_inside_the_window_are_one_session_input_with_both_in_order(
+    conversations_env, monkeypatch
+):
+    from tai42_skeleton.conversations.turn import session_turn as session_turn_module
+
+    bodies: list[SessionInput] = []
+
+    async def _deliver(session_id, body, *, reply_to, input_id):
+        bodies.append(body)
+        return {"input_id": input_id}
+
+    route = _echo_route(OverlapPolicy(deliver="all", settle_seconds=1)).model_copy(
+        update={"target_kind": "session", "target_name": "s-1"}
+    )
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    monkeypatch.setattr(session_turn_module, "deliver_input", _deliver)
+
+    await _accept("one", "P1")
+    await asyncio.sleep(0.2)
+    await _accept_photo("P2", photo=_SERVED_PHOTO)
+    await _settle()
+
+    assert bodies == [SessionInput(text="one\n\n[photo]", attachments=[_SERVED_PHOTO_ID])]
+
+
+def test_the_turn_s_files_are_the_gathered_messages_in_order_under_deliver_all_and_the_lead_s_under_one():
+    lead = _msg_record("m2", 2.0, "two").model_copy(update={"inbound_attachments": [_PHOTO]})
+    follower = _msg_record("m3", 3.0, "three")
+    dropped = _msg_record("m1", 1.0, "one").model_copy(update={"inbound_attachments": [_PHOTO, _PHOTO]})
+    batch = overlap_module.Batch(lead=lead, members=[lead, follower], superseded=[dropped])
+    lead_files = [_PHOTO]
+
+    gathered = overlap_module.turn_attachments(_tool_route(OverlapPolicy(deliver="all")), batch, lead_files)
+    alone = overlap_module.turn_attachments(_tool_route(OverlapPolicy()), batch, lead_files)
+    none = overlap_module.turn_attachments(
+        _tool_route(OverlapPolicy(deliver="all")), overlap_module.Batch(lead=follower, members=[follower]), None
+    )
+
+    assert gathered == [_PHOTO, _PHOTO, _PHOTO]
+    assert alone is lead_files
+    assert none is None
+
+
 @pytest.mark.usefixtures("jq_on_the_loop")
 @in_virtual_time
 async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_live(conversations_env, monkeypatch):
@@ -427,7 +518,7 @@ async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(conversat
     assert conversations_env._strings.get(settings.keyspace.overlap_cancel_key(thread_id)) is None
 
 
-class _BlockingTools:
+class _BlockingTools(DeclaresNoRunKind):
     """A tool registry whose ``run_tool`` blocks until released — so a participant message can be
     accepted on the thread while a tool (here an event) turn is genuinely in flight."""
 
@@ -678,7 +769,7 @@ def test_the_tool_payload_carries_messages_and_superseded_under_deliver_all():
     dropped = _msg_record("m1", 1.0, "one")
     batch = overlap_module.Batch(lead=lead, members=[lead, follower], superseded=[dropped])
 
-    payload = tool_turn_module._tool_payload(
+    payload = turn_payload(
         route,
         "one\n\ntwo\n\nthree",
         _ADDR,
@@ -708,7 +799,7 @@ def test_the_tool_payload_is_byte_identical_under_deliver_one():
     lead = _msg_record("m1", 1.0, "one")
     batch = overlap_module.Batch(lead=lead, members=[lead])
 
-    payload = tool_turn_module._tool_payload(
+    payload = turn_payload(
         route,
         "one",
         _ADDR,

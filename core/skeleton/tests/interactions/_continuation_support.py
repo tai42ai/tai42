@@ -19,6 +19,7 @@ from tai42_contract.interactions import (
     AnswerFormat,
     DeliveryAddress,
     InteractionRequest,
+    InteractionResponse,
     SuspendedInteraction,
     current_caller_ask_landing,
 )
@@ -33,10 +34,12 @@ from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
+from tai42_skeleton.interactions import drive_end as drive_end_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.runs.chokepoint import get_resume_lineage
@@ -66,6 +69,9 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     monkeypatch.setattr(kill_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(kill_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    # A drive's end reads its run's taken-down mark on its own client.
+    monkeypatch.setattr(drive_end_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(drive_end_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)
@@ -200,10 +206,14 @@ async def await_continuation_tasks() -> None:
                 raise outcome
 
 
-async def seed_due(store, fake, iid, *, answer=None, first_attempt_at_ms=0, answered_by="alice") -> None:
+async def seed_due(
+    store, fake, iid, *, answer=None, first_attempt_at_ms=0, answered_by="alice", deadline_ms=None
+) -> None:
     # Seed a durable continuation-due record + its index member directly (the shape the
     # atomic claim writes), for redelivery tests that drive the reaper machinery without
-    # a full answer round trip.
+    # a full answer round trip. Its resume is owed by ``deadline_ms``, a day out when not given.
+    if deadline_ms is None:
+        deadline_ms = int(datetime.now(UTC).timestamp() * 1000) + 86_400_000
     await fake.hset(
         store.continuation_due_key(iid),
         mapping={
@@ -213,9 +223,60 @@ async def seed_due(store, fake, iid, *, answer=None, first_attempt_at_ms=0, answ
             "answer": json.dumps(answer),
             "answered_by": answered_by,
             "attempts": "0",
+            "deadline_ms": str(deadline_ms),
         },
     )
     await fake.zadd(store.continuation_due_index_key, {iid: first_attempt_at_ms})
+
+
+async def owe_continuation(
+    wired,
+    request: InteractionRequest,
+    *,
+    fingerprint: str | None = None,
+    first_attempt_at_ms: int = 0,
+    deadline_ms: int | None = None,
+) -> ContinuationDue:
+    """Park ``request``, then owe its resume (:func:`owe_parked_continuation`); return its continuation-due record."""
+    await wired.store.add(
+        wired.fake,
+        request,
+        idle_ttl=86400,
+        continuation_fingerprint=fingerprint,
+        delivery=request.delivery,
+        run_delivery_id=request.run_delivery_id,
+    )
+    return await owe_parked_continuation(
+        wired, request, first_attempt_at_ms=first_attempt_at_ms, deadline_ms=deadline_ms
+    )
+
+
+async def owe_parked_continuation(
+    wired, request: InteractionRequest, *, first_attempt_at_ms: int = 0, deadline_ms: int | None = None
+) -> ContinuationDue:
+    """Claim the answer of the parked ``request`` and age its state hash out; return its continuation-due record.
+
+    The record is due at ``first_attempt_at_ms``; its ``deadline_ms`` is rewritten where given. It is
+    read back through the reaper's claim, its next attempt then put back.
+    """
+    iid = request.interaction_id
+    now = datetime.now(UTC)
+    response = InteractionResponse(interaction_id=iid, answer="y", answered_by="op", answered_at=now)
+    assert await wired.store.record_answer(
+        wired.fake,
+        response,
+        request.group_id,
+        60,
+        continuation_horizon=wired.settings.idle_ttl_seconds,
+        continuation_first_attempt_at_ms=int(now.timestamp() * 1000) - 1000,
+    )
+    await wired.fake.delete(wired.store.state_key(iid))
+    if deadline_ms is not None:
+        await wired.fake.hset(wired.store.continuation_due_key(iid), "deadline_ms", str(deadline_ms))
+    due = await wired.store.claim_continuation_retry(wired.fake, iid, now, 0, 0)
+    assert isinstance(due, ContinuationDue)
+    await wired.fake.zadd(wired.store.continuation_due_index_key, {iid: first_attempt_at_ms})
+    return due
 
 
 async def drive_resumed_run(

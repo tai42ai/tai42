@@ -465,6 +465,9 @@ class FakeRecordRedis:
         await asyncio.sleep(0)
         return value
 
+    async def hexists(self, key: str, field: str) -> int:
+        return int(field in self._hashes.get(key, {}))
+
     async def hset(self, key: str, field: str, value: str) -> int:
         target = self._hashes.setdefault(key, {})
         is_new = field not in target

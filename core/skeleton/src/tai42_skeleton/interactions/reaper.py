@@ -22,6 +22,7 @@ from redis.asyncio import Redis
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, InteractionRequest, InteractionResponse
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.interactions.park_index import DriveInProgressError
 
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.hooks.platform_events import emit_platform_event
@@ -32,15 +33,22 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     dispatch_continuation,
     redeliver_continuation,
 )
-from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup
-from tai42_skeleton.interactions.kill import EXPIRY_KILL_REASON, kill_park, redeliver_kill
+from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup, fire_and_deliver_resume_at_bound
+from tai42_skeleton.interactions.kill import (
+    EXPIRY_KILL_REASON,
+    fire_and_deliver_kill_at_bound,
+    kill_park,
+    redeliver_kill,
+)
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import (
     CONTINUATION_DROPPED,
     KILL_ACT_ON_PENDING,
     KILL_DROPPED,
     SETTLE_DROPPED,
+    ContinuationDue,
     InteractionStore,
+    KillDue,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,10 +59,14 @@ logger = logging.getLogger(__name__)
 # expiry continuation the reaper fires — it never perturbs the claim/continuation flow.
 ASK_EXPIRED_UNANSWERED_EVENT_TOPIC = "interactions_ask_expired_unanswered"
 
-# The platform-event topic emitted ONCE when a whole-run kill is PERMANENTLY abandoned — the
-# kill-due reaper leg dropped its record past the give-up deadline with the driver teardown still
-# failing, so no door terminal is ever committed. Best-effort, like the expiry event.
+# The platform-event topic emitted ONCE when a kill whose attempts never completed is closed at its
+# bound — the lineage fired and the terminal delivered by the platform — or when its record aged out
+# first (nothing delivered, ``run_delivery_id`` null). Best-effort, like the expiry event.
 KILL_ABANDONED_EVENT_TOPIC = "interactions_kill_abandoned"
+
+# The platform-event topic emitted ONCE when a resume never driven, whose give-up never completed, is
+# closed at its bound, or when its record aged out first (``run_delivery_id`` null). Best-effort.
+RESUME_ABANDONED_EVENT_TOPIC = "interactions_resume_abandoned"
 
 # The platform-event topic emitted ONCE when a waiting outcome is dropped UNTAKEN — the retention
 # sweep found it older than the retention horizon with no subject owner having taken the resumed
@@ -205,13 +217,13 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
     # floors to 1s. The claim also drops the expiry-index member and, ATOMICALLY,
     # enqueues the durable continuation-due record.
     reply_ttl = max(1, int((state.request.timeout_at - now).total_seconds()))
-    due_ttl, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
+    due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
     claimed = await store.record_answer(
         r,
         response,
         state.group_id,
         reply_ttl,
-        continuation_due_ttl=due_ttl,
+        continuation_horizon=due_horizon,
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
     if claimed:
@@ -228,15 +240,28 @@ async def _reap_one_expired_park(r: Redis, store: InteractionStore, interaction_
     return False
 
 
-async def redeliver_due_continuations_once() -> int:
-    """Run one redelivery pass, re-firing every due continuation-due record; return how many redelivered.
+async def _move_record_deadline(r: Redis, store: InteractionStore, due: ContinuationDue | KillDue) -> None:
+    """An attempt on ``due`` met a live drive: move its deadline one horizon on, and do nothing else."""
+    logger.info("interaction %s: a live drive turned its owed attempt away; its deadline moves", due.interaction_id)
+    await store.mark_drive_alive(r, due, interactions_settings().idle_ttl_seconds)
 
-    These are resolves that were durably recorded but whose ``run_tool`` never returned — a
-    worker crash after the claim, or an ordering race in which the resume tool raised because
-    its target state was not yet persisted (so its record was never cleared). Each redelivery
-    advances the record's backoff atomically before firing, so concurrent passes don't storm
-    the same record; a healthy fire clears it. A no-op (returns 0) when the interactions store
-    is unconfigured.
+
+def _now_ms() -> int:
+    return int(datetime.now(UTC).timestamp() * 1000)
+
+
+async def redeliver_due_continuations_once() -> int:
+    """Run one pass over every due continuation-due record; return how many resumes it redelivered.
+
+    Each due record is claimed with an advancing backoff and returned whole. Before its
+    ``deadline_ms`` its resume is redelivered (``redeliver_continuation``). Past it, the give-up stage
+    opens once (``giveup_since``, the backoff restarting at its base) and :func:`deliver_park_giveup`
+    is attempted off the record: a live drive (``DriveInProgressError``) moves the deadline and
+    nothing else happens; any other raise is logged. Then, the record standing and now at or past
+    its deadline plus one horizon, the resume's dead letter closes it (:func:`_close_resume_at_bound`).
+    A record that aged out (``CONTINUATION_DROPPED``) is logged at error and stated once as
+    ``interactions_resume_abandoned`` with no run id. A no-op (returns 0) when the interactions
+    store is unconfigured.
     """
     if not interactions_store_configured():
         return 0
@@ -244,42 +269,12 @@ async def redeliver_due_continuations_once() -> int:
     redelivered = 0
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         now = datetime.now(UTC)
-        backoff_base_ms = int(interactions_settings().redelivery_delay_seconds * 1000)
-        # Cap the backoff at the record's own TTL — retrying past its lifetime is
-        # pointless (the record would have TTL-expired and been reconciled off).
-        backoff_cap_ms = interactions_settings().idle_ttl_seconds * 1000
         for interaction_id in await store.due_continuations(r, now):
             # Guard each member: one poison record must not abort the whole pass and
             # starve the rest. Log loudly, continue.
             try:
-                due = await store.claim_continuation_retry(r, interaction_id, now, backoff_base_ms, backoff_cap_ms)
-                if due is None:
-                    # Not (or no longer) due: cleared or re-claimed this window by a
-                    # racing pass. Nothing to fire.
-                    continue
-                if due is CONTINUATION_DROPPED:
-                    # The record TTL-expired past its retention horizon and was
-                    # reconciled off the index: a PERMANENT give-up — no redelivery will
-                    # ever re-drive this resume. Surface it loudly, once, at the terminus.
-                    logger.error(
-                        "resume for interaction %s permanently dropped after exhausting "
-                        "its retention horizon; its continuation will never re-drive",
-                        interaction_id,
-                    )
-                    # The parking driver ends the park through the routing it captured (a chained
-                    # caller, a parent run), else the PLATFORM delivers the run's single FAILED
-                    # itself, off the interaction's stored delivery, keyed by the run's
-                    # ``completion_id`` so it dedupes against any FAILED already delivered. The
-                    # interaction's own state carries the durable ``delivery`` and the park's
-                    # captured key fingerprint; when it has aged out there is no address left to
-                    # deliver to, so the loud drop above stands alone.
-                    state = await store.get_state(r, interaction_id)
-                    if state is not None:
-                        fingerprint = await store.continuation_fingerprint(r, interaction_id)
-                        await deliver_park_giveup(store, state.request, fingerprint=fingerprint)
-                    continue
-                redeliver_continuation(store, due)
-                redelivered += 1
+                if await _redeliver_one_continuation(r, store, interaction_id, now):
+                    redelivered += 1
             except Exception:
                 logger.error(
                     "interactions reaper failed redelivering continuation %s; skipping it this pass",
@@ -289,75 +284,179 @@ async def redeliver_due_continuations_once() -> int:
     return redelivered
 
 
-async def _emit_kill_abandoned(interaction_id: str, run_delivery_id: str | None) -> None:
-    """Emit ``interactions_kill_abandoned`` ONCE for a permanently-abandoned whole-run kill.
+async def _redeliver_one_continuation(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
+    """Claim one due continuation-due record and act on it; return whether its resume was redelivered."""
+    settings = interactions_settings()
+    backoff_base_ms = int(settings.redelivery_delay_seconds * 1000)
+    horizon_ms = settings.idle_ttl_seconds * 1000
+    due = await store.claim_continuation_retry(r, interaction_id, now, backoff_base_ms, horizon_ms)
+    if due is None:
+        return False
+    if due is CONTINUATION_DROPPED:
+        logger.error(
+            "resume for interaction %s abandoned: its continuation-due record aged out before it was closed; "
+            "nothing is delivered",
+            interaction_id,
+        )
+        await _emit_resume_abandoned(interaction_id, None)
+        return False
+    now_ms = int(now.timestamp() * 1000)
+    if due.giveup_since is None and now_ms < due.deadline_ms:
+        redeliver_continuation(store, due)
+        return True
+    if due.giveup_since is None:
+        await store.open_continuation_giveup(r, interaction_id, now_ms + backoff_base_ms)
+    try:
+        await deliver_park_giveup(store, due)
+    except DriveInProgressError:
+        await _move_record_deadline(r, store, due)
+        return False
+    except Exception:
+        logger.error(
+            "give-up of interaction %s failed; its record stands for the next attempt", interaction_id, exc_info=True
+        )
+    if await store.continuation_due_present(r, interaction_id) and _now_ms() >= due.deadline_ms + horizon_ms:
+        await _close_resume_at_bound(r, store, due)
+    return False
+
+
+async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: ContinuationDue) -> None:
+    """Close the resume at its bound: its dead letter (:func:`fire_and_deliver_resume_at_bound`), its event, its clear.
+
+    A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
+    moves and nothing else happens this pass. Then ``interactions_resume_abandoned`` is emitted, an
+    error line is logged and the record is cleared. A raise at or after the delivery makes the record
+    due at once, so the next pass repeats the close, and propagates.
+    """
+    try:
+        await fire_and_deliver_resume_at_bound(store, due)
+        await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
+        logger.error(
+            "resume for interaction %s (run %s) abandoned at its bound: it was never driven and its give-up never "
+            "completed; the platform closed it",
+            due.interaction_id,
+            due.run_delivery_id,
+        )
+        await store.clear_continuation_due(r, due.interaction_id)
+    except DriveInProgressError:
+        await _move_record_deadline(r, store, due)
+    except Exception:
+        await store.make_owed_record_due_now(r, due)
+        raise
+
+
+async def _emit_resume_abandoned(interaction_id: str, run_delivery_id: str | None) -> None:
+    """Emit ``interactions_resume_abandoned`` ONCE for a resume closed at its bound or aged out.
 
     Best-effort through ``emit_platform_event``, so it never perturbs the reaper pass.
-    ``run_delivery_id`` is the killed run's identity read off the kill-due record at give-up;
-    it is ``None`` only when the record itself had already aged out (the ancient-orphan reconcile).
+    ``run_delivery_id`` is ``None`` for a park with no run and where the record itself aged out.
+    """
+    payload = {"interaction_id": interaction_id, "run_delivery_id": run_delivery_id}
+    await emit_platform_event(
+        RESUME_ABANDONED_EVENT_TOPIC, payload, failure_desc=f"for abandoned resume {interaction_id}"
+    )
+
+
+async def _emit_kill_abandoned(interaction_id: str, run_delivery_id: str | None) -> None:
+    """Emit ``interactions_kill_abandoned`` ONCE for a kill closed at its bound or aged out.
+
+    Best-effort through ``emit_platform_event``, so it never perturbs the reaper pass.
+    ``run_delivery_id`` is the killed run's identity read off the kill-due record; it is ``None``
+    only when the record itself had already aged out.
     """
     payload = {"interaction_id": interaction_id, "run_delivery_id": run_delivery_id}
     await emit_platform_event(KILL_ABANDONED_EVENT_TOPIC, payload, failure_desc=f"for abandoned kill {interaction_id}")
 
 
 async def redeliver_due_kills_once() -> int:
-    """Run one kill-due redelivery pass, re-firing every due kill-due record; return how many redelivered.
+    """Run one pass over every due kill-due record; return how many kill attempts it made.
 
-    A kill-due record stands until its driver teardown returned AND the run's terminal delivery
-    committed — a worker crash between them, or a driver teardown that keeps raising (its ancestor
-    not yet torn down), leaves it. Each due member is claimed with an advancing backoff, then either
-    redelivered (fire the teardown + the run's recorded terminal, deduped by the run's
-    ``completion_id``) or,
-    once past its give-up deadline with the teardown still failing, PERMANENTLY abandoned: logged at
-    error, ``interactions_kill_abandoned`` emitted once carrying the killed run's
-    ``{interaction_id, run_delivery_id}``, the record cleared, and NO door terminal committed (its
-    clear condition never held). A no-op (returns 0) when the interactions store is unconfigured.
+    Each due record is claimed with an advancing backoff and redelivered (:func:`redeliver_kill`:
+    the run's parks revoked, the keys fired, the run's recorded terminal delivered, deduped by the
+    run's ``completion_id``); a raise before the handlers is logged and the attempt counts. A live
+    drive moves the record's deadline and nothing else happens. Otherwise, read after the attempt,
+    the record standing and now at or past its ``deadline_ms``, the kill's dead letter closes it
+    (:func:`_close_kill_at_bound`). A record that aged out (``KILL_DROPPED``) is logged at error and
+    stated once as ``interactions_kill_abandoned`` with no run id. A no-op (returns 0) when the
+    interactions store is unconfigured.
     """
     if not interactions_store_configured():
         return 0
     store = InteractionStore(interactions_settings().key_prefix)
-    redelivered = 0
+    attempted = 0
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         now = datetime.now(UTC)
-        now_ms = int(now.timestamp() * 1000)
-        backoff_base_ms = int(interactions_settings().redelivery_delay_seconds * 1000)
-        backoff_cap_ms = interactions_settings().idle_ttl_seconds * 1000
         for interaction_id in await store.due_kills(r, now):
             # Guard each member: one poison kill must not abort the whole pass. Log loudly, continue.
             try:
-                due = await store.claim_kill_retry(r, interaction_id, now, backoff_base_ms, backoff_cap_ms)
-                if due is None:
-                    continue
-                if due is KILL_DROPPED:
-                    # The kill-due record TTL-expired past its backstop; only the orphan index
-                    # member remained. Reconciled off by the claim — surface it, run identity gone.
-                    logger.error(
-                        "whole-run kill for interaction %s permanently abandoned (its kill-due record aged out); "
-                        "no door terminal was committed",
-                        interaction_id,
-                    )
-                    await _emit_kill_abandoned(interaction_id, None)
-                    continue
-                if now_ms >= due.deadline_ms:
-                    # Past the give-up deadline with the driver teardown still failing: drop it
-                    # loudly, once, committing no door terminal (the ancestor was never torn down).
-                    logger.error(
-                        "whole-run kill for interaction %s permanently abandoned after exhausting its "
-                        "retention horizon; its teardown never completed and no door terminal was committed",
-                        interaction_id,
-                    )
-                    await _emit_kill_abandoned(interaction_id, due.run_delivery_id)
-                    await store.clear_kill_due(r, interaction_id)
-                    continue
-                await redeliver_kill(store, due)
-                redelivered += 1
+                if await _redeliver_one_kill(r, store, interaction_id, now):
+                    attempted += 1
             except Exception:
                 logger.error(
                     "interactions kill reaper failed redelivering kill %s; skipping it this pass",
                     interaction_id,
                     exc_info=True,
                 )
-    return redelivered
+    return attempted
+
+
+async def _redeliver_one_kill(r: Redis, store: InteractionStore, interaction_id: str, now: datetime) -> bool:
+    """Claim one due kill-due record and attempt it; return whether an attempt was made."""
+    settings = interactions_settings()
+    backoff_base_ms = int(settings.redelivery_delay_seconds * 1000)
+    due = await store.claim_kill_retry(r, interaction_id, now, backoff_base_ms, settings.idle_ttl_seconds * 1000)
+    if due is None:
+        return False
+    if due is KILL_DROPPED:
+        logger.error(
+            "whole-run kill for interaction %s abandoned: its kill-due record aged out before it was closed; "
+            "no door terminal was committed",
+            interaction_id,
+        )
+        await _emit_kill_abandoned(interaction_id, None)
+        return False
+    try:
+        alive = await redeliver_kill(store, due)
+    except Exception:
+        logger.error(
+            "whole-run kill for interaction %s failed before its handlers were asked; the attempt counts",
+            interaction_id,
+            exc_info=True,
+        )
+        alive = False
+    if alive:
+        await _move_record_deadline(r, store, due)
+        return True
+    standing = await store.read_kill_due(r, interaction_id)
+    if standing is not None and _now_ms() >= standing.deadline_ms:
+        await _close_kill_at_bound(r, store, standing)
+    return True
+
+
+async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) -> None:
+    """Close the kill at its bound: its dead letter (:func:`fire_and_deliver_kill_at_bound`), its event, its clear.
+
+    A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
+    moves and nothing else happens this pass. Then ``interactions_kill_abandoned`` is emitted, an
+    error line is logged and the record is cleared. A raise at or after the delivery makes the record
+    due at once, so the next pass repeats the close, and propagates.
+    """
+    try:
+        await fire_and_deliver_kill_at_bound(store, due)
+        await _emit_kill_abandoned(due.interaction_id, due.run_delivery_id)
+        logger.error(
+            "whole-run kill for interaction %s (run %s) closed at its bound: its attempts never completed; the "
+            "platform fired its lineage and delivered its %s terminal",
+            due.interaction_id,
+            due.run_delivery_id,
+            due.terminal,
+        )
+        await store.clear_kill_due(r, due.interaction_id)
+    except DriveInProgressError:
+        await _move_record_deadline(r, store, due)
+    except Exception:
+        await store.make_owed_record_due_now(r, due)
+        raise
 
 
 async def redeliver_due_settles_once() -> int:
@@ -497,8 +596,9 @@ async def run_expiry_reaper_loop() -> None:
 
     Each pass sleeps the configured interval, then (1) resolves every due async park by
     expiry, (2) redelivers every stale continuation-due record whose ``run_tool``
-    never returned, (3) redelivers every stale kill-due record whose teardown or terminal
-    delivery never committed, (4) completes every channel settle still owed, and (5) drops every
+    never returned, gives it up past its deadline and closes it at its bound, (3) redelivers every
+    stale kill-due record whose teardown or terminal delivery never committed and closes it at its
+    bound, (4) completes every channel settle still owed, and (5) drops every
     waiting outcome no subject owner took past the retention horizon. A per-pass error is logged
     loudly and the loop survives to the next interval — a silently dead reaper would strand every
     async park past its expiry, every crash-orphaned resume, every half-finished kill, every owed

@@ -1,8 +1,8 @@
 """The give-up handler seam: the driver that parked a run tells its waiter when the park ends in a failure.
 
-A park is given up for one of two causes: the platform abandons an answered park (its
-continuation-due record outlived the redelivery horizon), or a preset's output stage refuses the
-answer before the driver's continuation receives it. The waiter to tell is the one the parking
+A park is given up for one of two causes: the platform abandons an answered park (its resume was
+never run within the horizon), or a preset's output stage refuses the answer before the driver's
+continuation receives it. The waiter to tell is the one the parking
 DRIVER captured for that park. The caller that knows the cause names the interaction and hands
 the typed :class:`ParkGiveUpFailure`; each driver that parks registers one handler, reads its own
 record of that interaction, runs its own failed-terminal epilogue with that failure and returns
@@ -30,8 +30,8 @@ __all__ = [
 class ParkGiveUpOutcome(NamedTuple):
     """The outermost outcome of a run whose park its driver gave up, for the platform to deliver.
 
-    The park was given up because the platform abandoned it past the redelivery horizon, or
-    because a preset's output stage refused its answer.
+    The park was given up because its resume was never run within the horizon, or because a
+    preset's output stage refused its answer.
     """
 
     result: Any

@@ -4,19 +4,43 @@ it answers and driven through the route's answer delivery before the send return
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import pytest
-from tai42_contract.conversations import ReplyTexts
+from tai42_contract.conversations import ReplyTexts, channel_door
+from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations import session_replies as session_replies_module
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, send_session_reply
 from tai42_skeleton.sessions.address_reply import SessionReply
 
-from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire
+from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire, create_record
+from .thread_records import (
+    ADDRESS,
+    IDENTITY,
+    THREAD,
+    THREAD_BASE_EPOCH,
+    client_record,
+    operator_record,
+    send_record,
+    started_record,
+)
 
 pytestmark = pytest.mark.usefixtures("conversations_env")
 
-_ADDRESS = "+15550002222"
+
+@pytest.fixture(autouse=True)
+def queued(monkeypatch) -> set[str]:
+    """The ids of the route's records whose inputs wait on the session's queue: none unless a case adds them."""
+    ids: set[str] = set()
+
+    async def _queued(session_id: str) -> frozenset[str]:
+        return frozenset(ids)
+
+    monkeypatch.setattr(session_replies_module, "queued_input_messages", _queued)
+    return ids
 
 
 def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
@@ -25,7 +49,7 @@ def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
     return SessionReply(
         reply_id=reply_id,
         route_name="line",
-        address=_ADDRESS,
+        address=ADDRESS,
         text=text,  # type: ignore[arg-type]
         session_id=fields.pop("session_id", None if text is None else "s1"),  # type: ignore[arg-type]
         **fields,  # type: ignore[arg-type]
@@ -47,11 +71,11 @@ async def test_a_text_is_minted_as_an_operator_record_and_delivered_from_the_rou
         False,
     )
     assert (record.answer_status, record.answer, record.inbound_text) == ("answered", "the answer", "")
-    assert (record.route_name, record.client_address, record.thread_id) == ("line", _ADDRESS, f"bridge:line:{_ADDRESS}")
+    assert (record.route_name, record.client_address, record.thread_id) == ("line", ADDRESS, THREAD)
     assert record.engine_originated is False
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert [(sent.message, sent.recipient, sent.sender_identity) for sent in channel.sends] == [
-        ("the answer", _ADDRESS, "+15550001111")
+        ("the answer", ADDRESS, IDENTITY)
     ]
 
 
@@ -148,3 +172,160 @@ async def test_a_line_names_no_session_and_no_turn(monkeypatch):
     record = await _store().get_record("session-s1-input-i1")
     assert record is not None
     assert (record.turn_message_id, record.target_kind, record.target_name) == (None, None, None)
+
+
+# -- the route's reply program ----------------------------------------------------------------------
+
+
+def _message(message_id: str) -> ConversationRecord:
+    """The route's record of a message delivered to the session ``s1``."""
+    return ConversationRecord(
+        message_id=message_id,
+        route_name="line",
+        door=channel_door("twilio"),
+        thread_id=THREAD,
+        client_address=ADDRESS,
+        our_identity=IDENTITY,
+        provider_message_id=f"P-{message_id}",
+        origin="client",
+        inbound_text="hi",
+        target_kind="session",
+        target_name="s1",
+        target_action="none",
+        reply_pending=True,
+        delivery_status=DeliveryStatus.SILENT,
+        created_at=1_700_000_000.0,
+        updated_at=1_700_000_000.0,
+    )
+
+
+def _programmed(reply_expr: str) -> FakeManager:
+    """The ``line`` route of the session ``s1`` with ``reply_expr`` as its reply program."""
+    route = _channel_route(target_kind="session").model_copy(
+        update={"target_name": "s1", "reply_expr": TemplatedText(content=reply_expr)}
+    )
+    return FakeManager(route)
+
+
+async def test_a_reply_program_builds_the_reply_s_parts_over_its_text_and_structured_output(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, _programmed('["\\(.text)", "n=\\(.structured.n)"]'), channel)
+
+    await send_session_reply(_reply(structured={"n": 3}))
+    await _settle()
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert (record.answer_status, record.answer) == ("answered", "the answer\n\nn=3")
+    assert [sent.message for sent in channel.sends] == ["the answer", "n=3"]
+
+
+async def test_a_reply_program_reads_the_turn_rebuilt_from_the_route_s_record_of_the_message(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, _programmed('"\\(.text) on \\($turn.id // "no turn")"'), channel)
+    await create_record(_store(), _message("m-1"))
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+    await send_session_reply(_reply("session-s1-9", engine_originated=True))
+    await _settle()
+
+    assert [sent.message for sent in channel.sends] == ["the answer on m-1", "the answer on no turn"]
+
+
+async def test_a_reply_program_reads_the_session_s_own_read_of_the_thread_as_of_the_reply(
+    conversations_env, monkeypatch, queued
+):
+    conversations_env.seed_route("line")
+    channel = FakeChannel()
+    _wire(
+        monkeypatch,
+        _programmed(
+            '"lines=\\([$turn.lines[].content] | join("|")) unseen=\\([$turn.unseen.entries[].id] | join(","))"'
+        ),
+        channel,
+    )
+    for record in (
+        client_record("c0", THREAD_BASE_EPOCH, status="error", target=("session", "s1"), target_action="none"),
+        started_record("m-1", THREAD_BASE_EPOCH + 1, session="s1"),
+        send_record("ask", THREAD_BASE_EPOCH + 2, session="s1"),
+        client_record("q", THREAD_BASE_EPOCH + 3, status="silent", target=("session", "s1"), target_action="none"),
+        operator_record("op", THREAD_BASE_EPOCH + 4, operator_send=True),
+    ):
+        await create_record(_store(), record)
+    queued.add("q")
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+    await _settle()
+
+    assert [sent.message for sent in channel.sends] == ["lines=line op unseen=op"]
+
+
+async def test_a_reply_program_s_null_sends_nothing_and_its_record_names_no_turn(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, _programmed("null"), channel)
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+    await _settle()
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert (record.delivery_status, record.answer_status, record.answer) == (DeliveryStatus.SILENT, None, None)
+    assert (record.turn_message_id, record.target_kind, record.target_name) == (None, "session", "s1")
+    assert channel.sends == []
+
+
+async def test_a_reply_program_s_failure_is_that_reply_s_failed_record_its_sender_reading_the_error_line(monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, _programmed(".text | error"), channel)
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+    await _settle()
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert record.answer_status == "error"
+    assert record.error is not None
+    assert record.error.startswith("reply_expr error:")
+    assert record.turn_message_id == "m-1"
+    assert [sent.message for sent in channel.sends] == [
+        "Sorry, something went wrong handling your message. Please try again."
+    ]
+
+
+class _ReplyCosts:
+    """A reply's reads of the route's record of the message ``answered`` and its reply program's jq evaluations."""
+
+    def __init__(self, monkeypatch, answered: str) -> None:
+        self.message_reads = self.evaluations = 0
+        read, evaluate = ConversationRecordStore.get_record, session_replies_module.mapped_reply
+
+        async def counted_read(this: ConversationRecordStore, message_id: str) -> ConversationRecord | None:
+            if message_id == answered:
+                self.message_reads += 1
+            return await read(this, message_id)
+
+        async def counted_evaluate(*args: Any, **kwargs: Any) -> Any:
+            self.evaluations += 1
+            return await evaluate(*args, **kwargs)
+
+        monkeypatch.setattr(ConversationRecordStore, "get_record", counted_read)
+        monkeypatch.setattr(session_replies_module, "mapped_reply", counted_evaluate)
+
+
+@pytest.mark.parametrize(("reply_expr", "costs"), [(None, (0, 0)), ('"\\(.text)"', (1, 1))], ids=["none", "a program"])
+async def test_a_reply_program_is_one_jq_evaluation_and_one_read_of_the_message_s_record(
+    monkeypatch, reply_expr, costs
+):
+    manager = FakeManager(_channel_route(target_kind="session")) if reply_expr is None else _programmed(reply_expr)
+    _wire(monkeypatch, manager, FakeChannel())
+    await create_record(_store(), _message("m-1"))
+    counted = _ReplyCosts(monkeypatch, "m-1")
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+
+    assert (counted.message_reads, counted.evaluations) == costs
+
+
+def test_a_line_carries_no_structured_output() -> None:
+    with pytest.raises(ValueError, match="carries no structured output"):
+        _reply(text=None, line="error", structured={"n": 1})

@@ -12,8 +12,8 @@ every door reaches it.
 Per kill, in order:
 
 * the revoke of the named park (``enqueue_kill``): a status-gated prune of the park, an
-  UNCONDITIONAL clear of its continuation-due record, its leave of the run index, the run's
-  taken-down mark, and a durable kill-due record carrying the run's copied delivery identity, its
+  UNCONDITIONAL clear of its continuation-due record, the run's taken-down mark, and a durable
+  kill-due record carrying the run's copied delivery identity, its
   continuation tool and the door's terminal. A raise here propagates to the door. A pruned park
   delivered over a channel before its deadline owes that channel a settle, written by the prune
   with its own record and completed at once (``complete_owed_settle``) where the channel is
@@ -25,9 +25,10 @@ Per kill, in order:
   chained-call key of its lineage — fired once through the kit kill seam (``fire_park_killed``),
   where each driver ends the step that key belongs to and resumes and notifies nobody;
   then the run's single terminal delivered through the platform ladder (``deliver_terminal``),
-  keyed by the run's ``completion_id`` so it lands once; then the record cleared. A completion
-  that cannot finish (a driver not ready, a key nobody owns yet, any fault) is logged and keeps
-  its record for the reaper's redelivery; the door is not failed.
+  keyed by the run's ``completion_id`` so it lands once; then the record cleared, the park leaving
+  the run index with it. A completion that cannot finish (a live drive, a driver not ready, a key
+  nobody owns yet, any fault) is logged and keeps its record for the reaper's redelivery; the door
+  is not failed.
 
 The run's taken-down mark makes the facet refuse every resume face of the run and the park seam
 refuse every new park of it, so a drive already in flight when the kill lands ends without
@@ -45,6 +46,7 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED
 from tai42_contract.states import SubjectCandidates
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_kill import ParkKillNotReadyError, fire_park_killed
 
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -94,7 +96,7 @@ async def _revoke(
     A waiting outcome (a completed run's result) is dropped — no run to end, no channel
     reservation, no record. A run-less park (a sync question, or one that carried no run-delivery
     context) is pruned — no run to end, no record. Any other kind goes through ``enqueue_kill``
-    (prune, ticket clear, run-index leave, the run's taken-down mark, the kill-due record); the
+    (prune, ticket clear, the run's taken-down mark, the kill-due record); the
     returned :class:`KillDue` is the record that MULTI wrote. Either prune completes the settle it
     owes the park's channel. ``"gone"`` and a door's ``"skipped"`` write nothing and return no
     record (``"skipped"`` is reported as the ``"answered"`` state the park now holds). A raise of
@@ -113,9 +115,10 @@ async def _revoke(
         return result, None
 
     horizon = interactions_settings().idle_ttl_seconds
-    now_ms = int(datetime.now(UTC).timestamp() * 1000)
-    deadline_ms = now_ms + horizon * 1000
-    result = await store.enqueue_kill(
+    first_attempt_at_ms = int(datetime.now(UTC).timestamp() * 1000) + int(
+        interactions_settings().redelivery_delay_seconds * 1000
+    )
+    result, due = await store.enqueue_kill(
         r,
         interaction_id,
         group_id if group_id is not None else target.group_id,
@@ -129,36 +132,16 @@ async def _revoke(
         identity=target.identity,
         fingerprint=target.fingerprint,
         state_context=target.state_context,
-        # A generous TTL backstop; the record's own ``deadline_ms`` (one horizon out) governs the
-        # reaper's give-up while the record still stands, so ``run_delivery_id`` is readable then.
-        kill_due_ttl=2 * horizon,
-        first_attempt_at_ms=now_ms + int(interactions_settings().redelivery_delay_seconds * 1000),
-        deadline_ms=deadline_ms,
+        horizon=horizon,
+        first_attempt_at_ms=first_attempt_at_ms,
         act_on=act_on,
     )
-    if result == "gone":
-        return "gone", None
     if result == "skipped":
         # A single-park door on a park answered in the claim window: nothing was written, the run
         # keeps resuming under its own continuation.
         return "answered", None
     if result == "pruned":
         await complete_owed_settle(r, store, interaction_id)
-    due = KillDue(
-        interaction_id=interaction_id,
-        reason=reason,
-        attempts=0,
-        deadline_ms=deadline_ms,
-        delivery=target.delivery,
-        run_delivery_id=target.run_delivery_id,
-        subjects=target.subjects,
-        chain_keys=target.chain_keys,
-        terminal=terminal,
-        continuation_tool=target.continuation_tool,
-        identity=target.identity,
-        fingerprint=target.fingerprint,
-        state_context=target.state_context,
-    )
     return result, due
 
 
@@ -173,33 +156,73 @@ def _kill_delivery_frame(due: KillDue) -> AbstractAsyncContextManager[None]:
     return continuation_frame(due.identity, due.fingerprint, due.state_context)
 
 
-async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired: set[str]) -> None:
-    """Finish the park turn's held writes, fire each key of ``due`` not yet in ``fired``, deliver, clear.
+async def fire_park_lineage(
+    interaction_id: str,
+    chain_keys: list[str],
+    *,
+    continuation_tool: str | None,
+    reason: str,
+    fired: set[str],
+    at_bound: bool,
+) -> None:
+    """Fire the park's key and each chained-call key of its lineage through the kit kill seam, each once per ``fired``.
 
-    The killed run ends without a reply, so what its park turn held for that reply is finished
-    unmade (:func:`finish_turn_writes_unmade`) before any driver is told: a teardown that never
-    completes leaves no held write behind. The keys are the park id (fired
-    with its ``continuation_tool``, so the driver that binds it must own it) and each chained-call
-    key of its lineage, nearest ancestor first (fired with no tool: some parking driver must own
-    it). A key joins ``fired`` only once every handler
-    returned, so a pass never fires a key twice and a raise leaves it to the redelivery. The
-    terminal is keyed by the run's ``completion_id``, so it lands once across every record of the
-    run. A run with an address has its terminal delivered as the park's run, in its continuation
-    frame (:func:`continuation_frame`); the teardown before it and a receiver-less run's terminal
-    take no frame. A frame whose identity the builder refuses tells the address nothing
-    (:func:`_abandon_unbound_terminal`) and the record is cleared, never redelivered; any other
-    raise propagates and the record stands.
+    The park id is fired with its ``continuation_tool`` (the driver that binds it must own it), then
+    each chained-call key, nearest ancestor first, with no tool (some parking driver must own it). A
+    key joins ``fired`` only once every handler returned. A completion (``at_bound`` false) propagates
+    a raise. At the bound each raise is logged and the fire goes on to the next key, except a live
+    drive's :class:`DriveInProgressError`, which propagates there too.
     """
-    await finish_turn_writes_unmade(held_turn(due.state_context))
-    for key in (due.interaction_id, *reversed(due.chain_keys)):
+    for key in (interaction_id, *reversed(chain_keys)):
         if key in fired:
             continue
-        await fire_park_killed(
-            key,
-            due.reason,
-            continuation_tool=due.continuation_tool if key == due.interaction_id else None,
-        )
+        try:
+            await fire_park_killed(key, reason, continuation_tool=continuation_tool if key == interaction_id else None)
+        except DriveInProgressError:
+            raise
+        except Exception:
+            if not at_bound:
+                raise
+            logger.exception("closing park %s at its bound: firing %s failed; the close goes on", interaction_id, key)
+            continue
         fired.add(key)
+
+
+async def _end_killed_park(store: InteractionStore, due: KillDue, fired: set[str], *, at_bound: bool) -> None:
+    """The kill's completion sequence: the turn's held writes finished unmade, the keys fired, the terminal delivered.
+
+    The killed run ends without a reply, so what its park turn held for that reply is finished
+    unmade (:func:`finish_turn_writes_unmade`) before any driver is told; then every key not yet in
+    ``fired`` is fired (:func:`fire_park_lineage`); then the run's terminal is delivered, keyed by
+    the run's ``completion_id``, so it lands once across every record of the run. A run with an
+    address has its terminal delivered as the park's run, in its continuation frame
+    (:func:`continuation_frame`); the teardown before it and a receiver-less run's terminal take no
+    frame. A frame whose identity the builder refuses tells the address nothing
+    (:func:`_abandon_unbound_terminal`).
+
+    A completion (``at_bound`` false) propagates every raise. At the bound a raise before the
+    delivery is logged and the sequence goes on, a live drive's :class:`DriveInProgressError` aside;
+    a raise of the delivery propagates.
+    """
+    try:
+        await finish_turn_writes_unmade(held_turn(due.state_context))
+    except DriveInProgressError:
+        raise
+    except Exception:
+        if not at_bound:
+            raise
+        logger.exception(
+            "closing the kill of %s at its bound: finishing its turn's held writes failed; the close goes on",
+            due.interaction_id,
+        )
+    await fire_park_lineage(
+        due.interaction_id,
+        due.chain_keys,
+        continuation_tool=due.continuation_tool,
+        reason=due.reason,
+        fired=fired,
+        at_bound=at_bound,
+    )
     async with AsyncExitStack() as frame:
         try:
             await frame.enter_async_context(_kill_delivery_frame(due))
@@ -215,7 +238,21 @@ async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired:
                 run_delivery_id=due.run_delivery_id,
                 candidates=_candidates(due.subjects),
             )
+
+
+async def _complete_kill(r: Redis, store: InteractionStore, due: KillDue, fired: set[str]) -> None:
+    """Complete ``due``'s kill (:func:`_end_killed_park`), then clear its record; a raise propagates."""
+    await _end_killed_park(store, due, fired, at_bound=False)
     await store.clear_kill_due(r, due.interaction_id)
+
+
+async def fire_and_deliver_kill_at_bound(store: InteractionStore, due: KillDue) -> None:
+    """The kill's dead letter: :func:`_end_killed_park` at the bound, every key fired again; the record stands.
+
+    A raise before the delivery is logged and the close goes on; a live drive's
+    :class:`DriveInProgressError` and a raise of the delivery propagate, the record standing.
+    """
+    await _end_killed_park(store, due, set(), at_bound=True)
 
 
 async def _abandon_unbound_terminal(store: InteractionStore, due: KillDue, refusal: IdentityBindError) -> None:
@@ -235,16 +272,19 @@ async def _abandon_unbound_terminal(store: InteractionStore, due: KillDue, refus
     )
 
 
-async def _finish_kill(r: Redis, store: InteractionStore, due: KillDue, walked: set[str]) -> None:
+async def _finish_kill(r: Redis, store: InteractionStore, due: KillDue, walked: set[str]) -> bool:
     """Revoke every other park of ``due``'s run, then complete every revoked park's kill-due record.
 
     Every park of the run not in ``walked`` (read off the run index) is revoked first, so no
     driver is told before the platform holds nothing of the run open. Each record is then
     completed (:func:`_complete_kill`) with one shared ``fired`` set, so a key common to several
-    parks is fired once per pass. Nothing here fails the caller: a completion that is not ready or
-    raises is logged and keeps its own record, and a raise while revoking keeps ``due``'s record —
-    the reaper redelivers each and the redelivery re-reads the run index.
+    parks is fired once per pass. Nothing here fails the caller: a completion a live drive turns
+    away (:class:`DriveInProgressError`, read by its type alone) is logged at info, one that is not
+    ready or raises is logged, and each keeps its own record; a raise while revoking keeps ``due``'s
+    record — the reaper redelivers each and the redelivery re-reads the run index. Returns whether a
+    live drive turned ``due``'s own completion away.
     """
+    alive = False
     try:
         dues = [due]
         if due.run_delivery_id is not None:
@@ -261,6 +301,14 @@ async def _finish_kill(r: Redis, store: InteractionStore, due: KillDue, walked: 
         for each in dues:
             try:
                 await _complete_kill(r, store, each, fired)
+            except DriveInProgressError as exc:
+                logger.info(
+                    "whole-run kill of %s: a live drive holds %s (%s); its kill-due record stands",
+                    due.interaction_id,
+                    each.interaction_id,
+                    exc,
+                )
+                alive = alive or each is due
             except ParkKillNotReadyError as exc:
                 logger.warning(
                     "whole-run kill of %s: %s is not ready (%s); its kill-due record stands and the reaper "
@@ -282,6 +330,7 @@ async def _finish_kill(r: Redis, store: InteractionStore, due: KillDue, walked: 
             "redelivers it",
             due.interaction_id,
         )
+    return alive
 
 
 async def kill_park(
@@ -326,8 +375,8 @@ async def kill_park(
     return result
 
 
-async def redeliver_kill(store: InteractionStore, due: KillDue) -> None:
-    """The reaper's kill-due redelivery: finish the kill again.
+async def redeliver_kill(store: InteractionStore, due: KillDue) -> bool:
+    """A kill-due redelivery: finish the kill again; return whether a live drive turned it away.
 
     Reads the run's delivery identity, the killed park's lineage and continuation tool and the
     door's terminal off the durable kill-due record (the kill already pruned the state), so it
@@ -336,7 +385,7 @@ async def redeliver_kill(store: InteractionStore, due: KillDue) -> None:
     redelivery.
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        await _finish_kill(r, store, due, walked={due.interaction_id})
+        return await _finish_kill(r, store, due, walked={due.interaction_id})
 
 
 async def kill_members(

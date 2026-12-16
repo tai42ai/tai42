@@ -145,7 +145,7 @@ async def test_the_runs_open_questions_are_its_pending_parks_but_the_named_one(w
         InteractionResponse(interaction_id="q2", answer="y", answered_by="op", answered_at=now),
         "ag",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
 

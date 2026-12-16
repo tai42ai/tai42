@@ -91,9 +91,13 @@ from tai42_contract.conversations.targets import (
 )
 from tai42_contract.conversations.turn_ref import (
     ConversationTurnRef,
+    HandOverReceipt,
     current_conversation_turn,
+    current_hand_over_receipt,
     reset_conversation_turn,
+    reset_hand_over_receipt,
     set_conversation_turn,
+    set_hand_over_receipt,
 )
 from tai42_contract.entry_params import (
     ENTRY_PARAM_KEY_RE,
@@ -160,6 +164,7 @@ __all__ = [
     "ConversationTurnRef",
     "CrossTargetMergeError",
     "DeliveryReceipt",
+    "HandOverReceipt",
     "InboundMediaKind",
     "InboundRejectionReason",
     "MultichannelDisabledError",
@@ -180,11 +185,14 @@ __all__ = [
     "channel_door",
     "conversation_door_kind",
     "current_conversation_turn",
+    "current_hand_over_receipt",
     "door_channel",
     "joined_answer_text",
     "reset_conversation_turn",
+    "reset_hand_over_receipt",
     "route_door_tag",
     "set_conversation_turn",
+    "set_hand_over_receipt",
     "validate_bounded_object",
     "validate_entry_params",
     "validate_inbound_form",

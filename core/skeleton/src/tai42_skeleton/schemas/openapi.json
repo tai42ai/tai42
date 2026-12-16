@@ -1311,13 +1311,13 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+              "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
               "label": "reply expression",
               "language": "jq",
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -1326,6 +1326,18 @@
                       "kind": "message",
                       "source": "chat-line"
                     },
+                    "lines": [
+                      {
+                        "attachments": [],
+                        "content": "show the status",
+                        "role": "user"
+                      },
+                      {
+                        "attachments": [],
+                        "content": "This line is not available right now.",
+                        "role": "assistant"
+                      }
+                    ],
                     "reply_window": {
                       "closes_at": "2026-01-02T09:30:00Z",
                       "state": "open"
@@ -1470,7 +1482,7 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+              "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
               "keys": [
                 {
                   "gloss": "the inbound message text",
@@ -1537,7 +1549,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -1547,7 +1559,7 @@
               ],
               "label": "start expression",
               "language": "jq",
-              "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+              "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
                   "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
@@ -1755,13 +1767,13 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+              "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
               "label": "reply expression",
               "language": "jq",
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -1770,6 +1782,18 @@
                       "kind": "message",
                       "source": "chat-line"
                     },
+                    "lines": [
+                      {
+                        "attachments": [],
+                        "content": "show the status",
+                        "role": "user"
+                      },
+                      {
+                        "attachments": [],
+                        "content": "This line is not available right now.",
+                        "role": "assistant"
+                      }
+                    ],
                     "reply_window": {
                       "closes_at": "2026-01-02T09:30:00Z",
                       "state": "open"
@@ -1947,7 +1971,7 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+              "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
               "keys": [
                 {
                   "gloss": "the inbound message text",
@@ -2014,7 +2038,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -2024,7 +2048,7 @@
               ],
               "label": "start expression",
               "language": "jq",
-              "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+              "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
                   "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
@@ -3140,13 +3164,13 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+              "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
               "label": "reply expression",
               "language": "jq",
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -3155,6 +3179,18 @@
                       "kind": "message",
                       "source": "chat-line"
                     },
+                    "lines": [
+                      {
+                        "attachments": [],
+                        "content": "show the status",
+                        "role": "user"
+                      },
+                      {
+                        "attachments": [],
+                        "content": "This line is not available right now.",
+                        "role": "assistant"
+                      }
+                    ],
                     "reply_window": {
                       "closes_at": "2026-01-02T09:30:00Z",
                       "state": "open"
@@ -3299,7 +3335,7 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+              "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
               "keys": [
                 {
                   "gloss": "the inbound message text",
@@ -3366,7 +3402,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -3376,7 +3412,7 @@
               ],
               "label": "start expression",
               "language": "jq",
-              "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+              "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
                   "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
@@ -3577,13 +3613,13 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the started run's result (the SUCCESS shape) the route maps to the participant reply; null when the run asked its caller instead of finishing",
+              "blurb": "a tool target: the started run's result (the SUCCESS shape) the route maps to the participant reply, null when the run asked its caller instead of finishing; an agent or a session target: each message.final sent to the address, {text, structured?}",
               "label": "reply expression",
               "language": "jq",
               "returns": "the reply: null (silent), a string, or a list of answer parts",
               "variables": [
                 {
-                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an out-of-band delivery's originating record has aged out",
+                  "blurb": "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); reply_window {state, closes_at} is read when the turn starts, or at delivery for a late reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now (a failed turn's line, a manual-mode message, an operator's message, a send, another target's turn), oldest first, each entry {id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the lines of those exchanges the target neither said nor was handed, each {role, content, attachments}; null when an out-of-band delivery's originating record has aged out",
                   "name": "turn",
                   "sample": {
                     "id": "m-1",
@@ -3592,6 +3628,18 @@
                       "kind": "message",
                       "source": "chat-line"
                     },
+                    "lines": [
+                      {
+                        "attachments": [],
+                        "content": "show the status",
+                        "role": "user"
+                      },
+                      {
+                        "attachments": [],
+                        "content": "This line is not available right now.",
+                        "role": "assistant"
+                      }
+                    ],
                     "reply_window": {
                       "closes_at": "2026-01-02T09:30:00Z",
                       "state": "open"
@@ -3769,7 +3817,7 @@
             ],
             "default": null,
             "x-tai42-expression": {
-              "blurb": "the inbound turn payload the route maps to the started run's kwargs",
+              "blurb": "the inbound turn payload the route maps to the started run's kwargs on a tool target, or to the session's input on an agent or a session target",
               "keys": [
                 {
                   "gloss": "the inbound message text",
@@ -3836,7 +3884,7 @@
                   "name": "superseded"
                 },
                 {
-                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}",
+                  "gloss": "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none (no window on this channel or address); unseen.entries are the thread's exchanges the target has not seen since its own last completed turn, with those that turn left pending as they stand now, oldest first, each {id, origin, target_action, target_kind, target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those exchanges the target neither said nor was handed, oldest first, each {role, content, attachments}, its files by media id",
                   "name": "turn"
                 },
                 {
@@ -3846,7 +3894,7 @@
               ],
               "label": "start expression",
               "language": "jq",
-              "returns": "the JSON object dispatched as the started run's kwargs; null starts nothing",
+              "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
                   "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
@@ -5857,6 +5905,21 @@
             ],
             "default": null,
             "title": "Inbound Message Id"
+          },
+          "inbound_params": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inbound Params"
           },
           "inbound_reply_to": {
             "anyOf": [
@@ -11471,7 +11534,7 @@
         "type": "object"
       },
       "MemoryAppended": {
-        "description": "The thread lines one turn handed to a session, and that session.\n\n``target_kind``/``target_name`` name the session that took them; ``lines`` maps each record's ``message_id`` to\nthe roles handed for it.",
+        "description": "The thread lines one turn handed to its target, and that target: a session, or a model-call tool.\n\n``target_kind``/``target_name`` name the target that took them; ``lines`` maps each record's ``message_id`` to\nthe roles handed for it.",
         "properties": {
           "lines": {
             "additionalProperties": {
@@ -33972,7 +34035,7 @@
         ]
       },
       "post": {
-        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then, on a ``tool``\ntarget, renders and compiles the five programs\n(``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/``reply_expr``), so an invalid\none — or a text whose stored resource cannot be fetched, or that cannot be rendered — is\nrefused at create, not at first message; an ``agent`` or ``session`` target carries no program\n(a set one is refused by the body's rule, 400). A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\nin the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
+        "description": "Create a conversation route from its flat parameters — an UPSERT (create AND edit path).\n\n``initial_mode`` is the route's default control mode (``agent`` runs the turn, ``manual``\nsuppresses it for an operator to answer) when a thread carries no per-thread override.\n\n``target_name`` must merely EXIST — the agent template (``target_kind=agent``) or tool\n(``target_kind=tool``) — or, for ``target_kind=session``, name a session of the route's owner\n(``400 session <id> is not yours`` otherwise, at the create and at the owner's edit).\nThe key's live grants bound the turn at fire. ``door`` is\n``api:conversations-messages`` or a channel's ``channel:<name>`` door, which must name a channel\na plugin registered on this deployment (400 otherwise). ``runs_as`` is\nthe key the turn runs AS, under the write rule (required with access control on, refused\nwith it off); the caller must be allowed to delegate it and it must be usable by a tokenless\nfire. Both are decided at this door BEFORE the route write service\nruns the route's own rules, so a refusal leaves any existing row untouched. The write service\nruns the target's bind check (a refusal is a 422 carrying its lines), then renders and\ncompiles the programs set (``start_expr``/``cancel_expr``/``resume_expr``/``extras_expr``/\n``reply_expr``), so an invalid one — or a text whose stored resource cannot be fetched, or\nthat cannot be rendered — is refused at create, not at first message; an ``agent`` or\n``session`` target carries ``start_expr`` and ``reply_expr`` alone (a ``cancel_expr``,\n``resume_expr`` or ``extras_expr`` set on one is refused by the body's rule, 400). A\nchannel row's ``our_identity`` is stored canonicalized and must not already be routed\non that channel. An edit that would change the door KIND (api ↔ channel) of a route already\nHOLDING threads is refused: the two kinds key their threads differently, so the held threads\ncannot be re-keyed under the new door.\nAn ``api`` row that declares a ``callback_url`` has its ``callback_secret`` minted by the\nwrite and returned ONCE; a poll-only api row (no callback) mints none and reads its answers\nback from the poll door. A positive\n``turns_per_hour_override`` runs this route's per-address buckets at that rate instead\nof the global ``per_address_turns_per_hour`` cap; ``None`` runs them at the global rate.\nA ``reply_texts`` catalogue carries the route's own words for the platform's fixed\nparticipant replies (a failed turn, the line a session-kind route's refused or dropped message\ngets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),\nin the line's language; ``None`` or an unset member sends the built-in\nEnglish reply.\nA ``locale`` is the operator-declared default language templated reply parts render in when\na turn supplies none; it is the last fallback under a per-turn or stored-contact locale and\nis stored canonicalized. ``None`` declares no route default (bare/English).\nAn ``overlap`` policy governs how a running turn treats the newer participant messages that\noverlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),\nwhich runs one turn per message and leaves the payload unchanged.\nReturns ``{\"created\", \"route_name\", \"route\", \"callback_secret\"}``.",
         "operationId": "post_api_conversations_route_name",
         "parameters": [
           {

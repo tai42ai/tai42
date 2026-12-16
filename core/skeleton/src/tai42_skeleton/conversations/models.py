@@ -120,9 +120,9 @@ TurnTarget = tuple[ConversationTargetKind, str]
 
 
 class MemoryAppended(BaseModel):
-    """The thread lines one turn handed to a session, and that session.
+    """The thread lines one turn handed to its target, and that target: a session, or a model-call tool.
 
-    ``target_kind``/``target_name`` name the session that took them; ``lines`` maps each record's ``message_id`` to
+    ``target_kind``/``target_name`` name the target that took them; ``lines`` maps each record's ``message_id`` to
     the roles handed for it.
     """
 
@@ -292,17 +292,18 @@ class ConversationRecord(BaseModel):
     # refusal of it earns no could-not-deliver notice.
     engine_originated: bool = False
     # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
-    # start (the target received the turn's text as its run input, whether or not it completed) or the
+    # start (the target received the turn's text as its run input, whether or not it completed) — on a
+    # model-call target only where the call marked its hand-over receipt — or the
     # session that took the turn's message as its input ran its turn on it,
     # ``"resumed"`` when it committed a resume claim (the parked run received the turn's inbound as
     # its answer), ``"taken"`` when it committed a take (the turn delivered an outcome the target had
     # already settled; the target received nothing of this turn), ``"none"`` when the turn ran and
     # the target neither started, resumed nor took (manual mode, a pairing or greeting-only turn, a
-    # refusal before the visit, a cancel-only visit). ``None`` on a record that is not a turn (an
-    # operator send, a send record, a completion record) and on a turn whose own completion write
-    # never ran (a re-driven stranded intake, a lead the cancel watcher superseded). The next turn's
-    # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
-    # left pending. Admin read door only; the caller read door withholds it.
+    # refusal before the visit, a cancel-only visit) or a model call ran without marking its receipt.
+    # ``None`` on a record that is not a turn (an operator send, a send record, a completion record) and on a turn
+    # whose own completion write never ran (a re-driven stranded intake, a lead the cancel watcher superseded whose
+    # handing to its target does not stand). The next turn's ``turn.unseen`` read stops at this target's newest
+    # completed turn and re-reads what that turn left pending. Admin read door only; the caller read door withholds it.
     target_action: TargetAction | None = None
     # ``True`` on the intake record of a turn whose reply is a later record, never this one: a turn
     # whose visit left the target parked (the resuming turn's answer, or the park's completion
@@ -313,7 +314,8 @@ class ConversationRecord(BaseModel):
     # ``target_action``, the parked turn's target on a late completion record, which makes that
     # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
     # every record no turn ran for (a message no turn has run yet, a re-driven stranded intake, an
-    # operator send, a send no session made, a lead the cancel watcher superseded). A message a session took names
+    # operator send, a send no session made, a lead the cancel watcher superseded whose handing does not stand). A
+    # message a session took names
     # ``("session", <id>)``, and so does every record of that session's own words, its own line at its
     # next turn: each reply, an engine-originated turn's among them, and each ask. Admin read door only.
     target_kind: ConversationTargetKind | None = None
@@ -328,6 +330,10 @@ class ConversationRecord(BaseModel):
     # here, so its size is whatever the door that read it admitted on its own body. A
     # ``client`` record carries the message it answers; an ``operator`` record carries ``""``.
     inbound_text: str
+    # The caller's opaque ``params`` the message was posted with, kept for a turn that starts later and on another
+    # worker (a session's start program reads them). ``None`` when the message carried none and on every record that
+    # is no participant's message.
+    inbound_params: dict[str, str] | None = None
     # The structured submission that rode WITH the inbound text (an ask-less form's
     # answers), bounded by the door's transport checks (``validate_inbound_form``) and
     # stored beside the text as opaque, untrusted participant data — never schema-conformant by
@@ -403,11 +409,11 @@ class ConversationRecord(BaseModel):
     # the create step's route-gone branch and read back from that hash field; the operator sees
     # the honest marker on the record, not only a log line.
     route_missing: bool = False
-    # The thread lines this turn handed to the session that took its message, with that session. Written once, with
-    # ``target_action`` ``"started"``, the session as the target and ``unseen_pending``, right before the session's
-    # turn runs, onto its own hash field, so every later write of the record keeps it; a later turn of that session
-    # is handed none of these lines again. ``None`` when the turn handed none. Admin read door only; the caller read
-    # door withholds it.
+    # The thread lines this turn handed to its target, with that target: the session that took its message, or the
+    # model-call tool it runs. Written once, with ``target_action`` ``"started"``, the target and ``unseen_pending``,
+    # right before the target is handed the turn, onto its own hash field, so every later write of the record keeps
+    # it; a later turn of that target is handed none of these lines again. ``None`` when the turn handed none. Admin
+    # read door only; the caller read door withholds it.
     memory_appended: MemoryAppended | None = None
 
     # This record's sent messages, each with its part and the provider ids out-of-band
@@ -564,6 +570,8 @@ class ConversationRecord(BaseModel):
         """An operator record carries no inbound: no text, form, media, quote or event payload."""
         if self.inbound_text != "":
             raise ValueError("an operator record carries no inbound_text (must be '')")
+        if self.inbound_params is not None:
+            raise ValueError("an operator record carries no inbound_params (it answers, it does not submit)")
         if self.inbound_form is not None:
             raise ValueError("an operator record carries no inbound_form (it answers, it does not submit)")
         if self.inbound_form_tag is not None:
@@ -614,14 +622,17 @@ class ConversationRecord(BaseModel):
         if self.inbound_text != "":
             raise ValueError("a send record carries no inbound_text (must be '')")
         if (
-            self.inbound_form is not None
+            self.inbound_params is not None
+            or self.inbound_form is not None
             or self.inbound_form_tag is not None
             or self.inbound_attachments is not None
             or self.inbound_location is not None
             or self.inbound_message_id is not None
             or self.inbound_reply_to is not None
         ):
-            raise ValueError("a send record carries no inbound form, tag, media, location, message id or reply_to")
+            raise ValueError(
+                "a send record carries no inbound params, form, tag, media, location, message id or reply_to"
+            )
         if self.answer_status != "answered":
             raise ValueError(f"a send record is always answered, got answer_status {self.answer_status!r}")
         if (self.sent_by == "ask") != (self.ask is not None):

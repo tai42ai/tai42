@@ -559,8 +559,7 @@ class Holder:
 
     def turn_is_running(self, turn: int) -> bool:
         """Whether the engine-originated turn ``turn`` still runs or waits: a stopped one does until its ``end()``."""
-        running = self.held.turn
-        return running is not None and running.number == turn and self._turn_running()
+        return self.held.running_engine_turn(turn) is not None
 
 
 async def _execute_fail(holder: Holder, command: Command) -> None:

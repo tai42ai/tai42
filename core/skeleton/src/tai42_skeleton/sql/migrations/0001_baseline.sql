@@ -352,7 +352,10 @@ CREATE TABLE IF NOT EXISTS session_addresses (
 CREATE INDEX IF NOT EXISTS session_addresses_session_idx ON session_addresses (session_id);
 
 -- One row per input, written by the input seam at enqueue; `turn` is the number
--- of the turn it started, NULL until that turn starts.
+-- of the turn it started, NULL until that turn starts. `shaped` is the input
+-- `{text, attachments, unseen}` its turn is handed where its door shaped it, and
+-- `binding` the `{state_binding, state_context}` that turn runs under; both NULL
+-- for an input no door shaped.
 CREATE TABLE IF NOT EXISTS session_inputs (
     input_id     TEXT         NOT NULL,
     session_id   TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
@@ -363,12 +366,14 @@ CREATE TABLE IF NOT EXISTS session_inputs (
     key          TEXT,
     reply_to     JSONB,
     turn         INTEGER,
+    shaped       JSONB,
+    binding      JSONB,
     PRIMARY KEY (input_id)
 );
 CREATE INDEX IF NOT EXISTS session_inputs_session_idx ON session_inputs (session_id);
 
--- The log of record: every event but `message.delta`, `seq` per session. `work_id` is the open work an event
--- belongs to, null on a turn's own events and the session's.
+-- The log of record: every event but the live-only `message.delta` and `reasoning.delta`, `seq` per session.
+-- `work_id` is the open work an event belongs to, null on a turn's own events and the session's.
 CREATE TABLE IF NOT EXISTS session_events (
     session_id  TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     seq         BIGINT       NOT NULL,

@@ -38,6 +38,7 @@ from tai42_skeleton.conversations.turn import target as target_module
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _api_route,
@@ -52,7 +53,7 @@ from .conftest import (
 from .fake_record_redis import FakeRecordRedis
 
 
-class _Tools:
+class _Tools(DeclaresNoRunKind):
     """A tool registry recording each dispatch; the tool echoes the turn's message."""
 
     def __init__(self) -> None:

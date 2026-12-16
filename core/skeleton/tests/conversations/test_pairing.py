@@ -34,6 +34,7 @@ from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
 from .conftest import (
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -904,7 +905,7 @@ class _YieldingTool:
         return self._reply
 
 
-class _BlockingAssistant:
+class _BlockingAssistant(DeclaresNoRunKind):
     """An ``assistant`` tool registry whose dispatch blocks until released — so the overlap watcher can cancel its
     first turn while a newer message is accepted."""
 

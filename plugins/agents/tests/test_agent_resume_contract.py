@@ -397,16 +397,14 @@ def test_kill_handler_aborted_tombstone_replays_as_run_terminal_failed(fake_park
 
 
 def test_kill_handler_defers_while_a_live_drive_holds_the_lease(fake_park_redis: Any, app_tools: Any) -> None:
-    from tai42_kit.interactions.park_kill import ParkKillNotReadyError
-
     async def go() -> None:
         index = agents_park_index()
         step = await _write_park(["i1"])
         await fake_park_redis.set(index.lease_key("t", step), "live-drive")
 
-        with pytest.raises(ParkKillNotReadyError) as raised:
+        # The lease's own error propagates as it is: it is the kill seam's alive signal.
+        with pytest.raises(DriveInProgressError):
             await agent_park_kill_handler("i1", "thread deleted")
-        assert raised.value.key == "i1"
 
         # It wrote NOTHING: the live drive's lease is untouched, the park entry stays live, the
         # barrier stands, and no resolution record exists.

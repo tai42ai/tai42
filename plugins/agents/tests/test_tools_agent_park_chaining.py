@@ -777,6 +777,32 @@ def test_the_give_up_raises_while_a_drive_holds_the_lease(
     asyncio.run(go())
 
 
+def test_a_give_up_a_live_drive_turns_away_leaves_its_record_for_the_next_pass(
+    fake_park_redis: Any, monkeypatch: pytest.MonkeyPatch, app_tools: Any
+) -> None:
+    probe = _ProbeChainDeliver()
+    app_tools.tool_runners["probe_chain_deliver"] = probe
+
+    async def go() -> None:
+        _ask, step = await _park_under_caller(monkeypatch, app_tools, chained=True)
+        lease = await agents_park_index().claim("t-giveup", step).acquire()
+        with pytest.raises(DriveInProgressError):
+            await agent_park_giveup_handler("i-own", _ABANDONED)
+        # Turned away: the park is neither resolved nor fired, so the next pass finds it as it was.
+        assert await agents_park_index().read_resolution("t-giveup", step) is None
+        assert probe.fired == []
+
+        await lease.release()
+        handled = await agent_park_giveup_handler("i-own", _ABANDONED)
+
+        assert probe.fired == [
+            {"chain_token": _CALLER_KEY, "status": PARK_COMPLETION_FAILED, "result": _ABANDONED_OUTCOME}
+        ]
+        assert handled == ParkGiveUpOutcome(probe.reply)
+
+    asyncio.run(go())
+
+
 def test_the_give_up_returns_none_for_a_park_it_does_not_own(
     fake_park_redis: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

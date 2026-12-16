@@ -31,6 +31,7 @@ from .records import (
     SettleDue,
     SettleRetryDrop,
     decode_chain_keys,
+    decode_kill_due,
     decode_settle_due,
 )
 
@@ -85,12 +86,13 @@ class _StoreReaperDues(_StoreKeys):
         """Atomically claim a due continuation-due record for redelivery.
 
         Advance its next-attempt score by an exponential backoff (base doubled
-        per prior attempt, capped) and return the record to re-fire. Returns
+        per prior attempt, capped) and return the record whole — its ``deadline_ms`` and
+        ``giveup_since`` with it — to re-fire. Returns
         ``None`` when the member is not (or no longer) due — already cleared or
         already re-claimed this window by a racing reaper. Returns
         ``CONTINUATION_DROPPED`` when the member is an orphan whose record hash
         TTL-expired past its retention horizon (which this reconciles off the
-        index): a permanent give-up the caller must surface loudly. redis-py's
+        index): a permanent drop the caller states as abandoned, loudly. redis-py's
         async ``eval`` stub types a non-awaitable return; it is awaitable at runtime.
         """
         raw = await cast(
@@ -120,6 +122,7 @@ class _StoreReaperDues(_StoreKeys):
         raw_run_input = fields.get("run_input")
         raw_params = fields.get("params")
         raw_stages = fields.get("deferred_output_stages")
+        raw_giveup_since = fields.get("giveup_since")
         return ContinuationDue(
             interaction_id=interaction_id,
             tool=fields["tool"],
@@ -128,6 +131,8 @@ class _StoreReaperDues(_StoreKeys):
             answer=json.loads(fields["answer"]),
             answered_by=fields["answered_by"],
             attempts=int(fields["attempts"]),
+            deadline_ms=int(fields["deadline_ms"]),
+            giveup_since=int(raw_giveup_since) if raw_giveup_since is not None else None,
             state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
             asked_by=json.loads(raw_asked_by) if raw_asked_by is not None else [],
             delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
@@ -150,7 +155,7 @@ class _StoreReaperDues(_StoreKeys):
 
         The kill-due reaper leg's work list, mirroring :meth:`due_continuations`. A member survives
         until the kill's teardown and terminal delivery commit
-        (``clear_kill_due``), or the reaper gives it up past its deadline.
+        (``clear_kill_due``), or, past its deadline, the reaper closes it.
         """
         cutoff = int(now.timestamp() * 1000)
         raw = await r.zrangebyscore(self.kill_due_index_key, 0, cutoff)
@@ -162,9 +167,10 @@ class _StoreReaperDues(_StoreKeys):
         """Atomically claim a due kill-due record for redelivery, advancing its backoff.
 
         Reuses the continuation retry-claim script (index + record key generic): advances the
-        record's next-attempt score by an exponential backoff and returns it to re-fire, ``None``
+        record's next-attempt score by an exponential backoff, never past the record's
+        ``deadline_ms`` while the claim is before it, and returns it to re-fire, ``None``
         when not (or no longer) due, and :data:`KILL_DROPPED` when the record hash TTL-expired and
-        the orphan index member is reconciled off. The reaper's ordinary give-up is governed by the
+        the orphan index member is reconciled off. The reaper's close at the deadline is governed by the
         record's own ``deadline_ms`` (read here while the record still stands), not by this drop.
         The record's ``terminal`` is REQUIRED: a record without it raises ``KeyError`` rather than
         being read as any terminal. redis-py's async ``eval`` stub types a non-awaitable return; it
@@ -181,6 +187,7 @@ class _StoreReaperDues(_StoreKeys):
                 str(int(now.timestamp() * 1000)),
                 str(backoff_base_ms),
                 str(backoff_cap_ms),
+                "deadline",
             ),
         )
         if not raw:
@@ -189,24 +196,7 @@ class _StoreReaperDues(_StoreKeys):
             return KILL_DROPPED
         it = iter(cast("list[Any]", raw))
         fields = {serde.as_str(k): serde.as_str(v) for k, v in zip(it, it, strict=True)}
-        raw_delivery = fields.get("delivery")
-        raw_subjects = fields.get("subjects")
-        raw_context = fields.get("state_context")
-        return KillDue(
-            interaction_id=interaction_id,
-            reason=fields.get("reason", ""),
-            attempts=int(fields["attempts"]),
-            deadline_ms=int(fields["deadline_ms"]),
-            terminal=fields["terminal"],
-            delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
-            run_delivery_id=fields.get("run_delivery_id"),
-            subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
-            chain_keys=decode_chain_keys(fields),
-            continuation_tool=fields.get("continuation_tool"),
-            identity=fields.get("identity"),
-            fingerprint=fields.get("fingerprint"),
-            state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
-        )
+        return decode_kill_due(interaction_id, fields)
 
     async def due_settles(self, r: Redis, now: datetime) -> list[str]:
         """The interaction ids of settle-due records whose next-attempt time is at or before ``now``.

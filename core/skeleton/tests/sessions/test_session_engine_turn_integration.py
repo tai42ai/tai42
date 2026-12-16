@@ -155,14 +155,7 @@ async def test_an_engine_event_after_an_answered_turn_s_end_opens_once_its_comma
     session_id = await world.opened(keep_running=True)
     replies.session_id = session_id
     reached, released = asyncio.Event(), asyncio.Event()
-    finish_answered = turns.finish_answered
-
-    async def held_finish(*args: Any, **kwargs: Any) -> None:
-        reached.set()
-        await park_until(released)
-        await finish_answered(*args, **kwargs)
-
-    monkeypatch.setattr(turns, "finish_answered", held_finish)
+    monkeypatch.setattr(turns, "finish_answered", call_held_between(reached, released, turns.finish_answered))
     with state_context(SESSIONS_DOOR):
         await deliver_input(
             session_id, SessionInput(text="hi"), reply_to={"route": "line", "address": "alice", "message_id": "m-1"}
@@ -185,6 +178,86 @@ async def test_an_engine_event_after_an_answered_turn_s_end_opens_once_its_comma
     await world.until_event(session_id, "turn.ended", count=2)
 
 
+def _end_write_held(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Every turn end write held until the second event is set; the first is set as one is reached."""
+    reached, released = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(turns, "write_turn_end", call_held_between(reached, released, turns.write_turn_end))
+    return reached, released
+
+
+async def test_an_engine_event_after_a_turn_s_events_ended_is_taken_and_opens_behind_its_end(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = await world.opened(keep_running=True)
+    reached, released = _end_write_held(monkeypatch)
+    await world.send(session_id, "hi")
+    await asyncio.wait_for(reached.wait(), timeout=WAIT_TIMEOUT_S)
+    assert await world.state(session_id) == "running"
+    opening = asyncio.create_task(world.runtime.open_turn(ENGINE_ORIGIN, "fe1"))
+
+    async def written() -> bool:
+        return opening.done() or await _engine_turn_commands(session_id) == 1
+
+    await poll_until(written)
+    assert not opening.done(), opening.result()
+    released.set()
+    turn = await asyncio.wait_for(opening, timeout=WAIT_TIMEOUT_S)
+    assert turn.turn == 2
+    await turn.end()
+    events = await world.events(session_id)
+    (ended,) = [index for index, event in enumerate(events) if event.event == "turn.ended" and event.turn == 1]
+    (started,) = [index for index, event in enumerate(events) if event.event == "turn.started" and event.turn == 2]
+    assert ended < started
+
+
+async def _engine_turn_ending_held(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, TurnRuntime, asyncio.Event, asyncio.Task[None]]:
+    """An engine turn on ``fe1`` whose ``end()`` holds at its end write: the session, the turn, the release, the end."""
+    session_id, turn = await world.opened_with_an_engine_turn()
+    await turn.emit(UsageEvent(frame_id="fe2", data=TurnUsage(input_tokens=2, output_tokens=1, cost_usd=0.5)))
+    reached, released = _end_write_held(monkeypatch)
+    ending = asyncio.create_task(turn.end())
+    await asyncio.wait_for(reached.wait(), timeout=WAIT_TIMEOUT_S)
+    return session_id, turn, released, ending
+
+
+async def test_an_engine_turn_s_own_frame_after_its_end_and_before_its_end_write_is_refused_turn_ended(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id, _, released, ending = await _engine_turn_ending_held(world, monkeypatch)
+    before = await world.event_names(session_id)
+    with pytest.raises(RuntimeRefused, match=r"^turn 1 ended$"):
+        await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
+    assert await world.event_names(session_id) == before
+    released.set()
+    await asyncio.wait_for(ending, timeout=WAIT_TIMEOUT_S)
+
+
+async def test_an_engine_turn_s_emit_after_its_end_and_before_its_end_write_is_the_session_s_turn_ended_error(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id, turn, released, ending = await _engine_turn_ending_held(world, monkeypatch)
+    await turn.emit(MessageFinalEvent(frame_id="fe3", data=FinalMessage(text="late")))
+    released.set()
+    await asyncio.wait_for(ending, timeout=WAIT_TIMEOUT_S)
+    (error,) = await world.events_named(session_id, "error")
+    assert error.data == {"code": "turn_ended", "message": "turn 1 ended"}
+    assert error.turn == 0
+    assert [event.event for event in await world.events(session_id) if event.turn == 1][-2:] == ["usage", "turn.ended"]
+
+
+async def test_a_second_end_of_an_engine_turn_before_its_end_write_does_nothing(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id, turn, released, ending = await _engine_turn_ending_held(world, monkeypatch)
+    await asyncio.wait_for(turn.end(), timeout=WAIT_TIMEOUT_S)
+    assert not ending.done()
+    released.set()
+    await asyncio.wait_for(ending, timeout=WAIT_TIMEOUT_S)
+    assert len(await world.events_named(session_id, "turn.ended")) == 1
+
+
 async def _engine_turn_commands(session_id: str) -> int:
     async with skeleton_transaction() as conn:
         cursor = await conn.execute(
@@ -201,14 +274,7 @@ async def test_an_event_presented_twice_behind_a_fork_opens_one_turn_and_the_sec
     source = world.runtime
     forking = asyncio.Event()
     fork_released = asyncio.Event()
-    fork = world.kind.fork
-
-    async def held_fork(*args: object) -> None:
-        forking.set()
-        await park_until(fork_released)
-        await fork(*args)  # type: ignore[arg-type]
-
-    world.kind.fork = held_fork  # type: ignore[method-assign]
+    world.kind.fork = call_held_between(forking, fork_released, world.kind.fork)  # type: ignore[method-assign]
     await fork_session(session_id)
     await asyncio.wait_for(forking.wait(), timeout=WAIT_TIMEOUT_S)
     calls = {asyncio.create_task(source.open_turn(ENGINE_ORIGIN, "fe1")) for _ in range(2)}

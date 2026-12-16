@@ -13,11 +13,12 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import target as target_module
+from tai42_skeleton.conversations.turn_handing import TurnHanding
 
 from .conftest import (
     BlockingTool,
@@ -278,6 +279,29 @@ async def test_redrive_claims_and_adopts_a_record_stranded_before_its_claim(conv
     # The turn is NOT re-run: it dispatches authorized tools under a real runs_as key,
     # so re-running it could repeat a real-world side effect.
     assert agent.calls == []
+
+
+async def test_redrive_of_a_record_stranded_mid_dispatch_takes_its_hand_over_back(conversations_env, monkeypatch):
+    # A model call's turn lost mid-dispatch cannot tell whether the call wrote the lines it was handed: the re-drive
+    # keeps no target action, so the lines and the message are owed to the next turn.
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    serve_tool(monkeypatch, EchoTool())
+    store = _store()
+    await _create_stranded_intake(store, conversations_env, "stranded")
+    assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
+    stamp = MemoryAppended(target_kind="tool", target_name="echo", lines={"earlier": ["user"]})
+    await store.mark_turn_handed(
+        "stranded", TurnHanding(target=("tool", "echo"), unseen_pending=[], memory_appended=stamp)
+    )
+
+    await turn_module.redrive_accepted()
+    await _settle()
+
+    record = await store.get_record("stranded")
+    assert record is not None
+    assert record.answer_status == "error"
+    assert record.target_action is None
+    assert record.memory_appended is None
 
 
 async def test_redrive_of_a_record_stranded_mid_turn_fails_it_and_never_reruns_the_turn(conversations_env, monkeypatch):

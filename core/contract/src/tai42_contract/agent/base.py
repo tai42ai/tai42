@@ -296,15 +296,6 @@ class Agent(ABC):
         result = await self.run(**kwargs)
         yield final_event_for_value(result)
 
-    async def append_thread_messages(self, *, thread_id: str, messages: list[dict[str, str]], **kwargs: Any) -> None:
-        """Append ``messages`` to ``thread_id``'s stored history WITHOUT running the agent.
-
-        Each item is ``{"role": "user"|"assistant", "content": str}``, oldest first; a later run on
-        ``thread_id`` reads them as prior context. An agent with no thread memory raises
-        :class:`NotImplementedError`.
-        """
-        raise NotImplementedError
-
     async def _drain(self, agen: AsyncIterator[StreamEvent], *, response_format: Any = None) -> Any:
         """Consume a whole event stream and return the run's answer by the terminal rule (:class:`AgentTerminals`).
 

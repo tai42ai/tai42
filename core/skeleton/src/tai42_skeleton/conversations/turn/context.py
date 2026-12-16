@@ -96,7 +96,8 @@ def _turn_block(
     target) and the resolved ``thread`` id, the same candidates the ambient state
     context carries. ``reply_window`` is the pair's window as the channel reported it
     (``{state, closes_at}``; ``none`` where the channel or address has no window). ``unseen`` is the
-    thread's exchanges the target has not seen (:func:`read_unseen`), surfaced as its block.
+    thread's exchanges the target has not seen (:func:`read_unseen`), surfaced as its block, and ``lines`` the lines
+    of them the target neither said nor was handed, each ``{role, content, attachments}``, its files by media id.
     """
     inbound_id, source = _inbound_id_and_source(record)
     return {
@@ -111,6 +112,7 @@ def _turn_block(
         },
         "reply_window": reply_window.model_dump(mode="json"),
         "unseen": unseen.block(),
+        "lines": unseen.lines_block(),
     }
 
 

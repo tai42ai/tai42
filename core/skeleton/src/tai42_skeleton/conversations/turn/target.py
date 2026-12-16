@@ -102,8 +102,9 @@ async def _target_outcome(
 
     The single dispatch both the plain and the multichannel paths route ordinary text to. ``person``, ``params``,
     ``form`` (the structured inbound submission), ``form_tag`` (the caller-set opaque per-send tag that rode back with
-    it) and ``location`` reach only the tool payload; a session's input carries the rendered TEXT and the
-    ``attachments``, so a form-unaware session still reads the whole turn.
+    it) and ``location`` reach the tool payload from here; a session's input carries the rendered TEXT and the
+    ``attachments``, so a form-unaware session still reads the whole turn, and its route's start program reads them
+    from the record.
 
     A thread whose effective mode is ``manual`` runs NO target turn — no tool dispatch, no session input — and
     produces no reply: the outcome is silent (terminal on the channel door, a delivered marker on the api door). This

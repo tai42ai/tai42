@@ -373,7 +373,7 @@ async def test_settle_reads_a_resume_open_until_it_is_answered(store, fake_redis
 
     # Answered through the answer door's claim, and one whose state is gone.
     assert await store.record_answer(
-        fake_redis, _answer("i1"), "g1", 60, continuation_due_ttl=3600, continuation_first_attempt_at_ms=0
+        fake_redis, _answer("i1"), "g1", 60, continuation_horizon=3600, continuation_first_attempt_at_ms=0
     )
     await fake_redis.delete(store.state_key("i3"))
     assert await parked_runs_module.settle_visit_claim(act) == ("i1", "i3")

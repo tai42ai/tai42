@@ -2,7 +2,7 @@
 the tool each input names and the call one makes, the log's reads, its row in the sessions index and a turn's row in
 the runs index, the log, the commands written for it and its state as the stack's store holds them, the fake engine's
 refused turn, the loss and the graceful stop of the worker holding a session, the sandbox probe's acts on its compute,
-and an api conversation route that delivers to a session and its messages."""
+a file uploaded through the media door, and an api conversation route that delivers to a session and its messages."""
 
 from __future__ import annotations
 
@@ -109,6 +109,14 @@ def media_upload(name: str, mime: str, data: bytes) -> tuple[bytes, dict[str, st
     return body, {"Content-Type": f"multipart/form-data; boundary={boundary}"}
 
 
+async def uploaded_media(api: ApiClient, name: str, mime: str, data: bytes) -> str:
+    """Upload ``data`` as the caller's file ``name`` through the media door; its media id."""
+    body, headers = media_upload(name, mime, data)
+    uploaded = await api.request_raw("POST", "/api/media", content=body, headers=headers)
+    assert uploaded.status_code == 200, uploaded.text
+    return str(uploaded.json()["data"]["media_id"])
+
+
 def frames(body: str) -> list[dict[str, Any]]:
     """The frames of an attach's body."""
     return [json.loads(line[len("data: ") :]) for line in body.splitlines() if line.startswith("data: ")]
@@ -136,6 +144,34 @@ def engine_turns(logged: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for frame in logged
         if frame["event"] == "turn.started" and frame["data"].get("origin", {}).get("source") == "engine"
     ]
+
+
+async def input_ids(api: ApiClient, session_id: str, count: int) -> dict[str, str]:
+    """Each logged input's id by its text, once ``count`` are logged."""
+
+    async def logged() -> dict[str, str] | None:
+        received = await events_named(api, session_id, "input.received")
+        return (
+            {frame["data"]["text"]: frame["data"]["input_id"] for frame in received} if len(received) >= count else None
+        )
+
+    return await wait_for_async(logged, deadline=SESSION_DEADLINE, message=f"{count} inputs never reached {session_id}")
+
+
+async def engine_turn_final(api: ApiClient, session_id: str) -> dict[str, Any]:
+    """The ``message.final`` of the session's first engine-originated turn, once it is logged."""
+
+    async def logged() -> dict[str, Any] | None:
+        logged_events = await events(api, session_id)
+        opened_by_engine = {frame["turn"] for frame in engine_turns(logged_events)}
+        finals = [
+            frame for frame in logged_events if frame["event"] == "message.final" and frame["turn"] in opened_by_engine
+        ]
+        return finals[0] if finals else None
+
+    return await wait_for_async(
+        logged, deadline=SESSION_DEADLINE, message=f"{session_id} logged no engine turn's final"
+    )
 
 
 async def event(
@@ -281,17 +317,22 @@ def api_route_body(target_kind: str, target_name: str, runs_as: str) -> dict[str
     }
 
 
-async def api_route(api: ApiClient, name: str, target_kind: str, target_name: str, runs_as: str) -> Any:
-    """Write the caller's poll-only api route ``name`` (:func:`api_route_body`); the write's answer."""
-    return await api.post(f"/api/conversations/{name}", json=api_route_body(target_kind, target_name, runs_as))
+async def api_route(api: ApiClient, name: str, target_kind: str, target_name: str, runs_as: str, **fields: Any) -> Any:
+    """Write the caller's poll-only api route ``name`` (:func:`api_route_body`), with the route's other ``fields``;
+    the write's answer."""
+    body = {**api_route_body(target_kind, target_name, runs_as), **fields}
+    return await api.post(f"/api/conversations/{name}", json=body)
 
 
 async def route_message(
     api: ApiClient, route: str, user: str, text: str, *, wait_seconds: float, **more: Any
 ) -> dict[str, Any]:
-    """Post ``text`` from ``user`` on ``route``, its answer waited for up to ``wait_seconds`` within the call."""
+    """Post ``text`` from ``user`` on ``route``, its answer waited for up to ``wait_seconds`` within the call.
+
+    With no wait the door defers the answer (``202``); with one the turn must answer within it (``200``)."""
     body = {"external_user_id": user, "text": text, "wait_seconds": wait_seconds, **more}
-    return await api.post(f"/api/conversations/{route}/messages", json=body)
+    expect = 202 if wait_seconds == 0 else 200
+    return await api.post(f"/api/conversations/{route}/messages", json=body, expect=expect)
 
 
 async def route_opened_row(api: ApiClient, route: str) -> dict[str, Any]:
@@ -506,6 +547,7 @@ __all__ = [
     "close",
     "credentials_handed",
     "engine_acts",
+    "engine_turn_final",
     "engine_turn_refused",
     "engine_turns",
     "event",
@@ -516,6 +558,7 @@ __all__ = [
     "final_text",
     "frames",
     "holding_process",
+    "input_ids",
     "input_reply",
     "listed_row",
     "lose_the_holder",
@@ -546,6 +589,7 @@ __all__ = [
     "turn_row",
     "turn_row_connections",
     "turn_tool_call",
+    "uploaded_media",
     "wait_for_the_app_s_stop",
     "wakes_written",
     "worker_log_since",

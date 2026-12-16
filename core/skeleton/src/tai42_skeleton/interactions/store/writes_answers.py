@@ -96,7 +96,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         reply_ttl: int,
         ticket: str | None = None,
         ticket_ttl: int | None = None,
-        continuation_due_ttl: int | None = None,
+        continuation_horizon: int | None = None,
         continuation_first_attempt_at_ms: int | None = None,
     ) -> bool:
         """Atomically claim and record an answer.
@@ -112,9 +112,10 @@ class _StoreAnswerWrites(_StoreWritesBase):
         member. The enqueue commits together with the ``answered`` state change, so a
         crash can never leave a claimed answer with no due-record. Every resolution door
         funnels through this claim, so all three (authenticated answer, callback answer,
-        expiry reaper) are covered by construction. The caller supplies the record TTL +
-        first-attempt score; an async park resolved without them is a caller bug and
-        raises, never a silent skip. A sync question writes no due-record.
+        expiry reaper) are covered by construction. The caller supplies the horizon (the
+        interactions idle TTL, in seconds) + first-attempt score; an async park resolved
+        without them is a caller bug and raises, never a silent skip. A sync question writes
+        no due-record.
 
         When ``ticket`` is given (the callback doors pass the resolved ticket +
         ``idle_ttl_seconds``): ``EXPIRE ticket_key ticket_ttl`` inside the MULTI,
@@ -150,7 +151,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
                 reply_ttl,
                 ticket,
                 ticket_ttl,
-                continuation_due_ttl,
+                continuation_horizon,
                 continuation_first_attempt_at_ms,
             )
 
@@ -160,7 +161,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             group_id,
             queue,
             fires=True,
-            due_timing=(continuation_due_ttl, continuation_first_attempt_at_ms),
+            due_timing=(continuation_horizon, continuation_first_attempt_at_ms),
         )
 
     async def record_withdrawal(
@@ -170,7 +171,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         group_id: str,
         *,
         cause: str,
-        continuation_due_ttl: int | None = None,
+        continuation_horizon: int | None = None,
         continuation_first_attempt_at_ms: int | None = None,
     ) -> bool:
         """Atomically claim a pending ask as withdrawn for ``cause``, the claim an answer makes.
@@ -191,7 +192,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         if not cause.strip():
             raise ValueError("record_withdrawal(): a withdrawal names its cause")
         response_json = serde.response_json(response)
-        fires = continuation_due_ttl is not None or continuation_first_attempt_at_ms is not None
+        fires = continuation_horizon is not None or continuation_first_attempt_at_ms is not None
 
         def queue(pipe: Any, claim: _AnswerClaim) -> None:
             interaction_id = response.interaction_id
@@ -203,7 +204,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             self._queue_resolution(pipe, claim, interaction_id, group_id, mapping, event)
             if fires:
                 self._queue_continuation_due(
-                    pipe, claim, response, continuation_due_ttl, continuation_first_attempt_at_ms
+                    pipe, claim, response, continuation_horizon, continuation_first_attempt_at_ms
                 )
 
         return await self._claim(
@@ -212,7 +213,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             group_id,
             queue,
             fires=fires,
-            due_timing=(continuation_due_ttl, continuation_first_attempt_at_ms),
+            due_timing=(continuation_horizon, continuation_first_attempt_at_ms),
         )
 
     async def mark_withdrawn_before_persist(self, r: Redis, interaction_id: str, cause: str, *, until_ms: int) -> bool:
@@ -282,7 +283,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         count_key: str,
         group_id: str,
         interaction_id: str,
-        continuation_due_ttl: int | None,
+        continuation_horizon: int | None,
         continuation_first_attempt_at_ms: int | None,
         *,
         fires: bool,
@@ -364,10 +365,10 @@ class _StoreAnswerWrites(_StoreWritesBase):
             continuation_fingerprint = state["continuation_fingerprint"]
             continuation_state_context = state["continuation_state_context"]
             caller_ask_landing = state["caller_ask_landing"]
-            if fires and (continuation_due_ttl is None or continuation_first_attempt_at_ms is None):
+            if fires and (continuation_horizon is None or continuation_first_attempt_at_ms is None):
                 raise RuntimeError(
                     f"async park {interaction_id!r} resolved without continuation-due timing "
-                    "(caller must pass continuation_due_ttl + continuation_first_attempt_at_ms)"
+                    "(caller must pass continuation_horizon + continuation_first_attempt_at_ms)"
                 )
             if continuation_identity is None:
                 raise RuntimeError(f"async park {interaction_id!r} missing denormalized continuation identity")
@@ -409,7 +410,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         reply_ttl: int,
         ticket: str | None,
         ticket_ttl: int | None,
-        continuation_due_ttl: int | None,
+        continuation_horizon: int | None,
         continuation_first_attempt_at_ms: int | None,
     ) -> None:
         """Enqueue the MULTI writes for a claimed answer.
@@ -440,7 +441,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
         pipe.rpush(reply_key, response_json)
         pipe.expire(reply_key, reply_ttl)
         if claim.continuation_tool is not None:
-            self._queue_continuation_due(pipe, claim, response, continuation_due_ttl, continuation_first_attempt_at_ms)
+            self._queue_continuation_due(pipe, claim, response, continuation_horizon, continuation_first_attempt_at_ms)
 
     def _queue_resolution(
         self,
@@ -503,22 +504,25 @@ class _StoreAnswerWrites(_StoreWritesBase):
         pipe: Any,
         claim: _AnswerClaim,
         response: InteractionResponse,
-        continuation_due_ttl: int | None,
+        continuation_horizon: int | None,
         continuation_first_attempt_at_ms: int | None,
     ) -> None:
         """Enqueue the durable continuation-due outbox record ATOMICALLY with the claim.
 
         The answer rides the record so a redelivery survives even a sensitive park (whose body is
-        dropped) and a since-expired state.
+        dropped) and a since-expired state. The record's ``deadline_ms`` is the claim plus one
+        ``continuation_horizon``; its TTL a backstop of :data:`~.records.CONTINUATION_DUE_TTL_HORIZONS`
+        horizons, to which the run's index is set or extended, never shortened.
         """
         if claim.continuation_tool is None:
             raise AssertionError("a continuation-due record needs the park's continuation tool")
         # Validated non-None in the read phase; pin for the type checker.
         assert claim.continuation_identity is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
-        assert continuation_due_ttl is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
+        assert continuation_horizon is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
         assert continuation_first_attempt_at_ms is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
         interaction_id = response.interaction_id
         due_key = self.continuation_due_key(interaction_id)
+        deadline_ms, due_ttl = ttl.owed_record_timing(continuation_horizon, records.CONTINUATION_DUE_TTL_HORIZONS)
         due_mapping = records._continuation_due_mapping(
             claim.continuation_tool,
             claim.continuation_identity,
@@ -537,8 +541,11 @@ class _StoreAnswerWrites(_StoreWritesBase):
             response.params,
             claim.deferred_output_stages,
             answered_by=response.answered_by,
+            deadline_ms=deadline_ms,
             session=claim.session,
         )
         pipe.hset(due_key, mapping=due_mapping)
-        pipe.expire(due_key, continuation_due_ttl)
+        pipe.expire(due_key, due_ttl)
         pipe.zadd(self.continuation_due_index_key, {interaction_id: continuation_first_attempt_at_ms})
+        if claim.run_delivery_id is not None:
+            self._queue_run_index_extend(pipe, claim.run_delivery_id, due_ttl)
