@@ -121,8 +121,6 @@ async def _copy_rows(
             raise
         return None
     entries = await memory.load({"project_key": project_key, "session_id": forked.session_id})
-    if entries is None:
-        raise LookupError(f"the SDK's fork of {conversation_id} left no copy under {forked.session_id}")
     return forked.session_id, cast("list[Entry]", entries)
 
 
