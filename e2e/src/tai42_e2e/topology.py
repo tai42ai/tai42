@@ -96,6 +96,8 @@ class StackResources:
     llm_base_url: str | None = None
     # The scripted model server's root on the Anthropic Messages wire, a stack's ``ANTHROPIC_BASE_URL``.
     anthropic_base_url: str | None = None
+    # The harness's refusing proxy, which the fake sandbox gives each command of the headless ``claude_code`` set.
+    refusing_proxy_url: str | None = None
     gh_webhook_secret: str | None = None
     # The Stripe integration profile's three coordinates. ``stripe_webhook_secret`` is the
     # HMAC secret the topic's ``stripe`` verifier reads and the test signs deliveries with

@@ -20,6 +20,7 @@ from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
 from tai42_e2e.settings import LLM_PROVIDERS
 from tai42_e2e.topology import StackConfig, StackResources, Topology
+from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -55,6 +56,10 @@ _DEEP_AGENT_ENTRY = {
 # The ``claude_code`` agent kind: the module its ``agents`` row loads, and the plugin directory its connector ships in.
 _CLAUDE_CODE_MODULE = "tai42_agents.claude_code"
 _CLAUDE_CODE_PLUGIN = "agents"
+
+
+# The hosts of the set's own servers (the scripted model server, a case's own server), exempt from the refusing proxy.
+_LOOPBACK_HOSTS = "127.0.0.1,localhost"
 
 
 def build_sandbox_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -196,11 +201,14 @@ def build_sandbox_local_claude_stack(res: StackResources, variants: Variants) ->
 def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The sessions stack with the ``claude_code`` kind over the fake provider: a session runs the engine and
     Claude Code as they ship, their model calls reaching the scripted model server (``res.anthropic_base_url``)
-    through the deployment's Claude Code settings. A case's credential is its owner's connection, of any value, and
-    its input's files come through the media door, on the redis conversations backend. Access control is on
-    (``seed_auth=True``)."""
+    through the deployment's Claude Code settings. Every command of a session runs behind the harness's refusing
+    proxy (``res.refusing_proxy_url``), the loopback hosts exempted, so no process reaches a host but the set's own.
+    A case's credential is its owner's connection, of any value, and its input's files come through the media door, on
+    the redis conversations backend. Access control is on (``seed_auth=True``)."""
     if res.anthropic_base_url is None:
         raise RuntimeError("build_claude_agent_stack requires resources.anthropic_base_url, the scripted model server")
+    if res.refusing_proxy_url is None:
+        raise RuntimeError("build_claude_agent_stack requires resources.refusing_proxy_url, the refusing proxy")
     base = _build_claude_code_sessions_stack(res, variants)
     settings = {"env": {"ANTHROPIC_BASE_URL": res.anthropic_base_url}}
     env = {
@@ -208,6 +216,8 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
         "TAI_AGENTS_CLAUDE_SETTINGS": json.dumps(settings),
         "CONVERSATIONS_REDIS_URL": res.redis_url,
         "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
+        PROXY_SETTING: res.refusing_proxy_url,
+        NO_PROXY_SETTING: _LOOPBACK_HOSTS,
     }
     return replace(base, name="claude-agent", env=env)
 

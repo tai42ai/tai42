@@ -19,6 +19,7 @@ from tai42_e2e import StackConfig, StackResources
 from tai42_e2e.manifests import build_claude_agent_stack, build_sandbox_local_claude_stack, build_sessions_stack
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import Variants, resolve_variants
+from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
 from tai42_e2e_fixtures.sandbox_runner import EXEC_ROUTES_SETTING
 
 pytestmark = pytest.mark.needs("no-stack")
@@ -31,6 +32,9 @@ _PREFIX = "TAI_AGENTS_CLAUDE_"
 
 #: The scripted model server's root a stack is allocated with.
 _MODEL_SERVER = "http://127.0.0.1:8123"
+
+#: The refusing proxy a stack is allocated with.
+_REFUSING_PROXY = "http://127.0.0.1:8124"
 
 
 def _res(storage_root: Path) -> StackResources:
@@ -45,6 +49,7 @@ def _res(storage_root: Path) -> StackResources:
         pg_db="tai42_e2e_probe",
         storage_root=str(storage_root),
         anthropic_base_url=_MODEL_SERVER,
+        refusing_proxy_url=_REFUSING_PROXY,
     )
 
 
@@ -75,6 +80,20 @@ def test_the_fake_provider_s_stack_runs_the_engine_itself_against_the_scripted_m
     assert config.manifest["sandbox_module"] == build_sessions_stack(res, _VARIANTS).manifest["sandbox_module"]
     assert json.loads(config.env[f"{_PREFIX}SETTINGS"]) == {"env": {"ANTHROPIC_BASE_URL": _MODEL_SERVER}}
     assert f"{_PREFIX}DEPLOYMENT_CREDENTIAL" not in config.env
+
+
+def test_the_fake_provider_s_stack_runs_every_command_behind_the_refusing_proxy_its_loopback_hosts_exempted(
+    tmp_path: Path,
+) -> None:
+    config = build_claude_agent_stack(_res(tmp_path), _VARIANTS)
+    assert config.env[PROXY_SETTING] == _REFUSING_PROXY
+    assert config.env[NO_PROXY_SETTING].split(",") == ["127.0.0.1", "localhost"]
+
+
+def test_the_fake_provider_s_stack_refuses_resources_without_the_refusing_proxy(tmp_path: Path) -> None:
+    res = replace(_res(tmp_path), refusing_proxy_url=None)
+    with pytest.raises(RuntimeError, match="refusing_proxy_url"):
+        build_claude_agent_stack(res, _VARIANTS)
 
 
 def test_the_fake_provider_s_stack_takes_an_input_s_files_on_the_redis_conversations_backend(tmp_path: Path) -> None:

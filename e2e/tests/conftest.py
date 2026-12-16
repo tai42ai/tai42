@@ -100,6 +100,7 @@ from tai42_e2e.manifests.monitoring import compose_monitoring_resources
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.pytest_plugin import gated_collect_ignore
 from tai42_e2e.recording_proxy import RecordingConnectProxy, TargetServer
+from tai42_e2e.refusing_proxy import RefusingProxy
 from tai42_e2e.seeding import (
     seed_admin_bypass_authz,
     seed_bridge_authz,
@@ -145,6 +146,11 @@ def target_server() -> Iterator[TargetServer]:
 @pytest.fixture(scope="session")
 def connect_proxy() -> Iterator[RecordingConnectProxy]:
     yield from started(RecordingConnectProxy())
+
+
+@pytest.fixture(scope="session")
+def refusing_proxy() -> Iterator[RefusingProxy]:
+    yield from started(RefusingProxy())
 
 
 @pytest.fixture(scope="session")
@@ -1058,15 +1064,22 @@ def sandbox_local_claude_stack(infra: Infra, tmp_path_factory: pytest.TempPathFa
 
 
 @pytest.fixture(scope="module")
-def claude_agent_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
+def claude_agent_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub, refusing_proxy: RefusingProxy
+) -> Iterator[TaiStack]:
     """The sessions stack with the ``claude_code`` kind over the fake sandbox provider: the engine and Claude Code
-    run as they ship, their model calls answered by ``llm_stub``, which a case scripts. Its connections are made
-    over random connector keys. Seeded with a root key (``seed_auth=True``)."""
+    run as they ship, their model calls answered by ``llm_stub``, which a case scripts, and every other call refused
+    by ``refusing_proxy``. Its connections are made over random connector keys. Seeded with a root key
+    (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("claude-agent"),
         build_claude_agent_stack,
-        resource_kwargs={**connector_keys(), "anthropic_base_url": llm_stub.root_url},
+        resource_kwargs={
+            **connector_keys(),
+            "anthropic_base_url": llm_stub.root_url,
+            "refusing_proxy_url": refusing_proxy.url,
+        },
         seed_auth=True,
     )
 

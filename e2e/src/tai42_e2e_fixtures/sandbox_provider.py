@@ -29,7 +29,8 @@ confined), and the provider declares no tier. An image's name may order a prepar
 to be refused or to fail, a create to find its workspace lost or to be held until the test releases it, or a session's
 read of one file to be held open, for a time or until the test releases it, a read whose compute ended meanwhile failing
 (``sandbox_switches``). An exec whose argv ``SANDBOX_FAKE_EXEC_ROUTES`` routes runs the script named there in the
-argv's place (``sandbox_runner``).
+argv's place (``sandbox_runner``). Every command runs with the proxy the provider's own setting names, where it
+names one (``sandbox_proxy``).
 
 REGISTERED at import via ``tai42_app.sandboxes.register_sandbox`` (the skeleton binds the
 operator-resolved policy onto the instance), so a manifest activates it by naming this module in
@@ -98,6 +99,7 @@ from tai42_e2e_fixtures.sandbox_compute_processes import (
 )
 from tai42_e2e_fixtures.sandbox_computes import compute_directories, compute_parent
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
+from tai42_e2e_fixtures.sandbox_proxy import CommandProxy, command_proxy_from_env
 from tai42_e2e_fixtures.sandbox_runner import resolve_launch
 from tai42_e2e_fixtures.sandbox_switches import (
     HELD_TRANSFER_SECONDS,
@@ -255,8 +257,8 @@ class FakeSandboxSession(ManagedSandboxSession):
 
     def _build_env(self, env: dict[str, SecretStr] | None) -> dict[str, str]:
         """The CLEAN subprocess env: ``PATH``, the home disk as ``HOME``, ``spec.env``, the per-exec
-        ``env`` (per-exec keys win) and, over them all, the compute the process belongs to. ``SecretStr`` values are
-        unwrapped ONLY here, never logged."""
+        ``env`` (per-exec keys win) and, over them all, the provider's proxy variables and the compute the process
+        belongs to. ``SecretStr`` values are unwrapped ONLY here, never logged."""
         merged: dict[str, str] = {"PATH": _BASE_PATH}
         if self._home_dir is not None:
             merged["HOME"] = self._home_dir
@@ -264,6 +266,8 @@ class FakeSandboxSession(ManagedSandboxSession):
             merged[key] = value.get_secret_value()
         for key, value in (env or {}).items():
             merged[key] = value.get_secret_value()
+        if self._provider.command_proxy is not None:
+            merged.update(self._provider.command_proxy.variables())
         merged[COMPUTE_VARIABLE] = self.id
         return merged
 
@@ -411,8 +415,14 @@ class FakeSandbox(ManagedSandbox):
         # Read once at construction (recycle re-imports this module and rebuilds the provider on
         # a settings flip).
         self._ephemeral_only = _truthy(os.environ.get(_EPHEMERAL_ONLY_ENV))
+        self._command_proxy = command_proxy_from_env()
         # This worker's runtime session on each key it runs one on.
         self._runtimes: dict[str, FakeSandboxSession] = {}
+
+    @property
+    def command_proxy(self) -> CommandProxy | None:
+        """The proxy every command runs with, ``None`` for none."""
+        return self._command_proxy
 
     @property
     def root(self) -> str:

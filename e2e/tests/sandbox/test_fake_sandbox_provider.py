@@ -39,6 +39,7 @@ from tai42_kit.sandbox.conformance_harness import conformance_spec, held_runtime
 
 from tai42_e2e import wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
+from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
 from tai42_e2e_fixtures.sandbox_switches import (
     HELD_TRANSFER_FILE,
     HELD_TRANSFER_SECONDS,
@@ -104,6 +105,54 @@ async def test_a_persistent_spec_naming_a_home_path_gets_two_disks_named_from_it
     finally:
         await session.destroy()
     assert not os.path.exists(home)
+
+
+# ---- the proxy every command runs with ---------------------------------------
+
+#: A command's proxy variables and those of a child it starts, as the child prints them.
+_PROXY_VARIABLES = (
+    'printf "%s|%s|%s" "${HTTPS_PROXY-unset}" "${HTTP_PROXY-unset}" "${NO_PROXY-unset}"; '
+    'sh -c \'printf "/%s|%s|%s" "${HTTPS_PROXY-unset}" "${HTTP_PROXY-unset}" "${NO_PROXY-unset}"\''
+)
+
+
+async def test_the_proxy_its_setting_names_reaches_every_command_and_its_child_over_the_session_s_own(
+    fake_sandbox: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PROXY_SETTING, "http://127.0.0.1:9")
+    monkeypatch.setenv(NO_PROXY_SETTING, "127.0.0.1,localhost")
+    proxied = fake_sandbox.peer()
+    proxied.bind_policy(permissive_policy())
+    spec = conformance_spec(_config(proxied), workspace_key="proxied", durability="ephemeral").model_copy(
+        update={"env": {"HTTPS_PROXY": SecretStr("http://elsewhere:1")}}
+    )
+    session = await proxied.create_session(spec)
+    try:
+        shown = await session.exec(["sh", "-c", _PROXY_VARIABLES], timeout_seconds=30)
+    finally:
+        await session.destroy()
+    expected = "http://127.0.0.1:9|http://127.0.0.1:9|127.0.0.1,localhost"
+    assert shown.stdout == f"{expected}/{expected}", shown
+
+
+async def test_a_command_runs_with_no_proxy_variable_where_the_setting_names_none(fake_sandbox: Any) -> None:
+    session = await fake_sandbox.create_session(
+        conformance_spec(_config(fake_sandbox), workspace_key="unproxied", durability="ephemeral")
+    )
+    try:
+        shown = await session.exec(["sh", "-c", _PROXY_VARIABLES], timeout_seconds=30)
+    finally:
+        await session.destroy()
+    assert shown.stdout == "unset|unset|unset/unset|unset|unset", shown
+
+
+async def test_an_exemption_with_no_proxy_to_be_exempt_from_is_refused_at_construction(
+    fake_sandbox: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(PROXY_SETTING, raising=False)
+    monkeypatch.setenv(NO_PROXY_SETTING, "127.0.0.1")
+    with pytest.raises(SandboxError, match=PROXY_SETTING):
+        fake_sandbox.peer()
 
 
 async def test_a_persistent_spec_naming_no_home_path_gets_its_one_disk(fake_sandbox: Any) -> None:
