@@ -198,13 +198,7 @@ def told_results(request: dict[str, Any]) -> list[tuple[str, bool]]:
     told: list[tuple[str, bool]] = []
     for block in asked_blocks({"messages": request["messages"][-1:]}):
         if block["type"] == "tool_result":
-            content = block["content"]
-            text = (
-                content
-                if isinstance(content, str)
-                else "\n".join(part["text"] for part in content if part["type"] == "text")
-            )
-            told.append((text, bool(block.get("is_error"))))
+            told.append(("\n".join(content_texts(block["content"])), bool(block.get("is_error"))))
     return told
 
 
@@ -310,9 +304,18 @@ def asked_blocks(request: dict[str, Any], role: str = "user") -> list[dict[str, 
     blocks: list[dict[str, Any]] = []
     for message in request["messages"]:
         if message["role"] == role:
-            content = message["content"]
-            blocks += [{"type": "text", "text": content}] if isinstance(content, str) else content
+            blocks += content_blocks(message["content"])
     return blocks
+
+
+def content_blocks(content: str | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The blocks of a message's ``content``, a string being one text block."""
+    return [{"type": "text", "text": content}] if isinstance(content, str) else content
+
+
+def content_texts(content: str | list[dict[str, Any]]) -> list[str]:
+    """The text of each text block of a message's ``content``, in order."""
+    return [block["text"] for block in content_blocks(content) if block["type"] == "text"]
 
 
 def session_processes(stack: TaiStack, session_id: str) -> list[tuple[int, list[str]]]:

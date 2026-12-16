@@ -19,7 +19,7 @@ from tai42_e2e.session_driving import SESSION_DEADLINE, event, event_names, even
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_support import claude_session, engine_home, session_workspace, signed_in
+from ._claude_support import claude_session, content_texts, engine_home, session_workspace, signed_in
 
 #: A template's settings that keep a checkpoint of each file Claude Code changes.
 CHECKPOINTS: Final = {"file_checkpointing": {"enabled": True}}
@@ -213,12 +213,7 @@ def _since_the_last_reply(messages: list[dict[str, Any]]) -> list[dict[str, Any]
 
 
 def _texts_of(messages: list[dict[str, Any]]) -> list[str]:
-    texts = []
-    for message in messages:
-        content = message["content"]
-        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-        texts += [block["text"] for block in blocks if block["type"] == "text"]
-    return texts
+    return [text for message in messages for text in content_texts(message["content"])]
 
 
 def kept_conversation(home: Path) -> str | None:
@@ -255,14 +250,12 @@ def kept_entries(home: Path) -> list[dict[str, Any]]:
 def spoken(found: list[dict[str, Any]]) -> list[str]:
     """The text of each message of ``found`` a person or the model wrote, in order: no entry Claude Code keeps for
     itself, no tool's call or result."""
-    texts = []
-    for entry in found:
-        if entry.get("type") not in {"user", "assistant"} or entry.get("isMeta"):
-            continue
-        content = entry["message"]["content"]
-        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
-        texts += [block["text"] for block in blocks if block["type"] == "text"]
-    return texts
+    return [
+        text
+        for entry in found
+        if entry.get("type") in {"user", "assistant"} and not entry.get("isMeta")
+        for text in content_texts(entry["message"]["content"])
+    ]
 
 
 def hook_entry(entry: dict[str, Any]) -> bool:
