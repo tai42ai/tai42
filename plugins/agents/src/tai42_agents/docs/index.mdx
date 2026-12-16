@@ -388,22 +388,21 @@ the session's tools reaches Claude Code at its next restart.
 ### Hosts the engine dials
 
 Every session reaches the hosts Claude Code dials for its model calls, its sign-in and the owner
-terminal's Remote Control, whatever its network tier, so a session on `none` still runs its turns, its
-login and its terminal: `api.anthropic.com`, `platform.claude.com`, `oauth2.googleapis.com`,
+terminal's Remote Control, whatever its network tier, so a session on `none` still runs its turns,
+its login and its terminal: `api.anthropic.com`, `platform.claude.com`, `oauth2.googleapis.com`,
 `www.googleapis.com`, `claude.googleapis.com` and `login.microsoftonline.com`, plus the host of
-`env.ANTHROPIC_BASE_URL` in `TAI_AGENTS_CLAUDE_SETTINGS` where it names one. Each must resolve to
-public addresses alone. Where one does not resolve, or resolves to a private address, no
-`claude_code` session gets a compute, whichever model service it uses, and the error names the host:
-a model gateway on a private network cannot be used. The host of `env.ANTHROPIC_BASE_URL` is read
-as the setting reads at each start, so a change to it reaches a running session from its next
-restart. A
-provider way whose host follows its credential's fields (a region, a resource) adds that host to the
-session, read at the session's create from the credential it was created under: a connection, or the
-deployment's fall-back. A changed host reaches the session from its next create (a wake, a version
-move); until then, on a tier that does not reach the new host, its turns end with Claude Code's
-error. Any other address Claude Code is sent to, by a template's `settings` or a proxy variable, is
-reached only where the session's network reaches it; elsewhere the turn ends with Claude Code's
-error.
+`env.ANTHROPIC_BASE_URL` in `TAI_AGENTS_CLAUDE_SETTINGS` where it names one. Each must resolve, and
+to no private address; otherwise no `claude_code` session gets a compute, whichever model service it
+uses, and the error names the host. So this setting cannot name a model gateway on a private
+network; a template's `settings` can, for a session whose network reaches it. The host of
+`env.ANTHROPIC_BASE_URL` is read as the setting reads at each start, so a change to it reaches a
+running session from its next restart. A provider way whose host follows its credential's fields (a
+region, a resource) adds that host to the session, read at the session's create from the credential
+it was created under: a connection, or the deployment's fall-back. A changed host reaches the
+session from its next create (a wake, a version move); until then, on a tier that does not reach the
+new host, its turns end with Claude Code's error. Any other address Claude Code is sent to, by a
+template's `settings` or a proxy variable, is reached only where the session's network reaches it;
+elsewhere the turn ends with Claude Code's error.
 
 ### System prompt
 
