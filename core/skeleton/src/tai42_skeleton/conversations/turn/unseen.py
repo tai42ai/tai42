@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from tai42_contract.interactions import served_media_id
@@ -144,6 +144,33 @@ def _line_media(record: ConversationRecord) -> tuple[str, ...]:
     return tuple(media_ids)
 
 
+def _projected_lines(
+    records: list[ConversationRecord], target: TurnTarget, reread: frozenset[str]
+) -> tuple[MemoryLine, ...]:
+    """The thread lines ``records`` project for ``target``, oldest first, before those handed already are left out.
+
+    For each record, a ``user`` line for a participant's text, with its files, whose turn did not start or resume
+    ``target`` (a merged or superseded record takes its successor's action and target) and that is not re-read, then
+    an ``assistant`` line for every line the participant read, except a taken finished outcome of ``target``, which is
+    its own output. A failed turn that started or resumed ``target`` contributes its line only: the target received
+    the inbound as its turn's input.
+    """
+    turns = {record.message_id: record for record in records}
+    lines: list[MemoryLine] = []
+    for record in records:
+        turn = turns.get(record.successor_id, record) if record.successor_id is not None else record
+        action: TargetAction | None = turn.target_action
+        own = _target_of(turn) == target
+        received = own and action in ("started", "resumed")
+        if record.origin == "client" and record.inbound_text and not received and record.message_id not in reread:
+            lines.append(MemoryLine(record.message_id, "user", record.inbound_text, _line_media(record)))
+        answer = record.caller_view()["answer"]
+        produced = own and action == "taken" and record.answer_status == "answered"
+        if isinstance(answer, str) and answer and not produced:
+            lines.append(MemoryLine(record.message_id, "assistant", answer))
+    return tuple(lines)
+
+
 @dataclass(frozen=True)
 class ThreadUnseen:
     """The unseen records of a thread for ``target``, oldest first, and what the walk learned on the way.
@@ -153,7 +180,8 @@ class ThreadUnseen:
     the ids of the records the stop's own read left pending, read again, whose ``user`` line that
     read handed. ``waiting`` holds the ids of the records older than the turn's own that the read
     left waiting and listed none of, oldest first: each participant message waiting for its own turn
-    and every record that rides with it.
+    and every record that rides with it. ``lines`` are the records' lines, projected once as the read
+    is built, so a file a line leaves out is logged once per read.
     """
 
     records: list[ConversationRecord]
@@ -162,6 +190,11 @@ class ThreadUnseen:
     memory_handed: frozenset[tuple[str, str]] = frozenset()
     reread: frozenset[str] = frozenset()
     waiting: tuple[str, ...] = ()
+    lines: tuple[MemoryLine, ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Project the records' lines once, as the read is built."""
+        object.__setattr__(self, "lines", _projected_lines(self.records, self.target, self.reread))
 
     @property
     def pending_ids(self) -> list[str]:
@@ -171,37 +204,14 @@ class ThreadUnseen:
     def memory_lines(self) -> list[MemoryLine]:
         """The thread lines ``target`` neither produced nor received, oldest first.
 
-        For each record, a ``user`` line for a participant's text, with its files, whose turn did not start or resume
-        ``target`` (a merged or superseded record takes its successor's action and target), then an
-        ``assistant`` line for every line the participant read, except a taken finished outcome of
-        ``target``, which is its own output. A failed turn that started or resumed ``target``
-        contributes its line only: the target received the inbound as its turn's input. Owed is that
-        less every line in ``memory_handed``, and less the ``user`` line of a re-read record: the stop
-        listed it pending, so its handing, or an earlier one, carried that line.
+        Owed is ``lines`` less every line in ``memory_handed``. A re-read record has no ``user`` line: the stop listed
+        it pending, so its handing, or an earlier one, carried that line.
         """
-        return [line for line in self.read_lines() if (line.record_id, line.role) not in self.memory_handed]
+        return [line for line in self.lines if (line.record_id, line.role) not in self.memory_handed]
 
     def read_lines(self) -> list[MemoryLine]:
         """The thread lines the read projects, oldest first, before those handed already are left out."""
-        turns = {record.message_id: record for record in self.records}
-        lines: list[MemoryLine] = []
-        for record in self.records:
-            turn = turns.get(record.successor_id, record) if record.successor_id is not None else record
-            action: TargetAction | None = turn.target_action
-            own = _target_of(turn) == self.target
-            received = own and action in ("started", "resumed")
-            if (
-                record.origin == "client"
-                and record.inbound_text
-                and not received
-                and record.message_id not in self.reread
-            ):
-                lines.append(MemoryLine(record.message_id, "user", record.inbound_text, _line_media(record)))
-            answer = record.caller_view()["answer"]
-            produced = own and action == "taken" and record.answer_status == "answered"
-            if isinstance(answer, str) and answer and not produced:
-                lines.append(MemoryLine(record.message_id, "assistant", answer))
-        return lines
+        return list(self.lines)
 
     def block(self) -> dict[str, object]:
         """The ``turn.unseen`` block: ``{truncated, entries}``, each entry as the participant saw it.
@@ -396,19 +406,22 @@ async def read_session_unseen(
     session_id: str,
     own: ConversationRecord,
     read_queued: Callable[[], Awaitable[frozenset[str]]],
+    as_of: Literal["opening", "reply"],
 ) -> ThreadUnseen:
     """The unseen of ``thread_id`` for session ``session_id``'s turn on ``own``'s message, on ``route_name``.
 
     The walk (:func:`_walk_thread`) goes newest first, by the records' place in the thread, to the session's newest
-    turn started from it, then reads again what that turn's read left waiting. A participant message waits while it
-    has no outcome, or while its input is not yet taken on the session's queue: ``read_queued`` gives the ids of the
-    records whose inputs are, read after the walk, so a message delivered while the walk ran is met there; a message
-    waits with every record that rides with it. A record of the session's own words is never listed. The records older
-    than ``own`` that wait are the read's ``waiting``. A line is left out as handed already where a stamp of the session
-    on a record the walk read names it, and for no other reason.
+    turn started from it, then reads again what that turn's read left waiting. ``as_of`` names when the turn reads:
+    at its ``opening`` its own message is never read, so the walk goes on to the turn before; at its ``reply`` the turn
+    ``own`` started is the walk's stop, so the reply reads what landed while the turn ran. A participant message waits
+    while it has no outcome, or while its input is not yet taken on the session's queue: ``read_queued`` gives the ids
+    of the records whose inputs are, read after the walk, so a message delivered while the walk ran is met there; a
+    message waits with every record that rides with it. A record of the session's own words is never listed. The
+    records older than ``own`` that wait are the read's ``waiting``. A line is left out as handed already where a stamp
+    of the session on a record the walk read names it, and for no other reason.
     """
     target: TurnTarget = ("session", session_id)
-    skip = frozenset({own.message_id})
+    skip = frozenset({own.message_id}) if as_of == "opening" else frozenset()
     walk = _UnseenWalk(
         target=target, skip=skip, classify=lambda record: _classify_for_session(record, target=target, skip=skip)
     )

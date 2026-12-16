@@ -214,6 +214,7 @@ class RouteTurns:
             session_id=opening.session_id,
             own=record,
             read_queued=opening.read_queued,
+            as_of="opening",
         )
         shaped = ShapedInput(
             text=opening.body.text,

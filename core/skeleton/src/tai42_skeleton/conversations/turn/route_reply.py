@@ -6,12 +6,14 @@ Every target kind's reply runs it: a tool turn's result, a parked run's late com
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.conversations import AnswerPart, ConversationRoute
+from tai42_contract.conversations import AnswerPart, ConversationRoute, door_channel
 from tai42_kit.utils.data import run_jq_bounded
 
+from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.turn.context import _turn_block
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -19,7 +21,11 @@ from tai42_skeleton.conversations.turn.outcome import (
     _text_part,
     _tool_error,
 )
+from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.tool_result import _result_shape
+
+if TYPE_CHECKING:
+    from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -159,4 +165,26 @@ def _reply_parts(reply: str | list[AnswerPart] | None) -> list[AnswerPart] | Non
     return reply
 
 
-__all__ = ["mapped_reply"]
+async def rebuild_late_reply_turn(
+    answered: ConversationRecord,
+    route: ConversationRoute,
+    *,
+    unseen: ThreadUnseen,
+    delivery_route: ConversationRoute,
+    client_address: str,
+) -> dict[str, object]:
+    """Rebuild the ``$turn`` block a late reply maps against, from the record of the message its turn answered.
+
+    The SAME generic ``turn`` block a live tool turn surfaces, so an out-of-band reply reads ``$turn`` symmetric to a
+    live one. ``route`` is the route the reply maps through; ``delivery_route`` and ``client_address`` are the target
+    the reply is sent to. The block's ``reply_window`` is read FRESH for that target, so a long run sees the window as
+    it stands when it replies; ``unseen`` is the thread as the reply's target reads it as of the reply. A failed read
+    raises to the caller.
+    """
+    window = await read_turn_reply_window(
+        door_channel(delivery_route.door), delivery_route.our_identity, client_address
+    )
+    return _turn_block(answered, route, person=None, thread_id=answered.thread_id, reply_window=window, unseen=unseen)
+
+
+__all__ = ["mapped_reply", "rebuild_late_reply_turn"]

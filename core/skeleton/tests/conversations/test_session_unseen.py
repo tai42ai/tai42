@@ -101,7 +101,9 @@ async def _read(
     async def _queued() -> frozenset[str]:
         return frozenset(queued)
 
-    return await unseen_module.read_session_unseen("line", thread_id, session_id=session, own=own, read_queued=_queued)
+    return await unseen_module.read_session_unseen(
+        "line", thread_id, session_id=session, own=own, read_queued=_queued, as_of="opening"
+    )
 
 
 def _ids(unseen: unseen_module.ThreadUnseen) -> list[str]:
@@ -391,6 +393,20 @@ async def test_an_attachment_the_platform_does_not_serve_is_left_out_of_its_line
 
     assert lines == [("c1", "user", "text c1", (_DOC_ID,))]
     assert "an attachment of record c1 is no medium the platform serves" in caplog.text
+
+
+async def test_a_read_logs_a_file_it_leaves_out_once_whatever_views_of_its_lines_are_taken(thread, caplog):
+    elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+    await seed(_started("c0", THREAD_BASE_EPOCH), _client("c1", THREAD_BASE_EPOCH + 1, inbound_attachments=[elsewhere]))
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        unseen = await _read()
+        unseen.memory_lines()
+        unseen.lines_block()
+        unseen.read_lines()
+
+    left_out = [r for r in caplog.records if "is no medium the platform serves" in r.getMessage()]
+    assert len(left_out) == 1
 
 
 async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from_the_same_records(thread):

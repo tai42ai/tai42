@@ -8,9 +8,9 @@ message's record as its turn, so the message's held state writes settle on it â€
 machine before the call returns: a send made again for the same key finds the record and drives the delivery
 it began, so the address reads a reply twice only where the medium accepted it twice. A route with a reply program
 builds a text's parts from ``{text, structured?}`` as it builds them from a tool's result, under a ``$turn`` rebuilt
-from the route's record of the message: its null makes the reply silence, a record that names no turn, and its failure
-the reply's failed record, the sender reading the route's error line. A route that no longer exists carries no reply:
-the reply is logged at ERROR and nothing is sent.
+from the route's record of the message with the session's read of its thread as of the reply: its null makes the reply
+silence, a record that names no turn, and its failure the reply's failed record, the sender reading the route's error
+line. A route that no longer exists carries no reply: the reply is logged at ERROR and nothing is sent.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import deliver
-from tai42_skeleton.conversations.turn.completion_delivery import _rebuilt_turn
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -31,9 +30,11 @@ from tai42_skeleton.conversations.turn.outcome import (
     owed_line_text,
 )
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
-from tai42_skeleton.conversations.turn.route_reply import mapped_reply
+from tai42_skeleton.conversations.turn.route_reply import mapped_reply, rebuild_late_reply_turn
 from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
+from tai42_skeleton.conversations.turn.unseen import read_session_unseen
 from tai42_skeleton.sessions.address_reply import SessionReply
+from tai42_skeleton.sessions.queue import queued_input_messages
 
 logger = logging.getLogger(__name__)
 
@@ -94,9 +95,19 @@ async def _reply_outcome(
         value["structured"] = reply.structured
     records = cache.get_conversations_manager().records
     answered = None if reply.turn_message_id is None else await records.get_record(reply.turn_message_id)
-    turn = await _rebuilt_turn(
-        answered, route, target=("session", session_id), delivery_route=route, client_address=reply.address
-    )
+    turn = None
+    if answered is not None:
+        unseen = await read_session_unseen(
+            answered.route_name,
+            answered.thread_id,
+            session_id=session_id,
+            own=answered,
+            read_queued=lambda: queued_input_messages(session_id),
+            as_of="reply",
+        )
+        turn = await rebuild_late_reply_turn(
+            answered, route, unseen=unseen, delivery_route=route, client_address=reply.address
+        )
     return await mapped_reply(route, value, turn=turn, asks=[], parked=[])
 
 

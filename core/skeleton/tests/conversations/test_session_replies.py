@@ -17,9 +17,30 @@ from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.sessions.address_reply import SessionReply
 
 from .conftest import FakeChannel, FakeManager, _channel_route, _settle, _store, _wire, create_record
-from .thread_records import ADDRESS, IDENTITY, THREAD
+from .thread_records import (
+    ADDRESS,
+    IDENTITY,
+    THREAD,
+    THREAD_BASE_EPOCH,
+    client_record,
+    operator_record,
+    send_record,
+    started_record,
+)
 
 pytestmark = pytest.mark.usefixtures("conversations_env")
+
+
+@pytest.fixture(autouse=True)
+def queued(monkeypatch) -> set[str]:
+    """The ids of the route's records whose inputs wait on the session's queue: none unless a case adds them."""
+    ids: set[str] = set()
+
+    async def _queued(session_id: str) -> frozenset[str]:
+        return frozenset(ids)
+
+    monkeypatch.setattr(session_replies_module, "queued_input_messages", _queued)
+    return ids
 
 
 def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
@@ -209,6 +230,34 @@ async def test_a_reply_program_reads_the_turn_rebuilt_from_the_route_s_record_of
     await _settle()
 
     assert [sent.message for sent in channel.sends] == ["the answer on m-1", "the answer on no turn"]
+
+
+async def test_a_reply_program_reads_the_session_s_own_read_of_the_thread_as_of_the_reply(
+    conversations_env, monkeypatch, queued
+):
+    conversations_env.seed_route("line")
+    channel = FakeChannel()
+    _wire(
+        monkeypatch,
+        _programmed(
+            '"lines=\\([$turn.lines[].content] | join("|")) unseen=\\([$turn.unseen.entries[].id] | join(","))"'
+        ),
+        channel,
+    )
+    for record in (
+        client_record("c0", THREAD_BASE_EPOCH, status="error", target=("session", "s1"), target_action="none"),
+        started_record("m-1", THREAD_BASE_EPOCH + 1, session="s1"),
+        send_record("ask", THREAD_BASE_EPOCH + 2, session="s1"),
+        client_record("q", THREAD_BASE_EPOCH + 3, status="silent", target=("session", "s1"), target_action="none"),
+        operator_record("op", THREAD_BASE_EPOCH + 4, operator_send=True),
+    ):
+        await create_record(_store(), record)
+    queued.add("q")
+
+    await send_session_reply(_reply(turn_message_id="m-1"))
+    await _settle()
+
+    assert [sent.message for sent in channel.sends] == ["lines=line op unseen=op"]
 
 
 async def test_a_reply_program_s_null_sends_nothing_and_its_record_names_no_turn(monkeypatch):
