@@ -112,10 +112,10 @@ async def _stay_parked(
         await _resolve_live(store, interaction_id, park_context, drive_context)
         return
     await park_turn_writes(park_context, interaction_id)
-    await _clear_due(store, interaction_id)
+    await clear_due(store, interaction_id)
 
 
-async def _ticket_stands(
+async def ticket_stands(
     store: InteractionStore, interaction_id: str, run_delivery_id: str | None, park_context: StateContext | None
 ) -> bool:
     """Whether the resume's continuation-due ticket still stands; logs at INFO when it is gone.
@@ -142,7 +142,7 @@ async def _ticket_stands(
     return stands
 
 
-async def _clear_due(store: InteractionStore, interaction_id: str) -> None:
+async def clear_due(store: InteractionStore, interaction_id: str) -> None:
     """Clear the durable continuation-due record for a resolved resume.
 
     Opens its own client — a detached drive outlives the resolving door's connection.
@@ -165,7 +165,7 @@ async def _resolve_live(
     turn, which must find the writes there. A failed settle is counted and raised by the outbox to the
     receiver, whose turn then lands without the reply.
     """
-    await _clear_due(store, interaction_id)
+    await clear_due(store, interaction_id)
     await settle_resumed_turn_writes(held_turn(park_context), drive_context)
 
 
@@ -223,7 +223,7 @@ async def continuation_frame(
     """The ``continuation`` door's deposit: the park's identity rebound, its context under ``continuation``.
 
     Every act that runs as the park's run enters it once, at its root — a resume's drive and a
-    give-up through :func:`_continuation_scope`, a kill's delivery of an addressed run's terminal
+    give-up through :func:`continuation_scope`, a kill's delivery of an addressed run's terminal
     and a form's reaction handler directly.
     """
     async with bind_execution_identity(
@@ -234,7 +234,7 @@ async def continuation_frame(
 
 
 @asynccontextmanager
-async def _continuation_scope(
+async def continuation_scope(
     identity: str,
     fingerprint: str | None,
     interaction_id: str,
@@ -290,7 +290,7 @@ async def _run_continuation(
     ``answered_by`` is who resolved the park: the answering principal's id, or the machinery's
     provenance where the machinery resolved it.
 
-    The frame (:func:`_continuation_scope`, entered by :func:`drive_and_deliver`) binds
+    The frame (:func:`continuation_scope`, entered by :func:`drive_and_deliver`) binds
     ``resume_origin(interaction_id)`` UNCONDITIONALLY (the origin names the interaction being
     resumed regardless of who receives the outcome); the parking run's call chain is restored
     (passed as ``continues_chain`` so the continuation tool's own name is not re-added), and the
@@ -396,7 +396,7 @@ async def _deliver_receiverless_failure(
     park_context: StateContext | None,
 ) -> None:
     """Deliver a receiver-less drive's FAILED terminal through the ladder while its ticket stands, then clear it."""
-    if not await _ticket_stands(store, interaction_id, run_delivery_id, park_context):
+    if not await ticket_stands(store, interaction_id, run_delivery_id, park_context):
         return
     await deliver_terminal(
         store,
@@ -408,7 +408,7 @@ async def _deliver_receiverless_failure(
         candidates=candidates,
         reply=failure.reply,
     )
-    await _clear_due(store, interaction_id)
+    await clear_due(store, interaction_id)
 
 
 async def _deliver_receiverless_outcome(
@@ -425,7 +425,7 @@ async def _deliver_receiverless_outcome(
     door_id: str | None,
 ) -> None:
     """Deliver a receiver-less drive's terminal (:func:`deliver_run_outcome`) while its ticket stands; clear it."""
-    if not await _ticket_stands(store, interaction_id, run_delivery_id, park_context):
+    if not await ticket_stands(store, interaction_id, run_delivery_id, park_context):
         return
     await deliver_run_outcome(
         store,
@@ -438,7 +438,7 @@ async def _deliver_receiverless_outcome(
         run_input=run_input,
         door_id=door_id,
     )
-    await _clear_due(store, interaction_id)
+    await clear_due(store, interaction_id)
 
 
 async def _end_unbound_drive(
@@ -461,7 +461,7 @@ async def _end_unbound_drive(
     if receives_outcome:
         await _resolve_live(store, interaction_id, park_context, drive_context)
         raise refusal
-    if not await _ticket_stands(store, interaction_id, run_delivery_id, park_context):
+    if not await ticket_stands(store, interaction_id, run_delivery_id, park_context):
         return NO_RUN_RESULT
     await end_unbound_park(
         store,
@@ -471,7 +471,7 @@ async def _end_unbound_drive(
         candidates=candidates,
     )
     await finish_turn_writes_unmade(held_turn(park_context))
-    await _clear_due(store, interaction_id)
+    await clear_due(store, interaction_id)
     return NO_RUN_RESULT
 
 
@@ -508,7 +508,7 @@ async def drive_and_deliver(
     receiver or where the park captured no context. A receiver-less drive runs under the park's own.
 
     The whole body — the drive, the deferred door-binding apply over the terminal and the terminal's
-    delivery — runs inside the park's continuation frame (:func:`_continuation_scope`), entered here
+    delivery — runs inside the park's continuation frame (:func:`continuation_scope`), entered here
     once. Settles the run-DELIVERY context by ``receives_outcome`` and drives the continuation
     (``_run_continuation``), then delivers what comes back:
 
@@ -601,7 +601,7 @@ async def drive_and_deliver(
     async with completing_owed_kills(store, run_delivery_id), AsyncExitStack() as frame:
         try:
             await frame.enter_async_context(
-                _continuation_scope(
+                continuation_scope(
                     identity,
                     fingerprint,
                     interaction_id,
@@ -721,7 +721,7 @@ async def _deliver_drive_return(
     and the drive ends at its return.
     """
     if session is not None:
-        await _clear_due(store, interaction_id)
+        await clear_due(store, interaction_id)
         return result
     if is_nonterminal(result):
         await _stay_parked(store, interaction_id, park_context, drive_context, receives_outcome=receives_outcome)

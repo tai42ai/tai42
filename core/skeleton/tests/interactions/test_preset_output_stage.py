@@ -91,7 +91,7 @@ async def test_a_door_preset_output_schema_judges_the_resumed_terminal(monkeypat
     # A failed terminal reaches the ladder from the drive, a succeeded one through its run-outcome rung.
     monkeypatch.setattr(continuation_module, "deliver_terminal", _capture)
     monkeypatch.setattr(delivery_ladder_module, "deliver_terminal", _capture)
-    monkeypatch.setattr(continuation_module, "_clear_due", lambda *a, **k: asyncio.sleep(0))
+    monkeypatch.setattr(continuation_module, "clear_due", lambda *a, **k: asyncio.sleep(0))
     deadline = datetime.now(UTC) + timedelta(hours=1)
 
     async with app.app_context(Manifest.model_validate({})):
@@ -244,7 +244,7 @@ async def test_a_preset_over_an_asking_tool_maps_the_same_value_live_and_resumed
 
         monkeypatch.setattr(continuation_module, "deliver_terminal", lambda *a, **k: asyncio.sleep(0))
         monkeypatch.setattr(delivery_ladder_module, "deliver_terminal", lambda *a, **k: asyncio.sleep(0))
-        monkeypatch.setattr(continuation_module, "_clear_due", lambda *a, **k: asyncio.sleep(0))
+        monkeypatch.setattr(continuation_module, "clear_due", lambda *a, **k: asyncio.sleep(0))
         state = await wired.store.get_state(fake_redis, parked.interaction_id)
         assert state is not None
         response = _response(parked.interaction_id)

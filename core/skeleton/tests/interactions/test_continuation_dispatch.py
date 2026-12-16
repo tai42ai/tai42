@@ -667,7 +667,7 @@ async def test_continuation_resume_runs_detached(monkeypatch):
 
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
-    async with continuation_module._continuation_scope("id-1", None, "iid-1", None, None, (), mark_detached=True):
+    async with continuation_module.continuation_scope("id-1", None, "iid-1", None, None, (), mark_detached=True):
         await continuation_module._run_continuation(
             "resume_tool", "iid-1", {"a": 1}, answered_by="alice", reply_to_medium_message_id=None, params=None
         )
