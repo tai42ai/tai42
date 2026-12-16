@@ -20,13 +20,10 @@ import pydantic
 import pytest
 
 from tai42_contract.agent.base import (
-    PRESET_NAME_PATTERN,
-    TOOL_NAME_MAX_LEN,
     AddressedMemory,
     Agent,
     AgentInterruptedError,
     AgentTerminals,
-    PresetSpec,
 )
 from tai42_contract.agent.events import (
     InterruptFinal,
@@ -43,7 +40,9 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.extensions.kinds import ExtensionFactory
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.manifest import Manifest, MCPConfig, TaiMCPConfig
+from tai42_contract.presets import PRESET_NAME_PATTERN, PresetSpec
 from tai42_contract.storage import assert_not_root
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 UUID = "12345678-1234-1234-1234-123456789abc"
 

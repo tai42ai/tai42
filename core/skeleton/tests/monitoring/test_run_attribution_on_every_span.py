@@ -13,8 +13,8 @@ import orjson
 import pytest
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.monitoring import RUN_ATTRIBUTION_TRACE_NAME, RunAttribution
+from tai42_contract.presets import PresetSpec
 from tai42_kit.monitoring.otel import attributes as attr
 
 import tai42_skeleton.operations._authority as authority_module

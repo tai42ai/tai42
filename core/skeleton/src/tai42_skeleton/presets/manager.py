@@ -37,9 +37,8 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Sequence
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import PresetBody
+from tai42_contract.presets import PRESET_NAME_PATTERN, PresetBody
 from tai42_contract.presets.errors import PresetExistsError, PresetNameConflictError, PresetNotFoundError
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText

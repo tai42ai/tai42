@@ -9,8 +9,7 @@ import asyncio
 import logging
 
 import pytest
-from tai42_contract.agent.base import PresetSpec
-from tai42_contract.presets import PresetBody
+from tai42_contract.presets import PresetBody, PresetSpec
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError

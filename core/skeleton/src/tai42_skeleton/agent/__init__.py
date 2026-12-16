@@ -2,20 +2,18 @@
 
 The whole agent shape — the :class:`Agent` ABC with its default
 ``astream``/``_drain``/``from_tool_input`` bodies, ``AgentInterruptedError``, the
-neutral ``PresetSpec`` descriptor and ``AddressedMemory`` answer, and the typed event
-vocabulary — is owned once by the contract (:mod:`tai42_contract.agent`). The
-event producers and any framework-typed construction live in the agents runtime; the skeleton adds
-no agent impl of its own. These symbols are re-exported here so skeleton code and
-its consumers (the app registry, agent test fixtures) import the agent contract
-through one cohesive ``tai42_skeleton.agent`` namespace that mirrors the contract
-package layout.
+``AddressedMemory`` answer, and the typed event vocabulary — is owned once by the
+contract (:mod:`tai42_contract.agent`). The event producers and any framework-typed
+construction live in the agents runtime; the skeleton adds no agent impl of its own.
+These symbols are re-exported here so skeleton code and its consumers (the app
+registry, agent test fixtures) import the agent contract through one cohesive
+``tai42_skeleton.agent`` namespace that mirrors the contract package layout.
 """
 
 from tai42_contract.agent.base import (
     AddressedMemory,
     Agent,
     AgentInterruptedError,
-    PresetSpec,
 )
 from tai42_contract.agent.events import (
     InterruptFinal,
@@ -46,7 +44,6 @@ __all__ = [
     "InterruptFinal",
     "MessageDelta",
     "MessageFinal",
-    "PresetSpec",
     "ReasoningStep",
     "RunUsage",
     "StreamEvent",

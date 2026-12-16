@@ -4,7 +4,7 @@ manifest, live-tool-name inspection, and the create-and-register two-step."""
 from __future__ import annotations
 
 from fastmcp.tools.base import Tool
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest

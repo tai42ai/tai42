@@ -23,7 +23,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
-from tai42_contract.agent import TOOL_NAME_MAX_LEN
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm._carry import carried, declared_names, parameters, refuse, refuse_twice, set_client_option
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
@@ -51,7 +51,7 @@ class ToolNameTooLongError(ValueError):
 
 
 def check_tool_name(name: str) -> None:
-    """Refuse a tool name longer than :data:`~tai42_contract.agent.TOOL_NAME_MAX_LEN`.
+    """Refuse a tool name longer than :data:`~tai42_contract.tools.TOOL_NAME_MAX_LEN`.
 
     The bound is the strictest among the providers a bound tool is sent to; a longer name is
     refused, never truncated (a truncated name would name a different tool).
