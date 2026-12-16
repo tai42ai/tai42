@@ -158,6 +158,18 @@ def test_a_fork_before_a_turn_behind_a_compaction_is_refused(session: Session) -
     )
 
 
+def test_a_fork_before_a_turn_a_cut_dropped_is_refused(session: Session) -> None:
+    kept = session.opening_turn()
+    dropped = session.turn(2, TURN_2)
+    session.turn(3, TURN_3)
+    cut(session, kept[-1], dropped[0])
+    with pytest.raises(NoTurnPointError) as refusal:
+        session.fork(3)
+    assert str(refusal.value) == (
+        "turn 3 has no point in the conversation Claude Code resumes: a rewind dropped it; name another turn"
+    )
+
+
 @pytest.mark.parametrize("is_sent", [False, True])
 def test_a_fork_before_a_turn_that_took_in_the_engines_own_ends_before_that_one(
     session: Session, is_sent: bool
@@ -248,6 +260,32 @@ def test_a_turn_of_the_engines_own_after_a_rewind_is_left_out(session: Session) 
     cut(session, kept[-1], dropped[0])
     session.script.last = kept[-1]
     session.own_turn(OWN_TURN)
+    assert session.copied() == kept
+
+
+@pytest.mark.parametrize("under_the_cut", [None, "a turn", "a turn with a compaction"])
+def test_a_turn_of_the_engines_own_a_cut_dropped_is_passed_over(session: Session, under_the_cut: str | None) -> None:
+    kept = session.opening_turn()
+    dropped = session.turn(2, TURN_2)
+    session.own_turn(OWN_TURN)
+    cut(session, kept[-1], dropped[0])
+    if under_the_cut is not None:
+        session.script.last = kept[-1]
+        session.own_turn(LATER_OWN_TURN)
+    if under_the_cut == "a turn with a compaction":
+        session.script.compaction("what was said")
+        session.script.assistant("reply")
+    assert session.copied() == kept
+
+
+@pytest.mark.parametrize("logical_parent", [None, "a message never stored"], ids=["null", "no row"])
+def test_a_fork_as_it_stands_ends_before_a_turn_of_the_engines_own_a_compaction_summarised(
+    session: Session, logical_parent: str | None
+) -> None:
+    kept = session.opening_turn()
+    session.own_turn(OWN_TURN)
+    session.script.compaction("what was said", logical_parent=logical_parent)
+    session.script.assistant("reply")
     assert session.copied() == kept
 
 

@@ -18,7 +18,7 @@ from typing import Final
 
 from claude_agent_sdk import fork_session
 
-from .conversation_end import read_conversation_end
+from .conversation_end import read_conversation_end, read_cut_rows
 from .conversation_files import transcript_name
 from .copy_store import projects_path, store_path
 from .redaction import read_placed_values, redact_file
@@ -84,9 +84,10 @@ def copy_conversation(*, engine_home: Path, workspace: Path, conversation_id: st
 
 
 def _last_entry_as_it_stands(recorded: RecordedTurns, transcript: Transcript) -> str | _Extent:
+    cut_rows = read_cut_rows(transcript)
     for message in recorded.unopened:
-        # Without an entry Claude Code has written nothing of that turn.
-        if (entry := transcript.turn_entry(message)) is not None:
+        # Without an entry Claude Code has written nothing of that turn; with one a cut dropped, the turn is gone.
+        if (entry := transcript.turn_entry(message)) is not None and entry["uuid"] not in cut_rows:
             return transcript.point_before(entry) or _Extent.NOTHING
     end = read_conversation_end(transcript)
     if end.entry is None:
