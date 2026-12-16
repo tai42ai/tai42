@@ -52,6 +52,7 @@ from ._claude_support import (
     claude_session,
     connected,
     engine_home,
+    model_held,
     sent_turn,
     session_home,
     signal_engine_daemon,
@@ -290,11 +291,8 @@ async def test_a_sleep_ends_the_engine_with_its_credentials_and_a_files_act_wake
     home = engine_home(sleepy_stack, session_id)
     first = await sent_turn(api, session_id, "hello")
 
-    async def asked() -> bool:
-        return llm_stub.held_replies > 0
-
     # A session whose turn runs does not sleep: its model call held, the turn has placed its credentials.
-    await wait_for_async(asked, deadline=SESSION_DEADLINE, message="the model was never asked")
+    await model_held(llm_stub)
     assert (engine_lives(home), (home / credentials.CREDENTIALS_DIRECTORY).exists()) == (True, True)
     slept = (await event_names(api, session_id)).count("session.asleep")
     llm_stub.release()
