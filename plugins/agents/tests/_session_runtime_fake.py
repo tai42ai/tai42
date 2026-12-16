@@ -24,7 +24,9 @@ from tai42_contract.agent_kinds import (
     BridgeToolDefinition,
     ConnectionEntry,
     EngineOrigin,
+    HoldEnded,
     KindEvent,
+    RuntimeRefused,
 )
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.interactions.models.formats import AnswerFormat
@@ -380,7 +382,8 @@ class FakeSessionRuntime(_FakeAsker):
     platform's does. ``works`` holds the runtime of each open work. ``open_turn`` numbers each turn it opens
     from ``next_turn`` and keeps its runtime in ``turns``, or raises ``open_turn_refusal`` where that is set.
     ``failures`` holds the code and the message of every ``fail``, ``gone`` the message of every ``engine_gone``.
-    ``connection_entries`` are those handed with ``credentials``. ``end_hold`` ends the hold its acts go through.
+    ``connection_entries`` are those handed with ``credentials``. ``end_hold`` ends the hold its acts go through:
+    ``fail``, ``engine_gone`` and ``open_turn`` then raise ``HoldEnded``.
     """
 
     def __init__(
@@ -437,10 +440,11 @@ class FakeSessionRuntime(_FakeAsker):
 
     def work(self, work_id: str) -> FakeWorkRuntime:
         if work_id not in self.works:
-            raise RuntimeError(f"work {work_id} is not open")
+            raise RuntimeRefused(f"work {work_id} is not open")
         return self.works[work_id]
 
     async def open_turn(self, origin: EngineOrigin, frame_id: str) -> FakeTurnRuntime:
+        self._through_hold()
         if self.open_turn_refusal is not None:
             raise self.open_turn_refusal
         turn = FakeTurnRuntime(self.next_turn, origin, frame_id)
@@ -449,10 +453,16 @@ class FakeSessionRuntime(_FakeAsker):
         return turn
 
     async def fail(self, code: str, message: str) -> None:
+        self._through_hold()
         self.failures.append((code, message))
 
     async def engine_gone(self, message: str) -> None:
+        self._through_hold()
         self.gone.append(message)
+
+    def _through_hold(self) -> None:
+        if self.hold_ended:
+            raise HoldEnded(f"the hold of session {self._session.id} ended")
 
     def end_hold(self) -> None:
         self._hold_end.set()

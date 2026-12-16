@@ -10,6 +10,8 @@ from tai42_contract.agent_kinds import (
     BridgeCallResult,
     BridgeToolDefinition,
     EngineOrigin,
+    HoldEnded,
+    RuntimeRefused,
     SessionRuntime,
     TurnRuntime,
     WorkRuntime,
@@ -139,7 +141,7 @@ def test_the_runtime_and_those_it_binds_are_the_contracts() -> None:
         assert (turn.turn, fake.turns[0].frame_id, fake.next_turn) == (1, "engine:1", 2)
         await turn.end()
         assert fake.turns[0].ended
-        with pytest.raises(RuntimeError, match=r"^work w is not open$"):
+        with pytest.raises(RuntimeRefused, match=r"^work w is not open$"):
             runtime.work("w")
         fake.works["w"] = FakeWorkRuntime("w")
         work: WorkRuntime = runtime.work("w")
@@ -182,6 +184,21 @@ def test_the_runtime_tells_of_its_holds_end() -> None:
         await asyncio.wait_for(waiting, DEADLINE_SECONDS)
         assert fake.hold_ended
         await asyncio.wait_for(fake.wait_hold_end(), DEADLINE_SECONDS)
+
+    asyncio.run(scenario())
+
+
+def test_the_runtime_leaves_every_act_after_its_holds_end_to_the_next_holder() -> None:
+    async def scenario() -> None:
+        fake = FakeSessionRuntime()
+        fake.end_hold()
+        with pytest.raises(HoldEnded):
+            await fake.fail("code", "message")
+        with pytest.raises(HoldEnded):
+            await fake.engine_gone("gone")
+        with pytest.raises(HoldEnded):
+            await fake.open_turn(EngineOrigin(kind="timer"), "engine:1")
+        assert (fake.failures, fake.gone, fake.turns, fake.next_turn) == ([], [], [], 1)
 
     asyncio.run(scenario())
 
