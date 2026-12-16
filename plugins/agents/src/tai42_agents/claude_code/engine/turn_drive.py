@@ -486,8 +486,12 @@ class TurnDrive:
 
     async def _refuse_held(self, held: Held) -> None:
         item = held.item
-        if isinstance(item, TaskUpdatedMessage | TaskNotificationMessage) and not self._lineage.is_refused(held.run_id):
-            # Held beside the refused turn, of no run it started: it is no part of that turn.
+        if (
+            not isinstance(item, ReadResult | EngineEvent | TaskStartedMessage)
+            and owner_of(item) is not Owner.TURN
+            and not self._lineage.is_refused(held.run_id)
+        ):
+            # An agent's or a task's held beside the refused turn, of no run it started: it is no part of that turn.
             await self._write(item, held.run_id)
         else:
             await self._refuse(item)

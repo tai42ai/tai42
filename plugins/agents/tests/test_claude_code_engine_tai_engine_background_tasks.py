@@ -97,6 +97,36 @@ async def test_the_end_of_an_earlier_claude_codes_task_is_no_works_beside_a_held
         assert "a task an earlier Claude Code left running is over: done" in caplog.messages
 
 
+@pytest.mark.parametrize("is_refused", [False, True])
+@asynchronous
+async def test_an_agents_words_of_no_known_run_beside_a_held_turn_are_no_part_of_it(
+    is_refused: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.claude.play(
+            frames.text_delta("by itself"),
+            frames.text_delta("an unknown agent speaks", parent_tool_use_id="t-unknown"),
+            frames.result(),
+        )
+        seq = (await holder.next(EngineTurnFrame)).seq
+        if is_refused:
+            holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
+        else:
+            holder.send(TurnOpenedFrame(seq=seq, turn=2))
+            await holder.next(TurnDoneFrame, 2)
+        await runs_turn(life, holder, 2 if is_refused else 3)
+        told = [event for event in holder.events() if event[2] == "an unknown agent speaks"]
+        logged = any(
+            message.startswith("an agent of no open work wrote between turns") and "an unknown agent speaks" in message
+            for message in caplog.messages
+        )
+        if is_refused:
+            assert (told, logged) == ([], True)
+        else:
+            assert (told, logged) == ([(2, "message.delta", "an unknown agent speaks")], False)
+
+
 # --- A task of a held turn ------------------------------------------------------------------
 
 
