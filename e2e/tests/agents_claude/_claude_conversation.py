@@ -199,10 +199,17 @@ async def fork_refused(api: ApiClient, source: str, turn: int) -> str:
 def asked(llm_stub: LlmStub, text: str, among: Collection[str]) -> list[str]:
     """What the model was asked of ``among`` in the first call of the turn of ``text``: each text of ``among`` the
     call's messages hold, in order, apart from all Claude Code adds of its own."""
-    for request in llm_stub.message_turns:
-        if text in _texts_of(request["messages"][-1:]):
-            return [said for said in _texts_of(request["messages"]) if said in among]
-    raise AssertionError(f"the model was never asked {text!r}")
+    calls = [_texts_of(request["messages"]) for request in llm_stub.message_turns]
+    for request, texts in zip(llm_stub.message_turns, calls, strict=True):
+        if text in _texts_of(_since_the_last_reply(request["messages"])):
+            return [said for said in texts if said in among]
+    held = [[said for said in texts if said in among] for texts in calls]
+    raise AssertionError(f"the model was never asked {text!r}; what each call held of the case's texts: {held}")
+
+
+def _since_the_last_reply(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    replies = [index for index, message in enumerate(messages) if message["role"] == "assistant"]
+    return messages[replies[-1] + 1 :] if replies else messages
 
 
 def _texts_of(messages: list[dict[str, Any]]) -> list[str]:

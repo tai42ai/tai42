@@ -24,6 +24,7 @@ from ._claude_conversation import (
     WRITES,
     asked,
     coded_error,
+    conversation,
     conversing,
     engine_died,
     recorded_rewind,
@@ -149,6 +150,7 @@ async def test_a_prompt_written_under_a_cut_before_the_engine_was_killed_is_the_
     kill_engine(stack, session_id)
     await engine_died(api, session_id)
     llm_stub.reset()
+    assert conversation(engine_home(stack, session_id))[-1] == "three"
 
     await said(api, llm_stub, session_id, "four")
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "four"]
