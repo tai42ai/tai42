@@ -327,7 +327,7 @@ class FakeToolBridge:
         for tool in self.tools:
             if tool.name == name:
                 return tool
-        raise SessionRuntimeRefusedError(f"tool {name} is not in the session's reach")
+        raise RuntimeRefused(f"tool {name} is not in the session's reach")
 
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         found = [tool for tool in await self.list() if query in tool.name or query in tool.description]

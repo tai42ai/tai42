@@ -209,7 +209,7 @@ def test_the_bridge_lists_describes_and_calls_its_tools() -> None:
         bridge = FakeSessionRuntime(tools=[tool]).bridge
         assert [listed.name for listed in await bridge.list()] == ["relay_send"]
         assert await bridge.describe("relay_send") == tool
-        with pytest.raises(SessionRuntimeRefusedError, match=r"^tool other is not in the session's reach$"):
+        with pytest.raises(RuntimeRefused, match=r"^tool other is not in the session's reach$"):
             await bridge.describe("other")
         assert [found.name for found in await bridge.search("event", 1)] == ["relay_send"]
         assert await bridge.search("nothing") == []

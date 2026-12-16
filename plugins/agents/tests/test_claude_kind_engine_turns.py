@@ -15,8 +15,9 @@ from tai42_contract.agent_kinds import (
     EngineOrigin,
     ErrorEvent,
     FinalMessage,
+    HoldEnded,
     MessageFinalEvent,
-    SessionRuntimeRefusedError,
+    RuntimeRefused,
     TurnRuntime,
 )
 from tai42_contract.sandbox import SandboxError
@@ -98,7 +99,7 @@ def test_an_engine_turn_is_opened_with_its_origin_and_its_frames_go_through_its_
 def test_every_refused_open_is_answered_with_its_text_and_nothing_else(refusal: str) -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(holder, rt)
-        rt.open_turn_refusal = SessionRuntimeRefusedError(refusal)
+        rt.open_turn_refusal = RuntimeRefused(refusal)
         send(relay, EngineTurnFrame(seq=1, kind="timer"))
         assert await read(relay) == {"type": "turn_opened", "seq": 1, "error": refusal}
         assert (rt.failures, rt.gone, rt.turns) == ([], [], [])
@@ -114,6 +115,18 @@ def test_an_open_that_fails_on_no_refusal_ends_the_relays_as_an_act_that_failed(
         await until(lambda: rt.failures)
         assert rt.failures == [("engine_protocol", "the engine's frames are read no further: the platform broke")]
         assert relay.killed
+        assert relay.written.empty()
+
+    run(scenario)
+
+
+def test_an_open_the_holds_end_cuts_is_answered_nothing() -> None:
+    async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(holder, rt)
+        rt.open_turn_refusal = HoldEnded("the hold ended")
+        send(relay, EngineTurnFrame(seq=1, kind="timer"))
+        await until(lambda: relay.killed)
+        assert (rt.failures, rt.gone, rt.turns) == ([], [], [])
         assert relay.written.empty()
 
     run(scenario)
@@ -188,14 +201,14 @@ class EndedHold(FakeSessionRuntime):
         return TurnOfTheHold(self, await super().open_turn(origin, frame_id))
 
     async def fail(self, code: str, message: str) -> None:
-        raise SessionRuntimeRefusedError("the hold ended")
+        raise HoldEnded("the hold ended")
 
 
 def test_an_attach_that_fails_leaves_nothing_once_its_hold_ends() -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         rt.next_turn = 4
         rt.sandbox.start_error = SandboxError("the exec could not start")
-        with pytest.raises(SessionRuntimeRefusedError, match=r"^the hold ended$"):
+        with pytest.raises(HoldEnded, match=r"^the hold ended$"):
             await holder.attach(rt, ON_ENGINE_TURN_4)
         rt.end_hold()
         await until(lambda: rt not in holder._holds)

@@ -24,8 +24,8 @@ from tai42_contract.agent_kinds import (
     FailureText,
     KindEvent,
     ResolvedInput,
+    RuntimeRefused,
     SessionRuntime,
-    SessionRuntimeRefusedError,
     TurnRuntime,
     WorkRuntime,
 )
@@ -260,7 +260,7 @@ class Hold:
         if frame.work_id is not ABSENT:
             try:
                 work = self._runtime_of_work(rt, frame.work_id)
-            except SessionRuntimeRefusedError as refused:
+            except RuntimeRefused as refused:
                 # Nothing of the platform's can carry the refusal, and an event not acknowledged comes again.
                 logger.warning("session %s: %s dropped: %s", rt.session.id, frame_id, refused)
                 return

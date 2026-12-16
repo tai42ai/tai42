@@ -125,7 +125,8 @@ class DeliveryActs:
     is read. It returns for a ``LoggedFrame`` once the log holds it, and for an ``AskingFrame`` once its act is
     started, through ``Delivery.act_beside`` where the act goes on beside the reading. What it raises ends the relays
     and is ``act_failed``'s. ``fail`` is the engine's ``fail``, acted on as ``act`` is. A ``HoldEnded`` any act raises
-    ends the relays as the hold's end: its frame is answered nothing and acknowledged by nothing, and no end is reported.
+    ends the relays as the hold's end: its frame is answered nothing and acknowledged by nothing, and no end is
+    reported.
 
     ``engine_gone``, with the cause of an engine's end no ``shutdown`` asked for, ``protocol_fault``, with what was
     read, and ``act_failed`` are called once the relays ended and the waiting members are released; a

@@ -10,8 +10,8 @@ from tai42_contract.agent_kinds import (
     EngineOrigin,
     ErrorEvent,
     KindEvent,
+    RuntimeRefused,
     SessionRuntime,
-    SessionRuntimeRefusedError,
     TurnRuntime,
     UsageEvent,
 )
@@ -38,7 +38,7 @@ class EngineTurns:
     async def _open(self, rt: SessionRuntime, frame: EngineTurnFrame, frame_id: str) -> None:
         try:
             turn = await rt.open_turn(EngineOrigin(kind=frame.kind), frame_id)
-        except SessionRuntimeRefusedError as refused:
+        except RuntimeRefused as refused:
             answer = TurnOpenedFrame(seq=frame.seq, error=str(refused))
         else:
             self._running[turn.turn] = turn

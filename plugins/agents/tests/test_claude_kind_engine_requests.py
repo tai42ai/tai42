@@ -10,14 +10,15 @@ import pytest
 from tai42_contract.agent_kinds import (
     BridgeCallResult,
     EngineOrigin,
+    HoldEnded,
+    RuntimeRefused,
     SessionRuntime,
-    SessionRuntimeRefusedError,
     TurnRuntime,
 )
 from tai42_contract.interactions.models.formats import AnswerFormat
 
 from tai42_agents.claude_code.engine.protocol import AskFrame, CallFrame, DescribeFrame, UpFrame
-from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs
+from tai42_agents.claude_code.kind.delivery import Delivery, DeliveryActs, HoldDroppedError
 from tai42_agents.claude_code.kind.engine_requests import EngineRequests
 from tai42_agents.claude_code.kind.life import NOTHING_ACKNOWLEDGED
 from tai42_agents.claude_code.kind.relay import RelaySettings
@@ -223,11 +224,11 @@ def test_a_request_of_a_turn_or_a_work_that_ended_is_answered_with_the_refusal()
 
 def test_what_the_platform_refuses_is_the_requests_answer() -> None:
     def refused(_: BridgeCall) -> BridgeCallResult:
-        raise SessionRuntimeRefusedError("a turn is running")
+        raise RuntimeRefused("a turn is running")
 
     async def scenario(hold: Hold) -> None:
         work = hold.runtime.works["w"] = HeldWork("w")
-        work.refusal = SessionRuntimeRefusedError("the form has no title")
+        work.refusal = RuntimeRefused("the form has no title")
         hold.runtime.bridge.on_call = refused
         assert await hold.answer_to(call(1)) == call_error(1, "a turn is running")
         refused_ask = {"type": "ask_raised", "seq": 2, "error": "the form has no title"}
@@ -260,6 +261,22 @@ def test_a_request_whose_act_fails_on_no_refusal_ends_the_relays_as_an_act_that_
         await until(lambda: hold.failed)
         assert [str(error) for error in hold.failed] == [failure]
         assert hold.handle.killed
+        assert hold.handle.written.empty()
+
+    run(scenario)
+
+
+def test_a_request_whose_act_the_holds_end_cuts_is_answered_nothing() -> None:
+    def cut(_: BridgeCall) -> BridgeCallResult:
+        raise HoldEnded("the hold ended")
+
+    async def scenario(hold: Hold) -> None:
+        hold.runtime.bridge.on_call = cut
+        hold.send(call(1))
+        end = await asyncio.wait_for(hold.delivery.wait_end(), DEADLINE_SECONDS)
+        assert isinstance(end, HoldDroppedError)
+        assert str(end) == "the hold ended"
+        assert hold.failed == []
         assert hold.handle.written.empty()
 
     run(scenario)

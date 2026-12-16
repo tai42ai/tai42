@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import Callable
 from typing import Final
 
-from tai42_contract.agent_kinds import SessionRuntime, SessionRuntimeRefusedError, TurnRuntime, WorkRuntime
+from tai42_contract.agent_kinds import RuntimeRefused, SessionRuntime, TurnRuntime, WorkRuntime
 from tai42_contract.interactions.models.formats import AnswerFormat
 
 from tai42_agents.claude_code.engine.protocol import (
@@ -76,7 +76,7 @@ class EngineRequests:
     async def _answer(self, rt: SessionRuntime, frame: RequestFrame, frame_id: str) -> None:
         try:
             answer = await self._act(rt, frame, frame_id)
-        except SessionRuntimeRefusedError as refused:
+        except RuntimeRefused as refused:
             answer = _failed(frame, str(refused))
         try:
             await self._delivery.answer(frame_id, answer)
